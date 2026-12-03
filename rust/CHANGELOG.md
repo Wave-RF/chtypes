@@ -110,6 +110,10 @@ The four bindings in this repository are released together and give one answer, 
 - Opening a line no longer waits for another line's fetch: the registry never holds its lock across network I/O, and concurrent opens of one request share one fetch (#491).
 - The binding never unloads the library: the loader no longer `dlclose`s a library it refuses. A fingerprint, ABI version or `build_info` refusal, a missing symbol and every other early return after `dlopen` dropped the `libloading::Library`, whose `Drop` is `dlclose`; the library is now wrapped in `ManuallyDrop` the moment it opens, before any fallible step, so a refused image stays mapped for the life of the process, as an accepted one always did. An image built without `-z nodelete` that starts background threads at `dlopen` can crash the host when `dlclose` unmaps it. `tests/no_unload.rs` asks the dynamic linker with `RTLD_NOLOAD` whether each refused stub is still resident.
 
+### Security
+
+- `curve25519-dalek` is bumped from 5.0.0 to 5.1.0 in `Cargo.lock`, past RUSTSEC-2026-0620 (an arithmetic bug in its AVX-512 backend's scalar multiplication). It reaches the binding through `ed25519-dalek`, which verifies the signed statements before a build is installed. The lockfile covers this repository's own builds and the `chtypes` CLI installed with `cargo install --locked`; a crate that depends on `chtypes` resolves its own copy, and `cargo update -p curve25519-dalek` moves it past the advisory. The binding's own code is unchanged.
+
 ## [1.1.0] — 2026-10-06
 
 ### Added
