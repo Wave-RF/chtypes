@@ -112,6 +112,7 @@ The four bindings in this repository are released together and give one answer, 
 
 ### Security
 
+- `serde_json` is bumped from 1.0.154 to 1.0.157 in `Cargo.lock`, past RUSTSEC-2026-0649 (deserializing a `RawValue` from a map skipped JSON validation) and RUSTSEC-2026-0650 (parsing a `Value` from untrusted input could overflow the stack). The binding depends on it directly, with the `raw_value` feature, to read the library's result documents and `build_info`. The lockfile covers this repository's own builds and the `chtypes` CLI installed with `cargo install --locked`; a crate that depends on `chtypes` resolves its own copy, and `cargo update -p serde_json` moves it past both advisories. The binding's own code is unchanged.
 - `curve25519-dalek` is bumped from 5.0.0 to 5.1.0 in `Cargo.lock`, past RUSTSEC-2026-0620 (an arithmetic bug in its AVX-512 backend's scalar multiplication). It reaches the binding through `ed25519-dalek`, which verifies the signed statements before a build is installed. The lockfile covers this repository's own builds and the `chtypes` CLI installed with `cargo install --locked`; a crate that depends on `chtypes` resolves its own copy, and `cargo update -p curve25519-dalek` moves it past the advisory. The binding's own code is unchanged.
 
 ## [1.1.0] — 2026-10-06
