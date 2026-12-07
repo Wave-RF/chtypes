@@ -738,16 +738,20 @@ def render_handle_wrapper(model, kind: str) -> str:
     s += f"{TAB}return h.ptr\n"
     s += "}\n\n"
     s += f"// Close frees this {kind} (a no-op if already closed or nil); any free order"
-    s += "\n// is safe (D2). It never returns a non-nil error; the signature matches io.Closer\n"
-    s += "// for callers that want to defer it.\n"
+    s += "\n// is safe (D2). The handle reads released before the native free: the pointer\n"
+    s += "// is taken and cleared, and the finalizer dropped, first, so no path frees it\n"
+    s += "// twice (a second free could release another handle given the same address).\n"
+    s += "// It never returns a non-nil error; the signature matches io.Closer for\n"
+    s += "// callers that want to defer it.\n"
     s += f"func (h *{go_type}) Close() error {{\n"
     s += f"{TAB}if h == nil || h.ptr == nil {{\n"
     s += f"{TAB}{TAB}return nil\n"
     s += f"{TAB}}}\n"
+    s += f"{TAB}p := h.ptr\n"
+    s += f"{TAB}h.ptr = nil\n"
     s += f"{TAB}runtime.SetFinalizer(h, nil)\n"
     fn = model.function(model.handles[kind].free)
-    s += f"{TAB}C.{_trampoline_name(fn)}(&h.tbl.tbl, h.ptr)\n"
-    s += f"{TAB}h.ptr = nil\n"
+    s += f"{TAB}C.{_trampoline_name(fn)}(&h.tbl.tbl, p)\n"
     s += f"{TAB}return nil\n"
     s += "}"
     return s
@@ -1106,6 +1110,18 @@ def render_invoke_gen(model) -> str:
     return "\n".join(out)
 
 
+def _frees_kind(model, fn) -> str | None:
+    """The handle kind whose free function fn is, or None. A free function
+    takes exactly one input, a handle of that kind."""
+    ins = [p for p in fn.params if not p.is_out]
+    for kind in owned_handle_kinds(model):
+        if model.handles[kind].free == fn.name:
+            if len(ins) != 1 or ins[0].kind != "handle" or ins[0].type != kind:
+                raise ValueError(f"invoke_gen: {fn.name} frees {kind} but does not take exactly one {kind}")
+            return kind
+    return None
+
+
 def _render_invoke_case(model, fn) -> list[str]:
     ins = [p for p in fn.params if not p.is_out]
     outs = [p for p in fn.params if p.kind == "out_handle"]
@@ -1173,6 +1189,18 @@ def _render_invoke_case(model, fn) -> list[str]:
             p, v = other_outs[0]
             out.append(f"{i3}res.Handle = {v}")
         out.append(f"{i3}return res, nil")
+    elif fn.returns.kind == "void" and _frees_kind(model, fn) is not None:
+        # A handle kind's free goes through the minted handle's own Close,
+        # which clears the pointer and drops the finalizer before the one
+        # free: the raw wrapper would leave both, and the finalizer would free
+        # the handle a second time. An explicit NULL handle still reaches the
+        # library's free, as the case asks.
+        out.append(f"{i3}if {call_args[0]} == nil {{")
+        out.append(f"{i4}t.{name}({call_args[0]})")
+        out.append(f"{i3}}} else {{")
+        out.append(f"{i4}_ = {call_args[0]}.Close()")
+        out.append(f"{i3}}}")
+        out.append(f"{i3}return &InvokeResult{{}}, nil")
     elif fn.returns.kind == "void":
         out.append(f"{i3}t.{name}({', '.join(call_args)})")
         out.append(f"{i3}return &InvokeResult{{}}, nil")
