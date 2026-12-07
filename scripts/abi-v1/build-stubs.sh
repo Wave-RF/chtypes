@@ -198,7 +198,16 @@ PY
     echo "build-stubs.sh: ABI v$MAJOR: built $built stub libraries into $OUT (manifest: $OUT/stubs.json)"
 
     echo "build-stubs.sh: compiling and running the D2 self-test (stubtest.c)"
-    "$CC" -std=c11 -Wall -Wextra -pthread -I "$INCLUDE_DIR" "$HERE/stubtest.c" -o "$OUT/stubtest"
+    # stubtest.c calls dlopen, dlsym and dlerror. On a glibc older than 2.34
+    # they live in libdl, not libc, so Linux links it explicitly (a glibc of
+    # 2.34 or newer keeps an empty libdl for exactly this). darwin's libSystem
+    # carries them. After the source, so an --as-needed linker keeps it.
+    local dl_libs=()
+    if [ "$HOST_OS" = "linux" ]; then
+        dl_libs=(-ldl)
+    fi
+    # ${a[@]+"${a[@]}"}: an empty array under set -u, which bash 3.2 refuses as "${a[@]}".
+    "$CC" -std=c11 -Wall -Wextra -pthread -I "$INCLUDE_DIR" "$HERE/stubtest.c" -o "$OUT/stubtest" ${dl_libs[@]+"${dl_libs[@]}"}
     "$OUT/stubtest" "$OUT"
 }
 
