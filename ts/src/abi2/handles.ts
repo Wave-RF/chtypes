@@ -81,12 +81,19 @@ export abstract class Abi2Handle {
   }
 
   #free(): void {
-    if (this.#ptr === null) return;
+    const ptr = this.#ptr;
+    if (ptr === null) return;
     const freeSymbol = HANDLE_INFO[this.kind]?.free;
     if (freeSymbol === undefined) throw new Error(`chtypes abi2: ${this.kind} has no HANDLE_INFO entry`);
-    freeHandle(this.#raw, freeSymbol, this.#ptr);
+    // Release the bookkeeping BEFORE the native free: a second free of an address the library has since reused would
+    // release another call's live handle, so if the free fails the worst outcome must be a leak, never a second free.
     this.#ptr = null;
+    this.onReleased();
+    freeHandle(this.#raw, freeSymbol, ptr);
   }
+
+  /** Called once, just before the native free, after the pointer is cleared; the per-kind class unregisters its finalizer here. */
+  protected onReleased(): void {}
 }
 
 /**
@@ -110,6 +117,9 @@ function makeHandleClass(kind: string): new (raw: RawApi, ptr: JsExternal) => Ab
     constructor(raw: RawApi, ptr: JsExternal) {
       super(raw, ptr, kind);
       registry.register(this, { raw, ptr, freeSymbol }, this);
+    }
+    protected override onReleased(): void {
+      registry.unregister(this);
     }
     // Unregistering at close is safe while the free is deferred: every lease
     // holder references this object until it releases, which does the free.
