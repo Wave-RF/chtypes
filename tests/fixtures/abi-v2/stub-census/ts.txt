@@ -240,7 +240,20 @@ conformance.test.ts :: abi v2 conformance (ts) status one_create.second_statemen
 dev-fingerprint.test.ts :: rule r6: a library with another fingerprint is refused with the dev message the refusal alone, with no library: CHTYPES_ARTIFACT_INCOMPATIBLE carrying exactly the rule's message
 dev-fingerprint.test.ts :: rule r6: a library with another fingerprint is refused with the dev message through a real load of the stub that reports another fingerprint, verified and unverified
 dev-fingerprint.test.ts :: the compiled-in identity is ABI v2 and a full sha256 fingerprint, printed for the jobs that assert it
+error-free-once.test.ts :: an error object is freed exactly once OK, even with a set error slot: no free
+error-free-once.test.ts :: an error object is freed exactly once a non-OK status with an error: one free, fields copied
+error-free-once.test.ts :: an error object is freed exactly once a non-OK status with no error: no free, and an internal error from checkStatus
+error-free-once.test.ts :: an error object is freed exactly once a read of ch_code that throws: it propagates, one free
+error-free-once.test.ts :: an error object is freed exactly once a read of ch_name that throws: it propagates, one free
+error-free-once.test.ts :: an error object is freed exactly once a read of column that throws: it propagates, one free
+error-free-once.test.ts :: an error object is freed exactly once a read of message that throws: it propagates, one free
+error-free-once.test.ts :: an error object is freed exactly once a read of reason that throws: it propagates, one free
 goldens-runner-stub.test.ts :: the goldens runner against the ABI stub records a report the comparator passes, and refuses the same report with one planted wrong byte
+handle-free-once.test.ts :: a handle is freed exactly once a free that records and then throws: close throws, and a collection frees nothing more
+handle-free-once.test.ts :: a handle is freed exactly once an abandoned handle is still freed by the finalizer, once
+handle-free-once.test.ts :: a handle is freed exactly once close while a lease is in flight: the last release frees, once
+handle-free-once.test.ts :: a handle is freed exactly once close, then a forced collection
+handle-free-once.test.ts :: a handle is freed exactly once close, then close again
 insert-projection.test.ts :: the insert projection gate over the shared fixture equal-csv-filter-mixed: "equal"
 insert-projection.test.ts :: the insert projection gate over the shared fixture equal-csv-no-filter-all-accepted: "equal"
 insert-projection.test.ts :: the insert projection gate over the shared fixture equal-declined-output-is-the-call-decline: "equal"
