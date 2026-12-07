@@ -40,7 +40,7 @@ census_python() {
   SUMMARY="$(grep -E '^[0-9]+ (passed|failed|skipped|error)' "$PLAIN" | tail -1 || true)"
   PASSED="$(printf '%s\n' "$SUMMARY" | first_number passed || true)"
   SKIPPED="$(printf '%s\n' "$SUMMARY" | first_number skipped || true)"
-  ! printf '%s\n' "$SUMMARY" | grep -qE '[0-9]+ (failed|error)' || PROBLEMS+=("the summary reports failures")
+  ! grep -qE '[0-9]+ (failed|error)' <<<"$SUMMARY" || PROBLEMS+=("the summary reports failures")
 }
 census_ts() {
   local files_line tests_line
@@ -50,7 +50,7 @@ census_ts() {
   [ -n "$tests_line" ] || SUMMARY=""
   PASSED="$(printf '%s\n' "$tests_line" | first_number passed || true)"
   SKIPPED="$(printf '%s\n' "$tests_line" | first_number skipped || true)"
-  ! printf '%s\n%s\n' "$files_line" "$tests_line" | grep -qE '[0-9]+ failed' || PROBLEMS+=("the summary reports failures")
+  ! grep -qE '[0-9]+ failed' <<<"$files_line"$'\n'"$tests_line" || PROBLEMS+=("the summary reports failures")
 }
 census_rust() {
   local results failed_n
@@ -80,6 +80,11 @@ if [ "${1:-}" = "--selftest" ]; then
   printf '0 passed in 0.1s\n' | expect "a pytest run that ran nothing" census_python 0 0
   printf ' Test Files  3 passed (3)\n      Tests  17 passed | 2 skipped (19)\n' | expect "a clean vitest run" census_ts 17 0
   printf ' Test Files  1 failed | 2 passed (3)\n      Tests  1 failed | 16 passed (19)\n' | expect "a vitest run with a failure" census_ts 16 1
+  # Past the pipe buffer: a failure on the first summary line, then 1 MiB on the
+  # second. Through a pipe under pipefail, grep -q stops at the first line while
+  # the writer is still sending the second, the writer dies of SIGPIPE, and the
+  # failure reads as none (SC2337); the censuses read here-strings for this.
+  printf ' Test Files  1 failed | 2 passed (3)\n      Tests  1 failed | 16 passed (19)%1048576s\n' '' | expect "a vitest failure ahead of 1 MiB" census_ts 16 1
   printf 'test result: ok. 5 passed; 0 failed; 1 ignored\ntest result: ok. 7 passed; 0 failed; 0 ignored\n' | expect "a clean cargo run" census_rust 12 0
   printf 'test result: FAILED. 4 passed; 1 failed; 0 ignored\n' | expect "a cargo run with a failure" census_rust 4 1
   printf 'test result::tests::x ... ok\n' | expect "a test named result::" census_rust 0 0

@@ -39,6 +39,12 @@ if [ "$MAJOR" = "1" ]; then HEADER="include/chtypes.h"; else HEADER="include/v$M
 
 # check <tree> — type-check the v1 linked path in <tree> (a directory holding
 # this repository's `go/` and `include/`).
+# grep -q over a here-string, never a pipe: under pipefail, `printf ... |
+# grep -q` exits 141 when grep stops at an early match while printf is still
+# writing, which reads a match as none (ShellCheck SC2337). The selftest checks
+# this at 1 MiB, past any pipe buffer.
+has() { local text=$1; shift; grep -q "$@" <<<"$text"; }
+
 check() {
   local tree="$1"
   local listed stamp
@@ -66,7 +72,7 @@ check() {
     echo "check-linked: go list failed under -tags $TAG — nothing was checked" >&2
     return 1
   fi
-  if ! printf '%s\n' "$listed" | grep -qxF "$TAGGED_FILE"; then
+  if ! has "$listed" -xF -- "$TAGGED_FILE"; then
     echo "check-linked: -tags $TAG did not select go/internal/abi$MAJOR/$TAGGED_FILE, so this run would" >&2
     echo "  have compiled none of the linked path. Fix the tag or its //go:build line; do not trust" >&2
     echo "  the exit code of a run that checked nothing." >&2
@@ -127,7 +133,16 @@ PY
 }
 
 selftest() {
-  local tmp out status i path
+  local tmp out status i path pad
+  # 1 MiB of filler lines, matched by no pattern here: each verdict below reads
+  # its output with this after it, and the plant proves has sees a match ahead
+  # of it (an early match is what a pipe under pipefail would lose) and none in
+  # the filler alone.
+  pad="$(awk 'BEGIN { s = sprintf("%63s", ""); gsub(/ /, "~", s); for (i = 0; i < 16384; i++) print s }')"
+  if ! has "$TAGGED_FILE"$'\n'"$pad" -xF -- "$TAGGED_FILE" || has "$pad" -E -- "$TAGGED_FILE"; then
+    echo "SELFTEST FAILED: the pipe-buffer plant: has missed a match ahead of 1 MiB of output, or matched the filler" >&2
+    return 1
+  fi
   echo "==> the tree itself must pass before anything is planted" >&2
   if ! check "$ROOT" >/dev/null 2>&1; then
     echo "SELFTEST FAILED: the tree does not pass, so a planted failure would prove nothing." >&2
@@ -161,7 +176,7 @@ selftest() {
       echo "SELFTEST FAILED: the '${PLANT_LABEL[$i]}' plant was NOT caught." >&2
       return 1
     fi
-    if ! printf '%s\n' "$out" | grep -qE "${PLANT_WANT[$i]}"; then
+    if ! has "$out"$'\n'"$pad" -E -- "${PLANT_WANT[$i]}"; then
       echo "SELFTEST FAILED: the '${PLANT_LABEL[$i]}' plant turned the check red, but not for the" >&2
       echo "  expected reason. Wanted a line matching: ${PLANT_WANT[$i]}. Got:" >&2
       printf '%s\n' "$out" >&2
@@ -187,7 +202,7 @@ selftest() {
     status=$?
     set -e
     mv "$tmp/$HEADER.orig" "$tmp/$HEADER"
-    if [ "$status" -eq 0 ] || ! printf '%s\n' "$out" | grep -qE "go/internal/abi$MAJOR is ABI v$MAJOR"; then
+    if [ "$status" -eq 0 ] || ! has "$out"$'\n'"$pad" -E -- "go/internal/abi$MAJOR is ABI v$MAJOR"; then
       echo "SELFTEST FAILED: ABI v1's header in place of $HEADER was not refused by the ABI v$MAJOR pin:" >&2
       printf '%s\n' "$out" >&2
       return 1
