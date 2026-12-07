@@ -429,15 +429,19 @@ func (h *Buf) rawPtr() unsafe.Pointer {
 }
 
 // Close frees this chs_buf (a no-op if already closed or nil); any free order
-// is safe (D2). It never returns a non-nil error; the signature matches io.Closer
-// for callers that want to defer it.
+// is safe (D2). The handle reads released before the native free: the pointer
+// is taken and cleared, and the finalizer dropped, first, so no path frees it
+// twice (a second free could release another handle given the same address).
+// It never returns a non-nil error; the signature matches io.Closer for
+// callers that want to defer it.
 func (h *Buf) Close() error {
 	if h == nil || h.ptr == nil {
 		return nil
 	}
-	runtime.SetFinalizer(h, nil)
-	C.chtypes_abi2_call_chs_buf_free(&h.tbl.tbl, h.ptr)
+	p := h.ptr
 	h.ptr = nil
+	runtime.SetFinalizer(h, nil)
+	C.chtypes_abi2_call_chs_buf_free(&h.tbl.tbl, p)
 	return nil
 }
 
@@ -467,15 +471,19 @@ func (h *ErrorHandle) rawPtr() unsafe.Pointer {
 }
 
 // Close frees this chs_error (a no-op if already closed or nil); any free order
-// is safe (D2). It never returns a non-nil error; the signature matches io.Closer
-// for callers that want to defer it.
+// is safe (D2). The handle reads released before the native free: the pointer
+// is taken and cleared, and the finalizer dropped, first, so no path frees it
+// twice (a second free could release another handle given the same address).
+// It never returns a non-nil error; the signature matches io.Closer for
+// callers that want to defer it.
 func (h *ErrorHandle) Close() error {
 	if h == nil || h.ptr == nil {
 		return nil
 	}
-	runtime.SetFinalizer(h, nil)
-	C.chtypes_abi2_call_chs_error_free(&h.tbl.tbl, h.ptr)
+	p := h.ptr
 	h.ptr = nil
+	runtime.SetFinalizer(h, nil)
+	C.chtypes_abi2_call_chs_error_free(&h.tbl.tbl, p)
 	return nil
 }
 
@@ -510,15 +518,19 @@ func (h *Server) rawPtr() unsafe.Pointer {
 }
 
 // Close frees this chs_server (a no-op if already closed or nil); any free order
-// is safe (D2). It never returns a non-nil error; the signature matches io.Closer
-// for callers that want to defer it.
+// is safe (D2). The handle reads released before the native free: the pointer
+// is taken and cleared, and the finalizer dropped, first, so no path frees it
+// twice (a second free could release another handle given the same address).
+// It never returns a non-nil error; the signature matches io.Closer for
+// callers that want to defer it.
 func (h *Server) Close() error {
 	if h == nil || h.ptr == nil {
 		return nil
 	}
-	runtime.SetFinalizer(h, nil)
-	C.chtypes_abi2_call_chs_server_free(&h.tbl.tbl, h.ptr)
+	p := h.ptr
 	h.ptr = nil
+	runtime.SetFinalizer(h, nil)
+	C.chtypes_abi2_call_chs_server_free(&h.tbl.tbl, p)
 	return nil
 }
 
@@ -553,15 +565,19 @@ func (h *Schema) rawPtr() unsafe.Pointer {
 }
 
 // Close frees this chs_schema (a no-op if already closed or nil); any free order
-// is safe (D2). It never returns a non-nil error; the signature matches io.Closer
-// for callers that want to defer it.
+// is safe (D2). The handle reads released before the native free: the pointer
+// is taken and cleared, and the finalizer dropped, first, so no path frees it
+// twice (a second free could release another handle given the same address).
+// It never returns a non-nil error; the signature matches io.Closer for
+// callers that want to defer it.
 func (h *Schema) Close() error {
 	if h == nil || h.ptr == nil {
 		return nil
 	}
-	runtime.SetFinalizer(h, nil)
-	C.chtypes_abi2_call_chs_schema_free(&h.tbl.tbl, h.ptr)
+	p := h.ptr
 	h.ptr = nil
+	runtime.SetFinalizer(h, nil)
+	C.chtypes_abi2_call_chs_schema_free(&h.tbl.tbl, p)
 	return nil
 }
 
@@ -596,15 +612,19 @@ func (h *Filter) rawPtr() unsafe.Pointer {
 }
 
 // Close frees this chs_filter (a no-op if already closed or nil); any free order
-// is safe (D2). It never returns a non-nil error; the signature matches io.Closer
-// for callers that want to defer it.
+// is safe (D2). The handle reads released before the native free: the pointer
+// is taken and cleared, and the finalizer dropped, first, so no path frees it
+// twice (a second free could release another handle given the same address).
+// It never returns a non-nil error; the signature matches io.Closer for
+// callers that want to defer it.
 func (h *Filter) Close() error {
 	if h == nil || h.ptr == nil {
 		return nil
 	}
-	runtime.SetFinalizer(h, nil)
-	C.chtypes_abi2_call_chs_filter_free(&h.tbl.tbl, h.ptr)
+	p := h.ptr
 	h.ptr = nil
+	runtime.SetFinalizer(h, nil)
+	C.chtypes_abi2_call_chs_filter_free(&h.tbl.tbl, p)
 	return nil
 }
 
@@ -639,15 +659,19 @@ func (h *Block) rawPtr() unsafe.Pointer {
 }
 
 // Close frees this chs_block (a no-op if already closed or nil); any free order
-// is safe (D2). It never returns a non-nil error; the signature matches io.Closer
-// for callers that want to defer it.
+// is safe (D2). The handle reads released before the native free: the pointer
+// is taken and cleared, and the finalizer dropped, first, so no path frees it
+// twice (a second free could release another handle given the same address).
+// It never returns a non-nil error; the signature matches io.Closer for
+// callers that want to defer it.
 func (h *Block) Close() error {
 	if h == nil || h.ptr == nil {
 		return nil
 	}
-	runtime.SetFinalizer(h, nil)
-	C.chtypes_abi2_call_chs_block_free(&h.tbl.tbl, h.ptr)
+	p := h.ptr
 	h.ptr = nil
+	runtime.SetFinalizer(h, nil)
+	C.chtypes_abi2_call_chs_block_free(&h.tbl.tbl, p)
 	return nil
 }
 
@@ -682,15 +706,19 @@ func (h *Cancel) rawPtr() unsafe.Pointer {
 }
 
 // Close frees this chs_cancel (a no-op if already closed or nil); any free order
-// is safe (D2). It never returns a non-nil error; the signature matches io.Closer
-// for callers that want to defer it.
+// is safe (D2). The handle reads released before the native free: the pointer
+// is taken and cleared, and the finalizer dropped, first, so no path frees it
+// twice (a second free could release another handle given the same address).
+// It never returns a non-nil error; the signature matches io.Closer for
+// callers that want to defer it.
 func (h *Cancel) Close() error {
 	if h == nil || h.ptr == nil {
 		return nil
 	}
-	runtime.SetFinalizer(h, nil)
-	C.chtypes_abi2_call_chs_cancel_free(&h.tbl.tbl, h.ptr)
+	p := h.ptr
 	h.ptr = nil
+	runtime.SetFinalizer(h, nil)
+	C.chtypes_abi2_call_chs_cancel_free(&h.tbl.tbl, p)
 	return nil
 }
 

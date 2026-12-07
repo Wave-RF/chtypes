@@ -291,7 +291,11 @@ func invoke(t *Table, fn string, args []Arg) (*InvokeResult, error) {
 		if err != nil {
 			return nil, fmt.Errorf("chs_buf_free: arg %d: %w", 0, err)
 		}
-		t.BufFree(h0)
+		if h0 == nil {
+			t.BufFree(h0)
+		} else {
+			_ = h0.Close()
+		}
 		return &InvokeResult{}, nil
 	case "chs_error_status":
 		if len(args) != 1 {
@@ -391,7 +395,11 @@ func invoke(t *Table, fn string, args []Arg) (*InvokeResult, error) {
 		if err != nil {
 			return nil, fmt.Errorf("chs_error_free: arg %d: %w", 0, err)
 		}
-		t.ErrorFree(h0)
+		if h0 == nil {
+			t.ErrorFree(h0)
+		} else {
+			_ = h0.Close()
+		}
 		return &InvokeResult{}, nil
 	case "chs_live_handles":
 		if len(args) != 0 {
@@ -660,7 +668,11 @@ func invoke(t *Table, fn string, args []Arg) (*InvokeResult, error) {
 		if err != nil {
 			return nil, fmt.Errorf("chs_server_free: arg %d: %w", 0, err)
 		}
-		t.ServerFree(h0)
+		if h0 == nil {
+			t.ServerFree(h0)
+		} else {
+			_ = h0.Close()
+		}
 		return &InvokeResult{}, nil
 	case "chs_schema_create":
 		if len(args) != 4 {
@@ -699,7 +711,11 @@ func invoke(t *Table, fn string, args []Arg) (*InvokeResult, error) {
 		if err != nil {
 			return nil, fmt.Errorf("chs_schema_free: arg %d: %w", 0, err)
 		}
-		t.SchemaFree(h0)
+		if h0 == nil {
+			t.SchemaFree(h0)
+		} else {
+			_ = h0.Close()
+		}
 		return &InvokeResult{}, nil
 	case "chs_schema_describe":
 		if len(args) != 1 {
@@ -932,7 +948,11 @@ func invoke(t *Table, fn string, args []Arg) (*InvokeResult, error) {
 		if err != nil {
 			return nil, fmt.Errorf("chs_filter_free: arg %d: %w", 0, err)
 		}
-		t.FilterFree(h0)
+		if h0 == nil {
+			t.FilterFree(h0)
+		} else {
+			_ = h0.Close()
+		}
 		return &InvokeResult{}, nil
 	case "chs_filter_eval_body":
 		if len(args) != 6 {
@@ -1023,7 +1043,11 @@ func invoke(t *Table, fn string, args []Arg) (*InvokeResult, error) {
 		if err != nil {
 			return nil, fmt.Errorf("chs_block_free: arg %d: %w", 0, err)
 		}
-		t.BlockFree(h0)
+		if h0 == nil {
+			t.BlockFree(h0)
+		} else {
+			_ = h0.Close()
+		}
 		return &InvokeResult{}, nil
 	case "chs_filter_eval_block":
 		if len(args) != 2 {
@@ -1147,7 +1171,11 @@ func invoke(t *Table, fn string, args []Arg) (*InvokeResult, error) {
 		if err != nil {
 			return nil, fmt.Errorf("chs_cancel_free: arg %d: %w", 0, err)
 		}
-		t.CancelFree(h0)
+		if h0 == nil {
+			t.CancelFree(h0)
+		} else {
+			_ = h0.Close()
+		}
 		return &InvokeResult{}, nil
 	default:
 		return nil, fmt.Errorf("invoke: no described function %q", fn)

@@ -6,6 +6,14 @@ The four bindings in this repository are released together and give one answer, 
 
 ## [Unreleased]
 
+### Known issues
+
+In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. Each is described, with what to do meanwhile, in [`docs/limitations.md`](../docs/limitations.md#known-divergences):
+
+- `Schema::insert` (`chs_preview_insert`) can output a row whose filter reads a value the library computed itself, such as an omitted column whose `DEFAULT` is `now()` or `rand()`. The specification says such a row is `d` and withheld, and `Schema::rows` answers it `d`. Fixed in the code the next library build is made from. [Details](../docs/limitations.md#chs_preview_insert-can-output-a-row-whose-filter-reads-a-value-the-library-computed-itself).
+- `Schema::insert` can accept a body whose `Nested` arrays differ in size, which a server refuses with error 190, as `Schema::rows` does. Fixed in the code the next library build is made from. [Details](../docs/limitations.md#chs_preview_insert-can-accept-a-body-whose-nested-arrays-differ-in-size).
+- A filter the server refuses before reading any row, for example a parameter value the column's type cannot read, is accepted by `Schema::rows` and `Schema::insert` over a body with no rows. Not yet fixed. [Details](../docs/limitations.md#a-filter-the-server-refuses-before-any-row-is-accepted-over-a-body-with-no-rows).
+
 ### Added
 
 - Cancellation (ABI v2, `chs_cancel`): `CancelToken`, `Clone + Send + Sync`, with `cancel()` (any thread, idempotent, one-shot) and `is_canceled()`. `RowOptions`, `RowsOptions`, `InsertOptions`, `EvalOptions` and `CompileOptions` gain `cancel: Option<CancelToken>`, so `Schema::row`, `Schema::rows`, `Schema::insert`, `Schema::parse_block`, `Filter::rows` and `Library::compile_table` are cancelable. With a token, each call creates its own C token, which the `CancelToken` fires when canceled (at once if it already was), names its id in the call's options document (`insert_options.cancel` or `schema_options.cancel`, merged with the members the call already sends), and unregisters it, waiting for any fire in progress, before freeing it, so a C token is never fired after it is freed. A canceled call returns `Error::Canceled` (`CHS_CANCELED`, reason `call-canceled`) and no output; any other answer is returned as it is, even if the token was canceled after the call's last check point. One token cancels every call given it; with no token nothing changes and no extra ABI call is made. `Filter::eval` over a block is not cancelable. No async API. Tests over the ABI v2 stub: canceled before the call, during it (the stub's `!B:` block, sequenced on its `!C:` probe), never canceled (the same answer as without a token), one token across concurrent calls, independent tokens, the live `chs_cancel` count back at zero, and a soak of racing cancels and returns whose fire-after-free count stays 0.
@@ -112,6 +120,7 @@ The four bindings in this repository are released together and give one answer, 
 
 ### Security
 
+- `serde_json` is bumped from 1.0.154 to 1.0.157 in `Cargo.lock`, past RUSTSEC-2026-0649 (deserializing a `RawValue` from a map skipped JSON validation) and RUSTSEC-2026-0650 (parsing a `Value` from untrusted input could overflow the stack). The binding depends on it directly, with the `raw_value` feature, to read the library's result documents and `build_info`. The lockfile covers this repository's own builds and the `chtypes` CLI installed with `cargo install --locked`; a crate that depends on `chtypes` resolves its own copy, and `cargo update -p serde_json` moves it past both advisories. The binding's own code is unchanged.
 - `curve25519-dalek` is bumped from 5.0.0 to 5.1.0 in `Cargo.lock`, past RUSTSEC-2026-0620 (an arithmetic bug in its AVX-512 backend's scalar multiplication). It reaches the binding through `ed25519-dalek`, which verifies the signed statements before a build is installed. The lockfile covers this repository's own builds and the `chtypes` CLI installed with `cargo install --locked`; a crate that depends on `chtypes` resolves its own copy, and `cargo update -p curve25519-dalek` moves it past the advisory. The binding's own code is unchanged.
 
 ## [1.1.0] — 2026-10-06

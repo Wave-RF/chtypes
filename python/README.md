@@ -56,20 +56,20 @@ A bad **row** is a verdict, not an exception: `outcome` becomes `Outcome.REJECTE
 
 ## Documentation
 
-|                                                                                                                                                                             |                                                                              |
-| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| [Quickstart](https://github.com/wave-rf/chtypes/blob/main/docs/quickstart.md)                                                                                               | the same program in all four languages                                       |
-| [Python API reference](https://github.com/wave-rf/chtypes/blob/main/docs/reference/python.md)                                                                               | every symbol, the C entry point under it, what it returns and what it raises |
-| [Artifacts](https://github.com/wave-rf/chtypes/blob/main/docs/guides/artifacts.md)                                                                                          | getting one, where it lands, verifying and pinning it                        |
-| [Batches](https://github.com/wave-rf/chtypes/blob/main/docs/guides/batches.md)                                                                                              | always `rows`, and the two bad-row policies                                  |
-| [Transformations](https://github.com/wave-rf/chtypes/blob/main/docs/guides/transformations.md)                                                                              | the silent-change report, and the DEFAULTs you must echo back                |
-| [Settings](https://github.com/wave-rf/chtypes/blob/main/docs/guides/settings.md) · [Discovery](https://github.com/wave-rf/chtypes/blob/main/docs/guides/discovery.md)       | the four channels; asking a real server what profile to validate under       |
-| [Filters](https://github.com/wave-rf/chtypes/blob/main/docs/guides/filters.md) · [Multi-version](https://github.com/wave-rf/chtypes/blob/main/docs/guides/multi-version.md) | boolean expressions over rows; several ClickHouse versions in one process    |
-| [Support matrix](https://github.com/wave-rf/chtypes/blob/main/docs/support-v1.md) · [Limitations](https://github.com/wave-rf/chtypes/blob/main/docs/limitations.md)         | what works where; what chtypes declines to answer                            |
+|                                                                                                                                                                         |                                                                              |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| [Quickstart](https://github.com/wave-rf/chtypes/blob/v2/docs/quickstart.md)                                                                                             | the same program in all four languages                                       |
+| [Python API reference](https://github.com/wave-rf/chtypes/blob/v2/docs/reference/python.md)                                                                             | every symbol, the C entry point under it, what it returns and what it raises |
+| [Artifacts](https://github.com/wave-rf/chtypes/blob/v2/docs/guides/artifacts.md)                                                                                        | getting one, where it lands, verifying and pinning it                        |
+| [Batches](https://github.com/wave-rf/chtypes/blob/v2/docs/guides/batches.md)                                                                                            | always `rows`, and the two bad-row policies                                  |
+| [Transformations](https://github.com/wave-rf/chtypes/blob/v2/docs/guides/transformations.md)                                                                            | the silent-change report, and the DEFAULTs you must echo back                |
+| [Settings](https://github.com/wave-rf/chtypes/blob/v2/docs/guides/settings.md) · [Discovery](https://github.com/wave-rf/chtypes/blob/v2/docs/guides/discovery.md)       | the four channels; asking a real server what profile to validate under       |
+| [Filters](https://github.com/wave-rf/chtypes/blob/v2/docs/guides/filters.md) · [Multi-version](https://github.com/wave-rf/chtypes/blob/v2/docs/guides/multi-version.md) | boolean expressions over rows; several ClickHouse versions in one process    |
+| [Support matrix](https://github.com/wave-rf/chtypes/blob/v2/docs/support-v2.md) · [Limitations](https://github.com/wave-rf/chtypes/blob/v2/docs/limitations.md)         | what works where; what chtypes declines to answer                            |
 
 ## Fetching from the command line
 
-`chtypes fetch 26.8` (or `python -m chtypes fetch 26.8`) resolves, verifies and installs a build into the per-user cache; `chtypes verify`, `chtypes list`, `chtypes where`, `chtypes resolve` and `chtypes prune` complete the six commands. `--lock FILE` records what was installed and `--frozen` fetches only what the lock pins. See the [Python API reference](https://github.com/wave-rf/chtypes/blob/main/docs/reference/python.md#the-command).
+`chtypes fetch 26.8` (or `python -m chtypes fetch 26.8`) resolves, verifies and installs a build into the per-user cache; `chtypes verify`, `chtypes list`, `chtypes where`, `chtypes resolve` and `chtypes prune` complete the six commands. `--lock FILE` records what was installed and `--frozen` fetches only what the lock pins. See the [Python API reference](https://github.com/wave-rf/chtypes/blob/v2/docs/reference/python.md#the-command).
 
 ## Things specific to this binding
 
@@ -90,7 +90,7 @@ except asyncio.CancelledError:
     raise
 ```
 
-**Known gaps in 1.0** are listed, with workarounds, in [`docs/limitations.md`](https://github.com/wave-rf/chtypes/blob/main/docs/limitations.md#known-gaps-in-10).
+**Known gaps in 1.0** are listed, with workarounds, in [`docs/limitations.md`](https://github.com/wave-rf/chtypes/blob/v2/docs/limitations.md#known-gaps-in-10).
 
 ## Tests
 

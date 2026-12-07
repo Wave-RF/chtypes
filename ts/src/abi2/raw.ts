@@ -243,15 +243,19 @@ function inputParams(spec: FunctionSpec): ParamSpec[] {
 function decodeError(raw: RawApi, status: number, errSlot: Slot): CallErrorFields | null {
   const errPtr = readExternalSlot(errSlot);
   if (isNullPointer(errPtr)) return null;
-  const chCode = Number(rawFn(raw, SYMBOL.ERROR_CH_CODE)([errPtr]));
-  const chName = readOwnedBuf(raw, rawFn(raw, SYMBOL.ERROR_CH_NAME)([errPtr]) as JsExternal).toString('utf8');
-  const messageBytes = readOwnedBuf(raw, rawFn(raw, SYMBOL.ERROR_MESSAGE)([errPtr]) as JsExternal);
-  const column = readOwnedBuf(raw, rawFn(raw, SYMBOL.ERROR_COLUMN)([errPtr]) as JsExternal);
-  // The catalog id: ASCII by the ABI's own promise, empty for an error that has none. The generator
-  // emits no error construction for this binding, so the field is read here, by hand, beside the others.
-  const reason = readOwnedBuf(raw, rawFn(raw, SYMBOL.ERROR_REASON)([errPtr]) as JsExternal).toString('utf8');
-  rawFn(raw, SYMBOL.ERROR_FREE)([errPtr]);
-  return { status, chCode, chName, messageBytes, column, reason };
+  // The error object is the caller's to free exactly once, whether or not a field read below throws.
+  try {
+    const chCode = Number(rawFn(raw, SYMBOL.ERROR_CH_CODE)([errPtr]));
+    const chName = readOwnedBuf(raw, rawFn(raw, SYMBOL.ERROR_CH_NAME)([errPtr]) as JsExternal).toString('utf8');
+    const messageBytes = readOwnedBuf(raw, rawFn(raw, SYMBOL.ERROR_MESSAGE)([errPtr]) as JsExternal);
+    const column = readOwnedBuf(raw, rawFn(raw, SYMBOL.ERROR_COLUMN)([errPtr]) as JsExternal);
+    // The catalog id: ASCII by the ABI's own promise, empty for an error that has none. The generator
+    // emits no error construction for this binding, so the field is read here, by hand, beside the others.
+    const reason = readOwnedBuf(raw, rawFn(raw, SYMBOL.ERROR_REASON)([errPtr]) as JsExternal).toString('utf8');
+    return { status, chCode, chName, messageBytes, column, reason };
+  } finally {
+    rawFn(raw, SYMBOL.ERROR_FREE)([errPtr]);
+  }
 }
 
 /**
@@ -367,7 +371,8 @@ function finishCall(raw: RawApi, name: string, prepared: PreparedCall, result: u
         let error: CallErrorFields | null = null;
         for (const { param, slot } of outSlots) {
           if (param.kind === 'out_error') {
-            error = decodeError(raw, status, slot);
+            // Never on OK: the library sets the error object only on a non-OK status, so on OK there is none to free.
+            error = status === Status.Ok ? null : decodeError(raw, status, slot);
             continue;
           }
           const ptr = readExternalSlot(slot);

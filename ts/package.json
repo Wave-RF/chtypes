@@ -56,7 +56,7 @@
     "validation",
     "ffi"
   ],
-  "homepage": "https://github.com/wave-rf/chtypes/tree/main/ts#readme",
+  "homepage": "https://github.com/wave-rf/chtypes/tree/v2/ts#readme",
   "bugs": {
     "url": "https://github.com/wave-rf/chtypes/issues"
   }

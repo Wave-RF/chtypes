@@ -26,8 +26,8 @@ dependencies = ["backports.zstd>=1.7; python_version < '3.14'"]
 [project.urls]
 Homepage = "https://github.com/wave-rf/chtypes"
 Repository = "https://github.com/wave-rf/chtypes"
-Documentation = "https://github.com/wave-rf/chtypes/blob/main/python/README.md"
-Changelog = "https://github.com/wave-rf/chtypes/releases"
+Documentation = "https://github.com/wave-rf/chtypes/blob/v2/python/README.md"
+Changelog = "https://github.com/wave-rf/chtypes/blob/v2/python/CHANGELOG.md"
 
 [project.scripts]
 chtypes = "chtypes.__main__:main"

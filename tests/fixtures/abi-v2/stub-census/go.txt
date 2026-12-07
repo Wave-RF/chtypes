@@ -168,6 +168,8 @@ github.com/wave-rf/chtypes/go/v2/chtypes TestStubCancelNeverFiredIsTheSyncCall
 github.com/wave-rf/chtypes/go/v2/chtypes TestStubCancelOneSourceCancelsEveryCall
 github.com/wave-rf/chtypes/go/v2/chtypes TestStubCancelPlantedRedFreeWithoutDrain
 github.com/wave-rf/chtypes/go/v2/chtypes TestStubCancelSoakNoFireAfterFree
+github.com/wave-rf/chtypes/go/v2/chtypes TestStubCancelTokenFreedOnce
+github.com/wave-rf/chtypes/go/v2/chtypes TestStubCancelableCallsFreeOnce
 github.com/wave-rf/chtypes/go/v2/chtypes TestStubClosedServerIsRefused
 github.com/wave-rf/chtypes/go/v2/chtypes TestStubConcurrentCallsAndClose
 github.com/wave-rf/chtypes/go/v2/chtypes TestStubCrossLibraryHandleIsTheLibrarysToRefuse
@@ -440,6 +442,13 @@ github.com/wave-rf/chtypes/go/v2/internal/abi2 TestConformance/server_profile.ev
 github.com/wave-rf/chtypes/go/v2/internal/abi2 TestConformance/server_profile.schema_on_server_accepted
 github.com/wave-rf/chtypes/go/v2/internal/abi2 TestConformance/session_timezone.filter_eval_body
 github.com/wave-rf/chtypes/go/v2/internal/abi2 TestConformance/session_timezone.preview_row
+github.com/wave-rf/chtypes/go/v2/internal/abi2 TestFreeOnceCloseTwiceThenFinalizer
+github.com/wave-rf/chtypes/go/v2/internal/abi2 TestFreeOnceDispatcherFree
+github.com/wave-rf/chtypes/go/v2/internal/abi2 TestFreeOnceDispatcherFree/chs_block
+github.com/wave-rf/chtypes/go/v2/internal/abi2 TestFreeOnceDispatcherFree/chs_filter
+github.com/wave-rf/chtypes/go/v2/internal/abi2 TestFreeOnceDispatcherFree/chs_schema
+github.com/wave-rf/chtypes/go/v2/internal/abi2 TestFreeOnceDispatcherFree/chs_server
+github.com/wave-rf/chtypes/go/v2/internal/abi2 TestFreeOnceErrorPerCall
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestAFailedWriteIsCacheUnusable
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestAStrictSystemDirFaultIsAnError
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestAddIndexEntryMerges

@@ -83,20 +83,39 @@ func armCancel(ctx context.Context, tbl *abi2.Table, doc *optionDoc) (*cancelArm
 }
 
 // finish stops the arrangement, waits for a fire already in progress, frees
-// the token and maps err: a *CanceledError gains the context's cause. It is
-// nil-receiver-safe and returns err unchanged then.
+// the token once, leaving its handle released, and maps err: a *CanceledError
+// gains the context's cause. It is nil-receiver-safe and returns err unchanged
+// then.
 func (a *cancelArm) finish(err error) error {
 	if a == nil {
 		return err
 	}
-	if a.stop != nil && !a.stop() && !cancelSkipDrain {
+	if a.stop != nil && !a.stop() {
+		if cancelSkipDrain {
+			// The planted defect (the test switch only): free without waiting
+			// for the fire, which may still be reading the handle's pointer.
+			// This free is the raw wrapper's, which never writes the pointer,
+			// so the switch plants a fire after free and not a data race. The
+			// handle keeps its pointer; the finalizer is dropped so nothing
+			// frees it again.
+			runtime.SetFinalizer(a.tok, nil)
+			a.tbl.CancelFree(a.tok)
+			return a.cause(err)
+		}
 		<-a.fired // the fire started before stop: it must return before the free
 	}
-	// The free is the generated wrapper's, not Cancel.Close, so the handle's
-	// pointer is not rewritten under a fire that (only with the test switch)
-	// may still be running; the finalizer is dropped so nothing frees it twice.
-	runtime.SetFinalizer(a.tok, nil)
-	a.tbl.CancelFree(a.tok)
+	// Nothing else reads the handle now: stop reported that the fire will
+	// never run, or it has returned (the receive above), or there was no
+	// arrangement (the context was done at arm, and the fire ran on this
+	// goroutine). So Close may write the pointer: it takes it and clears it,
+	// and drops the finalizer, before the one free, and the handle reads
+	// released after finish.
+	_ = a.tok.Close()
+	return a.cause(err)
+}
+
+// cause gives a *CanceledError the context's cause and returns err.
+func (a *cancelArm) cause(err error) error {
 	var ce *CanceledError
 	if errors.As(err, &ce) {
 		ce.Cause = context.Cause(a.ctx)

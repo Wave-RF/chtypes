@@ -85,10 +85,22 @@ if [ "${1:-}" = "--selftest" ]; then
   printf 'the rule is docs/fetch.md, section 3a\n' > "$tmp/tests/fixtures/fetch-v1/README.md"
   git -C "$tmp" add -A
   out="$(scan "$tmp" 2>&1)" && { echo "SELFTEST FAILED: the planted dead path was not caught" >&2; exit 1; }
-  printf '%s\n' "$out" | grep -q 'planted.md' || { echo "SELFTEST FAILED: rule did not fire on planted.md" >&2; exit 1; }
-  printf '%s\n' "$out" | grep -q 'tests/fixtures/fetch-v1/README.md' || { echo "SELFTEST FAILED: rule did not fire inside tests/fixtures/fetch-v1/" >&2; exit 1; }
-  printf '%s\n' "$out" | grep -q 'live.md'    && { echo "SELFTEST FAILED: a path that exists was flagged" >&2; exit 1; }
-  printf '%s\n' "$out" | grep -q 'rust/lib.rs' && { echo "SELFTEST FAILED: a crate-relative path was flagged" >&2; exit 1; }
+  # Every check below reads its text from a here-string (has), never from a
+  # pipe: under pipefail, `printf ... | grep -q` exits 141 when grep stops at an
+  # early match while printf is still writing, which reads a match as none. A
+  # presence check then fails for nothing, and an absence check passes when it
+  # should fire (ShellCheck SC2337). So the output is checked with 1 MiB of
+  # filler lines after it, past any pipe buffer, and the pipe-buffer plant
+  # proves has sees a match ahead of that filler and none in the filler alone.
+  pad="$(awk 'BEGIN { s = sprintf("%63s", ""); gsub(/ /, "~", s); for (i = 0; i < 16384; i++) print s }')"
+  has() { local text=$1; shift; grep -q "$@" <<<"$text"; }
+  has "pipe-buffer-plant"$'\n'"$pad" -- pipe-buffer-plant || { echo "SELFTEST FAILED: the pipe-buffer plant: has missed a match ahead of 1 MiB of output" >&2; exit 1; }
+  has "$pad" -- pipe-buffer-plant && { echo "SELFTEST FAILED: the pipe-buffer plant: has matched 1 MiB of filler" >&2; exit 1; }
+  out+=$'\n'"$pad"
+  has "$out" -- 'planted.md' || { echo "SELFTEST FAILED: rule did not fire on planted.md" >&2; exit 1; }
+  has "$out" -- 'tests/fixtures/fetch-v1/README.md' || { echo "SELFTEST FAILED: rule did not fire inside tests/fixtures/fetch-v1/" >&2; exit 1; }
+  has "$out" -- 'live.md'    && { echo "SELFTEST FAILED: a path that exists was flagged" >&2; exit 1; }
+  has "$out" -- 'rust/lib.rs' && { echo "SELFTEST FAILED: a crate-relative path was flagged" >&2; exit 1; }
   echo "lint-cited-paths: selftest ok — fires on a dead path (fixtures included), silent on live and crate-relative ones"
   exit 0
 fi

@@ -149,13 +149,16 @@ class Handle:
     releases this binding's own reference, any number of times, from any
     thread, in any order relative to other handles -- never from a __del__
     racing a live reference elsewhere, since CPython only runs a finalizer
-    once nothing refers to the object. `value` is the raw pointer (an int,
-    for echo/identity comparisons in the conformance suite) or None once
-    closed."""
+    once nothing refers to the object. The handle is marked closed and the
+    pointer cleared BEFORE the native free runs, so an exception or interrupt
+    during the free can leak the handle but never free it a second time.
+    `value` is the raw pointer (an int, for echo/identity comparisons in the
+    conformance suite) or None once closed."""
 
-    __slots__ = ("_closed", "_free", "_ptr")
+    __slots__ = ("_closed", "_free", "_lock", "_ptr")
 
     def __init__(self, ptr: int, free: Callable[..., object]) -> None:
+        self._lock = threading.RLock()
         self._ptr = ptr
         self._free = free
         self._closed = ptr is None or ptr == 0
@@ -165,10 +168,13 @@ class Handle:
         return None if self._closed else self._ptr
 
     def close(self) -> None:
-        if not self._closed:
-            self._free(self._ptr)
-            self._closed = True
-            self._ptr = None
+        # RLock: a finalizer can run on any thread, even inside another
+        # handle's critical section. The free runs outside the lock.
+        with self._lock:
+            if self._closed:
+                return
+            ptr, self._ptr, self._closed = self._ptr, None, True
+        self._free(ptr)
 
     def __del__(self) -> None:
         try:
@@ -1186,13 +1192,16 @@ def _wrap_or_read(
 
 
 def _decode_error(api: Api, err_ptr: int) -> ErrorInfo:
-    status_val = api._raw["chs_error_status"](err_ptr)
-    ch_code = api._raw["chs_error_ch_code"](err_ptr)
-    ch_name = _read_buf(api, api._raw["chs_error_ch_name"](err_ptr))
-    message = _read_buf(api, api._raw["chs_error_message"](err_ptr))
-    column = _read_buf(api, api._raw["chs_error_column"](err_ptr))
-    reason = _read_buf(api, api._raw["chs_error_reason"](err_ptr))
-    api._raw["chs_error_free"](err_ptr)
+    # The error is freed exactly once, whether the reads succeed or raise.
+    try:
+        status_val = api._raw["chs_error_status"](err_ptr)
+        ch_code = api._raw["chs_error_ch_code"](err_ptr)
+        ch_name = _read_buf(api, api._raw["chs_error_ch_name"](err_ptr))
+        message = _read_buf(api, api._raw["chs_error_message"](err_ptr))
+        column = _read_buf(api, api._raw["chs_error_column"](err_ptr))
+        reason = _read_buf(api, api._raw["chs_error_reason"](err_ptr))
+    finally:
+        api._raw["chs_error_free"](err_ptr)
     return ErrorInfo(
         status=STATUS_BY_VALUE.get(status_val, f"UNKNOWN:{status_val}"),
         ch_code=ch_code,

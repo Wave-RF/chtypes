@@ -43,6 +43,24 @@
       "heading": "A date-time column compared with a string constant or a `{p:String}` parameter, in text the server converts differently",
       "note": "no machine check is expressible in this register's schema: the divergence is a filter verdict against a real server's SELECT … WHERE, which no check here drives. Retirement: on the artifact producer's measured re-run against a library build that ships the fix, with the new cases in its standing filter differential, never on CI. From build 20261010.180314 the shapes are declined (decline reasons string-reading and equals-fold) rather than answered, so a later check may assert the decline.",
       "checks": []
+    },
+    {
+      "id": "preview-insert-drawn-value-over-accept",
+      "heading": "`chs_preview_insert` can output a row whose filter reads a value the library computed itself",
+      "note": "no machine check is expressible in this register's schema: the divergence is in chs_preview_insert's output, and a check here drives only the batch preview (an Outcome) or Filter.rows (a verdict per row), never chs_preview_insert; the batch preview answers the row 'd' as specified. Retirement: on the artifact producer's measured re-run against the library build made from the fixed code, never on CI.",
+      "checks": []
+    },
+    {
+      "id": "preview-insert-nested-sizes-over-accept",
+      "heading": "`chs_preview_insert` can accept a body whose `Nested` arrays differ in size",
+      "note": "no machine check is expressible in this register's schema: the divergence is in chs_preview_insert's outcome, and a check here drives only the batch preview (an Outcome) or Filter.rows (a verdict per row), never chs_preview_insert; the batch preview refuses the body with error 190, as the server does. Retirement: on the artifact producer's measured re-run against the library build made from the fixed code, never on CI.",
+      "checks": []
+    },
+    {
+      "id": "filter-planning-refusal-no-rows-over-accept",
+      "heading": "A filter the server refuses before any row is accepted over a body with no rows",
+      "note": "no machine check is expressible in this register's schema: the divergence needs a filter passed to the batch preview or chs_preview_insert over a payload with no rows, and a check here drives a filter only through Filter.rows, and chs_preview_insert not at all. Not yet fixed in the code. Retirement: on the artifact producer's measured re-run against the library build that ships the fix, never on CI.",
+      "checks": []
     }
   ]
 }

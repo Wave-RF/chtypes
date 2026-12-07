@@ -725,8 +725,20 @@ if [ "${1:-}" = "--selftest" ]; then
   printf '# placeholder: core#0 is allowed\n# quoted: core#%s is not\n' "$selfnum" > "$tmp/scripts/lint-public.sh"
   git -C "$tmp" add -A
   out="$(scan "$tmp" 2>&1)" && { echo "SELFTEST FAILED: planted violations were not caught" >&2; exit 1; }
-  printf '%s\n' "$out" | grep -q "scripts/lint-public.sh:2:core#$selfnum" || { echo "SELFTEST FAILED: the self-scan did not fire on a non-placeholder issue reference" >&2; exit 1; }
-  printf '%s\n' "$out" | grep -q 'scripts/lint-public.sh:1:core#0' && { echo "SELFTEST FAILED: the self-scan flagged an allowed placeholder" >&2; exit 1; }
+  # Every check below reads its text from a here-string (has), never from a
+  # pipe: under pipefail, `printf ... | grep -q` exits 141 when grep stops at an
+  # early match while printf is still writing, which reads a match as none. A
+  # presence check then fails for nothing, and an absence check passes when it
+  # should fire (ShellCheck SC2337). So the output is checked with 1 MiB of
+  # filler lines after it, past any pipe buffer, and the pipe-buffer plant
+  # proves has sees a match ahead of that filler and none in the filler alone.
+  pad="$(awk 'BEGIN { s = sprintf("%63s", ""); gsub(/ /, "~", s); for (i = 0; i < 16384; i++) print s }')"
+  has() { local text=$1; shift; grep -q "$@" <<<"$text"; }
+  has "pipe-buffer-plant"$'\n'"$pad" -- pipe-buffer-plant || { echo "SELFTEST FAILED: the pipe-buffer plant: has missed a match ahead of 1 MiB of output" >&2; exit 1; }
+  has "$pad" -- pipe-buffer-plant && { echo "SELFTEST FAILED: the pipe-buffer plant: has matched 1 MiB of filler" >&2; exit 1; }
+  out+=$'\n'"$pad"
+  has "$out" -- "scripts/lint-public.sh:2:core#$selfnum" || { echo "SELFTEST FAILED: the self-scan did not fire on a non-placeholder issue reference" >&2; exit 1; }
+  has "$out" -- 'scripts/lint-public.sh:1:core#0' && { echo "SELFTEST FAILED: the self-scan flagged an allowed placeholder" >&2; exit 1; }
 
   for want in planted-2.md planted-case-2.md \
               planted-csrc.md planted-arbiter.md planted-acceptance.md \
@@ -745,7 +757,7 @@ if [ "${1:-}" = "--selftest" ]; then
               planted-sibling-core.md planted-sibling-core-case.md \
               planted-sibling-infra.md planted-sibling-infra-orgform.md \
               planted-sibling-madeup.md; do
-    printf '%s\n' "$out" | grep -q "$want" || { echo "SELFTEST FAILED: rule did not fire on $want" >&2; exit 1; }
+    has "$out" -- "$want" || { echo "SELFTEST FAILED: rule did not fire on $want" >&2; exit 1; }
   done
 
   for clean in legal.md legal-arbiter-word.md legal-acceptance-word.md \
@@ -761,11 +773,11 @@ if [ "${1:-}" = "--selftest" ]; then
                legal-keyloc-inthe.md legal-keyloc-lowercase.md \
                legal-issueref-own.md legal-issueref-word.md \
                legal-sibling-artifact-filename.md legal-sibling-bare-word.md; do
-    printf '%s\n' "$out" | grep -q "$clean" && { echo "SELFTEST FAILED: a legal prose mention was flagged ($clean)" >&2; exit 1; }
+    has "$out" -- "$clean" && { echo "SELFTEST FAILED: a legal prose mention was flagged ($clean)" >&2; exit 1; }
   done
 
   for ((i = 1; i <= sibling_allow_n; i++)); do
-    printf '%s\n' "$out" | grep -q "legal-sibling-allow-$i.md" \
+    has "$out" -- "legal-sibling-allow-$i.md" \
       && { echo "SELFTEST FAILED: an allowlisted sibling token was flagged (legal-sibling-allow-$i.md: ${sibling_allow_tokens[$((i - 1))]})" >&2; exit 1; }
   done
 

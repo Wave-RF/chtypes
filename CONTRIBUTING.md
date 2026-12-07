@@ -13,7 +13,7 @@ By contributing you agree your work is licensed under the Apache License 2.0 (`L
 
 ## Linting
 
-Each binding has its own linter, configured to be strict but green on the current tree: `go/.golangci.yml` (golangci-lint), `ts/biome.json` (Biome), `[lints]` in `rust/Cargo.toml` (clippy, already run by CI's `rust` job), and `python/pyproject.toml`'s `[tool.ruff.lint]` section (already run by CI's `python` job). `scripts/lint-actions.sh` runs actionlint over `.github/workflows/*.yml` and shellcheck over every tracked `*.sh`.
+Each binding has its own linter, configured to be strict but green on the current tree: `go/.golangci.yml` (golangci-lint), `ts/biome.json` (Biome), `[lints]` in `rust/Cargo.toml` (clippy, already run by CI's `rust` job), and `python/pyproject.toml`'s `[tool.ruff.lint]` section (already run by CI's `python` job). `scripts/lint-actions.sh` runs actionlint over `.github/workflows/*.yml` and shellcheck over every tracked `*.sh`. It needs ShellCheck 0.11 or newer (CI pins one), because older ones do not flag SC2337, a `grep -q` fed by a pipe under `pipefail`, whose exit status races.
 
 `scripts/lint-spelling.sh` enforces American spelling over the whole tree — every tracked file except `LICENSE` (legal text), plus the script itself, whose wordlist is British spellings by necessity. There are no other exceptions.
 

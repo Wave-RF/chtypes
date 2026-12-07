@@ -265,6 +265,51 @@ The decline catalog (`spec/abi-v2/declines/declines.json`) gives two reasons, an
 
 **Measured** by the artifact producer: direct server `SELECT`s against the library at artifact build `20261009.074908` for the divergence, and the producer's differential on build `20261010.180314` as published for the decline (zero over-accepts, zero over-rejects on every pair). **Safe forms**, which answer on every line: a typed `{p:DateTime}` parameter, and canonical `YYYY-MM-DD hh:mm:ss` text. On a build before `20261010.180314`, RFC 3339 spellings (`…T00:00:00Z`, or with an offset), compact forms and unix timestamps are not safe. The filter enforcement gate for the eleven covered pairs is lifted from build `20261010.180314`; on earlier builds the gate stays on.
 
+### `chs_preview_insert` can output a row whose filter reads a value the library computed itself
+
+**Over-accept, in build `20261109.134249`, through `chs_preview_insert` only.** A column the body omits gets its `DEFAULT`. When that default is a value the library computes itself (checked: `now()`, `now64()`, `today()`, `rand()` and `generateUUIDv4()`), the library computes its own value, and the server computes a different one when the row is really inserted. A filter that reads such a column therefore has no answer for that row. The specification says such a row is `d` (`drawn-value`) and is withheld, never output. In this build, `chs_preview_insert` judges the row by the library's own value and can output it. Other defaults the library computes itself, rather than reading them from the body, were not checked; treat them the same way.
+
+|                                    | a filter that reads an omitted, server-filled column  |
+| ---------------------------------- | ----------------------------------------------------- |
+| this library, `chs_preview_insert` | outputs the row                                       |
+| this library, `chs_preview_batch`  | answers the row `d` (`drawn-value`)                   |
+| a real server                      | evaluates the filter on its own value for that column |
+
+**Measured**: by the artifact producer, against the library build `20261109.134249` on all four lines of this build (`26.3`, `26.8`, `26.9`, `26.10`), linux-amd64, through `chs_preview_insert` and `chs_preview_batch`, against the line's server. Fixed in the code the next build is made from; that build's notes will say so.
+
+Until then:
+
+- preview such bodies with `chs_preview_batch`, which answers those rows `d`;
+- or treat every row `chs_preview_insert` outputs for such a body as undecided: don't rely on its verdict when the filter reads a column the body omits and the server fills itself;
+- or supply the column's value in the body: a row that carries the value gets a verdict on that value.
+
+### `chs_preview_insert` can accept a body whose `Nested` arrays differ in size
+
+**Over-accept, in build `20261109.134249`, through `chs_preview_insert` only.** In a table with a `Nested` column, every array of one row's nested structure must have the same length. A real server refuses an `INSERT` that breaks this. In this build, `chs_preview_insert` accepts such a body.
+
+|                                    |                                                                      |
+| ---------------------------------- | -------------------------------------------------------------------- |
+| this library, `chs_preview_insert` | accepts the body                                                     |
+| this library, `chs_preview_batch`  | refuses with error **190** (`SIZES_OF_ARRAYS_DONT_MATCH`)            |
+| a real server                      | refuses the INSERT with error **190** (`SIZES_OF_ARRAYS_DONT_MATCH`) |
+
+**Measured**: by the artifact producer, against the library build `20261109.134249` on all four lines of this build (`26.3`, `26.8`, `26.9`, `26.10`), linux-amd64, in `CSV`, `CSVWithNames`, `JSONCompactEachRow`, `JSONEachRow`, `TSV` and `TSVWithNames`, through `chs_preview_insert` and `chs_preview_batch`, against the line's server. Fixed in the code the next build is made from; that build's notes will say so.
+
+Until then, preview such bodies with `chs_preview_batch`, which refuses them as the server does.
+
+### A filter the server refuses before any row is accepted over a body with no rows
+
+**Over-accept, in build `20261109.134249` and in the current code, through `chs_preview_batch` and `chs_preview_insert`.** A real server checks a filter while it plans the `INSERT`, before it reads any row. A filter that fails that check is refused even when the body has no rows: for example a parameter value the column's type cannot read (`'abc'` for a `Float32`, `Decimal`, `Date` or `UUID` column), a constant division by zero, or a comparison between types that cannot be compared. The library evaluates the filter only on rows. When no row reaches the filter (a body with no rows: an empty body, only blank lines, an empty JSON array, or a body holding only its header row, as in `CSVWithNames` or `TSVWithNames`, or `CSV` and `TSV` when the header is detected), it answers accepted with no rows. With one or more rows it answers with the server's own error.
+
+|               | a body with no rows                                                               | a body with one row            |
+| ------------- | --------------------------------------------------------------------------------- | ------------------------------ |
+| this library  | accepted, no rows                                                                 | the server's error on that row |
+| a real server | refuses the INSERT before any row (for example error **72**, or **53** on `26.3`) | refuses the INSERT             |
+
+**Measured**: by the artifact producer, on linux-amd64, through `chs_preview_batch` and `chs_preview_insert`, at `async_insert` 0 and 1, with the filter written as `` `col` = {p:String} `` and `` `col` > {p:String} ``. It was measured against the library build `20261109.134249` on all four lines of this build (`26.3`, `26.8`, `26.9`, `26.10`), and against the current code on `26.8`. The division-by-zero and type-mismatch examples were checked on `26.8`. Not yet fixed; a later build will say so.
+
+Until then, don't take an accepted answer over a body with no rows as proof that the filter is valid. When the filter's validity matters, preview at least one row.
+
 ## Known gaps in 1.0
 
 Each item is a place where 1.0 does less than you might expect, or answers differently from a server. None of them returns a wrong answer without saying so, and every one is planned. Each entry says what happens, what to do today, and that a fix is planned.

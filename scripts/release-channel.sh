@@ -386,7 +386,13 @@ print(got[0] if len(got) == 1 else "")
 # output. "absent" only for the registry's own not-found; anything else is an
 # error, so an outage never reads as "not published".
 classify_uv_failure() {
-  tr -s '[:space:]' ' ' | grep -q "there is no version of $PYPI_PROJECT==" && echo absent || echo error
+  local text
+  text="$(tr -s '[:space:]' ' ')"
+  if grep -q "there is no version of $PYPI_PROJECT==" <<<"$text"; then
+    echo absent
+  else
+    echo error
+  fi
 }
 classify_go_failure() {
   local text
