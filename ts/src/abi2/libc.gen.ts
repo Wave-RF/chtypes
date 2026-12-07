@@ -21,9 +21,13 @@ const { External, I32, U64, String: Str } = DataType;
 
 const LIBC_KEY = 'chtypes_abi2_libc';
 
+// The image the primitives below are declared on. On Linux it is the main program
+// (ffi-rs opens an empty path as dlopen(NULL)), whose global scope holds libc and, on a
+// glibc older than 2.34, the libdl that dlopen, dlsym and dlerror live in there: a
+// libc.so.6 handle finds none of the three on such a glibc. darwin's libSystem has them all.
 function libcPath(): string {
   if (process.platform === 'darwin') return '/usr/lib/libSystem.B.dylib';
-  if (process.platform === 'linux') return 'libc.so.6';
+  if (process.platform === 'linux') return '';
   throw new Error(`chtypes abi2: unsupported platform ${process.platform}; only linux and darwin are ABI v2 platforms`);
 }
 
