@@ -227,7 +227,7 @@ jobs:
         with:
           go-version-file: go/go.mod
       - if: steps.runner_file.outputs.exists == 'true' && matrix.binding == 'python'
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: ${{ matrix.toolchain }}
       - if: steps.runner_file.outputs.exists == 'true' && matrix.binding == 'ts'
@@ -235,7 +235,7 @@ jobs:
         with:
           package_json_file: ts/package.json
       - if: steps.runner_file.outputs.exists == 'true' && matrix.binding == 'ts'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node_version }}
           cache: pnpm
@@ -389,7 +389,7 @@ jobs:
         with:
           go-version-file: go/go.mod
       - if: steps.runners.outputs.python == 'true'
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: "3.13"
       - if: steps.runners.outputs.ts == 'true'
@@ -397,7 +397,7 @@ jobs:
         with:
           package_json_file: ts/package.json
       - if: steps.runners.outputs.ts == 'true'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: pnpm
@@ -823,13 +823,13 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go/go.mod
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: "3.13"
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: ts/package.json
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: pnpm
@@ -1064,13 +1064,13 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go/go.mod
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: "3.13"
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: ts/package.json
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: pnpm
@@ -1234,7 +1234,7 @@ jobs:
           go-version-file: scripts/fetch-v1/genfixtures/go.mod
       - name: regenerate fixtures (refcheck reads tests/fixtures/fetch-v1/ directly)
         run: cd scripts/fetch-v1/genfixtures && go run . --write
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
       - name: "sigstore-go: does it accept our ed25519 key-only bundle? (report only)"
@@ -1422,7 +1422,7 @@ jobs:
         with:
           go-version-file: go/go.mod
       - if: steps.gate.outputs.run == 'true' && matrix.binding == 'python'
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: ${{ matrix.toolchain }}
       - if: steps.gate.outputs.run == 'true' && matrix.binding == 'ts'
@@ -1430,7 +1430,7 @@ jobs:
         with:
           package_json_file: ts/package.json
       - if: steps.gate.outputs.run == 'true' && matrix.binding == 'ts'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node_version }}
           cache: pnpm
