@@ -723,7 +723,20 @@ jobs:
         with:
           go-version-file: go/go.mod
           cache: false          # the module is stdlib-only: there is no go.sum to cache
-      - name: actionlint (workflows) + shellcheck (every tracked *.sh) — ubuntu-latest ships shellcheck
+      # ubuntu-latest's own ShellCheck predates 0.11, which added SC2337 (grep -q
+      # fed by a pipe under pipefail, whose exit status races, so a match can
+      # read as none); scripts/lint-actions.sh refuses one older than 0.11. The
+      # tarball's digest is the one GitHub publishes for the release asset.
+      - name: ShellCheck v0.12.0, pinned by checksum
+        run: |
+          set -euo pipefail
+          v=v0.12.0
+          f="shellcheck-$v.linux.x86_64.tar.xz"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$f" "https://github.com/koalaman/shellcheck/releases/download/$v/$f"
+          echo "28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754  $RUNNER_TEMP/$f" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/shellcheck-$v" >> "$GITHUB_PATH"
+      - name: actionlint (workflows) + shellcheck (every tracked *.sh)
         run: scripts/lint-actions.sh
 
   misspell:

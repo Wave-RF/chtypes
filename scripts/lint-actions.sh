@@ -6,11 +6,13 @@
 #
 #   scripts/lint-actions.sh
 #
-# The ShellCheck binary itself is not installed here: ubuntu-latest (this
-# repository's only CI runner, per .github/workflows/ci.yml's own header)
-# ships it preinstalled, and it is a common local dev-machine tool too —
-# install it yourself (`brew install shellcheck` / your distro's package) if
-# `command -v shellcheck` fails below. actionlint is pure Go, so it is
+# The ShellCheck binary itself is not installed here: CI's lint-actions job
+# installs a pinned one (.github/workflows/ci.yml), and it is a common local
+# dev-machine tool too — install it yourself (`brew install shellcheck` / your
+# distro's package) if `command -v shellcheck` fails below. It must be 0.11 or
+# newer: 0.11 added SC2337, a grep -q fed by a pipe under pipefail, whose exit
+# status races (a match can read as none), and an older ShellCheck passes that
+# shape without a word, so this script refuses one. actionlint is pure Go, so it is
 # `go install`'d on demand into .bin/, pinned, the same way
 # scripts/lint-spelling.sh handles misspell.
 set -euo pipefail
@@ -20,9 +22,20 @@ ROOT="$(cd "$HERE/.." && pwd)"
 cd "$ROOT"
 
 if ! command -v shellcheck >/dev/null 2>&1; then
-  echo "shellcheck not found on PATH — install it (ubuntu-latest ships it; elsewhere: your package manager)." >&2
+  echo "shellcheck not found on PATH — install it (CI pins one; elsewhere: your package manager)." >&2
   exit 1
 fi
+SHELLCHECK_VERSION="$(shellcheck --version | sed -n 's/^version: *//p')"
+case "$SHELLCHECK_VERSION" in
+  [0-9]*.[0-9]*) ;;
+  *) echo "could not read shellcheck's version (got '$SHELLCHECK_VERSION')." >&2; exit 1 ;;
+esac
+sc_major="${SHELLCHECK_VERSION%%.*}"; sc_minor="${SHELLCHECK_VERSION#*.}"; sc_minor="${sc_minor%%.*}"
+if [ "$sc_major" -eq 0 ] && [ "$sc_minor" -lt 11 ]; then
+  echo "shellcheck $SHELLCHECK_VERSION is older than 0.11, which added SC2337; it would pass a racing pipefail grep -q. Install 0.11 or newer." >&2
+  exit 1
+fi
+echo "==> shellcheck $SHELLCHECK_VERSION" >&2
 
 ACTIONLINT_VERSION="v1.7.8"
 LOCAL_BIN="$ROOT/.bin"
