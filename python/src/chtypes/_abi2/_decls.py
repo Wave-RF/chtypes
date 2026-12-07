@@ -1193,13 +1193,16 @@ def _wrap_or_read(
 
 
 def _decode_error(api: Api, err_ptr: int) -> ErrorInfo:
-    status_val = api._raw["chs_error_status"](err_ptr)
-    ch_code = api._raw["chs_error_ch_code"](err_ptr)
-    ch_name = _read_buf(api, api._raw["chs_error_ch_name"](err_ptr))
-    message = _read_buf(api, api._raw["chs_error_message"](err_ptr))
-    column = _read_buf(api, api._raw["chs_error_column"](err_ptr))
-    reason = _read_buf(api, api._raw["chs_error_reason"](err_ptr))
-    api._raw["chs_error_free"](err_ptr)
+    # The error is freed exactly once, whether the reads succeed or raise.
+    try:
+        status_val = api._raw["chs_error_status"](err_ptr)
+        ch_code = api._raw["chs_error_ch_code"](err_ptr)
+        ch_name = _read_buf(api, api._raw["chs_error_ch_name"](err_ptr))
+        message = _read_buf(api, api._raw["chs_error_message"](err_ptr))
+        column = _read_buf(api, api._raw["chs_error_column"](err_ptr))
+        reason = _read_buf(api, api._raw["chs_error_reason"](err_ptr))
+    finally:
+        api._raw["chs_error_free"](err_ptr)
     return ErrorInfo(
         status=STATUS_BY_VALUE.get(status_val, f"UNKNOWN:{status_val}"),
         ch_code=ch_code,
