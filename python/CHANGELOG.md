@@ -6,6 +6,14 @@ The four bindings in this repository are released together and give one answer, 
 
 ## [Unreleased]
 
+### Known issues
+
+In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. Each is described, with what to do meanwhile, in [`docs/limitations.md`](../docs/limitations.md#known-divergences):
+
+- `Schema.insert` (`chs_preview_insert`) can output a row whose filter reads a value the library computed itself, such as an omitted column whose `DEFAULT` is `now()` or `rand()`. The specification says such a row is `d` and withheld, and `Schema.rows` answers it `d`. Fixed in the code the next library build is made from. [Details](../docs/limitations.md#chs_preview_insert-can-output-a-row-whose-filter-reads-a-value-the-library-computed-itself).
+- `Schema.insert` can accept a body whose `Nested` arrays differ in size, which a server refuses with error 190, as `Schema.rows` does. Fixed in the code the next library build is made from. [Details](../docs/limitations.md#chs_preview_insert-can-accept-a-body-whose-nested-arrays-differ-in-size).
+- A filter the server refuses before reading any row, for example a parameter value the column's type cannot read, is accepted by `Schema.rows` and `Schema.insert` over a body with no rows. Not yet fixed. [Details](../docs/limitations.md#a-filter-the-server-refuses-before-any-row-is-accepted-over-a-body-with-no-rows).
+
 ### Added
 
 - Cancellation (ABI v2): `CancelToken`, and a keyword-only `cancel=` on `Schema.row`, `Schema.rows`, `Schema.insert`, `Schema.parse_block`, `Filter.rows` and `Library.compile_table`. `tok.cancel()` works from any thread and is idempotent, and `tok.canceled` reports it; one token may cover many calls, and a call started after the cancel is canceled at entry, reading no byte of its body. A canceled call raises `CallCanceledError` (reason `call-canceled`) and answers nothing; a call that passed its last check point returns its complete answer. Each call with a token creates its own C token, names its id in the call's options document, and frees it only after any fire in progress has finished, so a token is never fired after it is freed; without `cancel=` nothing changes and no extra ABI call is made. `Filter.eval` over a parsed block is not cancelable. The calls release the GIL, so a cancel from another thread reaches a call while it runs, but Ctrl-C cannot interrupt a call on the main thread: run the call on a worker thread, or under `asyncio.to_thread`, and call `tok.cancel()` when its task is canceled. Stub tests cover a token fired before and during each call, a token never fired, one token across concurrent calls, independent tokens, and a soak of racing cancels that leaves no live token and no fire after free.

@@ -6,6 +6,14 @@ The four bindings in this repository are released together and give one answer, 
 
 ## [Unreleased]
 
+### Known issues
+
+In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. Each is described, with what to do meanwhile, in [`docs/limitations.md`](../docs/limitations.md#known-divergences):
+
+- `Schema::insert` (`chs_preview_insert`) can output a row whose filter reads a value the library computed itself, such as an omitted column whose `DEFAULT` is `now()` or `rand()`. The specification says such a row is `d` and withheld, and `Schema::rows` answers it `d`. Fixed in the code the next library build is made from. [Details](../docs/limitations.md#chs_preview_insert-can-output-a-row-whose-filter-reads-a-value-the-library-computed-itself).
+- `Schema::insert` can accept a body whose `Nested` arrays differ in size, which a server refuses with error 190, as `Schema::rows` does. Fixed in the code the next library build is made from. [Details](../docs/limitations.md#chs_preview_insert-can-accept-a-body-whose-nested-arrays-differ-in-size).
+- A filter the server refuses before reading any row, for example a parameter value the column's type cannot read, is accepted by `Schema::rows` and `Schema::insert` over a body with no rows. Not yet fixed. [Details](../docs/limitations.md#a-filter-the-server-refuses-before-any-row-is-accepted-over-a-body-with-no-rows).
+
 ### Added
 
 - Cancellation (ABI v2, `chs_cancel`): `CancelToken`, `Clone + Send + Sync`, with `cancel()` (any thread, idempotent, one-shot) and `is_canceled()`. `RowOptions`, `RowsOptions`, `InsertOptions`, `EvalOptions` and `CompileOptions` gain `cancel: Option<CancelToken>`, so `Schema::row`, `Schema::rows`, `Schema::insert`, `Schema::parse_block`, `Filter::rows` and `Library::compile_table` are cancelable. With a token, each call creates its own C token, which the `CancelToken` fires when canceled (at once if it already was), names its id in the call's options document (`insert_options.cancel` or `schema_options.cancel`, merged with the members the call already sends), and unregisters it, waiting for any fire in progress, before freeing it, so a C token is never fired after it is freed. A canceled call returns `Error::Canceled` (`CHS_CANCELED`, reason `call-canceled`) and no output; any other answer is returned as it is, even if the token was canceled after the call's last check point. One token cancels every call given it; with no token nothing changes and no extra ABI call is made. `Filter::eval` over a block is not cancelable. No async API. Tests over the ABI v2 stub: canceled before the call, during it (the stub's `!B:` block, sequenced on its `!C:` probe), never canceled (the same answer as without a token), one token across concurrent calls, independent tokens, the live `chs_cancel` count back at zero, and a soak of racing cancels and returns whose fire-after-free count stays 0.

@@ -6,6 +6,14 @@ The four bindings in this repository are released together and give one answer, 
 
 ## [Unreleased]
 
+### Known issues
+
+In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. Each is described, with what to do meanwhile, in [`docs/limitations.md`](../docs/limitations.md#known-divergences):
+
+- `(*Schema).Insert` (`chs_preview_insert`) can output a row whose filter reads a value the library computed itself, such as an omitted column whose `DEFAULT` is `now()` or `rand()`. The specification says such a row is `d` and withheld, and `(*Schema).Rows` answers it `d`. Fixed in the code the next library build is made from. [Details](../docs/limitations.md#chs_preview_insert-can-output-a-row-whose-filter-reads-a-value-the-library-computed-itself).
+- `(*Schema).Insert` can accept a body whose `Nested` arrays differ in size, which a server refuses with error 190, as `(*Schema).Rows` does. Fixed in the code the next library build is made from. [Details](../docs/limitations.md#chs_preview_insert-can-accept-a-body-whose-nested-arrays-differ-in-size).
+- A filter the server refuses before reading any row, for example a parameter value the column's type cannot read, is accepted by `(*Schema).Rows` and `(*Schema).Insert` over a body with no rows. Not yet fixed. [Details](../docs/limitations.md#a-filter-the-server-refuses-before-any-row-is-accepted-over-a-body-with-no-rows).
+
 ### Added
 
 - `(*Schema).Insert(format, body, outFormat, opts...)` (ABI v2): the server-native INSERT call (`chs_preview_insert`). It models one synchronous INSERT of a whole body block by block and returns an `InsertResult`, with no per-row documents. `WithRowFilter(f)`, the option that attaches a filter to `Rows`, also attaches it to `Insert` as the INSERT's WHERE (its type is `RowFilterOption`, accepted by both calls) (only the `t` rows are output; an `e` row fails the whole call, a `Rejected` result), and with none every accepted row is output; `outFormat` is `ExportNone` (validate only) or a format of `capabilities.export_formats`, including `Native`. The call's option interface is `InsertCallOption`; the settings, columns and `insert_options` options apply to it as to `Rows`. A refusal or decline is a result, never an error.
