@@ -371,7 +371,7 @@ function finishCall(raw: RawApi, name: string, prepared: PreparedCall, result: u
         let error: CallErrorFields | null = null;
         for (const { param, slot } of outSlots) {
           if (param.kind === 'out_error') {
-            // Never on OK: the library leaves the slot NULL there, and an object it did set is not ours to free.
+            // Never on OK: the library sets the error object only on a non-OK status, so on OK there is none to free.
             error = status === Status.Ok ? null : decodeError(raw, status, slot);
             continue;
           }

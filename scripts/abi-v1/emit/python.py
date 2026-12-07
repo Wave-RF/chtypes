@@ -502,9 +502,8 @@ class Handle:
     once nothing refers to the object. The handle is marked closed and the
     pointer cleared BEFORE the native free runs, so an exception or interrupt
     during the free can leak the handle but never free it a second time.
-    `value` is the raw pointer (an int,
-    for echo/identity comparisons in the conformance suite) or None once
-    closed."""
+    `value` is the raw pointer (an int, for echo/identity comparisons in the
+    conformance suite) or None once closed."""
 
     __slots__ = ("_closed", "_free", "_lock", "_ptr")
 
