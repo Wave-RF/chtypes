@@ -76,7 +76,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: false
       # Python 3.11 is the generator's floor, and it uses the standard library
@@ -346,7 +346,7 @@ jobs:
           cache: false
       - name: set up uv, at this leg's Python version
         if: matrix.binding == 'python'
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: ${{ matrix.toolchain }}
           # Same as v1-abi-gen's own setup-uv step above: the $dir-absent
@@ -371,7 +371,7 @@ jobs:
           package_json_file: ts/package.json
       - name: set up Node, at this leg's version
         if: matrix.binding == 'ts'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ steps.ts-version.outputs.version }}
           cache: pnpm
@@ -464,6 +464,74 @@ jobs:
           name: v1-abi-conformance-${{ matrix.binding }}-${{ matrix.toolchain }}-${{ matrix.os }}
           path: ${{ runner.temp }}/abi1-report-${{ matrix.binding }}-${{ matrix.toolchain }}-${{ matrix.os }}.json
           retention-days: 7
+
+  # A glibc older than 2.34. There, dlopen, dlsym and dlerror live in
+  # libdl.so.2, not libc.so.6, so a binding that looks them up through a
+  # libc.so.6 handle cannot open any library. Ubuntu 20.04 (glibc 2.31) is
+  # pinned by digest, and the leg asserts the glibc it actually runs on. The
+  # stubs are built inside the container, because a stub built on the runner's
+  # newer glibc could need symbol versions this one lacks. Then the TS binding
+  # runs every ABI case against them, census included, exactly as its
+  # v1-abi-conformance legs do. Node 22 is the oldest Node line those legs test
+  # (its own floor is glibc 2.28). No report is uploaded: v1-abi-parity
+  # compares the matrix legs, and this leg adds a platform, not a binding.
+  v1-abi-conformance-old-glibc:
+    name: "v1-abi-conformance (ts node-22.21.0 linux-amd64 glibc-2.31)"
+    runs-on: ubuntu-latest
+    container: ubuntu:20.04@sha256:8feb4d8ca5354def3d8fce243717141ce31e2c428701f6682bd2fafe15388214
+    timeout-minutes: 20
+    steps:
+      - name: the C toolchain and the tools the actions need (the image has neither)
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends ca-certificates gcc libc6-dev git xz-utils
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: set up uv and Python 3.11 as python3 (the image's own python3 is 3.8)
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.11"
+          activate-environment: true
+          enable-cache: false
+      - name: the glibc this leg runs on, asserted below 2.34
+        run: |
+          v="$(getconf GNU_LIBC_VERSION)"
+          echo "this leg runs on $v"
+          python3 - "$v" <<'PY'
+          import sys
+          name, _, version = sys.argv[1].partition(" ")
+          major, minor = (int(x) for x in version.split(".")[:2])
+          if name != "glibc" or (major, minor) >= (2, 34):
+              sys.exit(f"::error::this leg must run on a glibc below 2.34, not {sys.argv[1]!r}")
+          PY
+      - name: build the stub libraries in this container, and run the stub's handle-rule self-test
+        run: scripts/abi-v1/build-stubs.sh --out "$RUNNER_TEMP/abi-stubs"
+      - name: the ABI major this leg tests, derived and asserted against the stub it loads
+        id: major
+        run: |
+          major="$(python3 scripts/abi-v1/majors.py get ts)"
+          python3 scripts/abi-v1/majors.py announce ts --what "node-22.21.0 linux-amd64 glibc-2.31"
+          python3 scripts/abi-v1/majors.py assert-stubs ts "$RUNNER_TEMP/abi-stubs/v$major"
+          python3 scripts/abi-v1/majors.py assert-layer ts
+          echo "major=$major" >> "$GITHUB_OUTPUT"
+      - name: set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: ts/package.json
+      - name: set up Node 22.21.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22.21.0
+      - name: run every ABI case through the TS binding against the stubs
+        env:
+          MAJOR: ${{ steps.major.outputs.major }}
+        run: |
+          export "CHTYPES_ABI${MAJOR}_STUBS=$RUNNER_TEMP/abi-stubs/v$MAJOR"
+          export "CHTYPES_ABI${MAJOR}_REPORT=$RUNNER_TEMP/abi-report-ts-old-glibc.json"
+          export "CHTYPES_ABI${MAJOR}_TOOLCHAIN=node-22.21.0"
+          bash scripts/abi-v1/conformance/ts.sh --selftest
+          bash scripts/abi-v1/conformance/ts.sh
 
   v1-abi-linked:
     name: "v1-abi-linked — Go linked mode type-checks against the v1 header"
@@ -570,7 +638,7 @@ jobs:
       actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: false
       - name: download every leg's report, if any binding is enrolled yet
