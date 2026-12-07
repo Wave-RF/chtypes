@@ -306,9 +306,105 @@ Until then, preview such bodies with `chs_preview_batch`, which refuses them as 
 | this library  | accepted, no rows                                                                 | the server's error on that row |
 | a real server | refuses the INSERT before any row (for example error **72**, or **53** on `26.3`) | refuses the INSERT             |
 
-**Measured**: by the artifact producer, on linux-amd64, through `chs_preview_batch` and `chs_preview_insert`, at `async_insert` 0 and 1, with the filter written as `` `col` = {p:String} `` and `` `col` > {p:String} ``. It was measured against the library build `20261109.134249` on all four lines of this build (`26.3`, `26.8`, `26.9`, `26.10`), and against the current code on `26.8`. The division-by-zero and type-mismatch examples were checked on `26.8`. Not yet fixed; a later build will say so.
+**Measured**: by the artifact producer, on linux-amd64, through `chs_preview_batch` and `chs_preview_insert`, at `async_insert` 0 and 1, with the filter written as `` `col` = {p:String} `` and `` `col` > {p:String} ``. It was measured against the library build `20261109.134249` on all four lines of this build (`26.3`, `26.8`, `26.9`, `26.10`), and against the current code on all four lines. The division-by-zero and type-mismatch examples were checked on `26.8`. Not yet fixed; a later build will say so.
 
 Until then, don't take an accepted answer over a body with no rows as proof that the filter is valid. When the filter's validity matters, preview at least one row.
+
+### Some query-plan settings in the call's or the filter's settings are not applied to the filter's plan
+
+**Over-accept, in build `20261109.134249` and in the current code, through `chs_preview_batch`, `chs_filter_eval_body` and `chs_filter_eval_block`.** A real server applies these settings while it plans the filtered `INSERT`, and refuses a statement that exceeds them. This library does not apply them to the filter's plan when they come in the call's settings or the filter's settings, so it can accept a body the server refuses.
+
+| setting                                                 | a real server                                                                                 | this library                                 |
+| ------------------------------------------------------- | --------------------------------------------------------------------------------------------- | -------------------------------------------- |
+| `max_columns_to_read`                                   | refuses with error **161**                                                                    | accepts                                      |
+| `max_temporary_columns`                                 | refuses with error **165**                                                                    | accepts                                      |
+| `max_temporary_non_const_columns`                       | refuses with error **166** (on `26.3`, while planning, so a body with no rows is refused too) | accepts                                      |
+| `max_query_size`                                        | refuses with error **62**                                                                     | accepts                                      |
+| `max_ast_elements`                                      | refuses with error **168**                                                                    | accepts                                      |
+| `run_query_in_background` (does not exist on `26.3`)    | refuses a body with no rows with error **36**; with rows, answers success but stores none     | accepts, and reports the rows it would store |
+| `limit` / `offset` in the call's settings (`26.3` only) | stores only the rows the limit keeps                                                          | keeps every row                              |
+
+**Measured**: by the artifact producer, against the library build `20261109.134249` on all four lines of this build (`26.3`, `26.8`, `26.9`, `26.10`) and against the current code on the same four, linux-amd64, through `chs_preview_batch`, `chs_filter_eval_body` and `chs_filter_eval_block`, against the line's server. `run_query_in_background` does not exist on `26.3` and was measured on `26.8`, `26.9` and `26.10` only. The `limit` / `offset` row is measured on `26.3` only: the `26.8`, `26.9` and `26.10` servers keep every row there, as this library does. Not yet fixed; a later build will say so.
+
+Until then, when a filter or call carries one of these settings, check the statement against your server before relying on an accepted preview.
+
+### Known wrong refusals in this build
+
+**Over-reject or a different error code, in build `20261109.134249`.** These are every wrong refusal measured in this build: a body a real server stores, which this library refuses, and a body both refuse, but with different error codes. Some are fixed in the code the next build is made from; the rest are not fixed yet. Each row's scope is what was measured; a line not named was not measured for that row.
+
+Fixed in the code the next build is made from:
+
+| what the body or filter does                                                       | this library                        | a real server   | measured on                     |
+| ---------------------------------------------------------------------------------- | ----------------------------------- | --------------- | ------------------------------- |
+| a row supplies a value for a column whose `DEFAULT` expression the library refuses | refuses with error **10** or **47** | stores the row  | `26.3`, `26.8`, `26.9`, `26.10` |
+| a row a `CHECK` constraint would refuse, but the filter's `WHERE` removes first    | refuses with error **469**          | stores the rest | `26.3`, `26.8`, `26.9`, `26.10` |
+| a filter over an `Enum` key compared with `OR`                                     | refuses                             | stores the rows | `26.3`, `26.8`, `26.9`, `26.10` |
+
+Not yet fixed:
+
+| what the body or filter does                                                                                               | this library                          | a real server                    | measured on                                                                                        |
+| -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- | -------------------------------- | -------------------------------------------------------------------------------------------------- |
+| a `Nested` column's arrays differ in size in a row the filter removes                                                      | refuses with error **190**            | stores the rows the filter keeps | `26.3`, `26.8`, `26.9`, `26.10`                                                                    |
+| a filter that names a flattened `Nested` structure by its base name, with `flatten_nested=1` (ClickHouse's default)        | refuses the filter with error **47**  | stores the rows the filter keeps | `26.3`, `26.8`, `26.9`, `26.10`                                                                    |
+| a filter that is always false for every row (for example a comparison with `NULL`) over a body whose rows cannot be parsed | refuses with error **27** or **26**   | reads no row and stores nothing  | `26.8`, `26.9`, `26.10`; on `26.3` in fewer cases, because that server does not fold `x IN (NULL)` |
+| `max_temporary_columns` or `max_temporary_non_const_columns` in the table's own settings                                   | refuses with error **165** or **166** | stores the rows                  | `26.3`, `26.8`, `26.9`, `26.10`                                                                    |
+| a filter that calls `formatRow` or `formatRowNoNewline`                                                                    | refuses with error **399** or **73**  | stores the rows                  | `26.3`, `26.8`, `26.9`, `26.10`                                                                    |
+
+Refused, but with a different error code than the server's (not yet fixed):
+
+| what the body or filter does                                                                               | this library              | a real server                              | measured on                     |
+| ---------------------------------------------------------------------------------------------------------- | ------------------------- | ------------------------------------------ | ------------------------------- |
+| a body whose two rows each fail with a different code                                                      | refuses with error **6**  | refuses with error **153**                 | `26.3`, `26.8`, `26.9`, `26.10` |
+| `max_temporary_non_const_columns` in the call's or the filter's settings, over a row that cannot be parsed | refuses with error **27** | refuses with error **166**, while planning | `26.3` only                     |
+
+Through which calls: the `Nested` row through `chs_preview_batch`, `chs_filter_eval_body` and `chs_filter_eval_block`; the others through `chs_preview_batch` and the two evaluation calls; the flattened `Nested` row when the filter is created.
+
+Until a row is fixed, an `unsupported` or refused answer for such a body or filter is not proof that the server would refuse it.
+
+### `chs_preview_insert` with `async_insert=1` can accept a short body that the server's queued insert refuses
+
+**Over-accept, in build `20261109.134249` and in the current code, through `chs_preview_insert` with `async_insert=1`.** The server's queued insert (`async_insert=1`, ClickHouse's default) can refuse some malformed floating-point values that the synchronous insert stores: for example, a value written with a doubled sign, such as `--0.0`, refused with error **72**, in these measurements when fewer than 316 bytes of the body follow the value. In this build, `chs_preview_insert` with `async_insert=1` answers such a body as the synchronous insert does: it accepts it. `chs_preview_batch` and `chs_preview_row` answer these bodies as the synchronous insert does, whatever `async_insert` says.
+
+|                                                      | a short body holding `--0.0` in a `Float64` column |
+| ---------------------------------------------------- | -------------------------------------------------- |
+| this library, `chs_preview_insert`, `async_insert=1` | accepted                                           |
+| a real server, `async_insert=1`                      | refuses the `INSERT` with error **72**             |
+| a real server, `async_insert=0`                      | stores the row                                     |
+
+**Measured**: by the artifact producer, against the library build `20261109.134249` and against the current code, on `26.8`, `26.9` and `26.10`, linux-amd64, with `JSONEachRow` and `JSONCompactEachRow` bodies and `Float32`, `Float64`, `Nullable(Float64)` and `Array(Float64)` columns. Not yet fixed; a later build will say so.
+
+Until then, when your server queues inserts (`async_insert=1`), don't take an accepted preview of a short body as proof that the queued insert will store it if a floating-point value in it is malformed.
+
+### Some inserts that exceed the server's partition limit, or hit a check that depends on how rows are grouped into blocks, are accepted
+
+**Over-accept, in build `20261109.134249`, and in the current code where a row says "not yet fixed".** A real server forms the rows of an `INSERT` into blocks before it writes them, and some of its checks depend on those blocks: `max_partitions_per_insert_block` (error **252**) counts the partitions in one block, and some functions check every row of a block together. This library does not always form the blocks the server forms, so it can accept a body the server refuses. `max_partitions_per_insert_block` defaults to 100 on a real server, so these rows apply to partitioned tables on default settings.
+
+The batch call, with a header row:
+
+| what the body does                                                                                                                            | this library                | a real server              | measured on                     | status        |
+| --------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- | -------------------------- | ------------------------------- | ------------- |
+| a `CSVWithNames` or `TSVWithNames` body, long enough to span more than one parsing chunk, whose rows fall into more partitions than the limit | `chs_preview_batch` accepts | refuses with error **252** | `26.3`, `26.8`, `26.9`, `26.10` | not yet fixed |
+
+Past the partition limit:
+
+| what the body does                                                                                                                                                                                                                       | this library                                                              | a real server              | measured on                     | status                                        |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- | -------------------------- | ------------------------------- | --------------------------------------------- |
+| a `Values` or `RowBinary` body (with or without defaults) with more partitions than the limit, inserted with `async_insert=1` (ClickHouse's default)                                                                                     | `chs_preview_insert` accepts                                              | refuses with error **252** | `26.8`, `26.9`, `26.10`         | fixed in the code the next build is made from |
+| a body with more partitions than the limit under small block settings (`max_insert_block_size`, `min_insert_block_size_bytes`), in `CSV`, `TSV`, `Values` or `JSONCompactEachRow`, with or without a filter or a `LowCardinality` column | both calls accept                                                         | refuses with error **252** | `26.3`, `26.8`, `26.9`, `26.10` | not yet fixed                                 |
+| the same with `async_insert=1`, a column list that omits a column, an `EPHEMERAL` column, a `Native` body, very large rows, or `use_strict_insert_block_limits=1` (`26.8` and later)                                                     | `chs_preview_insert` accepts, and with very large rows the batch call too | refuses with error **252** | `26.3`, `26.8`, `26.9`, `26.10` | fixed in the code the next build is made from |
+
+A check that depends on the block:
+
+| what the table does                                                                                          | this library | a real server             | measured on                                                      | status                                        |
+| ------------------------------------------------------------------------------------------------------------ | ------------ | ------------------------- | ---------------------------------------------------------------- | --------------------------------------------- |
+| a `CHECK`, `MATERIALIZED` or `DEFAULT` expression using `arrayNormalizedGini` over arrays of different sizes | accepts      | refuses with error **44** | `26.3`, `26.8` (the `26.9` and `26.10` servers store these rows) | fixed in the code the next build is made from |
+| a skip index using `arrayNormalizedGini` over arrays of different sizes                                      | accepts      | refuses with error **44** | `26.3`, `26.8`                                                   | not yet fixed                                 |
+| a `CHECK` using `range` past `function_range_max_elements_in_block`                                          | accepts      | refuses with error **69** | `26.3`, `26.8`, `26.9`, `26.10`                                  | fixed in the code the next build is made from |
+| a skip index using `range`, which exceeds its default per-block budget; no setting is needed                 | accepts      | refuses with error **69** | `26.3`, `26.8`, `26.9`, `26.10`                                  | fixed in the code the next build is made from |
+
+**Measured**: by the artifact producer, against the library build `20261109.134249` and against the current code, linux-amd64, through `chs_preview_batch` and `chs_preview_insert`, at `async_insert` 0 and 1, against the line's server; the lines are named in each row. A line not named for a row was not measured for it.
+
+Until a row is fixed, don't take an accepted preview of a body that spans many partitions, or of a table whose checks or skip indexes use these functions, as proof that the server will store it.
 
 ## Known gaps in 1.0
 

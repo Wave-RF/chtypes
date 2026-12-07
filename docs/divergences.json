@@ -61,6 +61,30 @@
       "heading": "A filter the server refuses before any row is accepted over a body with no rows",
       "note": "no machine check is expressible in this register's schema: the divergence needs a filter passed to the batch preview or chs_preview_insert over a payload with no rows, and a check here drives a filter only through Filter.rows, and chs_preview_insert not at all. Not yet fixed in the code. Retirement: on the artifact producer's measured re-run against the library build that ships the fix, never on CI.",
       "checks": []
+    },
+    {
+      "id": "filter-plan-settings-not-applied-over-accept",
+      "heading": "Some query-plan settings in the call's or the filter's settings are not applied to the filter's plan",
+      "note": "no machine check is expressible in this register's schema: a check's 'settings' are a compile-time profile, and this divergence needs the settings in the call's or the filter's own settings, which a check does not carry. Retirement: on the artifact producer's measured re-run against the library build that ships the fix, never on CI.",
+      "checks": []
+    },
+    {
+      "id": "wrong-refusals-20261109",
+      "heading": "Known wrong refusals in this build",
+      "note": "no check is written for this entry: it collects every wrong refusal measured in build 20261109.134249, in three tables across several calls and lines, and the checker that drove this register is retired, so a check would run nowhere until its replacement lands. Retirement: each row on the artifact producer's measured re-run against the library build that ships its fix, and the entry with its last row, never on CI.",
+      "checks": []
+    },
+    {
+      "id": "preview-insert-async-short-body-over-accept",
+      "heading": "`chs_preview_insert` with `async_insert=1` can accept a short body that the server's queued insert refuses",
+      "note": "no machine check is expressible in this register's schema: the divergence is in chs_preview_insert at async_insert=1, and a check here drives only the batch preview (an Outcome) or Filter.rows (a verdict per row), never chs_preview_insert. Retirement: on the artifact producer's measured re-run against the library build that ships the fix, never on CI.",
+      "checks": []
+    },
+    {
+      "id": "partition-limit-and-block-checks-over-accept",
+      "heading": "Some inserts that exceed the server's partition limit, or hit a check that depends on how rows are grouped into blocks, are accepted",
+      "note": "no check is written for this entry: most of its rows need chs_preview_insert, async_insert=1 or per-call block settings, which a check here does not drive, and the checker that drove this register is retired. Retirement: each row on the artifact producer's measured re-run against the library build that ships its fix, and the entry with its last row, never on CI.",
+      "checks": []
     }
   ]
 }
