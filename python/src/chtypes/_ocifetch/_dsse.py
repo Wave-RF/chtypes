@@ -31,7 +31,10 @@ from chtypes._ocifetch._errors import ArtifactCorruptError
 __all__ = [
     "Statement",
     "TrustedKey",
+    "UnreadableBundle",
     "VerifiedBundle",
+    "check_bundle",
+    "check_bundle_bytes",
     "loads_no_duplicate_keys",
     "env_trusted_keys",
     "pae_encode",
@@ -59,6 +62,13 @@ class VerifiedBundle:
     statement: Statement
     signed_by: str  # the TrustedKey.keyid that verified, never the bundle's own hint
     payload: bytes = b""  # the authenticated DSSE payload: the exact bytes the signature covers
+
+
+@dataclass(frozen=True)
+class UnreadableBundle:
+    """A document that is not a signature bundle this fetcher reads, and why."""
+
+    reason: str
 
 
 def _hex_to_bytes(s: str) -> bytes:
@@ -187,32 +197,40 @@ def _parse_statement(payload: bytes) -> Statement:
     )
 
 
-def verify_bundle(bundle: dict, trusted_keys: tuple[TrustedKey, ...]) -> VerifiedBundle | None:
-    """Verify a Sigstore bundle v0.3 JSON document against `trusted_keys`.
+def check_bundle(
+    bundle: object, trusted_keys: tuple[TrustedKey, ...]
+) -> VerifiedBundle | UnreadableBundle | None:
+    """Check a Sigstore bundle v0.3 JSON document against `trusted_keys`.
 
-    Returns `None` — never raises for an untrusted or malformed signature —
-    when no signature in the envelope verifies under any trusted key, so a
-    caller can try the next referrer bundle (a key rotation attaches a
-    SECOND bundle, never a second signature in one envelope, but this still
-    checks every signature DSSE allows in case a mirror re-packs one). A
-    structurally broken bundle (bad base64, no envelope, too many
-    signatures) raises `ArtifactCorruptError` directly, since that is never
-    "try the next bundle" territory — it is the same bundle either way.
+    Returns the `VerifiedBundle` when a signature in the envelope verifies
+    under a trusted key and the payload it covers is a statement. Returns
+    `None` when the bundle is readable and no signature in it verifies under
+    any trusted key. Returns an `UnreadableBundle` when the document is not a
+    bundle this fetcher reads: not a JSON object, no DSSE envelope, another
+    payloadType, a payload that is not base64, or no signatures. In neither
+    of the last two outcomes has the bundle verified, and a caller that has
+    other referrer bundles tries the next one (docs/guides/fetch-v1.md §4).
+
+    Raises `ArtifactCorruptError` when a signature verified under a trusted
+    key and the payload it covers is not a statement, and for an envelope
+    that carries more signatures than `DSSE_MAX_SIGNATURES`.
     """
+    if not isinstance(bundle, dict):
+        return UnreadableBundle("a signature bundle was not a JSON object")
     envelope = bundle.get("dsseEnvelope")
     if not isinstance(envelope, dict):
-        raise ArtifactCorruptError("a signature bundle had no dsseEnvelope")
+        return UnreadableBundle("a signature bundle had no dsseEnvelope")
     payload_type = envelope.get("payloadType")
     payload_b64 = envelope.get("payload")
     signatures = envelope.get("signatures")
     if payload_type != C.DSSE_PAYLOAD_TYPE:
-        raise ArtifactCorruptError(
+        return UnreadableBundle(
             f"a signature bundle's payloadType was {payload_type!r}, want {C.DSSE_PAYLOAD_TYPE!r}"
         )
     if not isinstance(payload_b64, str):
-        raise ArtifactCorruptError("a signature bundle's DSSE payload was not a string")
+        return UnreadableBundle("a signature bundle's DSSE payload was not a string")
     if not isinstance(signatures, list) or not signatures:
-        raise ArtifactCorruptError("a signature bundle's DSSE envelope had no signatures")
+        return UnreadableBundle("a signature bundle's DSSE envelope had no signatures")
     if len(signatures) > C.DSSE_MAX_SIGNATURES:
         raise ArtifactCorruptError(
             f"a signature bundle carried {len(signatures)} signatures, "
@@ -220,8 +238,8 @@ def verify_bundle(bundle: dict, trusted_keys: tuple[TrustedKey, ...]) -> Verifie
         )
     try:
         payload = base64.b64decode(payload_b64, validate=True)
-    except (ValueError, Exception) as e:  # binascii.Error is a ValueError subclass
-        raise ArtifactCorruptError(f"a signature bundle's DSSE payload was not base64: {e}") from e
+    except ValueError as e:  # binascii.Error is a ValueError subclass
+        return UnreadableBundle(f"a signature bundle's DSSE payload was not base64: {e}")
 
     pae = pae_encode(payload_type, payload)
     for sig_entry in signatures:
@@ -239,3 +257,23 @@ def verify_bundle(bundle: dict, trusted_keys: tuple[TrustedKey, ...]) -> Verifie
                 statement = _parse_statement(payload)
                 return VerifiedBundle(statement=statement, signed_by=key.keyid, payload=payload)
     return None
+
+
+def check_bundle_bytes(
+    data: bytes, trusted_keys: tuple[TrustedKey, ...]
+) -> VerifiedBundle | UnreadableBundle | None:
+    """`check_bundle` over a bundle's bytes: bytes that are not JSON are an
+    `UnreadableBundle` too."""
+    try:
+        bundle = json.loads(data)
+    except (ValueError, RecursionError) as e:  # JSONDecodeError, UnicodeDecodeError
+        return UnreadableBundle(f"a signature bundle was not JSON: {e}")
+    return check_bundle(bundle, trusted_keys)
+
+
+def verify_bundle(bundle: object, trusted_keys: tuple[TrustedKey, ...]) -> VerifiedBundle | None:
+    """`check_bundle`, for a caller that does not tell an unreadable bundle
+    from one whose signatures do not verify: the `VerifiedBundle`, or `None`
+    for both. Raises what `check_bundle` raises."""
+    checked = check_bundle(bundle, trusted_keys)
+    return checked if isinstance(checked, VerifiedBundle) else None

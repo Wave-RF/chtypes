@@ -12,7 +12,9 @@ import (
 // scenario (docs/guides/fetch-v1.md §4). Each scenario builds its own
 // platform manifest so referrer sets never collide between cases. A second
 // tree, "trust-referrers", holds the cases about referrers beside the valid
-// signature bundle (buildTrustReferrerCases).
+// signature bundle (buildTrustReferrerCases), and a third,
+// "trust-referrers-refused", the cases about referrers that expect a refusal
+// (buildTrustReferrerRefusedCases).
 
 func buildTrustCases(fs *FileSet) []Case {
 	var cases []Case
@@ -319,8 +321,10 @@ func buildTrustReferrerCases(fs *FileSet) []Case {
 		addCase(v.id, v.tag, art)
 	}
 
-	// multiple-referrers-one-<kind>-last: two referrers of the signature
-	// artifactType, in this order: the valid bundle, then one that is <kind>.
+	// multiple-referrers-one-<kind>-first / -last: two referrers of the
+	// signature artifactType. One is the valid bundle; the other is <kind>.
+	// -first lists the other one before the valid bundle, as scenario n;
+	// -last lists it after the valid bundle, as scenario n+1.
 	//
 	//   not-json            its layer's bytes are not JSON
 	//   other-shape         its layer is a JSON object with no dsseEnvelope
@@ -330,32 +334,43 @@ func buildTrustReferrerCases(fs *FileSet) []Case {
 	//   other-layer-type    its layer's mediaType is otherLayerMediaType; the
 	//                       layer is a bundle of the same statement signed by
 	//                       the other key
-	otherShape := canonicalJSON(struct {
-		MediaType        string   `json:"mediaType"`
-		MessageSignature struct{} `json:"messageSignature"`
-	}{MediaType: otherBundleMediaType})
+	//   json-array          its layer's bytes are the JSON array []
+	otherShape := otherShapeBundle()
+	both := []string{"first", "last"}
 	for _, v := range []struct {
-		n      int
-		kind   string
-		attach func(subject Descriptor, statement []byte)
+		n         int
+		kind      string
+		positions []string
+		attach    func(subject Descriptor, statement []byte)
 	}{
-		{4, "not-json", func(subject Descriptor, _ []byte) {
+		{3, "not-json", both, func(subject Descriptor, _ []byte) {
 			attach(subject, C.MediaTypes.Bundle, C.MediaTypes.Bundle, []byte("not json\n"))
 		}},
-		{6, "other-shape", func(subject Descriptor, _ []byte) {
+		{5, "other-shape", both, func(subject Descriptor, _ []byte) {
 			attach(subject, C.MediaTypes.Bundle, C.MediaTypes.Bundle, otherShape)
 		}},
-		{8, "other-payload-type", func(subject Descriptor, statement []byte) {
+		{7, "other-payload-type", both, func(subject Descriptor, statement []byte) {
 			attachSignatureReferrer(tree, subject, signBundleAs(testKey.KeyID, testKey.Private, otherPayloadType, statement))
 		}},
-		{10, "other-layer-type", func(subject Descriptor, statement []byte) {
+		{9, "other-layer-type", both, func(subject Descriptor, statement []byte) {
 			attach(subject, C.MediaTypes.Bundle, otherLayerMediaType, signBundle(otherKey.KeyID, otherKey.Private, statement))
 		}},
+		{11, "json-array", []string{"first"}, func(subject Descriptor, _ []byte) {
+			attach(subject, C.MediaTypes.Bundle, C.MediaTypes.Bundle, []byte("[]\n"))
+		}},
 	} {
-		art, statement := mk(v.n)
-		attachSignatureReferrer(tree, art.ManifestDesc, signBundle(testKey.KeyID, testKey.Private, statement))
-		v.attach(art.ManifestDesc, statement)
-		addCase("multiple-referrers-one-"+v.kind+"-last", "t-"+v.kind+"-last", art)
+		for i, position := range v.positions {
+			art, statement := mk(v.n + i)
+			valid := signBundle(testKey.KeyID, testKey.Private, statement)
+			if position == "first" {
+				v.attach(art.ManifestDesc, statement)
+				attachSignatureReferrer(tree, art.ManifestDesc, valid)
+			} else {
+				attachSignatureReferrer(tree, art.ManifestDesc, valid)
+				v.attach(art.ManifestDesc, statement)
+			}
+			addCase("multiple-referrers-one-"+v.kind+"-"+position, "t-"+v.kind+"-"+position, art)
+		}
 	}
 
 	// bundle-second-signature-other-size: one referrer, one bundle. Its
@@ -375,6 +390,80 @@ func buildTrustReferrerCases(fs *FileSet) []Case {
 
 	flushTrees(fs, tree)
 	return cases
+}
+
+// buildTrustReferrerRefusedCases builds the "trust-referrers-refused" tree:
+// one tag per scenario, each over its own platform manifest, each expecting a
+// refusal. A subject's referrers are listed in the order they are attached.
+func buildTrustReferrerRefusedCases(fs *FileSet) []Case {
+	var cases []Case
+	tree := NewTree("trust-referrers-refused")
+
+	// mk builds scenario n's platform manifest with no referrer, and the
+	// statement a valid bundle for it signs.
+	mk := func(n int) (PlatformArtifact, []byte) {
+		seed := strconv.Itoa(n)
+		art := buildPlatformArtifact(tree, testKey, "linux-arm64", "26.8.3."+seed, fmt.Sprintf("20260803.%06d", n), "lts",
+			ArtifactOptions{SkipSigning: true, LibraryContentSeed: tree.Name + "-" + seed})
+		subjectName := libraryNameFor(art.PlatformKey) + "-" + art.PlatformKey + ".tar.zst"
+		return art, buildStatement(subjectName, digestHexPart(art.LayerDesc.Digest), C.PredicateTypes.Artifact, art.Predicate)
+	}
+	addCase := func(id, tag string, art PlatformArtifact, code string) {
+		tree.PutManifest(tag, ociManifestMediaType, artifactIndexBytes(tree, art))
+		c := newCase(id, tree.Name, "file", "http")
+		c.Request.Spelling = tag
+		c.Expect.OK = false
+		c.Expect.Code = strp(code)
+		cases = append(cases, c)
+	}
+
+	// multiple-referrers-none-valid-one-unreadable: two referrers of the
+	// signature artifactType, in this order: one whose layer is a JSON object
+	// with no dsseEnvelope, then a bundle of the statement signed by the other
+	// key.
+	art, statement := mk(1)
+	layerDesc := tree.PutBlob(C.MediaTypes.Bundle, otherShapeBundle())
+	tree.AddReferrer(art.ManifestDesc.Digest, buildReferrerManifest(tree, art.ManifestDesc, C.MediaTypes.Bundle, layerDesc))
+	attachSignatureReferrer(tree, art.ManifestDesc, signBundle(otherKey.KeyID, otherKey.Private, statement))
+	addCase("multiple-referrers-none-valid-one-unreadable", "t-none-valid-one-unreadable", art, "CHTYPES_ARTIFACT_UNTRUSTED")
+
+	// bundle-statement-invalid-after-valid-signature-first: two referrers of
+	// the signature artifactType, in this order: a bundle the test key signed
+	// whose payload is a JSON object with none of a statement's members, then
+	// the valid bundle.
+	art, statement = mk(2)
+	attachSignatureReferrer(tree, art.ManifestDesc, signBundle(testKey.KeyID, testKey.Private, []byte(`{"note":"not a statement"}`)))
+	attachSignatureReferrer(tree, art.ManifestDesc, signBundle(testKey.KeyID, testKey.Private, statement))
+	addCase("bundle-statement-invalid-after-valid-signature-first", "t-statement-invalid-first", art, "CHTYPES_ARTIFACT_CORRUPT")
+
+	// frozen-locked-bundle-unreadable: a lock whose pin names, as the bundle,
+	// a blob that is a JSON object with no dsseEnvelope. The manifest has no
+	// tag: --frozen fetches it, and that blob, by digest.
+	art, _ = mk(3)
+	lockedBundle := tree.PutBlob(C.MediaTypes.Bundle, otherShapeBundle())
+	const frozenID = "frozen-locked-bundle-unreadable"
+	putInputLock(fs, frozenID, Lock3{Schema: 3, ABI: fixtureABI, Platforms: []string{art.PlatformKey},
+		Requests: map[string]map[string]LockPin{
+			art.Predicate.ClickHouseVersion: {art.PlatformKey: pinFor(art, lockedBundle.Digest, "")},
+		}})
+	frozen := newCase(frozenID, tree.Name, "file", "http")
+	frozen.Request.Spelling = art.Predicate.ClickHouseVersion
+	frozen.Request.Frozen = true
+	frozen.Setup.Lock = strp(frozenID)
+	frozen.Expect.OK = false
+	frozen.Expect.Code = strp("CHTYPES_ARTIFACT_UNTRUSTED")
+	cases = append(cases, frozen)
+
+	flushTrees(fs, tree)
+	return cases
+}
+
+// otherShapeBundle is a JSON object with a mediaType and no dsseEnvelope.
+func otherShapeBundle() []byte {
+	return canonicalJSON(struct {
+		MediaType        string   `json:"mediaType"`
+		MessageSignature struct{} `json:"messageSignature"`
+	}{MediaType: otherBundleMediaType})
 }
 
 // ed25519Sign is key's signature over the PAE of the in-toto payloadType and

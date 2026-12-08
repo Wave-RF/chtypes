@@ -1,0 +1,17 @@
+{
+  "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
+  "verificationMaterial": {
+    "publicKey": {
+      "hint": "6c3468e4ec653ac0"
+    }
+  },
+  "dsseEnvelope": {
+    "payload": "eyJub3RlIjoibm90IGEgc3RhdGVtZW50In0=",
+    "payloadType": "application/vnd.in-toto+json",
+    "signatures": [
+      {
+        "sig": "//ZTb7yYOrR+QXsVTImY48MIVfxoxbuQMgPtNP/vmZ2SdUOJ4hUPMXujAxPjcyiHpLRPiUVyyO/3FA6/6gx0Bg=="
+      }
+    ]
+  }
+}

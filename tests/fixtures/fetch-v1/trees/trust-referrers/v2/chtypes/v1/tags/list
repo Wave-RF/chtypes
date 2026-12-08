@@ -3,10 +3,15 @@
   "tags": [
     "t-unknown-artifact-type",
     "t-unknown-artifact-type-fallback",
+    "t-not-json-first",
     "t-not-json-last",
+    "t-other-shape-first",
     "t-other-shape-last",
+    "t-other-payload-type-first",
     "t-other-payload-type-last",
+    "t-other-layer-type-first",
     "t-other-layer-type-last",
+    "t-json-array-first",
     "t-second-signature-other-size"
   ]
 }

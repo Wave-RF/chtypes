@@ -9,10 +9,14 @@ this worktree.
 
 from __future__ import annotations
 
+import hashlib
+import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
+from chtypes._ocifetch import _constants as C
 from chtypes._ocifetch._dsse import TrustedKey
 from chtypes._ocifetch._ensure import (
     Options,
@@ -29,9 +33,11 @@ from chtypes._ocifetch._errors import (
     ArtifactUnpublishedError,
     ArtifactUntrustedError,
 )
-from chtypes._ocifetch._lock import load_lock
+from chtypes._ocifetch._lock import load_lock, save_lock
 
-from ._registry_support import build_tree
+from ._bundle_support import build_bundle
+from ._registry_support import BuiltTree, build_tree
+from ._sign_support import generate_keypair
 
 
 def _options(tree, tmp_path: Path, **overrides) -> Options:
@@ -316,3 +322,194 @@ def test_ensure_frozen_without_a_pin_raises_pinned_error(tmp_path: Path) -> None
     options = _options(tree, tmp_path, platform="linux-arm64", lock_path=lock_path, frozen=True)
     with pytest.raises(ArtifactPinnedError):
         ensure(Request("26.8"), options)
+
+
+# ---------------------------------------------------------------------------
+# Referrers of the signature artifactType beside the valid bundle
+# (docs/guides/fetch-v1.md §4): one that does not verify is skipped.
+
+
+def _put_blob(tree: BuiltTree, data: bytes, media_type: str = C.MEDIA_TYPE_BUNDLE) -> dict:
+    """Store `data` in the tree and return its layer descriptor."""
+    digest = "sha256:" + hashlib.sha256(data).hexdigest()
+    (tree.root / "blobs" / digest).write_bytes(data)
+    return {"mediaType": media_type, "digest": digest, "size": len(data)}
+
+
+def _list_referrer(tree: BuiltTree, layers: list[dict], *, first: bool = True) -> str:
+    """List one more referrer of the signature artifactType for the tree's
+    manifest, a manifest over `layers`, before (or after) the valid bundle's,
+    in the referrers API and the fallback tag alike. Returns its digest."""
+    listing_path = tree.root / "referrers" / tree.manifest_digest
+    listing = json.loads(listing_path.read_bytes())
+    valid = json.loads((tree.root / "manifests" / tree.referrer_manifest_digest).read_bytes())
+    doc = {**valid, "layers": layers}
+    data = json.dumps(doc, sort_keys=True).encode("utf-8")
+    digest = "sha256:" + hashlib.sha256(data).hexdigest()
+    (tree.root / "manifests" / digest).write_bytes(data)
+    entry = {
+        "mediaType": C.MEDIA_TYPE_MANIFEST,
+        "digest": digest,
+        "size": len(data),
+        "artifactType": C.MEDIA_TYPE_BUNDLE,
+    }
+    listing["manifests"].insert(0 if first else len(listing["manifests"]), entry)
+    listing_bytes = json.dumps(listing, sort_keys=True).encode("utf-8")
+    listing_path.write_bytes(listing_bytes)
+    fallback = "sha256-" + tree.manifest_digest.split(":", 1)[1]
+    (tree.root / "manifests" / fallback).write_bytes(listing_bytes)
+    return digest
+
+
+def _unlist_valid_referrer(tree: BuiltTree) -> None:
+    """Drop the valid bundle's referrer from both listings."""
+    listing_path = tree.root / "referrers" / tree.manifest_digest
+    listing = json.loads(listing_path.read_bytes())
+    listing["manifests"] = [
+        m for m in listing["manifests"] if m["digest"] != tree.referrer_manifest_digest
+    ]
+    listing_bytes = json.dumps(listing, sort_keys=True).encode("utf-8")
+    listing_path.write_bytes(listing_bytes)
+    fallback = "sha256-" + tree.manifest_digest.split(":", 1)[1]
+    (tree.root / "manifests" / fallback).write_bytes(listing_bytes)
+
+
+def _other_key_bundle(tree: BuiltTree) -> bytes:
+    """A well-formed bundle of the tree's statement, signed by another key."""
+    other_seed, _other_pub = generate_keypair()
+    bundle = build_bundle(
+        other_seed,
+        "other-key",
+        subject_sha256=tree.layer_digest.split(":", 1)[1],
+        predicate=tree.predicate,
+    )
+    return json.dumps(bundle).encode("utf-8")
+
+
+_UNREADABLE_BUNDLES = {
+    "not-json": b"not json\n",
+    "json-array": b"[]\n",
+    "json-string": b'"text"\n',
+    "no-envelope": json.dumps({"mediaType": "application/vnd.example.bundle+json"}).encode(),
+    "other-payload-type": json.dumps(
+        {
+            "mediaType": C.MEDIA_TYPE_BUNDLE,
+            "dsseEnvelope": {
+                "payload": "e30=",
+                "payloadType": "application/vnd.example.payload+json",
+                "signatures": [{"sig": "AAAA"}],
+            },
+        }
+    ).encode(),
+    "payload-not-base64": json.dumps(
+        {
+            "mediaType": C.MEDIA_TYPE_BUNDLE,
+            "dsseEnvelope": {
+                "payload": "not base64 !",
+                "payloadType": C.DSSE_PAYLOAD_TYPE,
+                "signatures": [{"sig": "AAAA"}],
+            },
+        }
+    ).encode(),
+    "no-signatures": json.dumps(
+        {
+            "mediaType": C.MEDIA_TYPE_BUNDLE,
+            "dsseEnvelope": {
+                "payload": "e30=",
+                "payloadType": C.DSSE_PAYLOAD_TYPE,
+                "signatures": [],
+            },
+        }
+    ).encode(),
+}
+
+
+@pytest.mark.parametrize("kind", sorted(_UNREADABLE_BUNDLES))
+@pytest.mark.parametrize("first", [True, False])
+def test_ensure_skips_an_unreadable_bundle_beside_the_valid_one(
+    tmp_path: Path, kind: str, first: bool
+) -> None:
+    tree = build_tree(tmp_path / "registry")
+    _list_referrer(tree, [_put_blob(tree, _UNREADABLE_BUNDLES[kind])], first=first)
+    resolved = ensure(Request("26.8"), _options(tree, tmp_path, platform="linux-arm64"))
+    assert resolved.signed_by == tree.keyid
+    assert resolved.digests["bundle"] == tree.bundle_digest
+
+
+def test_ensure_skips_a_referrer_manifest_that_is_not_one_bundle_layer(tmp_path: Path) -> None:
+    tree = build_tree(tmp_path / "registry")
+    other = _put_blob(tree, _other_key_bundle(tree))
+    # Two layers; no layer; one layer of another media type.
+    _list_referrer(tree, [other, _put_blob(tree, b"second layer\n")])
+    _list_referrer(tree, [])
+    _list_referrer(tree, [{**other, "mediaType": "application/vnd.example.layer+json"}])
+    resolved = ensure(Request("26.8"), _options(tree, tmp_path, platform="linux-arm64"))
+    assert resolved.digests["bundle"] == tree.bundle_digest
+
+
+def test_ensure_skips_a_referrer_whose_bytes_do_not_match_their_digest(tmp_path: Path) -> None:
+    tree = build_tree(tmp_path / "registry")
+    # A layer whose blob holds other bytes than its descriptor names.
+    layer = _put_blob(tree, _other_key_bundle(tree))
+    (tree.root / "blobs" / layer["digest"]).write_bytes(b"other bytes of another length\n")
+    _list_referrer(tree, [layer])
+    # A referrer manifest whose bytes are not the listed digest's.
+    manifest_digest = _list_referrer(tree, [_put_blob(tree, _other_key_bundle(tree))])
+    (tree.root / "manifests" / manifest_digest).write_bytes(b"{}")
+    resolved = ensure(Request("26.8"), _options(tree, tmp_path, platform="linux-arm64"))
+    assert resolved.digests["bundle"] == tree.bundle_digest
+
+
+def test_ensure_signed_payload_that_is_not_a_statement_is_corrupt_before_a_valid_bundle(
+    tmp_path: Path,
+) -> None:
+    """A bundle whose signature verifies under a trusted key over a payload
+    that is not a statement ends the search, with a valid bundle listed after it."""
+    tree = build_tree(tmp_path / "registry")
+    bundle = build_bundle(
+        tree.seed, tree.keyid, subject_sha256="", statement={"note": "not a statement"}
+    )
+    _list_referrer(tree, [_put_blob(tree, json.dumps(bundle).encode("utf-8"))])
+    with pytest.raises(ArtifactCorruptError):
+        ensure(Request("26.8"), _options(tree, tmp_path, platform="linux-arm64"))
+
+
+@pytest.mark.parametrize("kind", sorted(_UNREADABLE_BUNDLES))
+def test_ensure_no_bundle_verifies_beside_an_unreadable_one_is_untrusted(
+    tmp_path: Path, kind: str
+) -> None:
+    tree = build_tree(tmp_path / "registry")
+    _unlist_valid_referrer(tree)
+    _list_referrer(tree, [_put_blob(tree, _other_key_bundle(tree))])
+    _list_referrer(tree, [_put_blob(tree, _UNREADABLE_BUNDLES[kind])])
+    with pytest.raises(ArtifactUntrustedError):
+        ensure(Request("26.8"), _options(tree, tmp_path, platform="linux-arm64"))
+
+
+@pytest.mark.parametrize("kind", sorted(_UNREADABLE_BUNDLES))
+def test_ensure_frozen_unreadable_pinned_bundle_is_untrusted(tmp_path: Path, kind: str) -> None:
+    """`--frozen` verifies the one bundle the lock pins: an unreadable one is
+    `CHTYPES_ARTIFACT_UNTRUSTED`, as a pinned bundle that does not verify is."""
+    tree = build_tree(tmp_path / "registry")
+    lock_path = tmp_path / "chtypes.lock"
+    options = _options(tree, tmp_path, platform="linux-arm64", lock_path=lock_path, lock_write=True)
+    ensure(Request("26.8"), options)
+    lock = load_lock(lock_path)
+    pin = lock.pin_for("26.8", "linux-arm64")
+    assert pin is not None
+    unreadable = _put_blob(tree, _UNREADABLE_BUNDLES[kind])
+    save_lock(
+        lock_path,
+        lock.with_pin("26.8", "linux-arm64", replace(pin, bundle=unreadable["digest"])),
+    )
+
+    frozen_options = _options(
+        tree,
+        tmp_path,
+        platform="linux-arm64",
+        lock_path=lock_path,
+        frozen=True,
+        cache_dir=tmp_path / "cold-cache",
+    )
+    with pytest.raises(ArtifactUntrustedError, match="pinned bundle"):
+        ensure(Request("26.8"), frozen_options)

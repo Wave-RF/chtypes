@@ -29,8 +29,9 @@ from chtypes._ocifetch import _constants as C
 from chtypes._ocifetch import _revocation as _rev
 from chtypes._ocifetch._dsse import (
     TrustedKey,
+    VerifiedBundle,
+    check_bundle_bytes,
     env_trusted_keys,
-    verify_bundle,
 )
 from chtypes._ocifetch._errors import (
     ArtifactCorruptError,
@@ -480,21 +481,19 @@ def _find_verified_signature_listing(
     candidates an install, a lock and a cold `--frozen` fetch check at no extra
     listing request (`_revocation.py`).
 
-    Tolerates a malformed or wrongly-typed referrer and moves to the next —
-    PLAN §3.2's "multiple-referrers-one-valid" and "hint-names-unknown-key-
-    but-valid" cases both depend on one bad or irrelevant referrer never
-    stopping the search for a good one. Returns `None`, never raises, when
-    nothing verifies and every failure was merely "didn't verify" or a
-    transport hiccup; the caller then decides whether that is UNTRUSTED or
-    an allow-unsigned fallback.
+    A referrer that does not verify is skipped and the next one is tried
+    (docs/guides/fetch-v1.md §4): one whose manifest or layer cannot be
+    fetched, or is not one layer of the bundle media type; one whose layer is
+    not a bundle this fetcher reads (`_dsse.check_bundle`); and one whose
+    signatures do not verify under a trusted key. Returns `None`, never
+    raises, when no referrer verifies; the caller then decides whether that
+    is UNTRUSTED or an allow-unsigned fallback.
 
-    A referrer whose bundle is itself STRUCTURALLY broken (bad base64, no
-    envelope, a duplicate JSON key — `_dsse.verify_bundle`'s own
-    `ArtifactCorruptError`) is not "try the next one" territory per that
-    function's docstring: it is the same bundle either way, so that error
-    propagates immediately rather than being swallowed into a misleading
-    UNTRUSTED verdict (`statement-duplicate-key` expects
-    `CHTYPES_ARTIFACT_CORRUPT`, not `CHTYPES_ARTIFACT_UNTRUSTED`).
+    Two things are raised at once and end the search: a 410 (§2), and the
+    `ArtifactCorruptError` of a bundle whose signature verified under a
+    trusted key over a payload that is not a statement
+    (`statement-duplicate-key` expects `CHTYPES_ARTIFACT_CORRUPT`, not
+    `CHTYPES_ARTIFACT_UNTRUSTED`).
     """
     listing = read_listing(bases, manifest_digest, policy=policy, retry=retry)
     for ref in listing.signatures:
@@ -503,7 +502,7 @@ def _find_verified_signature_listing(
                 bases, ref.digest, policy=policy, retry=retry
             )
             blob_desc = manifest_single_layer(referrer_doc, expected_media_type=C.MEDIA_TYPE_BUNDLE)
-        except (ArtifactCorruptError, GoneHttpError):
+        except GoneHttpError:
             raise
         except (TransportError, FetchError):
             continue
@@ -519,16 +518,16 @@ def _find_verified_signature_listing(
                 max_bytes=C.BUNDLE_MAX_BYTES,
             )
             with open(bundle_path, "rb") as f:
-                bundle_json = json.loads(f.read())
-            verified = verify_bundle(bundle_json, trusted_keys)
-        except (ArtifactCorruptError, GoneHttpError):
+                bundle_bytes = f.read()
+        except GoneHttpError:
             raise
-        except (TransportError, FetchError, json.JSONDecodeError):
+        except (TransportError, FetchError):
             continue
         finally:
             shutil.rmtree(tmp_dir, ignore_errors=True)
-        if verified is not None:
-            return (verified, blob_desc.digest, ref.digest), listing
+        checked = check_bundle_bytes(bundle_bytes, trusted_keys)
+        if isinstance(checked, VerifiedBundle):
+            return (checked, blob_desc.digest, ref.digest), listing
     return None, listing
 
 
@@ -1137,8 +1136,9 @@ def _ensure_frozen(
         bases, pin.bundle, policy=policy, retry=retry, max_bytes=C.BUNDLE_MAX_BYTES
     )
     trusted_keys = options.resolved_trusted_keys()
-    verified = verify_bundle(json.loads(bundle_bytes), trusted_keys)
-    if verified is None:
+    # The one bundle the lock pins: unreadable or not verifying, it is UNTRUSTED.
+    verified = check_bundle_bytes(bundle_bytes, trusted_keys)
+    if not isinstance(verified, VerifiedBundle):
         raise ArtifactUntrustedError(
             "chtypes: --frozen: the pinned bundle did not verify under a trusted key"
         )
@@ -1399,10 +1399,10 @@ def _verify_and_install_from_local_blobs(
         try:
             referrer_layer = manifest_single_layer(doc, expected_media_type=C.MEDIA_TYPE_BUNDLE)
             bundle_bytes = (blobs_dir / parse_digest(referrer_layer.digest)).read_bytes()
-            candidate = verify_bundle(json.loads(bundle_bytes), trusted_keys)
+            candidate = check_bundle_bytes(bundle_bytes, trusted_keys)
         except (ValueError, OSError, FetchError):
             continue
-        if candidate is not None:
+        if isinstance(candidate, VerifiedBundle):
             verified = candidate
             bundle_digest = referrer_layer.digest
             bundle_manifest_digest = "sha256:" + referrer_name
@@ -1959,8 +1959,9 @@ def _verify_goldens_signature(
     under a trusted key AND whose statement is a goldens statement about
     `blob_digest`. Returns `(VerifiedBundle, bundle blob digest)`; `None`
     when no bundle verifies at all; or the first `ArtifactCorruptError` a
-    bundle that did verify (or could not be parsed) produced, for the caller
-    to skip this candidate with."""
+    bundle that did verify produced, for the caller to skip this candidate
+    with. A referrer that cannot be fetched, or whose bundle is not one this
+    fetcher reads, is skipped; a `410 Gone` ends the search."""
     failure: Exception | None = None
     referrers = discover_referrers(
         bases, goldens_manifest_digest, C.MEDIA_TYPE_BUNDLE, policy=policy, retry=retry
@@ -1984,18 +1985,19 @@ def _verify_goldens_signature(
                 max_bytes=C.BUNDLE_MAX_BYTES,
             )
             with open(bundle_path, "rb") as f:
-                bundle_json = json.loads(f.read())
-            verified = verify_bundle(bundle_json, trusted_keys)
-        except ArtifactCorruptError as e:
-            failure = failure or e
-            continue
+                bundle_bytes = f.read()
         except GoneHttpError:
             raise
-        except (TransportError, FetchError, json.JSONDecodeError):
+        except (TransportError, FetchError):
             continue
         finally:
             shutil.rmtree(tmp_dir, ignore_errors=True)
-        if verified is None:
+        try:
+            verified = check_bundle_bytes(bundle_bytes, trusted_keys)
+        except ArtifactCorruptError as e:
+            failure = failure or e
+            continue
+        if not isinstance(verified, VerifiedBundle):
             continue
         if verified.statement.predicate_type != C.PREDICATE_TYPE_GOLDENS:
             failure = failure or ArtifactCorruptError(

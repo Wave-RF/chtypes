@@ -10,6 +10,10 @@ import pytest
 from chtypes._ocifetch import _constants as C
 from chtypes._ocifetch._dsse import (
     TrustedKey,
+    UnreadableBundle,
+    VerifiedBundle,
+    check_bundle,
+    check_bundle_bytes,
     loads_no_duplicate_keys,
     pae_encode,
     verify_bundle,
@@ -149,17 +153,64 @@ def test_verify_bundle_too_many_signatures_raises_corrupt() -> None:
         verify_bundle(bundle, _trusted(pub))
 
 
-def test_verify_bundle_wrong_payload_type_raises_corrupt() -> None:
+def _unreadable(bundle: object, keys: tuple[TrustedKey, ...], reason: str) -> None:
+    """`bundle` is unreadable for `reason`, and does not verify."""
+    checked = check_bundle(bundle, keys)
+    assert isinstance(checked, UnreadableBundle), checked
+    assert reason in checked.reason
+    assert verify_bundle(bundle, keys) is None
+
+
+def test_check_bundle_wrong_payload_type_is_unreadable() -> None:
     seed, pub = generate_keypair()
     bundle = build_bundle(seed, "test-key", subject_sha256=sha256_hex(b"x"))
     bundle["dsseEnvelope"]["payloadType"] = "application/something-else"
-    with pytest.raises(ArtifactCorruptError, match="payloadType"):
-        verify_bundle(bundle, _trusted(pub))
+    _unreadable(bundle, _trusted(pub), "payloadType")
 
 
-def test_verify_bundle_no_envelope_raises_corrupt() -> None:
-    with pytest.raises(ArtifactCorruptError, match="dsseEnvelope"):
-        verify_bundle({"mediaType": C.MEDIA_TYPE_BUNDLE}, ())
+def test_check_bundle_no_envelope_is_unreadable() -> None:
+    _unreadable({"mediaType": C.MEDIA_TYPE_BUNDLE}, (), "dsseEnvelope")
+
+
+@pytest.mark.parametrize("document", [[], [{}], "text", 7, None, True])
+def test_check_bundle_json_that_is_not_an_object_is_unreadable(document: object) -> None:
+    _seed, pub = generate_keypair()
+    _unreadable(document, _trusted(pub), "not a JSON object")
+
+
+def test_check_bundle_payload_not_base64_is_unreadable() -> None:
+    seed, pub = generate_keypair()
+    bundle = build_bundle(seed, "test-key", subject_sha256=sha256_hex(b"x"))
+    bundle["dsseEnvelope"]["payload"] = "not base64 !"
+    _unreadable(bundle, _trusted(pub), "not base64")
+    bundle["dsseEnvelope"]["payload"] = 7
+    _unreadable(bundle, _trusted(pub), "not a string")
+
+
+@pytest.mark.parametrize("signatures", [[], None, {}, "sig"])
+def test_check_bundle_no_signatures_is_unreadable(signatures: object) -> None:
+    seed, pub = generate_keypair()
+    bundle = build_bundle(seed, "test-key", subject_sha256=sha256_hex(b"x"))
+    bundle["dsseEnvelope"]["signatures"] = signatures
+    _unreadable(bundle, _trusted(pub), "no signatures")
+
+
+@pytest.mark.parametrize("data", [b"not json\n", b"", b"\xff\xfe\xfd", b"[" * 100_000])
+def test_check_bundle_bytes_not_json_is_unreadable(data: bytes) -> None:
+    _seed, pub = generate_keypair()
+    checked = check_bundle_bytes(data, _trusted(pub))
+    assert isinstance(checked, UnreadableBundle), checked
+    assert "not JSON" in checked.reason
+
+
+def test_check_bundle_bytes_reads_a_bundle() -> None:
+    seed, pub = generate_keypair()
+    _other_seed, other_pub = generate_keypair()
+    data = json.dumps(build_bundle(seed, "test-key", subject_sha256=sha256_hex(b"x"))).encode()
+    assert isinstance(check_bundle_bytes(data, _trusted(pub)), VerifiedBundle)
+    # Readable, and signed by a key that is not trusted: neither verified nor unreadable.
+    assert check_bundle_bytes(data, _trusted(other_pub)) is None
+    assert isinstance(check_bundle_bytes(b"[]\n", _trusted(pub)), UnreadableBundle)
 
 
 def test_verify_bundle_duplicate_statement_key_raises_corrupt() -> None:
@@ -180,6 +231,19 @@ def test_verify_bundle_duplicate_statement_key_raises_corrupt() -> None:
     }
     with pytest.raises(ArtifactCorruptError, match="duplicate"):
         verify_bundle(bundle, _trusted(pub, "k"))
+    with pytest.raises(ArtifactCorruptError, match="duplicate"):
+        check_bundle_bytes(json.dumps(bundle).encode(), _trusted(pub, "k"))
+    # Under a key that did not sign it, the same bundle does not verify and
+    # its payload is never parsed.
+    _other_seed, other_pub = generate_keypair()
+    assert check_bundle(bundle, _trusted(other_pub, "other")) is None
+
+
+def test_check_bundle_signed_payload_that_is_not_a_statement_raises_corrupt() -> None:
+    seed, pub = generate_keypair()
+    bundle = build_bundle(seed, "k", subject_sha256="", statement={"note": "not a statement"})
+    with pytest.raises(ArtifactCorruptError, match="_type"):
+        check_bundle(bundle, _trusted(pub, "k"))
 
 
 def test_verify_bundle_subject_not_layer() -> None:
