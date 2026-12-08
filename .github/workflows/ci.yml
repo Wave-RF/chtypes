@@ -239,13 +239,14 @@ jobs:
         run: scripts/check-selftests-wired.py
       # The vendored signature test vectors are public files copied from their
       # sources (tests/fixtures/signature-v2/vectors/SOURCES.md). The check
-      # holds each to its recorded sha256 and refuses a file that is not
-      # listed. No network, no artifact.
+      # holds each to its recorded sha256 and to the sha256 the vendoring
+      # script pins for it, and refuses a file that is not listed. No network,
+      # no artifact.
       - name: selftest — the vendoring script refuses an upstream file or a reduced file that differs from its pinned sha256
         run: scripts/signature-v2/vendor-vectors.py --selftest
-      - name: selftest — the vendored signature vectors checker catches a changed byte, an extra file, a removed file, and a vector changed together with its listed sum
+      - name: selftest — the vendored signature vectors checker catches a changed byte, an extra or missing file, a vector changed together with its listed sum, a malformed SHA256SUMS, a path or a symbolic link, and unreadable pins
         run: scripts/signature-v2/check-vectors.py --selftest
-      - name: the vendored signature vectors match their SHA256SUMS, the upstream copy matches its pinned upstream sum, and nothing else is in the folder
+      - name: the vendored signature vectors match their SHA256SUMS, each file matches the sha256 pinned in vendor-vectors.py, and nothing else is in the folder
         run: scripts/signature-v2/check-vectors.py
       # The Rust toolchain pin has two halves. scripts/assert-rust-toolchain.sh
       # runs in every Rust job, right after the install, and asks the tools
