@@ -489,6 +489,7 @@ github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestEnsureInvokesHookBeforeIn
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestEnsureOfflineMissReturnsMissing
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestEnsureRefusesBadSpelling
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestEnsureSecondCallIsAlreadyInstalled
+github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestEnsureSkipsASignatureReferrerWhoseLayerIsNotABundle
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestEnsureThenResolveInstalledOffline
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestEnsureUntrustedWithoutMatchingKey
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestEveryCacheFaultInBothModes
@@ -562,6 +563,7 @@ github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestSearchDirsIsTheOrderALook
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestSelectGoldens
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestSelectPlatformDescriptor
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestSelectPlatformDescriptorDuplicate
+github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestSkippedDetail
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestStatementRevision
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestStrictComesFromTheOptionThenTheEnvironment
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestTooManyRedirectsFailsWithZeroSleeps
@@ -582,6 +584,7 @@ github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestValidateStatementRejectsW
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestVerifyBundleAcceptsTrustedKey
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestVerifyBundleIgnoresHint
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestVerifyBundleRejectsUntrustedKey
+github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestVerifyBundleReportsAnUnreadableBundle
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestVerifyDescriptor
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestVersionLess
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestVersionWithin

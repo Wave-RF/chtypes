@@ -19,7 +19,7 @@
 import { createHash, createPublicKey, verify as cryptoVerify } from 'node:crypto';
 import { items, type Json, parseJsonValue } from '../json.js';
 import { activeChannel } from './channel.js';
-import { DSSE_MAX_SIGNATURES, DSSE_PAYLOAD_TYPE, SPELLING_REGEX } from './constants.gen.js';
+import { DSSE_MAX_SIGNATURES, DSSE_PAYLOAD_TYPE, MEDIA_TYPE_BUNDLE, SPELLING_REGEX } from './constants.gen.js';
 import { ArtifactCorruptError } from './errors.js';
 import { fetchBlobBytesByDigest, fetchManifestByDigest, type ManifestInfo } from './oci.js';
 import type { RequestOptions } from './http.js';
@@ -120,20 +120,27 @@ export function verifyEd25519(publicKeyHex: string, message: Buffer, signature: 
 interface ParsedEnvelope {
   readonly payloadType: string;
   readonly payload: Buffer;
+  /** Whether the envelope's `payload` string is standard base64, padded. */
+  readonly payloadIsBase64: boolean;
+  /** How many entries the envelope's `signatures` array holds, of any shape. */
+  readonly signatureCount: number;
   readonly signatures: readonly { readonly sig: Buffer; readonly keyid: string | undefined }[];
 }
 
+const BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+
 /**
- * Parses a Sigstore bundle v0.3's DSSE envelope. Lenient on purpose: a
- * malformed or unexpectedly-shaped bundle among several referrer candidates
- * is "not usable", not a hard failure — `null` lets the caller move on to
- * the next candidate instead of raising `CORRUPT` for bytes nothing has
- * authenticated yet.
+ * Parses a Sigstore bundle v0.3's DSSE envelope. A malformed or
+ * unexpectedly-shaped bundle among several referrer candidates is "not
+ * usable", not a hard failure — `null` lets the caller move on to the next
+ * candidate instead of raising `CORRUPT` for bytes nothing has authenticated
+ * yet. That includes a bundle whose JSON repeats a key in any object, which
+ * `parseJsonNoDuplicates` refuses.
  */
 function parseEnvelope(bundleBytes: Buffer): ParsedEnvelope | null {
   let bundle: unknown;
   try {
-    bundle = JSON.parse(bundleBytes.toString('utf8'));
+    bundle = parseJsonNoDuplicates(bundleBytes);
   } catch {
     return null;
   }
@@ -151,8 +158,9 @@ function parseEnvelope(bundleBytes: Buffer): ParsedEnvelope | null {
   } catch {
     return null;
   }
+  if (signaturesRaw.length > DSSE_MAX_SIGNATURES) return null;
   const signatures: { sig: Buffer; keyid: string | undefined }[] = [];
-  for (const row of signaturesRaw.slice(0, DSSE_MAX_SIGNATURES)) {
+  for (const row of signaturesRaw) {
     if (row === null || typeof row !== 'object') continue;
     const sigB64 = (row as Record<string, unknown>)['sig'];
     const keyid = (row as Record<string, unknown>)['keyid'];
@@ -163,7 +171,47 @@ function parseEnvelope(bundleBytes: Buffer): ParsedEnvelope | null {
       // Not valid base64 — skip this one signature, not the whole bundle.
     }
   }
-  return { payloadType, payload, signatures };
+  return { payloadType, payload, payloadIsBase64: BASE64_RE.test(payloadB64), signatureCount: signaturesRaw.length, signatures };
+}
+
+/**
+ * Whether `bundleBytes` is a signature bundle this fetcher reads: a JSON
+ * object with a DSSE envelope of the in-toto payload type, a base64 payload
+ * and from one to `DSSE_MAX_SIGNATURES` signatures. A referrer whose bundle is not one never
+ * verifies, and `verifyAnyReferrerBundle` counts it as skipped unreadable.
+ */
+export function isReadableBundle(bundleBytes: Buffer): boolean {
+  const envelope = parseEnvelope(bundleBytes);
+  if (envelope === null) return false;
+  return envelope.payloadType === DSSE_PAYLOAD_TYPE && envelope.payloadIsBase64 && envelope.signatureCount > 0;
+}
+
+/**
+ * Throws unless `manifest`'s one layer is of the bundle media type: a
+ * signature referrer is exactly that (guide §4), and a caller trying several
+ * referrers passes over one that is not.
+ */
+export function requireBundleLayer(manifest: ManifestInfo): void {
+  if (manifest.layer.mediaType !== MEDIA_TYPE_BUNDLE) {
+    throw new ArtifactCorruptError(
+      `chtypes: signature referrer ${manifest.digest}'s layer has media type ${JSON.stringify(manifest.layer.mediaType)}, expected ${JSON.stringify(MEDIA_TYPE_BUNDLE)}`,
+    );
+  }
+}
+
+/**
+ * What a `CHTYPES_ARTIFACT_UNTRUSTED` message ends with when `n` referrers of
+ * the signature artifactType were skipped as unreadable: ones that could not
+ * be fetched, are not one layer of the bundle media type, or hold no bundle
+ * this fetcher reads (guide §4). Empty for `n === 0`.
+ */
+export function skippedDetail(n: number): string {
+  return n === 0 ? '' : `; unreadable referrers skipped: ${n}`;
+}
+
+/** Where `verifyAnyReferrerBundle` counts the candidates it skipped as unreadable. */
+export interface SkippedReferrers {
+  unreadable: number;
 }
 
 /**
@@ -360,6 +408,11 @@ export interface TrustResult {
  * `listed`, when given, is the candidate list already read (`readListing`'s
  * signatures, so one listing serves the trust check and the revocation check).
  *
+ * `skipped`, when given, counts the candidates skipped as unreadable: one that
+ * could not be fetched or is not one layer of the bundle media type
+ * (`requireBundleLayer`), and one whose bundle is not readable
+ * (`isReadableBundle`). A readable bundle no trusted key signed is not counted.
+ *
  * Returns `undefined` when no candidate's signature verified under any
  * trusted key at all — the caller raises `ArtifactUntrustedError` (or
  * honors allow-unsigned).
@@ -372,6 +425,7 @@ export async function verifyAnyReferrerBundle(
   checkContent: (statement: Statement) => void,
   options: RequestOptions,
   listed?: readonly ReferrerDescriptor[],
+  skipped?: SkippedReferrers,
 ): Promise<TrustResult | undefined> {
   const candidates = listed ?? (await discoverSignatureCandidates(repositoryRoot, subjectDigest, bundleArtifactType, options));
   for (const candidate of candidates) {
@@ -379,14 +433,19 @@ export async function verifyAnyReferrerBundle(
     let referrerManifest: ManifestInfo;
     try {
       referrerManifest = await fetchManifestByDigest([repositoryRoot], candidate.digest, options);
+      requireBundleLayer(referrerManifest);
       bundleBytes = await fetchBlobBytesByDigest([repositoryRoot], referrerManifest.layer, options);
     } catch (err) {
       // A 410 (guide §2) is the answer, never a reason to try the next candidate.
       if (isGone(err)) throw err;
+      if (skipped !== undefined) skipped.unreadable += 1;
       continue;
     }
     const verified = verifyBundleSignature(bundleBytes, trustedKeys);
-    if (verified === undefined) continue;
+    if (verified === undefined) {
+      if (skipped !== undefined && !isReadableBundle(bundleBytes)) skipped.unreadable += 1;
+      continue;
+    }
     const statement = parseStatement(verified.payload);
     checkContent(statement);
     return { statement, signedBy: verified.signedBy, bundleDigest: referrerManifest.layer.digest, bundleManifestDigest: referrerManifest.digest };

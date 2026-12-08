@@ -428,7 +428,7 @@ type revocationOutcome struct {
 func (s *session) checkCandidates(ctx context.Context, bases []string, cands []Descriptor, sub revocationSubject, keys []ed25519.PublicKey, single bool) (revocationOutcome, error) {
 	var out revocationOutcome
 	for _, cand := range cands {
-		body, _, _, err := s.fetchReferrerContentWith(ctx, bases, cand, BundleMaxBytes, single)
+		body, _, _, err := s.fetchReferrerContentWith(ctx, bases, cand, "", BundleMaxBytes, single)
 		if isGone(err) {
 			return out, err
 		}

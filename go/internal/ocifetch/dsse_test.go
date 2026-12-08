@@ -162,6 +162,67 @@ func TestVerifyBundleRejectsUntrustedKey(t *testing.T) {
 	}
 }
 
+func TestVerifyBundleReportsAnUnreadableBundle(t *testing.T) {
+	priv, pub := loadTestKey(t)
+	good := signBundle(t, priv, sampleArtifactStatement(hex64('a')))
+	edit := func(change func(envelope map[string]any)) []byte {
+		var doc map[string]any
+		if err := json.Unmarshal(good, &doc); err != nil {
+			t.Fatalf("unmarshal bundle: %v", err)
+		}
+		change(doc["dsseEnvelope"].(map[string]any))
+		b, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatalf("marshal bundle: %v", err)
+		}
+		return b
+	}
+	unreadable := map[string][]byte{
+		"not JSON":        []byte("not json\n"),
+		"empty":           nil,
+		"a JSON array":    []byte("[]\n"),
+		"a JSON string":   []byte(`"text"`),
+		"no envelope":     []byte(`{"mediaType":"application/vnd.example.bundle+json"}`),
+		"a duplicate key": append([]byte(`{"mediaType":"application/vnd.example+json",`), good[1:]...),
+		"another payloadType": edit(func(e map[string]any) {
+			e["payloadType"] = "application/vnd.example.payload+json"
+		}),
+		"a payload that is not base64": edit(func(e map[string]any) { e["payload"] = "not base64 !" }),
+		"no signatures":                edit(func(e map[string]any) { e["signatures"] = []any{} }),
+	}
+	for name, body := range unreadable {
+		vr, err := verifyBundle(body, []ed25519.PublicKey{pub})
+		if err != nil || vr.verified || !vr.unreadable {
+			t.Errorf("%s: verified=%v unreadable=%v err=%v, want an unreadable bundle and no error", name, vr.verified, vr.unreadable, err)
+		}
+	}
+
+	// A bundle this fetcher reads is never reported as unreadable, whether a
+	// trusted key signed it or not.
+	if vr, err := verifyBundle(good, []ed25519.PublicKey{pub}); err != nil || !vr.verified || vr.unreadable {
+		t.Errorf("signed by a trusted key: verified=%v unreadable=%v err=%v", vr.verified, vr.unreadable, err)
+	}
+	_, otherPub, err := ed25519GenerateForTest(t)
+	if err != nil {
+		t.Fatalf("generating a key: %v", err)
+	}
+	if vr, err := verifyBundle(good, []ed25519.PublicKey{otherPub}); err != nil || vr.verified || vr.unreadable {
+		t.Errorf("signed by another key: verified=%v unreadable=%v err=%v", vr.verified, vr.unreadable, err)
+	}
+}
+
+func TestSkippedDetail(t *testing.T) {
+	for n, want := range map[int]string{
+		0: "",
+		1: "; unreadable referrers skipped: 1",
+		3: "; unreadable referrers skipped: 3",
+	} {
+		if got := skippedDetail(n); got != want {
+			t.Errorf("skippedDetail(%d) = %q, want %q", n, got, want)
+		}
+	}
+}
+
 func TestVerifyBundleIgnoresHint(t *testing.T) {
 	// The bundle's own publicKey.hint names an unrelated, untrusted id
 	// (signBundle always sets one); verification must succeed anyway,

@@ -11,7 +11,7 @@
 //! [`select`] are the pure halves, unit-tested with no registry.
 
 use super::constants;
-use super::dsse::{TrustedKey, VerifiedStatement};
+use super::dsse::{self, BundleCheck, TrustedKey};
 use super::ensure::Digests;
 use super::error::{Error, Result};
 use super::oci::{self, Source};
@@ -142,9 +142,23 @@ pub fn fetch_goldens(
         let bundles =
             referrers::find_candidates(source, &referrer.digest, constants::MEDIA_TYPE_BUNDLE)?;
         for bundle in &bundles {
-            let stmt: VerifiedStatement = match referrers::verify_one(source, bundle, trust) {
-                Ok(s) => s,
+            // A signature referrer that cannot be fetched is passed over; one
+            // whose bundle does not verify, or verifies over a payload that is
+            // not a statement, is the failure to report if nothing verifies.
+            let (bundle_bytes, bundle_layer) = match referrers::fetch_bundle(source, bundle) {
+                Ok(fetched) => fetched,
                 Err(e) if e.is_gone() => return Err(e),
+                Err(_) => continue,
+            };
+            let stmt = match dsse::check_bundle(&bundle_bytes, trust, constants::STATEMENT_TYPE) {
+                Ok(BundleCheck::Verified(stmt)) => stmt,
+                Ok(BundleCheck::NotVerified | BundleCheck::Unreadable(_)) => {
+                    first_failure.get_or_insert(Error::ArtifactUntrusted(format!(
+                        "no goldens signature of {} verifies under a trusted key",
+                        referrer.digest
+                    )));
+                    continue;
+                }
                 Err(e) => {
                     first_failure.get_or_insert(e);
                     continue;
@@ -171,8 +185,8 @@ pub fn fetch_goldens(
                 revision,
                 bytes: bytes.clone(),
                 predicate: stmt.predicate,
-                bundle_layer: stmt.bundle_layer_digest,
-                bundle_manifest: stmt.bundle_manifest_digest,
+                bundle_layer,
+                bundle_manifest: bundle.digest.clone(),
             });
             break;
         }

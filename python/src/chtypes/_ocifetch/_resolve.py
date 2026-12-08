@@ -17,6 +17,7 @@ from pathlib import Path
 
 from chtypes._ocifetch import _channel
 from chtypes._ocifetch import _constants as C
+from chtypes._ocifetch._dsse import SkippedReferrers, skipped_detail
 from chtypes._ocifetch._ensure import (
     Options,
     Request,
@@ -252,6 +253,7 @@ def _resolve_platform(
         bases, desc.digest, policy=policy, retry=retry
     )
     layer_desc = manifest_layer_descriptor(manifest_doc)
+    skipped = SkippedReferrers()
     found = _find_verified_signature(
         bases,
         desc.digest,
@@ -259,11 +261,13 @@ def _resolve_platform(
         retry=retry,
         trusted_keys=options.resolved_trusted_keys(),
         scratch_root=Path(scratch),
+        skipped=skipped,
     )
     if found is None:
         if not options.resolved_allow_unsigned():
             raise ArtifactUntrustedError(
                 f"chtypes: no trusted signature for {request.spelling} ({platform_key})"
+                f"{skipped_detail(skipped.unreadable)}"
             )
         warnings.append("CHTYPES_ALLOW_UNSIGNED: no trusted signature found; proceeding unsigned")
         config_desc = manifest_config_descriptor(manifest_doc)

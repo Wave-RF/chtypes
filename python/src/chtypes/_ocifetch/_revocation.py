@@ -29,7 +29,6 @@ catches the failure still has them.
 
 from __future__ import annotations
 
-import json
 import threading
 import time
 from collections.abc import Sequence
@@ -40,7 +39,12 @@ from urllib.parse import urlsplit
 from chtypes._advisory import Advisory, Revocation
 from chtypes._ocifetch import _channel
 from chtypes._ocifetch import _constants as C
-from chtypes._ocifetch._dsse import TrustedKey, verify_bundle
+from chtypes._ocifetch._dsse import (
+    TrustedKey,
+    UnreadableBundle,
+    check_bundle,
+    loads_no_duplicate_keys,
+)
 from chtypes._ocifetch._errors import (
     ArtifactCorruptError,
     ArtifactRevokedError,
@@ -229,12 +233,14 @@ def verify_revocation(
     Revocation, or None and why it does not verify. A signed payload that is not
     JSON is ignored too, never `CHTYPES_ARTIFACT_CORRUPT`."""
     try:
-        bundle = json.loads(body.decode("utf-8"))
+        bundle = loads_no_duplicate_keys(body, "a revocation bundle")
         if not isinstance(bundle, dict):
             return None, "the bundle is not a JSON object"
-        verified = verify_bundle(bundle, keys)
+        verified = check_bundle(bundle, keys)
     except (ArtifactCorruptError, ValueError, RecursionError) as exc:
         return None, str(exc)
+    if isinstance(verified, UnreadableBundle):
+        return None, verified.reason
     if verified is None:
         return None, "no signature verifies under a trusted key"
     st = verified.statement

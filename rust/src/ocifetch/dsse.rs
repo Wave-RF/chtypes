@@ -126,46 +126,77 @@ fn pae(payload_type: &str, payload: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Verify one bundle's DSSE envelope against the trust list, returning the
-/// parsed, verified statement's subject digest, predicate type and raw
-/// predicate (as [`VerifiedStatement`]). Does **not** check the predicate
-/// against the request; `ensure.rs` does that (plan §1.3's guarantees).
-///
-/// `bundle_bytes` is the raw layer blob (already size/digest verified by the
-/// caller, the same byte-order rule as the artifact layer itself).
-pub fn verify_bundle(
-    bundle_bytes: &[u8],
-    trust: &[TrustedKey],
-    expected_statement_type: &str,
-) -> Result<VerifiedStatement> {
+/// What reading one signature bundle found ([`check_bundle`]).
+pub enum BundleCheck {
+    /// A signature verified under a trusted key, over a payload that is a
+    /// statement of the expected type.
+    Verified(VerifiedStatement),
+    /// A bundle this fetcher reads, none of whose signatures verifies under a
+    /// trusted key.
+    NotVerified,
+    /// Not a signature bundle this fetcher reads, and why.
+    Unreadable(String),
+}
+
+/// The envelope of a signature bundle and its decoded payload, or why the
+/// bytes are not a bundle this fetcher reads.
+fn read_envelope(bundle_bytes: &[u8]) -> std::result::Result<(DsseEnvelope, Vec<u8>), String> {
     if bundle_bytes.len() as u64 > constants::BUNDLE_MAX_BYTES {
-        return Err(Error::ArtifactCorrupt(format!(
+        return Err(format!(
             "signature bundle is {} bytes, over the {}-byte cap",
             bundle_bytes.len(),
             constants::BUNDLE_MAX_BYTES
-        )));
+        ));
     }
-    check_no_duplicate_keys(bundle_bytes)
-        .map_err(|e| Error::ArtifactCorrupt(format!("signature bundle: {e}")))?;
+    check_no_duplicate_keys(bundle_bytes).map_err(|e| format!("signature bundle: {e}"))?;
     let bundle: Bundle = serde_json::from_slice(bundle_bytes)
-        .map_err(|e| Error::ArtifactCorrupt(format!("signature bundle is not valid JSON: {e}")))?;
+        .map_err(|e| format!("signature bundle is not valid JSON: {e}"))?;
     let env = bundle.dsse_envelope;
     if env.payload_type != constants::DSSE_PAYLOAD_TYPE {
-        return Err(Error::ArtifactCorrupt(format!(
+        return Err(format!(
             "DSSE payloadType {:?}, want {:?}",
             env.payload_type,
             constants::DSSE_PAYLOAD_TYPE
-        )));
+        ));
+    }
+    if env.signatures.is_empty() {
+        return Err("DSSE envelope carries no signatures".to_string());
     }
     if env.signatures.len() as u32 > constants::DSSE_MAX_SIGNATURES {
-        return Err(Error::ArtifactCorrupt(format!(
+        return Err(format!(
             "DSSE envelope carries {} signatures, over the {} cap",
             env.signatures.len(),
             constants::DSSE_MAX_SIGNATURES
-        )));
+        ));
     }
-    let payload = b64_decode(&env.payload)
-        .map_err(|e| Error::ArtifactCorrupt(format!("DSSE payload is not base64: {e}")))?;
+    let payload =
+        b64_decode(&env.payload).map_err(|e| format!("DSSE payload is not base64: {e}"))?;
+    Ok((env, payload))
+}
+
+/// Check one bundle's DSSE envelope against the trust list. Does **not** check
+/// the predicate against the request; `ensure.rs` does that (plan §1.3's
+/// guarantees).
+///
+/// Bytes that are not a bundle this fetcher reads are
+/// [`BundleCheck::Unreadable`], and a bundle no signature of which verifies
+/// under a trusted key is [`BundleCheck::NotVerified`]: neither is an error,
+/// and a caller trying several referrers moves on to the next
+/// (docs/guides/fetch-v1.md §4). The one `Err` is `ArtifactCorrupt`, for a
+/// bundle whose signature verified under a trusted key over a payload that is
+/// not a statement of `expected_statement_type`.
+///
+/// `bundle_bytes` is the raw layer blob (already size/digest verified by the
+/// caller, the same byte-order rule as the artifact layer itself).
+pub fn check_bundle(
+    bundle_bytes: &[u8],
+    trust: &[TrustedKey],
+    expected_statement_type: &str,
+) -> Result<BundleCheck> {
+    let (env, payload) = match read_envelope(bundle_bytes) {
+        Ok(read) => read,
+        Err(reason) => return Ok(BundleCheck::Unreadable(reason)),
+    };
     let pae_bytes = pae(&env.payload_type, &payload);
 
     let mut signed_by: Option<String> = None;
@@ -188,9 +219,7 @@ pub fn verify_bundle(
         }
     }
     let Some(signed_by) = signed_by else {
-        return Err(Error::ArtifactUntrusted(
-            "no signature in the bundle verifies under a trusted key".to_string(),
-        ));
+        return Ok(BundleCheck::NotVerified);
     };
 
     check_no_duplicate_keys(&payload)
@@ -218,14 +247,31 @@ pub fn verify_bundle(
         ));
     };
 
-    Ok(VerifiedStatement {
+    Ok(BundleCheck::Verified(VerifiedStatement {
         subject_sha256: subject_sha256.clone(),
         predicate_type: statement.predicate_type,
         predicate: statement.predicate,
         signed_by,
         bundle_manifest_digest: String::new(),
         bundle_layer_digest: String::new(),
-    })
+    }))
+}
+
+/// [`check_bundle`], for a caller that verifies the one bundle it holds: a
+/// bundle that is unreadable, or that no trusted key signed, is
+/// `Err(ArtifactUntrusted)`.
+pub fn verify_bundle(
+    bundle_bytes: &[u8],
+    trust: &[TrustedKey],
+    expected_statement_type: &str,
+) -> Result<VerifiedStatement> {
+    match check_bundle(bundle_bytes, trust, expected_statement_type)? {
+        BundleCheck::Verified(stmt) => Ok(stmt),
+        BundleCheck::NotVerified => Err(Error::ArtifactUntrusted(
+            "no signature in the bundle verifies under a trusted key".to_string(),
+        )),
+        BundleCheck::Unreadable(reason) => Err(Error::ArtifactUntrusted(reason)),
+    }
 }
 
 #[derive(Deserialize)]
@@ -369,5 +415,181 @@ mod tests {
     #[test]
     fn no_duplicates_is_fine() {
         check_no_duplicate_keys(br#"{"a":1,"b":{"c":2},"d":[1,2,3]}"#).unwrap();
+    }
+
+    use base64::Engine as _;
+    use ed25519_dalek::{Signer, SigningKey};
+
+    fn key(seed: u8) -> SigningKey {
+        SigningKey::from_bytes(&[seed; 32])
+    }
+
+    fn trust(signer: &SigningKey) -> Vec<TrustedKey> {
+        vec![TrustedKey {
+            keyid: "the-key".to_string(),
+            key: signer.verifying_key().to_bytes(),
+        }]
+    }
+
+    fn statement() -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({
+            "_type": constants::STATEMENT_TYPE,
+            "subject": [{"name": "artifact", "digest": {"sha256": "ab".repeat(32)}}],
+            "predicateType": "https://example.com/predicate/v1",
+            "predicate": {"k": "v"},
+        }))
+        .unwrap()
+    }
+
+    /// A bundle of `payload`, signed by `signer`.
+    fn bundle(signer: &SigningKey, payload: &[u8]) -> serde_json::Value {
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let sig = signer.sign(&pae(constants::DSSE_PAYLOAD_TYPE, payload));
+        serde_json::json!({
+            "mediaType": constants::MEDIA_TYPE_BUNDLE,
+            "verificationMaterial": {"publicKey": {"hint": "hint"}},
+            "dsseEnvelope": {
+                "payload": b64.encode(payload),
+                "payloadType": constants::DSSE_PAYLOAD_TYPE,
+                "signatures": [{"sig": b64.encode(sig.to_bytes()), "keyid": "hint"}],
+            },
+        })
+    }
+
+    fn bytes(doc: &serde_json::Value) -> Vec<u8> {
+        serde_json::to_vec(doc).unwrap()
+    }
+
+    /// Documents that are not a signature bundle this fetcher reads.
+    fn unreadable_bundles(signer: &SigningKey) -> Vec<(&'static str, Vec<u8>)> {
+        let good = bundle(signer, &statement());
+        let mut other_payload_type = good.clone();
+        other_payload_type["dsseEnvelope"]["payloadType"] =
+            "application/vnd.example.payload+json".into();
+        let mut payload_not_base64 = good.clone();
+        payload_not_base64["dsseEnvelope"]["payload"] = "not base64 !".into();
+        let mut no_signatures = good.clone();
+        no_signatures["dsseEnvelope"]["signatures"] = serde_json::json!([]);
+        let duplicate_key = String::from_utf8(bytes(&good)).unwrap().replacen(
+            '{',
+            r#"{"mediaType":"application/vnd.example+json","#,
+            1,
+        );
+        vec![
+            ("not JSON", b"not json\n".to_vec()),
+            ("empty", Vec::new()),
+            ("a JSON array", b"[]\n".to_vec()),
+            ("a JSON string", b"\"text\"\n".to_vec()),
+            (
+                "no envelope",
+                bytes(&serde_json::json!({"mediaType": "application/vnd.example.bundle+json"})),
+            ),
+            ("another payloadType", bytes(&other_payload_type)),
+            ("a payload that is not base64", bytes(&payload_not_base64)),
+            ("no signatures", bytes(&no_signatures)),
+            ("a duplicate key", duplicate_key.into_bytes()),
+        ]
+    }
+
+    #[test]
+    fn a_signed_bundle_verifies() {
+        let signer = key(7);
+        let good = bytes(&bundle(&signer, &statement()));
+        let stmt = verify_bundle(&good, &trust(&signer), constants::STATEMENT_TYPE).unwrap();
+        assert_eq!(stmt.signed_by, "the-key");
+        assert_eq!(stmt.subject_sha256, "ab".repeat(32));
+        assert!(matches!(
+            check_bundle(&good, &trust(&signer), constants::STATEMENT_TYPE),
+            Ok(BundleCheck::Verified(_))
+        ));
+    }
+
+    #[test]
+    fn a_bundle_no_trusted_key_signed_is_not_verified() {
+        let good = bytes(&bundle(&key(7), &statement()));
+        let other = trust(&key(8));
+        assert!(matches!(
+            check_bundle(&good, &other, constants::STATEMENT_TYPE),
+            Ok(BundleCheck::NotVerified)
+        ));
+        assert!(matches!(
+            verify_bundle(&good, &other, constants::STATEMENT_TYPE),
+            Err(Error::ArtifactUntrusted(_))
+        ));
+    }
+
+    #[test]
+    fn an_unreadable_bundle_does_not_verify_and_is_not_corrupt() {
+        let signer = key(7);
+        for (what, doc) in unreadable_bundles(&signer) {
+            match check_bundle(&doc, &trust(&signer), constants::STATEMENT_TYPE) {
+                Ok(BundleCheck::Unreadable(reason)) => assert!(!reason.is_empty(), "{what}"),
+                Ok(BundleCheck::Verified(_)) => panic!("{what}: verified"),
+                Ok(BundleCheck::NotVerified) => panic!("{what}: read as a bundle"),
+                Err(e) => panic!("{what}: {e}"),
+            }
+            match verify_bundle(&doc, &trust(&signer), constants::STATEMENT_TYPE) {
+                Err(Error::ArtifactUntrusted(_)) => {}
+                Err(e) => panic!("{what}: {e}"),
+                Ok(_) => panic!("{what}: verified"),
+            }
+        }
+    }
+
+    /// At the signature cap a bundle is read; with one signature more, a
+    /// valid one first, it is not, so it does not verify.
+    #[test]
+    fn an_envelope_over_the_signature_cap_is_unreadable() {
+        let signer = key(7);
+        let mut doc = bundle(&signer, &statement());
+        let one = doc["dsseEnvelope"]["signatures"][0].clone();
+        let cap = constants::DSSE_MAX_SIGNATURES as usize;
+        doc["dsseEnvelope"]["signatures"] = serde_json::Value::Array(vec![one.clone(); cap]);
+        assert!(matches!(
+            check_bundle(&bytes(&doc), &trust(&signer), constants::STATEMENT_TYPE),
+            Ok(BundleCheck::Verified(_))
+        ));
+        doc["dsseEnvelope"]["signatures"] = serde_json::Value::Array(vec![one; cap + 1]);
+        assert!(matches!(
+            check_bundle(&bytes(&doc), &trust(&signer), constants::STATEMENT_TYPE),
+            Ok(BundleCheck::Unreadable(_))
+        ));
+    }
+
+    #[test]
+    fn a_signed_payload_that_is_not_a_statement_is_corrupt() {
+        let signer = key(7);
+        let payloads: [&[u8]; 4] = [
+            br#"{"note":"not a statement"}"#,
+            br#"{"_type":"x","_type":"y"}"#,
+            b"not json",
+            br#"{"_type":"https://example.com/Other/v1","subject":[],"predicateType":"p","predicate":{}}"#,
+        ];
+        for payload in payloads {
+            let doc = bytes(&bundle(&signer, payload));
+            let what = String::from_utf8_lossy(payload);
+            assert!(
+                matches!(
+                    check_bundle(&doc, &trust(&signer), constants::STATEMENT_TYPE),
+                    Err(Error::ArtifactCorrupt(_))
+                ),
+                "{what}"
+            );
+            assert!(
+                matches!(
+                    verify_bundle(&doc, &trust(&signer), constants::STATEMENT_TYPE),
+                    Err(Error::ArtifactCorrupt(_))
+                ),
+                "{what}"
+            );
+            // Under a key that did not sign it the payload is never parsed.
+            assert!(
+                matches!(
+                    check_bundle(&doc, &trust(&key(8)), constants::STATEMENT_TYPE),
+                    Ok(BundleCheck::NotVerified)
+                ),
+                "{what}"
+            );
+        }
     }
 }

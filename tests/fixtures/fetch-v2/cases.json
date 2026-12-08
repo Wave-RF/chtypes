@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "source": {
-    "generator_commit": "d80417b6eec81fb84c2ddeebd04c79335a5a80c8",
+    "generator_commit": "cbe660346b3e60a1db2c9f910dc78b0201fb0ce7",
     "go_sum_sha256": "e998462ee1660f7d0b42c45fd0e16ddef8c688e81aaa22c466ada3c69565eec9"
   },
   "cases": [
@@ -2076,6 +2076,65 @@
       }
     },
     {
+      "id": "multiple-referrers-one-not-json-first",
+      "tree": "trust-referrers",
+      "transports": [
+        "file",
+        "http"
+      ],
+      "http_script": null,
+      "setup": {
+        "cache": "empty",
+        "system_dirs": [],
+        "lock": null,
+        "before_index_rename_hook": null,
+        "held": []
+      },
+      "request": {
+        "spelling": "t-not-json-first",
+        "platform": "linux-arm64",
+        "offline": false,
+        "frozen": false,
+        "lock_write": false,
+        "update": false,
+        "allow_unsigned": false,
+        "trust": "test",
+        "bases": [
+          "{base}"
+        ],
+        "own_fingerprint": null,
+        "prune": null,
+        "allow_revoked": false,
+        "require_revocation_check": false,
+        "opens": null
+      },
+      "env": {},
+      "expect": {
+        "ok": true,
+        "version": "26.8.2.3",
+        "build": "20260802.000003",
+        "manifest": "sha256:3e8e8e7ba1e7d3be476d390d7f8ccbb206480d43fce581d54687ba5472ee637b",
+        "library_sha256": "55651db9284db93f2281b07d9effcf279238299c21cb83ebac996a2cd7ff96f6",
+        "code": null,
+        "sleeps": [],
+        "warnings": [],
+        "requests": {
+          "max": null,
+          "none_matching": [],
+          "auth_on_second_origin": false
+        },
+        "lock_after": null,
+        "tags": null,
+        "records_intact": [],
+        "message_contains": null,
+        "message_excludes": [],
+        "resolutions": null,
+        "prune": null,
+        "warnings_max": null,
+        "stored_revocations": []
+      }
+    },
+    {
       "id": "multiple-referrers-one-not-json-last",
       "tree": "trust-referrers",
       "transports": [
@@ -2115,6 +2174,65 @@
         "build": "20260802.000004",
         "manifest": "sha256:e87e411199c3dc2477c6b38d3500e3ab1823ca0a9ceabb16363fc555e7785058",
         "library_sha256": "564102a2d818dd471a6e47fdc51d3252127f7ca8a887e236e4e8725403d4fbdb",
+        "code": null,
+        "sleeps": [],
+        "warnings": [],
+        "requests": {
+          "max": null,
+          "none_matching": [],
+          "auth_on_second_origin": false
+        },
+        "lock_after": null,
+        "tags": null,
+        "records_intact": [],
+        "message_contains": null,
+        "message_excludes": [],
+        "resolutions": null,
+        "prune": null,
+        "warnings_max": null,
+        "stored_revocations": []
+      }
+    },
+    {
+      "id": "multiple-referrers-one-other-shape-first",
+      "tree": "trust-referrers",
+      "transports": [
+        "file",
+        "http"
+      ],
+      "http_script": null,
+      "setup": {
+        "cache": "empty",
+        "system_dirs": [],
+        "lock": null,
+        "before_index_rename_hook": null,
+        "held": []
+      },
+      "request": {
+        "spelling": "t-other-shape-first",
+        "platform": "linux-arm64",
+        "offline": false,
+        "frozen": false,
+        "lock_write": false,
+        "update": false,
+        "allow_unsigned": false,
+        "trust": "test",
+        "bases": [
+          "{base}"
+        ],
+        "own_fingerprint": null,
+        "prune": null,
+        "allow_revoked": false,
+        "require_revocation_check": false,
+        "opens": null
+      },
+      "env": {},
+      "expect": {
+        "ok": true,
+        "version": "26.8.2.5",
+        "build": "20260802.000005",
+        "manifest": "sha256:723b4d3964ae24df4edf9796d3e2378546a12465584067cee2b1f97a800de0d4",
+        "library_sha256": "1444365db77fa649bf86aba3062c6a640716e1ded30c14aa66fde32e44c55919",
         "code": null,
         "sleeps": [],
         "warnings": [],
@@ -2194,6 +2312,65 @@
       }
     },
     {
+      "id": "multiple-referrers-one-other-payload-type-first",
+      "tree": "trust-referrers",
+      "transports": [
+        "file",
+        "http"
+      ],
+      "http_script": null,
+      "setup": {
+        "cache": "empty",
+        "system_dirs": [],
+        "lock": null,
+        "before_index_rename_hook": null,
+        "held": []
+      },
+      "request": {
+        "spelling": "t-other-payload-type-first",
+        "platform": "linux-arm64",
+        "offline": false,
+        "frozen": false,
+        "lock_write": false,
+        "update": false,
+        "allow_unsigned": false,
+        "trust": "test",
+        "bases": [
+          "{base}"
+        ],
+        "own_fingerprint": null,
+        "prune": null,
+        "allow_revoked": false,
+        "require_revocation_check": false,
+        "opens": null
+      },
+      "env": {},
+      "expect": {
+        "ok": true,
+        "version": "26.8.2.7",
+        "build": "20260802.000007",
+        "manifest": "sha256:4ca15a3626289c16a7f7ae9f0cce57ba19116064872d057689ea96fb8571305e",
+        "library_sha256": "1cae5fb359221e3bfcbeca7fe28559b3f9faf85aaadcf5e087f4eed4e6c10c5c",
+        "code": null,
+        "sleeps": [],
+        "warnings": [],
+        "requests": {
+          "max": null,
+          "none_matching": [],
+          "auth_on_second_origin": false
+        },
+        "lock_after": null,
+        "tags": null,
+        "records_intact": [],
+        "message_contains": null,
+        "message_excludes": [],
+        "resolutions": null,
+        "prune": null,
+        "warnings_max": null,
+        "stored_revocations": []
+      }
+    },
+    {
       "id": "multiple-referrers-one-other-payload-type-last",
       "tree": "trust-referrers",
       "transports": [
@@ -2233,6 +2410,65 @@
         "build": "20260802.000008",
         "manifest": "sha256:7c1a1bde5b686882ac2d8c733babf82ccbe32384f79735a6c0c40a783005357b",
         "library_sha256": "72397c03be090c197d06de414005037b602f976339aded63dde26a11e41eedbd",
+        "code": null,
+        "sleeps": [],
+        "warnings": [],
+        "requests": {
+          "max": null,
+          "none_matching": [],
+          "auth_on_second_origin": false
+        },
+        "lock_after": null,
+        "tags": null,
+        "records_intact": [],
+        "message_contains": null,
+        "message_excludes": [],
+        "resolutions": null,
+        "prune": null,
+        "warnings_max": null,
+        "stored_revocations": []
+      }
+    },
+    {
+      "id": "multiple-referrers-one-other-layer-type-first",
+      "tree": "trust-referrers",
+      "transports": [
+        "file",
+        "http"
+      ],
+      "http_script": null,
+      "setup": {
+        "cache": "empty",
+        "system_dirs": [],
+        "lock": null,
+        "before_index_rename_hook": null,
+        "held": []
+      },
+      "request": {
+        "spelling": "t-other-layer-type-first",
+        "platform": "linux-arm64",
+        "offline": false,
+        "frozen": false,
+        "lock_write": false,
+        "update": false,
+        "allow_unsigned": false,
+        "trust": "test",
+        "bases": [
+          "{base}"
+        ],
+        "own_fingerprint": null,
+        "prune": null,
+        "allow_revoked": false,
+        "require_revocation_check": false,
+        "opens": null
+      },
+      "env": {},
+      "expect": {
+        "ok": true,
+        "version": "26.8.2.9",
+        "build": "20260802.000009",
+        "manifest": "sha256:1f8aa65c81f120485564bac59c71722ce48512864632892911f9301dbc51501e",
+        "library_sha256": "70fff734aed000e31abaf53ddd0f079aa1b42dabdf5b7d5bc0544a1088790ecc",
         "code": null,
         "sleeps": [],
         "warnings": [],
@@ -2312,6 +2548,65 @@
       }
     },
     {
+      "id": "multiple-referrers-one-json-array-first",
+      "tree": "trust-referrers",
+      "transports": [
+        "file",
+        "http"
+      ],
+      "http_script": null,
+      "setup": {
+        "cache": "empty",
+        "system_dirs": [],
+        "lock": null,
+        "before_index_rename_hook": null,
+        "held": []
+      },
+      "request": {
+        "spelling": "t-json-array-first",
+        "platform": "linux-arm64",
+        "offline": false,
+        "frozen": false,
+        "lock_write": false,
+        "update": false,
+        "allow_unsigned": false,
+        "trust": "test",
+        "bases": [
+          "{base}"
+        ],
+        "own_fingerprint": null,
+        "prune": null,
+        "allow_revoked": false,
+        "require_revocation_check": false,
+        "opens": null
+      },
+      "env": {},
+      "expect": {
+        "ok": true,
+        "version": "26.8.2.11",
+        "build": "20260802.000011",
+        "manifest": "sha256:3bc7a5e2f69b728a8046863d78f56263d88c677044dc0a99a63dfc6f070946ec",
+        "library_sha256": "05aaa85948bdf1a6cb37fb9ff50581c2e17a4fbd432ab2579847d685a6abb79b",
+        "code": null,
+        "sleeps": [],
+        "warnings": [],
+        "requests": {
+          "max": null,
+          "none_matching": [],
+          "auth_on_second_origin": false
+        },
+        "lock_after": null,
+        "tags": null,
+        "records_intact": [],
+        "message_contains": null,
+        "message_excludes": [],
+        "resolutions": null,
+        "prune": null,
+        "warnings_max": null,
+        "stored_revocations": []
+      }
+    },
+    {
       "id": "bundle-second-signature-other-size",
       "tree": "trust-referrers",
       "transports": [
@@ -2352,6 +2647,773 @@
         "manifest": "sha256:eeb322c47ad1c591f26984a19d28438c7015e25d6b13cfe3f69e3c77773c960b",
         "library_sha256": "5fb4835701459e9138364ee3d17c45b6b1424519aa034a993bdda300545ae450",
         "code": null,
+        "sleeps": [],
+        "warnings": [],
+        "requests": {
+          "max": null,
+          "none_matching": [],
+          "auth_on_second_origin": false
+        },
+        "lock_after": null,
+        "tags": null,
+        "records_intact": [],
+        "message_contains": null,
+        "message_excludes": [],
+        "resolutions": null,
+        "prune": null,
+        "warnings_max": null,
+        "stored_revocations": []
+      }
+    },
+    {
+      "id": "multiple-referrers-none-valid-one-unreadable",
+      "tree": "trust-referrers-refused",
+      "transports": [
+        "file",
+        "http"
+      ],
+      "http_script": null,
+      "setup": {
+        "cache": "empty",
+        "system_dirs": [],
+        "lock": null,
+        "before_index_rename_hook": null,
+        "held": []
+      },
+      "request": {
+        "spelling": "t-none-valid-one-unreadable",
+        "platform": "linux-arm64",
+        "offline": false,
+        "frozen": false,
+        "lock_write": false,
+        "update": false,
+        "allow_unsigned": false,
+        "trust": "test",
+        "bases": [
+          "{base}"
+        ],
+        "own_fingerprint": null,
+        "prune": null,
+        "allow_revoked": false,
+        "require_revocation_check": false,
+        "opens": null
+      },
+      "env": {},
+      "expect": {
+        "ok": false,
+        "version": null,
+        "build": null,
+        "manifest": null,
+        "library_sha256": null,
+        "code": "CHTYPES_ARTIFACT_UNTRUSTED",
+        "sleeps": [],
+        "warnings": [],
+        "requests": {
+          "max": null,
+          "none_matching": [],
+          "auth_on_second_origin": false
+        },
+        "lock_after": null,
+        "tags": null,
+        "records_intact": [],
+        "message_contains": "unreadable referrers skipped: 1",
+        "message_excludes": [],
+        "resolutions": null,
+        "prune": null,
+        "warnings_max": null,
+        "stored_revocations": []
+      }
+    },
+    {
+      "id": "bundle-statement-invalid-after-valid-signature-first",
+      "tree": "trust-referrers-refused",
+      "transports": [
+        "file",
+        "http"
+      ],
+      "http_script": null,
+      "setup": {
+        "cache": "empty",
+        "system_dirs": [],
+        "lock": null,
+        "before_index_rename_hook": null,
+        "held": []
+      },
+      "request": {
+        "spelling": "t-statement-invalid-first",
+        "platform": "linux-arm64",
+        "offline": false,
+        "frozen": false,
+        "lock_write": false,
+        "update": false,
+        "allow_unsigned": false,
+        "trust": "test",
+        "bases": [
+          "{base}"
+        ],
+        "own_fingerprint": null,
+        "prune": null,
+        "allow_revoked": false,
+        "require_revocation_check": false,
+        "opens": null
+      },
+      "env": {},
+      "expect": {
+        "ok": false,
+        "version": null,
+        "build": null,
+        "manifest": null,
+        "library_sha256": null,
+        "code": "CHTYPES_ARTIFACT_CORRUPT",
+        "sleeps": [],
+        "warnings": [],
+        "requests": {
+          "max": null,
+          "none_matching": [],
+          "auth_on_second_origin": false
+        },
+        "lock_after": null,
+        "tags": null,
+        "records_intact": [],
+        "message_contains": null,
+        "message_excludes": [],
+        "resolutions": null,
+        "prune": null,
+        "warnings_max": null,
+        "stored_revocations": []
+      }
+    },
+    {
+      "id": "frozen-locked-bundle-unreadable",
+      "tree": "trust-referrers-refused",
+      "transports": [
+        "file",
+        "http"
+      ],
+      "http_script": null,
+      "setup": {
+        "cache": "empty",
+        "system_dirs": [],
+        "lock": "frozen-locked-bundle-unreadable",
+        "before_index_rename_hook": null,
+        "held": []
+      },
+      "request": {
+        "spelling": "26.8.3.3",
+        "platform": "linux-arm64",
+        "offline": false,
+        "frozen": true,
+        "lock_write": false,
+        "update": false,
+        "allow_unsigned": false,
+        "trust": "test",
+        "bases": [
+          "{base}"
+        ],
+        "own_fingerprint": null,
+        "prune": null,
+        "allow_revoked": false,
+        "require_revocation_check": false,
+        "opens": null
+      },
+      "env": {},
+      "expect": {
+        "ok": false,
+        "version": null,
+        "build": null,
+        "manifest": null,
+        "library_sha256": null,
+        "code": "CHTYPES_ARTIFACT_UNTRUSTED",
+        "sleeps": [],
+        "warnings": [],
+        "requests": {
+          "max": null,
+          "none_matching": [],
+          "auth_on_second_origin": false
+        },
+        "lock_after": null,
+        "tags": null,
+        "records_intact": [],
+        "message_contains": null,
+        "message_excludes": [],
+        "resolutions": null,
+        "prune": null,
+        "warnings_max": null,
+        "stored_revocations": []
+      }
+    },
+    {
+      "id": "bundle-over-signature-cap-only",
+      "tree": "trust-signature-cap",
+      "transports": [
+        "file",
+        "http"
+      ],
+      "http_script": null,
+      "setup": {
+        "cache": "empty",
+        "system_dirs": [],
+        "lock": null,
+        "before_index_rename_hook": null,
+        "held": []
+      },
+      "request": {
+        "spelling": "t-over-signature-cap",
+        "platform": "linux-arm64",
+        "offline": false,
+        "frozen": false,
+        "lock_write": false,
+        "update": false,
+        "allow_unsigned": false,
+        "trust": "test",
+        "bases": [
+          "{base}"
+        ],
+        "own_fingerprint": null,
+        "prune": null,
+        "allow_revoked": false,
+        "require_revocation_check": false,
+        "opens": null
+      },
+      "env": {},
+      "expect": {
+        "ok": false,
+        "version": null,
+        "build": null,
+        "manifest": null,
+        "library_sha256": null,
+        "code": "CHTYPES_ARTIFACT_UNTRUSTED",
+        "sleeps": [],
+        "warnings": [],
+        "requests": {
+          "max": null,
+          "none_matching": [],
+          "auth_on_second_origin": false
+        },
+        "lock_after": null,
+        "tags": null,
+        "records_intact": [],
+        "message_contains": "unreadable referrers skipped: 1",
+        "message_excludes": [],
+        "resolutions": null,
+        "prune": null,
+        "warnings_max": null,
+        "stored_revocations": []
+      }
+    },
+    {
+      "id": "bundle-under-other-layer-type-only",
+      "tree": "trust-referrers-layer-type",
+      "transports": [
+        "file",
+        "http"
+      ],
+      "http_script": null,
+      "setup": {
+        "cache": "empty",
+        "system_dirs": [],
+        "lock": null,
+        "before_index_rename_hook": null,
+        "held": []
+      },
+      "request": {
+        "spelling": "t-other-layer-type-only",
+        "platform": "linux-arm64",
+        "offline": false,
+        "frozen": false,
+        "lock_write": false,
+        "update": false,
+        "allow_unsigned": false,
+        "trust": "test",
+        "bases": [
+          "{base}"
+        ],
+        "own_fingerprint": null,
+        "prune": null,
+        "allow_revoked": false,
+        "require_revocation_check": false,
+        "opens": null
+      },
+      "env": {},
+      "expect": {
+        "ok": false,
+        "version": null,
+        "build": null,
+        "manifest": null,
+        "library_sha256": null,
+        "code": "CHTYPES_ARTIFACT_UNTRUSTED",
+        "sleeps": [],
+        "warnings": [],
+        "requests": {
+          "max": null,
+          "none_matching": [],
+          "auth_on_second_origin": false
+        },
+        "lock_after": null,
+        "tags": null,
+        "records_intact": [],
+        "message_contains": "unreadable referrers skipped: 1",
+        "message_excludes": [],
+        "resolutions": null,
+        "prune": null,
+        "warnings_max": null,
+        "stored_revocations": []
+      }
+    },
+    {
+      "id": "multiple-referrers-one-bundle-repeated-key-first",
+      "tree": "trust-repeated-key",
+      "transports": [
+        "file",
+        "http"
+      ],
+      "http_script": null,
+      "setup": {
+        "cache": "empty",
+        "system_dirs": [],
+        "lock": null,
+        "before_index_rename_hook": null,
+        "held": []
+      },
+      "request": {
+        "spelling": "t-bundle-repeated-key-first",
+        "platform": "linux-arm64",
+        "offline": false,
+        "frozen": false,
+        "lock_write": false,
+        "update": false,
+        "allow_unsigned": false,
+        "trust": "test",
+        "bases": [
+          "{base}"
+        ],
+        "own_fingerprint": null,
+        "prune": null,
+        "allow_revoked": false,
+        "require_revocation_check": false,
+        "opens": null
+      },
+      "env": {},
+      "expect": {
+        "ok": true,
+        "version": "26.8.6.1",
+        "build": "20260806.000001",
+        "manifest": "sha256:dcc42499ca479a75bb69289b6a538fb40c88554d5931df9bfd4b3588e817052c",
+        "library_sha256": "708d25d29f2b5cd0b21a0e4faa710552513c06876a29520baa4a802d4a05777d",
+        "code": null,
+        "sleeps": [],
+        "warnings": [],
+        "requests": {
+          "max": null,
+          "none_matching": [],
+          "auth_on_second_origin": false
+        },
+        "lock_after": null,
+        "tags": null,
+        "records_intact": [],
+        "message_contains": null,
+        "message_excludes": [],
+        "resolutions": null,
+        "prune": null,
+        "warnings_max": null,
+        "stored_revocations": []
+      }
+    },
+    {
+      "id": "bundle-repeated-key-only",
+      "tree": "trust-repeated-key",
+      "transports": [
+        "file",
+        "http"
+      ],
+      "http_script": null,
+      "setup": {
+        "cache": "empty",
+        "system_dirs": [],
+        "lock": null,
+        "before_index_rename_hook": null,
+        "held": []
+      },
+      "request": {
+        "spelling": "t-bundle-repeated-key-only",
+        "platform": "linux-arm64",
+        "offline": false,
+        "frozen": false,
+        "lock_write": false,
+        "update": false,
+        "allow_unsigned": false,
+        "trust": "test",
+        "bases": [
+          "{base}"
+        ],
+        "own_fingerprint": null,
+        "prune": null,
+        "allow_revoked": false,
+        "require_revocation_check": false,
+        "opens": null
+      },
+      "env": {},
+      "expect": {
+        "ok": false,
+        "version": null,
+        "build": null,
+        "manifest": null,
+        "library_sha256": null,
+        "code": "CHTYPES_ARTIFACT_UNTRUSTED",
+        "sleeps": [],
+        "warnings": [],
+        "requests": {
+          "max": null,
+          "none_matching": [],
+          "auth_on_second_origin": false
+        },
+        "lock_after": null,
+        "tags": null,
+        "records_intact": [],
+        "message_contains": "unreadable referrers skipped: 1",
+        "message_excludes": [],
+        "resolutions": null,
+        "prune": null,
+        "warnings_max": null,
+        "stored_revocations": []
+      }
+    },
+    {
+      "id": "multiple-referrers-one-envelope-repeated-key-first",
+      "tree": "trust-repeated-key",
+      "transports": [
+        "file",
+        "http"
+      ],
+      "http_script": null,
+      "setup": {
+        "cache": "empty",
+        "system_dirs": [],
+        "lock": null,
+        "before_index_rename_hook": null,
+        "held": []
+      },
+      "request": {
+        "spelling": "t-envelope-repeated-key-first",
+        "platform": "linux-arm64",
+        "offline": false,
+        "frozen": false,
+        "lock_write": false,
+        "update": false,
+        "allow_unsigned": false,
+        "trust": "test",
+        "bases": [
+          "{base}"
+        ],
+        "own_fingerprint": null,
+        "prune": null,
+        "allow_revoked": false,
+        "require_revocation_check": false,
+        "opens": null
+      },
+      "env": {},
+      "expect": {
+        "ok": true,
+        "version": "26.8.6.3",
+        "build": "20260806.000003",
+        "manifest": "sha256:18ea9197eba4cb284e9a4f5f23652b5be52c3c576fd8cc971b0363629795663d",
+        "library_sha256": "e8c339ce7f2d9c76121be9871f2bbbc34eeb467279dcd776805c0e8e1ac1c1e0",
+        "code": null,
+        "sleeps": [],
+        "warnings": [],
+        "requests": {
+          "max": null,
+          "none_matching": [],
+          "auth_on_second_origin": false
+        },
+        "lock_after": null,
+        "tags": null,
+        "records_intact": [],
+        "message_contains": null,
+        "message_excludes": [],
+        "resolutions": null,
+        "prune": null,
+        "warnings_max": null,
+        "stored_revocations": []
+      }
+    },
+    {
+      "id": "envelope-repeated-key-only",
+      "tree": "trust-repeated-key",
+      "transports": [
+        "file",
+        "http"
+      ],
+      "http_script": null,
+      "setup": {
+        "cache": "empty",
+        "system_dirs": [],
+        "lock": null,
+        "before_index_rename_hook": null,
+        "held": []
+      },
+      "request": {
+        "spelling": "t-envelope-repeated-key-only",
+        "platform": "linux-arm64",
+        "offline": false,
+        "frozen": false,
+        "lock_write": false,
+        "update": false,
+        "allow_unsigned": false,
+        "trust": "test",
+        "bases": [
+          "{base}"
+        ],
+        "own_fingerprint": null,
+        "prune": null,
+        "allow_revoked": false,
+        "require_revocation_check": false,
+        "opens": null
+      },
+      "env": {},
+      "expect": {
+        "ok": false,
+        "version": null,
+        "build": null,
+        "manifest": null,
+        "library_sha256": null,
+        "code": "CHTYPES_ARTIFACT_UNTRUSTED",
+        "sleeps": [],
+        "warnings": [],
+        "requests": {
+          "max": null,
+          "none_matching": [],
+          "auth_on_second_origin": false
+        },
+        "lock_after": null,
+        "tags": null,
+        "records_intact": [],
+        "message_contains": "unreadable referrers skipped: 1",
+        "message_excludes": [],
+        "resolutions": null,
+        "prune": null,
+        "warnings_max": null,
+        "stored_revocations": []
+      }
+    },
+    {
+      "id": "signature-repeated-key-only",
+      "tree": "trust-repeated-key",
+      "transports": [
+        "file",
+        "http"
+      ],
+      "http_script": null,
+      "setup": {
+        "cache": "empty",
+        "system_dirs": [],
+        "lock": null,
+        "before_index_rename_hook": null,
+        "held": []
+      },
+      "request": {
+        "spelling": "t-signature-repeated-key-only",
+        "platform": "linux-arm64",
+        "offline": false,
+        "frozen": false,
+        "lock_write": false,
+        "update": false,
+        "allow_unsigned": false,
+        "trust": "test",
+        "bases": [
+          "{base}"
+        ],
+        "own_fingerprint": null,
+        "prune": null,
+        "allow_revoked": false,
+        "require_revocation_check": false,
+        "opens": null
+      },
+      "env": {},
+      "expect": {
+        "ok": false,
+        "version": null,
+        "build": null,
+        "manifest": null,
+        "library_sha256": null,
+        "code": "CHTYPES_ARTIFACT_UNTRUSTED",
+        "sleeps": [],
+        "warnings": [],
+        "requests": {
+          "max": null,
+          "none_matching": [],
+          "auth_on_second_origin": false
+        },
+        "lock_after": null,
+        "tags": null,
+        "records_intact": [],
+        "message_contains": "unreadable referrers skipped: 1",
+        "message_excludes": [],
+        "resolutions": null,
+        "prune": null,
+        "warnings_max": null,
+        "stored_revocations": []
+      }
+    },
+    {
+      "id": "multiple-referrers-one-statement-repeated-key-unverified-first",
+      "tree": "trust-repeated-key",
+      "transports": [
+        "file",
+        "http"
+      ],
+      "http_script": null,
+      "setup": {
+        "cache": "empty",
+        "system_dirs": [],
+        "lock": null,
+        "before_index_rename_hook": null,
+        "held": []
+      },
+      "request": {
+        "spelling": "t-statement-repeated-key-unverified-first",
+        "platform": "linux-arm64",
+        "offline": false,
+        "frozen": false,
+        "lock_write": false,
+        "update": false,
+        "allow_unsigned": false,
+        "trust": "test",
+        "bases": [
+          "{base}"
+        ],
+        "own_fingerprint": null,
+        "prune": null,
+        "allow_revoked": false,
+        "require_revocation_check": false,
+        "opens": null
+      },
+      "env": {},
+      "expect": {
+        "ok": true,
+        "version": "26.8.6.6",
+        "build": "20260806.000006",
+        "manifest": "sha256:0590ca70332555025c7ca6b7e47ca3ef90c04e0530696ad05a713c64dad02ae1",
+        "library_sha256": "e7e4d15935dd3627641f5d20510bd60bdb247ed9e09475ebe36ddecec6f55e89",
+        "code": null,
+        "sleeps": [],
+        "warnings": [],
+        "requests": {
+          "max": null,
+          "none_matching": [],
+          "auth_on_second_origin": false
+        },
+        "lock_after": null,
+        "tags": null,
+        "records_intact": [],
+        "message_contains": null,
+        "message_excludes": [],
+        "resolutions": null,
+        "prune": null,
+        "warnings_max": null,
+        "stored_revocations": []
+      }
+    },
+    {
+      "id": "statement-repeated-key-unverified-only",
+      "tree": "trust-repeated-key",
+      "transports": [
+        "file",
+        "http"
+      ],
+      "http_script": null,
+      "setup": {
+        "cache": "empty",
+        "system_dirs": [],
+        "lock": null,
+        "before_index_rename_hook": null,
+        "held": []
+      },
+      "request": {
+        "spelling": "t-statement-repeated-key-unverified-only",
+        "platform": "linux-arm64",
+        "offline": false,
+        "frozen": false,
+        "lock_write": false,
+        "update": false,
+        "allow_unsigned": false,
+        "trust": "test",
+        "bases": [
+          "{base}"
+        ],
+        "own_fingerprint": null,
+        "prune": null,
+        "allow_revoked": false,
+        "require_revocation_check": false,
+        "opens": null
+      },
+      "env": {},
+      "expect": {
+        "ok": false,
+        "version": null,
+        "build": null,
+        "manifest": null,
+        "library_sha256": null,
+        "code": "CHTYPES_ARTIFACT_UNTRUSTED",
+        "sleeps": [],
+        "warnings": [],
+        "requests": {
+          "max": null,
+          "none_matching": [],
+          "auth_on_second_origin": false
+        },
+        "lock_after": null,
+        "tags": null,
+        "records_intact": [],
+        "message_contains": null,
+        "message_excludes": [],
+        "resolutions": null,
+        "prune": null,
+        "warnings_max": null,
+        "stored_revocations": []
+      }
+    },
+    {
+      "id": "statement-repeated-key-after-valid-signature-first",
+      "tree": "trust-repeated-key",
+      "transports": [
+        "file",
+        "http"
+      ],
+      "http_script": null,
+      "setup": {
+        "cache": "empty",
+        "system_dirs": [],
+        "lock": null,
+        "before_index_rename_hook": null,
+        "held": []
+      },
+      "request": {
+        "spelling": "t-statement-repeated-key-first",
+        "platform": "linux-arm64",
+        "offline": false,
+        "frozen": false,
+        "lock_write": false,
+        "update": false,
+        "allow_unsigned": false,
+        "trust": "test",
+        "bases": [
+          "{base}"
+        ],
+        "own_fingerprint": null,
+        "prune": null,
+        "allow_revoked": false,
+        "require_revocation_check": false,
+        "opens": null
+      },
+      "env": {},
+      "expect": {
+        "ok": false,
+        "version": null,
+        "build": null,
+        "manifest": null,
+        "library_sha256": null,
+        "code": "CHTYPES_ARTIFACT_CORRUPT",
         "sleeps": [],
         "warnings": [],
         "requests": {
@@ -13953,6 +15015,67 @@
         "resolutions": null,
         "prune": null,
         "warnings_max": null,
+        "stored_revocations": []
+      }
+    },
+    {
+      "id": "install-revocation-repeated-key-ignored",
+      "tree": "revocation-repeated-key",
+      "transports": [
+        "file",
+        "http"
+      ],
+      "http_script": null,
+      "setup": {
+        "cache": "empty",
+        "system_dirs": [],
+        "lock": null,
+        "before_index_rename_hook": null,
+        "held": []
+      },
+      "request": {
+        "spelling": "26.13.20.1",
+        "platform": "linux-arm64",
+        "offline": false,
+        "frozen": false,
+        "lock_write": false,
+        "update": false,
+        "allow_unsigned": false,
+        "trust": "test",
+        "bases": [
+          "{base}"
+        ],
+        "own_fingerprint": null,
+        "prune": null,
+        "allow_revoked": false,
+        "require_revocation_check": false,
+        "opens": null
+      },
+      "env": {},
+      "expect": {
+        "ok": true,
+        "version": "26.13.20.1",
+        "build": "20261013.000020",
+        "manifest": "sha256:bb37244747d41268d788f10796fd0a42894567fe09f46791d45825713a19cfe9",
+        "library_sha256": "8b94e1a678a384bd450faf31af04ac8a9e1d4f4adca2f74c910c96cbf195fab5",
+        "code": null,
+        "sleeps": [],
+        "warnings": [
+          "revocation sha256:4b176001b33933df8a00e5510b3ed3e77d2d78fd1e9a423e775cd437a8426d28 for manifest sha256:bb37244747d41268d788f10796fd0a42894567fe09f46791d45825713a19cfe9 does not verify and is ignored"
+        ],
+        "requests": {
+          "max": null,
+          "none_matching": [],
+          "auth_on_second_origin": false
+        },
+        "lock_after": null,
+        "tags": null,
+        "records_intact": [],
+        "message_contains": null,
+        "message_excludes": [],
+        "resolutions": null,
+        "prune": null,
+        "warnings_max": 1,
         "stored_revocations": []
       }
     }

@@ -195,8 +195,9 @@ export async function localSignatureReferrers(
 
 /**
  * Tries each of `refs` (the signature referrers of one platform manifest)
- * in order: its own layer (the bundle JSON) against `trustedKeys`, accepting
- * the first whose verified statement names `layer`'s digest as its subject.
+ * in order: its own layer (the bundle JSON, of the bundle media type) against
+ * `trustedKeys`, accepting the first whose verified statement names `layer`'s
+ * digest as its subject.
  */
 async function findLocalSignature(
   blobsSourceDir: string,
@@ -205,6 +206,7 @@ async function findLocalSignature(
   trustedKeys: readonly TrustedKey[],
 ): Promise<LocalSignature | undefined> {
   for (const { hex, manifest: candidateManifest } of refs) {
+    if (candidateManifest.layer.mediaType !== MEDIA_TYPE_BUNDLE) continue;
     const bundleBytes = await readLocalBlob(blobsSourceDir, hexOfDigest(candidateManifest.layer.digest));
     if (bundleBytes === undefined) continue;
     const verified = verifyBundleSignature(bundleBytes, trustedKeys);

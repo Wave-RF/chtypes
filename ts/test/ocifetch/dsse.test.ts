@@ -14,14 +14,17 @@ import {
   checkArtifactStatement,
   checkGenericStatement,
   dssePAE,
+  isReadableBundle,
   parseJsonNoDuplicates,
   parseStatement,
+  requireBundleLayer,
+  skippedDetail,
   verifyBundleSignature,
   verifyEd25519,
   versionWithinRequest,
 } from '../../src/ocifetch/dsse.js';
 import { ArtifactCorruptError } from '../../src/ocifetch/errors.js';
-import { DSSE_PAYLOAD_TYPE } from '../../src/ocifetch/constants.gen.js';
+import { DSSE_MAX_SIGNATURES, DSSE_PAYLOAD_TYPE, MEDIA_TYPE_BUNDLE } from '../../src/ocifetch/constants.gen.js';
 import type { TrustedKey } from '../../src/ocifetch/types.js';
 import { useFetchV1ForTests } from '../../src/ocifetch/channel.js';
 
@@ -142,6 +145,81 @@ describe('verifyBundleSignature', () => {
     };
     const result = verifyBundleSignature(Buffer.from(JSON.stringify(bundle)), [trusted]);
     expect(result).toBeUndefined();
+  });
+});
+
+describe('isReadableBundle', () => {
+  const { trusted, privateKey } = freshKey();
+  const good = bundleFor(statementFor(), privateKey, trusted.keyid);
+  const edit = (change: (envelope: Record<string, unknown>) => void): Buffer => {
+    const doc = JSON.parse(good.toString('utf8')) as { dsseEnvelope: Record<string, unknown> };
+    change(doc.dsseEnvelope);
+    return Buffer.from(JSON.stringify(doc), 'utf8');
+  };
+
+  it('reads a bundle whether or not a trusted key signed it', () => {
+    expect(isReadableBundle(good)).toBe(true);
+    expect(verifyBundleSignature(good, [trusted])?.signedBy).toBe(trusted.keyid);
+    expect(verifyBundleSignature(good, [freshKey().trusted])).toBeUndefined();
+  });
+
+  it.each([
+    ['not JSON', Buffer.from('not json\n', 'utf8')],
+    ['empty', Buffer.alloc(0)],
+    ['a JSON array', Buffer.from('[]\n', 'utf8')],
+    ['a JSON string', Buffer.from('"text"', 'utf8')],
+    ['no envelope', Buffer.from('{"mediaType":"application/vnd.example.bundle+json"}', 'utf8')],
+    ['another payloadType', edit((e) => { e['payloadType'] = 'application/vnd.example.payload+json'; })],
+    ['a payload that is not base64', edit((e) => { e['payload'] = 'not base64 !'; })],
+    ['a payload that is not a string', edit((e) => { e['payload'] = 7; })],
+    ['no signatures', edit((e) => { e['signatures'] = []; })],
+    ['a key twice in the bundle', Buffer.from(good.toString('utf8').replace('{', '{"mediaType":"application/vnd.example+json",'), 'utf8')],
+    ['a key twice in the envelope', Buffer.from(good.toString('utf8').replace('"payloadType":', '"payloadType":"x","payloadType":'), 'utf8')],
+    ['a key twice in a signature', Buffer.from(good.toString('utf8').replace('"sig":', '"sig":"AAAA","sig":'), 'utf8')],
+    ['signatures that are not a list', edit((e) => { e['signatures'] = {}; })],
+  ])('does not read %s, and it does not verify', (_name, bytes) => {
+    expect(isReadableBundle(bytes)).toBe(false);
+    expect(verifyBundleSignature(bytes, [trusted])).toBeUndefined();
+  });
+
+  it('reads an envelope at the signature cap, and not one over it', () => {
+    const repeated = (n: number): Buffer =>
+      edit((e) => {
+        const [one] = e['signatures'] as unknown[];
+        e['signatures'] = Array.from({ length: n }, () => one);
+      });
+    const atCap = repeated(DSSE_MAX_SIGNATURES);
+    expect(isReadableBundle(atCap)).toBe(true);
+    expect(verifyBundleSignature(atCap, [trusted])?.signedBy).toBe(trusted.keyid);
+    const overCap = repeated(DSSE_MAX_SIGNATURES + 1);
+    expect(isReadableBundle(overCap)).toBe(false);
+    expect(verifyBundleSignature(overCap, [trusted])).toBeUndefined();
+  });
+});
+
+describe('requireBundleLayer', () => {
+  const referrer = (mediaType: string) => ({
+    digest: `sha256:${'a'.repeat(64)}`,
+    bytes: Buffer.alloc(0),
+    layer: { mediaType, digest: `sha256:${'b'.repeat(64)}`, size: 1 },
+    config: undefined,
+  });
+
+  it('accepts a referrer whose layer is of the bundle media type', () => {
+    expect(() => requireBundleLayer(referrer(MEDIA_TYPE_BUNDLE))).not.toThrow();
+  });
+
+  it('refuses a referrer whose layer is of another media type', () => {
+    expect(() => requireBundleLayer(referrer('application/vnd.example.layer+json'))).toThrow(ArtifactCorruptError);
+    expect(() => requireBundleLayer(referrer(''))).toThrow(ArtifactCorruptError);
+  });
+});
+
+describe('skippedDetail', () => {
+  it('is empty when nothing was skipped, and names the count otherwise', () => {
+    expect(skippedDetail(0)).toBe('');
+    expect(skippedDetail(1)).toBe('; unreadable referrers skipped: 1');
+    expect(skippedDetail(3)).toBe('; unreadable referrers skipped: 3');
   });
 });
 

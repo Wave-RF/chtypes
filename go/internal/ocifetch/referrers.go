@@ -105,26 +105,28 @@ func appendMatchingArtifactType(into []Descriptor, idx *ReferrersIndex, artifact
 	return into
 }
 
-// fetchReferrerContent resolves one referrer descriptor (from findReferrers)
-// to its content bytes. A referrer is itself a one-layer OCI manifest; this
-// fetches that manifest by digest, verifies it against desc, then fetches
-// and verifies its single layer. It returns the layer bytes, the layer's own
-// digest ("bundle" in Resolved.Digests) and the referrer manifest's digest
-// ("bundle_manifest").
+// fetchReferrerContent resolves one signature referrer descriptor (from
+// findReferrers) to its bundle bytes. A referrer is itself a one-layer OCI
+// manifest; this fetches that manifest by digest, verifies it against desc,
+// then fetches and verifies its single layer, which must be of the bundle
+// media type. It returns the layer bytes, the layer's own digest ("bundle" in
+// Resolved.Digests) and the referrer manifest's digest ("bundle_manifest").
 func (s *session) fetchReferrerContent(ctx context.Context, bases []string, desc Descriptor) (body []byte, layerDigest, manifestDigest Digest, err error) {
-	return s.fetchReferrerContentMax(ctx, bases, desc, BundleMaxBytes)
+	return s.fetchReferrerContentWith(ctx, bases, desc, MediaTypeBundle, BundleMaxBytes, false)
 }
 
-// fetchReferrerContentMax is fetchReferrerContent with the layer's size cap
-// named by the caller: a signature bundle is small, a goldens document is
-// not (maxBytes 0 means the transport's default ceiling).
+// fetchReferrerContentMax is fetchReferrerContent for a referrer that is not
+// a signature: a layer of any media type, with the layer's size cap named by
+// the caller (a goldens document is not small; maxBytes 0 means the
+// transport's default ceiling).
 func (s *session) fetchReferrerContentMax(ctx context.Context, bases []string, desc Descriptor, maxBytes int64) (body []byte, layerDigest, manifestDigest Digest, err error) {
-	return s.fetchReferrerContentWith(ctx, bases, desc, maxBytes, false)
+	return s.fetchReferrerContentWith(ctx, bases, desc, "", maxBytes, false)
 }
 
-// fetchReferrerContentWith is fetchReferrerContentMax with single, the
+// fetchReferrerContentWith fetches one referrer's single layer. layerType,
+// when not empty, is the media type that layer must have. single is the
 // installed-build revocation check's one attempt per request.
-func (s *session) fetchReferrerContentWith(ctx context.Context, bases []string, desc Descriptor, maxBytes int64, single bool) (body []byte, layerDigest, manifestDigest Digest, err error) {
+func (s *session) fetchReferrerContentWith(ctx context.Context, bases []string, desc Descriptor, layerType string, maxBytes int64, single bool) (body []byte, layerDigest, manifestDigest Digest, err error) {
 	result, _, err := s.fetchAcrossBases(ctx, bases, "manifests/"+string(desc.Digest), notFoundRetryOnLast,
 		requestOptions{maxBytes: ManifestMaxBytes, accept: manifestAccept, single: single})
 	if err != nil {
@@ -142,6 +144,10 @@ func (s *session) fetchReferrerContentWith(ctx context.Context, bases []string, 
 			"referrer manifest at %s carries %d layers, expected exactly 1", result.url, len(m.Layers))
 	}
 	layerDesc := m.Layers[0]
+	if layerType != "" && layerDesc.MediaType != layerType {
+		return nil, "", "", newError(CodeArtifactCorrupt, "", "", result.url, nil,
+			"referrer manifest at %s has a layer of media type %q, expected %q", result.url, layerDesc.MediaType, layerType)
+	}
 	blobResult, _, err := s.fetchAcrossBases(ctx, bases, "blobs/"+string(layerDesc.Digest), notFoundRetryOnLast,
 		requestOptions{maxBytes: maxBytes, single: single})
 	if err != nil {
@@ -172,12 +178,14 @@ func (s *session) verifyManifestTrustListing(ctx context.Context, bases []string
 		return nil, nil, nil, err
 	}
 
+	skipped := 0
 	for _, cand := range listing.signatures {
 		body, bundleDigest, bundleManifestDigest, ferr := s.fetchReferrerContent(ctx, bases, cand)
 		if isGone(ferr) {
 			return nil, nil, nil, ferr
 		}
 		if ferr != nil {
+			skipped++
 			continue
 		}
 		vr, verr := verifyBundle(body, trustedKeys)
@@ -185,6 +193,9 @@ func (s *session) verifyManifestTrustListing(ctx context.Context, bases []string
 			return nil, nil, nil, newError(CodeArtifactCorrupt, request, platform.Key, "", verr, "signed statement is corrupt: %v", verr)
 		}
 		if !vr.verified {
+			if vr.unreadable {
+				skipped++
+			}
 			continue
 		}
 		if cerr := validateStatement(vr.statement, PredicateTypeArtifact, layerDigest, &platform, request); cerr != nil {
@@ -201,7 +212,7 @@ func (s *session) verifyManifestTrustListing(ctx context.Context, bases []string
 		return nil, listing, []string{"chtypes: no referrer signature verified under a trusted key; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned"}, nil
 	}
 	return nil, nil, nil, newError(CodeArtifactUntrusted, request, platform.Key, "", nil,
-		"no referrer signature for manifest %s verifies under a trusted key", manifestDigest)
+		"no referrer signature for manifest %s verifies under a trusted key%s", manifestDigest, skippedDetail(skipped))
 }
 
 // verifiedStatement is the accepted signature for one signed object.

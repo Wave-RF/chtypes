@@ -82,9 +82,12 @@ func keyIDFor(pub ed25519.PublicKey) string {
 // bundleVerifyResult is the outcome of checking one candidate bundle's
 // cryptographic signature, before any statement-content check.
 type bundleVerifyResult struct {
-	verified  bool
-	keyID     string
-	statement *Statement
+	verified bool
+	// unreadable is set when body is not a signature bundle this fetcher
+	// reads, so no signature in it was checked; it is never set with verified.
+	unreadable bool
+	keyID      string
+	statement  *Statement
 	// payload is the authenticated DSSE payload (the exact statement bytes
 	// the signature covers), kept for the few readers that need a token the
 	// decoded Statement has already normalized (a number's spelling).
@@ -97,25 +100,27 @@ type bundleVerifyResult struct {
 // v0's SHA256SUMS.sig comment line follows). A bundle that is malformed, or
 // whose payloadType is wrong, or whose signature count exceeds
 // DSSEMaxSignatures, simply does not verify (verified=false, err=nil) so the
-// caller can try another referrer; an error is returned only once a
+// caller can try another referrer, and is reported as unreadable so the caller
+// can say how many it skipped; an error is returned only once a
 // signature DID verify but the payload underneath it fails to parse, which
 // is CHTYPES_ARTIFACT_CORRUPT rather than CHTYPES_ARTIFACT_UNTRUSTED,
 // because a trusted key signed it.
 func verifyBundle(body []byte, trustedKeys []ed25519.PublicKey) (bundleVerifyResult, error) {
+	unreadable := bundleVerifyResult{unreadable: true}
 	var bundle sigstoreBundle
 	if err := strictUnmarshal(body, &bundle); err != nil {
-		return bundleVerifyResult{}, nil
+		return unreadable, nil
 	}
 	if bundle.DSSEEnvelope.PayloadType != DSSEPayloadType {
-		return bundleVerifyResult{}, nil
+		return unreadable, nil
 	}
 	sigs := bundle.DSSEEnvelope.Signatures
 	if len(sigs) == 0 || len(sigs) > DSSEMaxSignatures {
-		return bundleVerifyResult{}, nil
+		return unreadable, nil
 	}
 	payload, err := base64.StdEncoding.DecodeString(bundle.DSSEEnvelope.Payload)
 	if err != nil {
-		return bundleVerifyResult{}, nil
+		return unreadable, nil
 	}
 	message := pae(bundle.DSSEEnvelope.PayloadType, payload)
 
@@ -144,6 +149,18 @@ func verifyBundle(body []byte, trustedKeys []ed25519.PublicKey) (bundleVerifyRes
 		return bundleVerifyResult{}, fmt.Errorf("signed statement payload is not valid JSON: %w", err)
 	}
 	return bundleVerifyResult{verified: true, keyID: keyIDFor(matched), statement: &stmt, payload: payload}, nil
+}
+
+// skippedDetail is what a CHTYPES_ARTIFACT_UNTRUSTED message ends with when
+// n referrers of the signature artifactType were skipped as unreadable: ones
+// that could not be fetched, are not one layer of the bundle media type, or
+// hold no bundle this fetcher reads (docs/guides/fetch-v1.md §4). It is empty
+// for n == 0.
+func skippedDetail(n int) string {
+	if n == 0 {
+		return ""
+	}
+	return fmt.Sprintf("; unreadable referrers skipped: %d", n)
 }
 
 // validateStatement checks a verified statement against the request

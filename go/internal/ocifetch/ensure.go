@@ -1396,12 +1396,13 @@ func (l *layout) bundleReferrers(layers map[Digest]bool) map[Digest][]localRefer
 	return out
 }
 
-// verifyLocalBundle returns the first of refs whose one layer is a bundle
-// that verifies under trustedKeys and whose statement validates against
-// layerDigest (and against platform and request, when platform is not nil).
+// verifyLocalBundle returns the first of refs whose one layer, of the bundle
+// media type, is a bundle that verifies under trustedKeys and whose statement
+// validates against layerDigest (and against platform and request, when
+// platform is not nil).
 func verifyLocalBundle(l *layout, refs []localReferrer, trustedKeys []ed25519.PublicKey, layerDigest Digest, platform *Platform, request string) *verifiedStatement {
 	for _, ref := range refs {
-		if len(ref.manifest.Layers) != 1 {
+		if len(ref.manifest.Layers) != 1 || ref.manifest.Layers[0].MediaType != MediaTypeBundle {
 			continue
 		}
 		bundleBody, ok := l.readBlob(ref.manifest.Layers[0].Digest)
@@ -1487,12 +1488,14 @@ func FetchSigned(ctx context.Context, repositorySuffix, ref, predicateType strin
 	if err != nil {
 		return nil, err
 	}
+	skipped := 0
 	for _, cand := range candidates {
 		body, bundleDigest, bundleManifestDigest, ferr := s.fetchReferrerContent(ctx, bases, cand)
 		if isGone(ferr) {
 			return nil, ferr
 		}
 		if ferr != nil {
+			skipped++
 			continue
 		}
 		vr, verr := verifyBundle(body, ro.trustedKeys)
@@ -1500,6 +1503,9 @@ func FetchSigned(ctx context.Context, repositorySuffix, ref, predicateType strin
 			return nil, newError(CodeArtifactCorrupt, ref, "", base, verr, "signed statement is corrupt: %v", verr)
 		}
 		if !vr.verified {
+			if vr.unreadable {
+				skipped++
+			}
 			continue
 		}
 		if cerr := validateStatement(vr.statement, predicateType, layerDesc.Digest, nil, ""); cerr != nil {
@@ -1519,7 +1525,7 @@ func FetchSigned(ctx context.Context, repositorySuffix, ref, predicateType strin
 			Warnings: []string{"chtypes: no signature found; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned"},
 		}, nil
 	}
-	return nil, newError(CodeArtifactUntrusted, ref, "", base, nil, "no referrer signature verifies under a trusted key")
+	return nil, newError(CodeArtifactUntrusted, ref, "", base, nil, "no referrer signature verifies under a trusted key%s", skippedDetail(skipped))
 }
 
 // ensureFrozen implements --frozen: skip resolution entirely, fetch the

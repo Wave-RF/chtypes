@@ -36,6 +36,10 @@ func buildAll() *FileSet {
 	cases = append(cases, buildResolveCases(fs)...)
 	cases = append(cases, buildTrustCases(fs)...)
 	cases = append(cases, buildTrustReferrerCases(fs)...)
+	cases = append(cases, buildTrustReferrerRefusedCases(fs)...)
+	cases = append(cases, buildTrustSignatureCapCases(fs)...)
+	cases = append(cases, buildTrustLayerTypeCases(fs)...)
+	cases = append(cases, buildTrustRepeatedKeyCases(fs)...)
 	cases = append(cases, buildBytesCases(fs)...)
 	cases = append(cases, buildCacheCases(fs)...)
 	cases = append(cases, buildRecordCases(fs)...)
@@ -47,6 +51,7 @@ func buildAll() *FileSet {
 	cases = append(cases, buildResolveBuildCases(fs)...)
 	cases = append(cases, buildPruneCases(fs)...)
 	cases = append(cases, buildRevocationCases(fs)...)
+	cases = append(cases, buildRevocationRepeatedKeyCases(fs)...)
 
 	checkUniqueIDs(cases)
 	checkOnlineTagsExist(cases)
