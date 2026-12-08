@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import collections
 import contextlib
+import dataclasses
 import hashlib
 import json
 import os
@@ -50,7 +51,6 @@ from chtypes._ocifetch._dsse import (
 )
 from chtypes._ocifetch._ensure import (
     Clock,
-    Options,
     Request,
     check_installed,
     ensure,
@@ -66,6 +66,7 @@ from chtypes._ocifetch._oci import manifest_layer_descriptor, manifest_single_la
 from chtypes._ocifetch._prune import Superseded, prune
 from chtypes._ocifetch._resolve import Resolution, resolve
 from chtypes._ocifetch._unpack import unpack_tar_zst
+from chtypes.registry import FetchOptions
 
 FIXTURES_ENV = "CHTYPES_V1_CONFORMANCE"
 REPORT_ENV = "CHTYPES_V1_REPORT"
@@ -215,6 +216,7 @@ def _expand_base(
     case_id: str,
     http_port: int | None,
     http_port2: int | None = None,
+    registry_base: str | None = None,
 ) -> str:
     if "{base}" not in template and "{base2}" not in template:
         return template  # a second, non-templated mirror base, used verbatim.
@@ -239,7 +241,6 @@ def _expand_base(
         # The registry transport expands {base} to CHTYPES_V1_REGISTRY_BASE
         # (the staging run). Unset, the run leaves these pairs out, by name,
         # before any is run (`_not_run_from_env`).
-        registry_base = os.environ.get(REGISTRY_ENV)
         if not registry_base:
             raise RuntimeError(f"registry transport with no {REGISTRY_ENV} set")
         base = registry_base
@@ -544,6 +545,7 @@ def _run_case(
     http_port2: int | None,
     request_log: _RequestLog,
     subroot: str = "",
+    registry_base: str | None = None,
 ) -> tuple[str, str]:
     """Drives one (case, transport) pair through `ensure()`. Returns
     (verdict, detail) for the report (schema: "pass"/"fail")."""
@@ -561,6 +563,7 @@ def _run_case(
             case_id=case["id"],
             http_port=http_port,
             http_port2=http_port2,
+            registry_base=registry_base,
         )
         for b in req["bases"]
     )
@@ -630,19 +633,24 @@ def _run_case(
     # cases reuse manifests across cache directories, which one process never
     # sees in use).
     reset_revocation_memo_for_tests()
-    options = Options(
-        platform=req["platform"],
-        bases=bases,
-        cache_dir=cache_dir,
+    # The case's env map is in the process environment for this pair
+    # (`_case_environment`), and the public options type is the layer that reads
+    # it: it is given what the case's request names, and fills the rest from the
+    # variables. The fixture trust, the clock and the hook are the harness's own.
+    options = dataclasses.replace(
+        FetchOptions(
+            bases=bases,
+            cache_dir=cache_dir,
+            allow_unsigned=True if req["allow_unsigned"] else None,
+            offline=req["offline"],
+            frozen=req["frozen"],
+            lock_path=lock_path if (setup.get("lock") or req.get("lock_write")) else None,
+            lock_write=req["lock_write"],
+            update=req["update"],
+            allow_revoked=req.get("allow_revoked", False),
+            require_revocation_check=req.get("require_revocation_check", False),
+        )._to_options(req["platform"]),
         trusted_keys=trusted_keys,
-        allow_unsigned=req["allow_unsigned"],
-        offline=req["offline"],
-        frozen=req["frozen"],
-        lock_path=lock_path if (setup.get("lock") or req.get("lock_write")) else None,
-        lock_write=req["lock_write"],
-        update=req["update"],
-        allow_revoked=req.get("allow_revoked", False),
-        require_revocation_check=req.get("require_revocation_check", False),
         clock=clock,
         before_index_rename=before_index_rename,
     )
@@ -929,6 +937,33 @@ def _record_row(results: list[dict], row: dict) -> None:
     results.append(row)
 
 
+_CASE_ENV_PREFIX = "CHTYPES_"  # every variable the fetch layer and its callers read
+
+
+@contextlib.contextmanager
+def _case_environment(env: dict[str, str]) -> Iterator[None]:
+    """One pair's process environment: what its case names, and nothing else of
+    the CHTYPES_ namespace. Every such variable the process holds is unset, so
+    a run does not depend on the shell it was started from, and then the case's
+    `env` map is set. On the way out, whatever the pair raised, the environment
+    is put back exactly as it was. The runner translates no variable into an
+    option: the binding reads them.
+
+    The process environment is one per process: pytest runs one test at a time
+    in one process, so no other test runs inside a pair."""
+    names = {n for n in os.environ if n.startswith(_CASE_ENV_PREFIX)} | set(env)
+    before = {n: os.environ.get(n) for n in names}
+    try:
+        for name in names:
+            os.environ.pop(name, None)
+        os.environ.update(env)
+        yield
+    finally:
+        for name in names | {n for n in os.environ if n.startswith(_CASE_ENV_PREFIX)}:
+            os.environ.pop(name, None)
+        os.environ.update({n: v for n, v in before.items() if v is not None})
+
+
 def _run_pair(
     case: dict,
     transport: str,
@@ -947,17 +982,21 @@ def _run_pair(
     as one skipped or failed test with no row for the pairs after it."""
     if transport == "http" and http_server.down:
         return "fail", f"the fixture server is not running: {http_server.down}"
+    # The runner's own variable, read before the pair's environment replaces it.
+    registry_base = os.environ.get(REGISTRY_ENV)
     try:
-        return _run_case(
-            case,
-            transport,
-            fixtures_root=fixtures_root,
-            tmp_path=tmp_path_factory.mktemp(f"{case['id']}-{transport}"),
-            http_port=http_server.port,
-            http_port2=http_server.port2,
-            request_log=request_log,
-            subroot=subroot,
-        )
+        with _case_environment(case["env"]):
+            return _run_case(
+                case,
+                transport,
+                fixtures_root=fixtures_root,
+                tmp_path=tmp_path_factory.mktemp(f"{case['id']}-{transport}"),
+                http_port=http_server.port,
+                http_port2=http_server.port2,
+                request_log=request_log,
+                subroot=subroot,
+                registry_base=registry_base,
+            )
     except pytest.exit.Exception:
         raise
     except (Exception, SystemExit, pytest.skip.Exception, pytest.fail.Exception) as e:
@@ -1311,6 +1350,97 @@ def test_plant_fixture_server_not_found_fails_every_http_pair(
     assert [r for r in rows if r["transport"] == "file" and r["verdict"] != "pass"] == []
     assert f"{len(http_rows)}/{len(rows)} v1 conformance cases failed" in run.failure
     assert "v1 conformance verdict: FAIL" in run.output
+
+
+def test_plant_case_environment(
+    tmp_path: Path,
+    tmp_path_factory,
+    request_log: _RequestLog,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A pair runs in its case's environment and in nothing else of that
+    namespace. With two stray variables in the process environment, and one
+    case given a variable of its own: no pair sees a stray one, only that case's
+    pair sees its variable, the strays are back when the run ends, and no
+    verdict moves."""
+    real = _repo_corpus()
+    stray = {C.ENV_ALLOW_UNSIGNED_NAME: "1", C.ENV_TRUSTED_KEYS_NAME: "0" * 64}
+    own_name, own_value = C.ENV_TOKEN_NAME, "set for one pair"
+    for name, value in stray.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv(own_name, raising=False)
+
+    # The corpus's first cases as a corpus of its own, the second of them given
+    # a variable; every other entry of the corpus is linked beside them.
+    doc = json.loads((real / "cases.json").read_bytes())
+    doc["cases"] = doc["cases"][:26]
+    own_case = doc["cases"][1]["id"]
+    doc["cases"][1]["env"] = {own_name: own_value}
+    short = tmp_path / "short" / "fixtures" / "fetch-v1"
+    short.mkdir(parents=True)
+    (short / "cases.json").write_text(json.dumps(doc), encoding="utf-8")
+    for entry in real.iterdir():
+        if entry.name != "cases.json":
+            (short / entry.name).symlink_to(entry, target_is_directory=entry.is_dir())
+
+    saw: list[tuple[str, str, dict[str, str], str | None]] = []
+    real_run_case = _run_case
+
+    def watching(case: dict, transport: str, **kwargs) -> tuple[str, str]:
+        strays = {n: os.environ[n] for n in stray if n in os.environ}
+        saw.append((case["id"], transport, strays, os.environ.get(own_name)))
+        return real_run_case(case, transport, **kwargs)
+
+    monkeypatch.setattr(sys.modules[__name__], "_run_case", watching)
+    run = _planted_run(
+        short,
+        _FixtureServer(down=_NOT_SELECTED),
+        {"http": _NOT_SELECTED, "registry": _NOT_SELECTED},
+        tmp_path,
+        tmp_path_factory,
+        request_log,
+        monkeypatch,
+        capsys,
+    )
+
+    # The plant happened: the strays were in the process environment around the
+    # run, and the run reached pairs before and after the case with a variable.
+    for name, value in stray.items():
+        assert os.environ.get(name) == value, (
+            f"{name} is {os.environ.get(name)!r} after the run, want {value!r}:"
+            " the run did not put the environment back"
+        )
+    assert own_name not in os.environ, (
+        f"NOT HELD: {own_name}={os.environ[own_name]!r} is still set after the run:"
+        " a case's variable outlived its case"
+    )
+    assert run.aborted is None, f"the run aborted, so the plant cannot be judged: {run.aborted!r}"
+    assert [(i, t) for i, t, _, _ in saw] == run.expected and len(saw) >= 20, (
+        f"the plant did not happen: {len(saw)} pair(s) ran of {len(run.expected)} expected"
+    )
+    for case_id, transport, strays, own in saw:
+        assert not strays, f"NOT HELD: {case_id} [{transport}] ran with {strays} in its environment"
+        if case_id == own_case:
+            assert own == own_value, (
+                f"NOT HELD: {case_id} [{transport}] ran with {own_name}={own!r},"
+                f" want the case's own {own_value!r}"
+            )
+        else:
+            assert own is None, (
+                f"NOT HELD: {case_id} [{transport}] ran with {own_name}={own!r},"
+                f" which belongs to {own_case}"
+            )
+    assert [i for i, _, _, _ in saw].count(own_case) == 1, (
+        f"the plant did not happen: no pair of {own_case} ran"
+    )
+    # No verdict moved: every pair has its row, and every row passes.
+    assert run.failure is None, (
+        f"NOT HELD: the run failed with the stray variables set: {run.failure}"
+    )
+    assert [(r["id"], r["transport"], r["verdict"]) for r in run.rows()] == [
+        (i, t, "pass") for i, t in run.expected
+    ]
 
 
 def test_check_rows_names_each_kind() -> None:

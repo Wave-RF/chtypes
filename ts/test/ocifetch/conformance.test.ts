@@ -27,6 +27,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { Readable } from 'node:stream';
 import { afterAll, describe, expect, it, vi } from 'vitest';
+import { withEnvironment } from '../../src/env.js';
 import { checkInstalled, ensure, fetchSigned, listTags, resolveInstalled } from '../../src/ocifetch/ensure.js';
 import { FIXTURES_REPO_SUFFIX, PREDICATE_TYPE_FIXTURES, PREDICATE_TYPE_GOLDENS, RELEASE_KEYS, TEST_KEYS } from '../../src/ocifetch/constants.gen.js';
 import { ArtifactMissingError, type FetchV1ErrorCode } from '../../src/ocifetch/errors.js';
@@ -398,12 +399,17 @@ interface Live {
   restoreChannel?: (() => void) | undefined;
   report?: { readonly path: string; readonly casesSha256: string; readonly expected: readonly Pair[]; readonly rows: readonly ReportResult[] };
   closed?: boolean;
+  /** The pair under way, in its case's environment. */
+  pair?: Promise<string>;
 }
 
 async function closeRun(live: Live): Promise<void> {
   if (live.closed === true) return;
   live.closed = true;
   live.server?.kill();
+  // A run closed from outside (its test timed out) may have a pair under way:
+  // it settles, and its environment is put back, before the next test starts.
+  await live.pair?.catch(() => undefined);
   live.restoreChannel?.();
   const r = live.report;
   if (r === undefined) return;
@@ -476,12 +482,14 @@ async function runCorpus(run: Run, notRun: NotRun, live: Live = {}, seams: Seams
       for (const transport of c.transports) {
         if (notRun[transport] !== undefined) continue; // named in the selection above, and not an expected pair
         if (closedEarly()) break;
-        const detail =
+        live.pair = inCaseEnv(c.env, async () =>
           transport === 'http' && server === undefined
             ? `the fixture server is not running: ${serverDown}`
-            : await exec(c, transport, dir, run.subroot, server?.port, server?.port2).catch(
+            : exec(c, transport, dir, run.subroot, server?.port, server?.port2).catch(
                 (err: unknown) => `runner threw: ${err instanceof Error ? err.stack ?? err.message : String(err)}`,
-              );
+              ),
+        );
+        const detail = await live.pair;
         const row: ReportResult = { id: c.id, transport, verdict: detail === '' ? 'pass' : 'fail', detail };
         if (seams.keepRow?.(row) ?? true) rows.push(row);
       }
@@ -512,6 +520,44 @@ async function runCorpus(run: Run, notRun: NotRun, live: Live = {}, seams: Seams
     throw new RunFailed(problems.join('\n'));
   }
   console.log(`${run.label} conformance verdict: pass (${counts})`);
+}
+
+/** The namespace of every variable the fetch layer and its callers read. */
+const CASE_ENV_PREFIX = 'CHTYPES_';
+
+/**
+ * One pair's process environment: what its case names, and nothing else of the
+ * CHTYPES_ namespace. Every such variable the process holds is unset, so a run
+ * does not depend on the shell it was started from, and then the case's `env`
+ * map is set. The function returned puts the environment back exactly as it
+ * was. The runner translates no variable into an option: the binding reads
+ * them (`withEnvironment`).
+ *
+ * `process.env` is one per worker. The tests of a worker run one at a time
+ * (nothing here is `concurrent`), and a test file has a worker of its own, so
+ * no other test runs inside a pair. A test that timed out leaves its run going:
+ * `closeRun` waits for that run's pair before the next test starts.
+ */
+function applyCaseEnv(env: Readonly<Record<string, string>>): () => void {
+  const held = (): string[] => Object.keys(process.env).filter((name) => name.startsWith(CASE_ENV_PREFIX));
+  const before = new Map<string, string | undefined>();
+  for (const name of [...held(), ...Object.keys(env)]) before.set(name, process.env[name]);
+  for (const name of before.keys()) delete process.env[name];
+  Object.assign(process.env, env);
+  return () => {
+    for (const name of [...held(), ...before.keys()]) delete process.env[name];
+    for (const [name, value] of before) if (value !== undefined) process.env[name] = value;
+  };
+}
+
+/** Runs one pair in its case's environment, which is put back when the pair settles, however it does. */
+async function inCaseEnv<T>(env: Readonly<Record<string, string>>, pair: () => Promise<T>): Promise<T> {
+  const restore = applyCaseEnv(env);
+  try {
+    return await pair();
+  } finally {
+    restore();
+  }
 }
 
 for (const run of RUNS) {
@@ -599,14 +645,17 @@ async function runOne(
 
     const sleeps: number[] = [];
     const bases = c.request.bases.map((b) => expandBase(b, transport, serverPort, serverPort2, c.id, c.tree, conformanceDir));
-    const token = c.env['CHTYPES_DOWNLOAD_TOKEN'];
 
-    const baseOptions = {
+    // The case's env map is in the process environment for this pair
+    // (applyCaseEnv), and withEnvironment is the layer that reads it: it is
+    // given what the case's request names, and fills the rest from the
+    // variables. The fixture trust, the clock and the hook are the harness's own.
+    const baseOptions = withEnvironment({
       bases,
       platform: c.request.platform,
       offline: c.request.offline,
       frozen: c.request.frozen,
-      allowUnsigned: c.request.allow_unsigned,
+      ...(c.request.allow_unsigned ? { allowUnsigned: true } : {}),
       clock: recordingClock(sleeps),
       cacheDir,
       systemDirs: systemDirRoots,
@@ -614,9 +663,8 @@ async function runOne(
       trustedKeys,
       ...(c.request.allow_revoked === true ? { allowRevoked: true } : {}),
       ...(c.request.require_revocation_check === true ? { requireRevocationCheck: true } : {}),
-      ...(token !== undefined ? { token } : {}),
       ...(beforeIndexRename !== undefined ? { beforeIndexRename } : {}),
-    };
+    });
 
     // records_intact: each named install's directory, as the pre-install left
     // it, compared after the call.
@@ -1043,8 +1091,8 @@ function indexRenameHook(name: string, cacheDir: string): () => Promise<void> {
  * variable set and no network: the corpus is found by path, and only a
  * transport that needs no server is run. Each runs the corpus's first
  * PLANT_CASES cases, enough for a pair before the planted one and several
- * after it: the corpus's whole `file` selection can take this runner minutes
- * on a busy machine.
+ * after it, and for the two cases about an unsigned build: the corpus's whole
+ * `file` selection can take this runner minutes on a busy machine.
  *
  * The corpus lives outside this package, so a bare copy of `ts/` does not have
  * it: then the plants are skipped by name (and say so on stderr). Where
@@ -1057,7 +1105,7 @@ if (!corpusPresent) {
   console.error(`SKIP: the fetch-v1 corpus is absent (${REPO_CORPUS}); the conformance runner's plants did not run`);
 }
 const NOT_SELECTED = 'not selected by this test';
-const PLANT_CASES = 24;
+const PLANT_CASES = 26;
 
 /**
  * The corpus's first `PLANT_CASES` cases, as a corpus of their own somewhere
@@ -1221,6 +1269,63 @@ describe.skipIf(!corpusPresent)('the conformance runner, planted', () => {
     expect(httpRows.filter((r) => r.verdict !== 'fail' || !r.detail.startsWith('the fixture server is not running: ')), 'http rows that do not fail by naming the server').toEqual([]);
     expect(run.rows.filter((r) => r.transport === 'file' && r.verdict !== 'pass')).toEqual([]);
     expect(run.output).toContain('v1 conformance verdict: FAIL');
+  }, 120_000);
+
+  // With two stray variables in the process environment, and one case given a
+  // variable of its own: no pair sees a stray one, only that case's pair sees
+  // its variable, the strays are back when the run ends, and no verdict moves.
+  it("a pair runs in its case's environment and in nothing else of that namespace", async () => {
+    const stray: Readonly<Record<string, string>> = { CHTYPES_ALLOW_UNSIGNED: '1', CHTYPES_TRUSTED_KEYS: '0'.repeat(64) };
+    const ownName = 'CHTYPES_DOWNLOAD_TOKEN';
+    const ownValue = 'set for one pair';
+    const names = [...Object.keys(stray), ownName];
+    const outer = new Map(names.map((name) => [name, process.env[name]] as const));
+    const saw: { id: string; transport: string; strays: string[]; own: string | undefined }[] = [];
+    let ownCase = '';
+    let after: Record<string, string | undefined> = {};
+    let run: Planted;
+    try {
+      Object.assign(process.env, stray);
+      delete process.env[ownName];
+      run = await plantedRun(
+        {
+          runOne: async (...args) => {
+            const strays = Object.keys(stray).flatMap((name) => (process.env[name] === undefined ? [] : [`${name}=${process.env[name]}`]));
+            saw.push({ id: args[0].id, transport: args[1], strays, own: process.env[ownName] });
+            return runOne(...args);
+          },
+        },
+        { http: NOT_SELECTED, registry: NOT_SELECTED },
+        async (dir) => {
+          // The corpus's second case is given a variable of its own.
+          const file = path.join(dir, 'cases.json');
+          const doc = JSON.parse(await readFile(file, 'utf8')) as { cases: { id: string; env: Record<string, string> }[] };
+          const second = doc.cases[1]!;
+          ownCase = second.id;
+          second.env = { [ownName]: ownValue };
+          await writeFile(file, JSON.stringify(doc));
+        },
+      );
+      after = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+    } finally {
+      for (const [name, value] of outer) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
+
+    // The plant happened: the strays were in the process environment around the
+    // run, and the run reached pairs before and after the case with a variable.
+    expect(after, 'the run did not put the environment back').toEqual({ ...stray, [ownName]: undefined });
+    expect(run.aborted, 'the run aborted, so the plant cannot be judged').toBeUndefined();
+    expect(saw.map((s) => ({ id: s.id, transport: s.transport })), 'the plant did not happen: the pairs that ran').toEqual(run.expected);
+    expect(saw.length, 'the plant did not happen: the pairs that ran').toBeGreaterThanOrEqual(20);
+    expect(saw.filter((s) => s.strays.length > 0), 'NOT HELD: pairs that ran with a stray variable in their environment').toEqual([]);
+    expect(saw.filter((s) => s.id === ownCase).map((s) => s.own), `NOT HELD: ${ownCase} did not run, once, with the case's own ${ownName}`).toEqual([ownValue]);
+    expect(saw.filter((s) => s.id !== ownCase && s.own !== undefined), `NOT HELD: pairs that ran with ${ownName}, which belongs to ${ownCase}`).toEqual([]);
+    // No verdict moved: every pair has its row, and every row passes.
+    expect(run.failure?.message, 'NOT HELD: the run failed with the stray variables set').toBeUndefined();
+    expect(run.rows.map((r) => ({ id: r.id, transport: r.transport, verdict: r.verdict }))).toEqual(run.expected.map((pair) => ({ ...pair, verdict: 'pass' })));
   }, 120_000);
 });
 

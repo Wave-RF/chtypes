@@ -296,22 +296,53 @@ struct ReportResult {
 /// otherwise its pairs are left out of the run, by name.
 const RUNNER_TRANSPORTS: &[&str] = &["file", "http", "registry"];
 
-/// One corpus run at a time in this process: the cases set process environment
-/// variables, so two runs must never overlap. Every test here that runs a
-/// corpus holds this for as long as it does.
-static ONE_RUN: Mutex<()> = Mutex::new(());
+/// The mark a process started by `alone` carries: the one test it runs.
+const ENV_ALONE: &str = "OCIFETCH_CONFORMANCE_ALONE";
 
-fn one_run() -> std::sync::MutexGuard<'static, ()> {
-    ONE_RUN
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+/// A corpus run sets process environment variables for its cases, and this
+/// binary also holds the fetch layer's own unit tests, which the test harness
+/// runs on other threads at the same time. So every test that runs a corpus
+/// runs alone: it starts this binary again for exactly itself, on one thread,
+/// and passes when that process does. `true` in that process, which goes on to
+/// the test's body; `false` in the first one, which has nothing more to do.
+fn alone(test: &str) -> bool {
+    let alone_args = [test, "--exact", "--nocapture", "--test-threads=1"];
+    if std::env::var(ENV_ALONE).as_deref() == Ok(test) {
+        // Set by hand, the mark would run a corpus beside the other tests.
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        assert!(
+            args == alone_args,
+            "{ENV_ALONE}={test} is set, and this process was not started by that test \
+             (its arguments are {args:?}): unset it"
+        );
+        return true;
+    }
+    let exe = std::env::current_exe().expect("the path of this test binary");
+    let ran = Command::new(exe)
+        .args(alone_args)
+        .env(ENV_ALONE, test)
+        .output()
+        .expect("starting this test binary again");
+    // What that process printed is this test's own output.
+    let stdout = String::from_utf8_lossy(&ran.stdout);
+    print!("{stdout}");
+    eprint!("{}", String::from_utf8_lossy(&ran.stderr));
+    // Its exit status alone would pass a process that ran no test.
+    assert!(
+        ran.status.success() && stdout.contains("test result: ok. 1 passed; 0 failed;"),
+        "{test}, run alone in a process of its own, did not pass ({}); its output is above",
+        ran.status
+    );
+    false
 }
 
 /// Both corpora run in this one test, one after the other. Each gives its own
 /// verdict: a failing first corpus does not keep the second from running.
 #[test]
 fn conformance() {
-    let _one = one_run();
+    if !alone("conformance") {
+        return;
+    }
     // The fetch-v1 cases specify the v1 contract, and this run speaks it: the
     // ABI v2 dev channel this 2.0.0-dev binding ships narrows it (rules r5 and
     // r6), and its own rules are tests/devchannel.rs. The seam is test-only and
@@ -701,6 +732,64 @@ fn name_pairs(pairs: &[(String, String)]) -> String {
         .join(", ")
 }
 
+/// The namespace of every variable the fetch layer and its callers read.
+const CASE_ENV_PREFIX: &str = "CHTYPES_";
+
+/// One pair's process environment: what its case names, and nothing else of
+/// the `CHTYPES_` namespace. `apply` unsets every such variable the process
+/// holds, so a run does not depend on the shell it was started from, and then
+/// sets the case's `env` map; dropping the value puts the environment back
+/// exactly as it was. The runner translates no variable into an option: the
+/// fetch layer reads them.
+struct CaseEnv {
+    before: Vec<(String, Option<std::ffi::OsString>)>,
+}
+
+impl CaseEnv {
+    fn apply(env: &HashMap<String, String>) -> CaseEnv {
+        let names: std::collections::BTreeSet<String> = std::env::vars_os()
+            .filter_map(|(name, _)| name.into_string().ok())
+            .filter(|name| name.starts_with(CASE_ENV_PREFIX))
+            .chain(env.keys().cloned())
+            .collect();
+        let held = CaseEnv {
+            before: names
+                .into_iter()
+                .map(|name| {
+                    let value = std::env::var_os(&name);
+                    (name, value)
+                })
+                .collect(),
+        };
+        // SAFETY: the process environment is one per process, and no other
+        // thread of this process may read it meanwhile. Every test that runs a
+        // corpus runs alone in a process of its own, on one thread (`alone`).
+        unsafe {
+            for (name, _) in &held.before {
+                std::env::remove_var(name);
+            }
+            for (name, value) in env {
+                std::env::set_var(name, value);
+            }
+        }
+        held
+    }
+}
+
+impl Drop for CaseEnv {
+    fn drop(&mut self) {
+        // SAFETY: as in `apply`.
+        unsafe {
+            for (name, value) in &self.before {
+                match value {
+                    Some(value) => std::env::set_var(name, value),
+                    None => std::env::remove_var(name),
+                }
+            }
+        }
+    }
+}
+
 /// Run one (case, transport) pair, catching a panic from inside `ensure()`
 /// or an assertion mismatch and turning it into a `fail` verdict rather than
 /// aborting the whole suite — one bad case must not hide every other
@@ -715,6 +804,8 @@ fn run_case(
     subroot: Option<&str>,
 ) -> (&'static str, String) {
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // Dropped on a return and on a panic alike.
+        let _env = CaseEnv::apply(&case.env);
         execute(
             case,
             transport,
@@ -918,12 +1009,8 @@ fn execute_case(
         Vec::new()
     };
 
-    for (k, v) in &case.env {
-        // SAFETY: this test runs single-threaded per case via
-        // `catch_unwind`'s synchronous call, and the conformance binary
-        // forks no other threads that read these during the window.
-        unsafe { std::env::set_var(k, v) };
-    }
+    // The case's `env` map is in the process environment for this pair
+    // (`CaseEnv`, in `run_case`): the fetch layer reads each variable itself.
 
     // A real Clock would make every retry/backoff case actually sleep its
     // real duration — seconds per case, and the suite has a few dozen
@@ -1079,10 +1166,6 @@ fn execute_case(
                 })
         }
     };
-
-    for k in case.env.keys() {
-        unsafe { std::env::remove_var(k) };
-    }
 
     if outcome.is_ok() {
         let got_sleeps = recorded_sleeps.lock().unwrap().clone();
@@ -1939,7 +2022,6 @@ fn planted_run(
     execute: &Execute,
     keep_row: &dyn Fn(&ReportResult) -> bool,
 ) -> Planted {
-    let _one = one_run();
     let _v1 = ocifetch::channel::use_fetch_v1_for_tests();
     let scratch = tempdir::TempDir::new("ocifetch-conformance-plant").expect("a scratch directory");
     let report_path = scratch.path().join("report.json");
@@ -2017,6 +2099,9 @@ fn planted_run(
 #[test]
 fn plant_panic_is_a_fail_row() {
     const MESSAGE: &str = "planted by plant_panic_is_a_fail_row";
+    if !alone("plant_panic_is_a_fail_row") {
+        return;
+    }
     let Some(fixtures_root) = repo_corpus("plant_panic_is_a_fail_row") else {
         return;
     };
@@ -2097,6 +2182,9 @@ fn plant_panic_is_a_fail_row() {
 /// a shorter report that reads as a pass.
 #[test]
 fn plant_dropped_row_fails_the_run() {
+    if !alone("plant_dropped_row_fails_the_run") {
+        return;
+    }
     let Some(fixtures_root) = repo_corpus("plant_dropped_row_fails_the_run") else {
         return;
     };
@@ -2155,6 +2243,151 @@ fn plant_dropped_row_fails_the_run() {
         "the run failed and its verdict line does not say so: {:?}",
         run.lines
     );
+}
+
+/// A pair runs in its case's environment and in nothing else of that
+/// namespace. With two stray variables in the process environment, and one
+/// case given a variable of its own: no pair sees a stray one, only that case's
+/// pair sees its variable, the strays are back when the run ends, and no
+/// verdict moves. (Unix only: it links the corpus's entries.)
+#[cfg(unix)]
+#[test]
+fn plant_case_environment() {
+    const OWN_NAME: &str = "CHTYPES_DOWNLOAD_TOKEN";
+    const OWN_VALUE: &str = "set for one pair";
+    if !alone("plant_case_environment") {
+        return;
+    }
+    let Some(real) = repo_corpus("plant_case_environment") else {
+        return;
+    };
+    let stray = [
+        ("CHTYPES_ALLOW_UNSIGNED", "1".to_string()),
+        ("CHTYPES_TRUSTED_KEYS", "0".repeat(64)),
+    ];
+    // SAFETY: this process runs this one test, on one thread (`alone`).
+    unsafe {
+        for (name, value) in &stray {
+            std::env::set_var(name, value);
+        }
+        std::env::remove_var(OWN_NAME);
+    }
+
+    // The corpus's first cases as a corpus of its own, the second of them given
+    // a variable; every other entry of the corpus is linked beside them.
+    let scratch = tempdir::TempDir::new("ocifetch-conformance-plant").expect("a scratch directory");
+    let short = scratch.path().join("fixtures").join("fetch-v1");
+    std::fs::create_dir_all(&short).expect("the plant's corpus directory");
+    let mut doc: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(real.join("cases.json")).expect("reading the corpus"),
+    )
+    .expect("parsing the corpus");
+    let cases = doc["cases"].as_array_mut().expect("the corpus's cases");
+    cases.truncate(26);
+    let own_case = cases[1]["id"].as_str().expect("a case id").to_string();
+    cases[1]["env"] = serde_json::json!({ OWN_NAME: OWN_VALUE });
+    std::fs::write(
+        short.join("cases.json"),
+        serde_json::to_vec(&doc).expect("the plant's corpus"),
+    )
+    .expect("writing the plant's corpus");
+    for entry in std::fs::read_dir(&real).expect("reading the corpus") {
+        let entry = entry.expect("a corpus entry");
+        if entry.file_name() != "cases.json" {
+            std::os::unix::fs::symlink(entry.path(), short.join(entry.file_name()))
+                .expect("linking the corpus");
+        }
+    }
+
+    // What each pair found in its environment: the strays, and the variable.
+    type Seen = (String, String, Vec<String>, Option<String>);
+    let saw: std::cell::RefCell<Vec<Seen>> = std::cell::RefCell::new(Vec::new());
+    let run = planted_run(
+        short,
+        &|case, transport, root, server, registry, subroot| {
+            let strays = stray
+                .iter()
+                .filter_map(|(name, _)| Some(format!("{name}={}", std::env::var(name).ok()?)))
+                .collect();
+            saw.borrow_mut().push((
+                case.id.clone(),
+                transport.to_string(),
+                strays,
+                std::env::var(OWN_NAME).ok(),
+            ));
+            execute_case(case, transport, root, server, registry, subroot)
+        },
+        &|_| true,
+    );
+    let saw = saw.into_inner();
+
+    // The plant happened: the strays were in the process environment around the
+    // run, and the run reached pairs before and after the case with a variable.
+    for (name, value) in &stray {
+        assert_eq!(
+            std::env::var(name).ok().as_ref(),
+            Some(value),
+            "{name} after the run: the run did not put the environment back"
+        );
+    }
+    assert_eq!(
+        std::env::var(OWN_NAME).ok(),
+        None,
+        "NOT HELD: {OWN_NAME} is still set after the run: a case's variable outlived its case"
+    );
+    assert!(
+        run.aborted.is_none(),
+        "the run aborted, so the plant cannot be judged: {:?}",
+        run.aborted
+    );
+    let ran: Vec<(String, String)> = saw.iter().map(|s| (s.0.clone(), s.1.clone())).collect();
+    assert!(
+        ran == run.expected && ran.len() >= 20,
+        "the plant did not happen: {} pair(s) ran of {} expected",
+        ran.len(),
+        run.expected.len()
+    );
+    for (id, transport, strays, own) in &saw {
+        assert!(
+            strays.is_empty(),
+            "NOT HELD: {id} [{transport}] ran with {strays:?} in its environment"
+        );
+        if *id == own_case {
+            assert_eq!(
+                own.as_deref(),
+                Some(OWN_VALUE),
+                "NOT HELD: {id} [{transport}] did not run with the case's own {OWN_NAME}"
+            );
+        } else {
+            assert_eq!(
+                own.as_deref(),
+                None,
+                "NOT HELD: {id} [{transport}] ran with {OWN_NAME}, which belongs to {own_case}"
+            );
+        }
+    }
+    assert_eq!(
+        saw.iter().filter(|s| s.0 == own_case).count(),
+        1,
+        "the plant did not happen: the pairs of {own_case} that ran"
+    );
+    // No verdict moved: every pair has its row, and every row passes.
+    assert!(
+        run.failure.is_none(),
+        "NOT HELD: the run failed with the stray variables set: {:?}",
+        run.failure
+    );
+    let verdicts: Vec<(String, String, String)> = run
+        .rows
+        .iter()
+        .map(|r| (r.0.clone(), r.1.clone(), r.2.clone()))
+        .collect();
+    let all_pass: Vec<(String, String, String)> = run
+        .expected
+        .iter()
+        .map(|(id, transport)| (id.clone(), transport.clone(), "pass".to_string()))
+        .collect();
+    assert_eq!(verdicts, all_pass, "the rows of the run");
 }
 
 /// The row check on its own: a missing pair, a row for no pair and a pair with

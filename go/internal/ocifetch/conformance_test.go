@@ -465,16 +465,74 @@ func countsByName(counts map[string]int) string {
 	return strings.Join(parts, ", ")
 }
 
-// runCaseRecovered runs one pair and never leaves it without a row: a panic
-// from inside the pair is that pair's FAIL, naming what was raised and where,
-// and the run goes on to the next pair.
+// runCaseRecovered runs one pair in its case's environment and never leaves it
+// without a row: a panic from inside the pair is that pair's FAIL, naming what
+// was raised and where, and the run goes on to the next pair.
 func runCaseRecovered(runCase confCaseFunc, t confT, fixturesDir, subroot string, port, port2 int, registryBase string, c confCase, transport string) (row reportResult) {
 	defer func() {
 		if r := recover(); r != nil {
 			row = reportResult{ID: c.ID, Transport: transport, Verdict: "fail", Detail: fmt.Sprintf("the runner panicked: %v\n%s", r, panicSite(debug.Stack()))}
 		}
 	}()
+	defer applyCaseEnv(c.Env)()
 	return runCase(t, fixturesDir, subroot, port, port2, registryBase, c, transport)
+}
+
+// caseEnvPrefix is the namespace of every variable the fetch layer and its
+// callers read.
+const caseEnvPrefix = "CHTYPES_"
+
+// applyCaseEnv gives one pair the environment its case names, and nothing else
+// of that namespace: every CHTYPES_ variable the process holds is unset, so a
+// run does not depend on the shell it was started from, and then the case's env
+// map is set. The returned function puts the process environment back exactly
+// as it was. The runner translates no variable into an option: the fetch layer
+// reads them.
+//
+// The process environment is one per process. A test that has not called
+// t.Parallel never runs beside another test of its package, and no test of
+// this package calls it, so no other test runs inside a pair.
+func applyCaseEnv(env map[string]string) (restore func()) {
+	type was struct {
+		value string
+		set   bool
+	}
+	before := map[string]was{}
+	for _, kv := range os.Environ() {
+		if name, value, _ := strings.Cut(kv, "="); strings.HasPrefix(name, caseEnvPrefix) {
+			before[name] = was{value, true}
+		}
+	}
+	for name := range env {
+		if _, held := before[name]; !held {
+			value, set := os.LookupEnv(name)
+			before[name] = was{value, set}
+		}
+	}
+	put := func(name string, to was) error {
+		if to.set {
+			return os.Setenv(name, to.value)
+		}
+		return os.Unsetenv(name)
+	}
+	restore = func() {
+		for name, to := range before {
+			_ = put(name, to) // a name that held a value takes it back
+		}
+	}
+	for name := range before {
+		if err := put(name, was{}); err != nil {
+			restore()
+			panic(fmt.Sprintf("the case's environment: unsetting %s: %v", name, err))
+		}
+	}
+	for name, value := range env {
+		if err := put(name, was{value, true}); err != nil {
+			restore()
+			panic(fmt.Sprintf("the case's environment: setting %s: %v", name, err))
+		}
+	}
+	return restore
 }
 
 // panicSite is the part of a recovered panic's stack that says where it was
@@ -642,11 +700,6 @@ func runOneCase(t confT, fixturesDir, subroot string, port, port2 int, registryB
 	if c.Request.Trust == "test" {
 		trustedKeysHex = []string{testKeyHexForConformance(t, fixturesDir)}
 	}
-	for k, v := range c.Env {
-		if k == EnvTrustedKeysName {
-			trustedKeysHex = append(trustedKeysHex, strings.Split(v, ",")...)
-		}
-	}
 	preInstallKeys, err := resolvePreInstallKeys(trustedKeysHex)
 	if err != nil {
 		row.Verdict, row.Detail = "fail", err.Error()
@@ -750,16 +803,9 @@ func runOneCase(t confT, fixturesDir, subroot string, port, port2 int, registryB
 		defer UseOwnFingerprintForTests(*fp)()
 	}
 
-	for k, v := range c.Env {
-		switch k {
-		case EnvCacheName:
-			opts.CacheDir = v
-		case EnvTokenName:
-			opts.Token = v
-		case EnvAllowUnsignedName:
-			opts.AllowUnsigned = v == "1"
-		}
-	}
+	// The case's env map is in the process environment for this pair
+	// (applyCaseEnv): the fetch layer reads each variable itself, and opts
+	// holds only what the case's request names and the harness needs.
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -1377,6 +1423,7 @@ const confNotSelected = "not selected by this test"
 func runConformancePlants(t *testing.T) {
 	t.Run("plant-panic-is-a-fail-row", plantPanicIsAFailRow)
 	t.Run("plant-dropped-row-fails-the-run", plantDroppedRowFailsTheRun)
+	t.Run("plant-case-environment", plantCaseEnvironment)
 }
 
 // confRecorder stands in for *testing.T in a planted run: it keeps what the
@@ -1462,7 +1509,9 @@ func repoCorpus(t *testing.T) string {
 // transport alone, with in's plant, and reads back what the run did.
 func runPlanted(t *testing.T, in confInputs) confPlanted {
 	t.Helper()
-	in.fixturesDir = repoCorpus(t)
+	if in.fixturesDir == "" {
+		in.fixturesDir = repoCorpus(t)
+	}
 	in.reportPath = filepath.Join(t.TempDir(), "report.json")
 	in.notRun = map[string]string{"http": confNotSelected, "registry": confNotSelected}
 	out := confPlanted{rec: &confRecorder{T: t}, produced: -1}
@@ -1621,6 +1670,142 @@ func plantDroppedRowFailsTheRun(t *testing.T) {
 	}
 	if !run.rec.logged("v1 conformance verdict: FAIL") || !run.rec.logged(" 1 missing,") {
 		t.Fatalf("the run failed and its verdict line does not say so: %q", run.rec.logs)
+	}
+}
+
+// plantCorpus is the first n cases of the repository's corpus as a corpus of
+// its own, in a temporary directory: those cases after edit has had them, and
+// every other entry of the corpus linked beside them.
+func plantCorpus(t *testing.T, n int, edit func(cases []any)) string {
+	t.Helper()
+	src := repoCorpus(t)
+	raw, err := os.ReadFile(filepath.Join(src, "cases.json"))
+	if err != nil {
+		t.Fatalf("reading the corpus: %v", err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("parsing the corpus: %v", err)
+	}
+	cases, _ := doc["cases"].([]any)
+	if len(cases) < n {
+		t.Fatalf("the corpus has %d case(s), fewer than the %d this plant runs", len(cases), n)
+	}
+	cases = cases[:n]
+	edit(cases)
+	doc["cases"] = cases
+	out, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatalf("writing the plant's corpus: %v", err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "cases.json"), out, 0o644); err != nil {
+		t.Fatalf("writing the plant's corpus: %v", err)
+	}
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		t.Fatalf("reading the corpus: %v", err)
+	}
+	for _, e := range entries {
+		if e.Name() == "cases.json" {
+			continue
+		}
+		if err := os.Symlink(filepath.Join(src, e.Name()), filepath.Join(dir, e.Name())); err != nil {
+			t.Fatalf("linking the corpus: %v", err)
+		}
+	}
+	return dir
+}
+
+// A pair runs in its case's environment and in nothing else of that namespace.
+// With two stray variables in the process environment, and one case given a
+// variable of its own: no pair sees a stray one, only that case's pair sees its
+// variable, the strays are back when the run ends, and no verdict moves.
+func plantCaseEnvironment(t *testing.T) {
+	const cases, withEnv, own = 26, 1, "set for one pair"
+	stray := map[string]string{EnvAllowUnsignedName: "1", EnvTrustedKeysName: strings.Repeat("0", 64)}
+	for name, value := range stray {
+		t.Setenv(name, value)
+	}
+	if _, held := os.LookupEnv(EnvTokenName); held {
+		// the variable this plant gives one case must start unset here
+		t.Setenv(EnvTokenName, "")
+		if err := os.Unsetenv(EnvTokenName); err != nil {
+			t.Fatalf("unsetting %s: %v", EnvTokenName, err)
+		}
+	}
+	var ownCase string
+	dir := plantCorpus(t, cases, func(list []any) {
+		c, _ := list[withEnv].(map[string]any)
+		ownCase, _ = c["id"].(string)
+		c["env"] = map[string]any{EnvTokenName: own}
+	})
+
+	type seen struct {
+		pair  confPair
+		stray []string
+		own   string
+	}
+	var saw []seen
+	run := runPlanted(t, confInputs{
+		fixturesDir: dir,
+		runCase: func(ct confT, fixturesDir, subroot string, port, port2 int, registryBase string, c confCase, transport string) reportResult {
+			now := seen{pair: confPair{c.ID, transport}, own: os.Getenv(EnvTokenName)}
+			for _, name := range sortedKeys(stray) {
+				if value, held := os.LookupEnv(name); held {
+					now.stray = append(now.stray, name+"="+value)
+				}
+			}
+			saw = append(saw, now)
+			return runOneCase(ct, fixturesDir, subroot, port, port2, registryBase, c, transport)
+		},
+	})
+
+	// The plant happened: the strays were in the process environment around
+	// the run, and the run reached pairs before and after the case with a
+	// variable of its own.
+	for name, value := range stray {
+		if got, held := os.LookupEnv(name); !held || got != value {
+			t.Fatalf("%s is %q (set: %v) after the run, want %q: the run did not put the environment back", name, got, held, value)
+		}
+	}
+	if got, held := os.LookupEnv(EnvTokenName); held {
+		t.Fatalf("NOT HELD: %s=%q is still set after the run: a case's variable outlived its case", EnvTokenName, got)
+	}
+	if run.aborted != nil {
+		t.Fatalf("the run aborted, so the plant cannot be judged: %v", run.aborted)
+	}
+	if len(saw) != len(run.expected) || len(saw) < 20 {
+		t.Fatalf("the plant did not happen: %d pair(s) ran of %d expected", len(saw), len(run.expected))
+	}
+	ownPairs := 0
+	for _, s := range saw {
+		if len(s.stray) > 0 {
+			t.Fatalf("NOT HELD: %s [%s] ran with %v in its environment", s.pair.id, s.pair.transport, s.stray)
+		}
+		switch {
+		case s.pair.id == ownCase && s.own == own:
+			ownPairs++
+		case s.pair.id == ownCase:
+			t.Fatalf("NOT HELD: %s [%s] ran with %s=%q, want the case's own %q", s.pair.id, s.pair.transport, EnvTokenName, s.own, own)
+		case s.own != "":
+			t.Fatalf("NOT HELD: %s [%s] ran with %s=%q, which belongs to %s", s.pair.id, s.pair.transport, EnvTokenName, s.own, ownCase)
+		}
+	}
+	if ownPairs != 1 {
+		t.Fatalf("the plant did not happen: %d pair(s) of %s ran, want 1", ownPairs, ownCase)
+	}
+	// No verdict moved: every pair has its row, and every row passes.
+	if run.rec.failed() {
+		t.Fatalf("NOT HELD: the run failed with the stray variables set: %q %q", run.rec.fatal, run.rec.errors)
+	}
+	if len(run.rows) != len(run.expected) {
+		t.Fatalf("the report has %d row(s), want %d", len(run.rows), len(run.expected))
+	}
+	for i, r := range run.rows {
+		if (confPair{r.ID, r.Transport}) != run.expected[i] || r.Verdict != "pass" {
+			t.Fatalf("row %d is %s [%s] %s: %s", i, r.ID, r.Transport, r.Verdict, r.Detail)
+		}
 	}
 }
 
