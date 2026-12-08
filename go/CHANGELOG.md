@@ -100,6 +100,7 @@ In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. 
 - **Breaking (ABI v2 dev): `AtMergeEntry.Row` is `AtMergeEntry.PartRow`**, the document's `part_row`.
 - A document's `code` can be `CodeDeclined` (-2) for a row, batch, filter result or verdict this build declined, and every decline names its `Reason`; a `Source` the description does not list reads the description's fallback (`skipped`), not stored.
 - The ABI v2 spec now states the INSERT-time settings layering the library already uses, since artifact build `20261021.025722` (#632): at the INSERT, the schema's own settings (the compile profile) reach only the parse, minus a type gate, and every expression the INSERT evaluates and its limits (`max_partitions_per_insert_block` among them) run under the call's own settings, the server profile and the setup defaults only. A setting your INSERT session carries for those goes in the call's settings or the server profile (`docs/guides/settings.md`). No API change.
+- The `CHTYPES_ARTIFACT_UNTRUSTED` message of a fetch that passed over unreadable signature referrers ends with their count: `; unreadable referrers skipped: N`. The count covers the referrers passed over before any signature check (not fetched, or not a bundle with a DSSE envelope this fetcher reads); a readable bundle no trusted key signed is not counted, and with nothing passed over the message is as it was. The code is unchanged.
 
 ### Removed
 

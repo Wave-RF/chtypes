@@ -162,7 +162,7 @@ Each platform manifest's signature is one or more **Sigstore bundle v0.3** refer
 
 Verifying one bundle:
 
-1. parse the bundle JSON;
+1. parse the bundle JSON: an object with a DSSE envelope whose `payloadType` is `application/vnd.in-toto+json`, whose payload is base64, and which carries at least one signature;
 2. compute the DSSE envelope's **pre-authentication encoding (PAE)** over the payload;
 3. verify one ed25519 signature against the trusted key list, using the primitive each binding already ships for v0 (Go `crypto/ed25519`, Python's own RFC 8032 verifier, Node `node:crypto`, Rust `ed25519-dalek`) — never a new Sigstore client library, and never a bundle whose model requires a certificate (sigstore-python and sigstore-rs cannot verify a key-only bundle at all; this is why every binding hand-verifies instead of delegating to one);
 4. parse the in-toto **Statement v1** payload and check it against the request:
@@ -174,7 +174,16 @@ Verifying one bundle:
    - A duplicate key anywhere in the statement's JSON is `CHTYPES_ARTIFACT_CORRUPT` — every binding's JSON parse refuses one rather than silently taking the last value.
    - A predicate member none of the checks above names is ignored, in the signed statement, in the config blob read under allow-unsigned, and in the predicate a `verified.json` record stores: the artifact producer may add one, and no binding refuses an artifact or a record for it. The `predicate-unknown-member-tolerated`, `config-unknown-member-allow-unsigned` and `cache-record-canonical-predicate-unknown-member` cases pin it in every binding.
 
-Any of the above failing is `CHTYPES_ARTIFACT_CORRUPT`; no referrer of the signature artifactType verifying under a trusted key at all is `CHTYPES_ARTIFACT_UNTRUSTED`. `CHTYPES_ALLOW_UNSIGNED=1` skips verification with one loud warning, exactly as in v0 — never silently.
+**A referrer no trusted key has vouched for is skipped; a bundle a trusted key signed that still cannot be accepted is an error.**
+
+- **Skipped, and the next referrer is tried:** a bundle that fails step 1, 2 or 3. That covers a layer that is not JSON, JSON that is not an object, an object that is not the bundle step 1 describes, and a bundle no signature of which verifies under a trusted key. A referrer whose manifest or layer cannot be fetched, or whose manifest does not have exactly one layer, is passed over in the same way. A `410` is still the answer at once (§2).
+- **An error, at once:** a failure in step 4, which is reached only after a signature has verified under a trusted key. It is `CHTYPES_ARTIFACT_CORRUPT`, whatever referrers follow it in the listing.
+
+**No referrer of the signature artifactType verifying under a trusted key at all is `CHTYPES_ARTIFACT_UNTRUSTED`.** When referrers were passed over before any signature check (not fetched, not one layer, or not the bundle step 1 describes), the error's message ends with their count: `unreadable referrers skipped: N`. A readable bundle no trusted key signed is not counted. `--frozen` (§6) checks the one bundle its lock pins, and that bundle failing step 1, 2 or 3 is `CHTYPES_ARTIFACT_UNTRUSTED` too.
+
+The `multiple-referrers-one-*-first` and `multiple-referrers-one-*-last` cases (§10) list one skipped referrer before or after the valid bundle and expect the fetch to succeed. `multiple-referrers-none-valid-one-unreadable` (the count), `bundle-statement-invalid-after-valid-signature-first` (the error, with the valid bundle listed after it) and `frozen-locked-bundle-unreadable` pin the refusals, in every binding.
+
+`CHTYPES_ALLOW_UNSIGNED=1` skips verification with one loud warning, exactly as in v0 — never silently.
 
 The default trust list is the release key below (§0/§4.2 of the delivery side's design: **no rotation for v1**, the same key v0 ships). `CHTYPES_TRUSTED_KEYS` **replaces** the default list, never appends to it. A second, fixture-only test key exists for this repository's own conformance suite (`tests/fixtures/fetch-v1/test-key/`); it is in the generated constants as `TEST_KEYS`, `trusted_by_default: false` always, and is never part of any production build's trust list — a case opts into it explicitly (`request.trust: "test"` in `cases.json`).
 
