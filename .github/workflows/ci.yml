@@ -245,10 +245,13 @@ jobs:
         run: scripts/signature-v2/check-vectors.py --selftest
       - name: the vendored signature vectors match their SHA256SUMS and nothing else is in the folder
         run: scripts/signature-v2/check-vectors.py
-      - name: selftest — the toolchain pin checker catches a floating channel, a missing input, a second stable version, an unmapped matrix label, a floating matrix leg and an unpinned cargo-audit
-        run: scripts/check-rust-toolchain-pin.py --selftest
+      # The pin checker parses the workflows and composite actions as YAML with
+      # a pinned parser (its own uv script header), so it runs through uv,
+      # which the second step of this job set up.
+      - name: selftest — the toolchain pin checker refuses a floating toolchain, a form it does not read, a toolchain override or file, and an unpinned cargo-audit, each with its own message
+        run: uv run scripts/check-rust-toolchain-pin.py --selftest
       - name: every Rust toolchain and the cargo-audit install is pinned to an exact version
-        run: scripts/check-rust-toolchain-pin.py
+        run: uv run scripts/check-rust-toolchain-pin.py
       # docs/support-v2.md is GENERATED (public issue #438) and holds only what
       # the SDK owns, so no publish can make it stale and none opens a pull
       # request here: the per-line page is the artifact producer's, served with
