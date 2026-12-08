@@ -132,7 +132,7 @@ for (const run of RUNS) {
     beforeAll(async () => {
       restore = run.select();
       expect(channelName()).toBe(run.name);
-      work = await mkdtemp(path.join(tmpdir(), 'chtypes-entry-'));
+      work = await mkdtemp(path.join(tmpdir(), 'entry-policy-'));
       testKeys = await keysOf('test-key');
       otherKeys = await keysOf('other-key');
       const started = spawn('python3', [SERVER, '--fixtures', fixtures, '--port', '0'], { stdio: ['ignore', 'pipe', 'pipe'] });

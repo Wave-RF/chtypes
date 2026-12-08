@@ -186,10 +186,8 @@ fn each_run(test: &str, body: impl Fn(&Rig)) {
         std::thread::spawn(move || {
             let _ = std::io::copy(&mut reader, &mut std::io::sink());
         });
-        let tmp = std::env::temp_dir().join(format!(
-            "chtypes-entrypolicy-{test}-{name}-{}",
-            std::process::id()
-        ));
+        let tmp =
+            std::env::temp_dir().join(format!("entrypolicy-{test}-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let test_hex = read_hex(&fixtures.join("test-key").join("public.hex"));
         let other_hex = read_hex(&fixtures.join("other-key").join("public.hex"));
