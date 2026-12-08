@@ -458,6 +458,7 @@ github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestAnonymousTokenFlow
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestArtifactIncompatibleHasNoSentinel
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestBuildRequestURL
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestBuildRequestURLRejectsUnsupportedScheme
+github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestConformanceRowCheck
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestDecodeRecordRefusesForeignShapes
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestDevChannelAliasIsItsOwnGeneratedFingerprint
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestDevChannelCacheRoots
