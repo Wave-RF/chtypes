@@ -39,7 +39,7 @@ type Options struct {
 	SystemDirs             []string // defaults to the contract's system dirs
 	TrustedKeys            []string // raw hex ed25519 public keys; CHTYPES_TRUSTED_KEYS; ignored by the dev channel
 	Token                  string   // CHTYPES_DOWNLOAD_TOKEN
-	AllowUnsigned          bool     // also set by CHTYPES_ALLOW_UNSIGNED=1; ignored by the dev channel
+	AllowUnsigned          bool     // ignored by the dev channel; the v1 contract also reads CHTYPES_ALLOW_UNSIGNED=1
 	Offline                bool
 	Frozen                 bool                // refused by the dev channel
 	LockPath               string              // defaults to LockDefaultFile; refused by the dev channel
@@ -249,7 +249,13 @@ func resolveOptions(o *Options) (resolvedOptions, error) {
 		ro.tokenHosts = hostsOf(ro.bases)
 	}
 
-	ro.allowUnsigned = ch.overridable && (o.AllowUnsigned || os.Getenv(EnvAllowUnsignedName) == "1")
+	// The option, or CHTYPES_ALLOW_UNSIGNED=1 where the contract reads it. A
+	// channel that honors the overrides without reading the variable names it
+	// once and ignores it.
+	if ch.overridable && !ch.unsignedEnv && os.Getenv(EnvAllowUnsignedName) != "" {
+		warnNotRead(EnvAllowUnsignedName)
+	}
+	ro.allowUnsigned = ch.overridable && (o.AllowUnsigned || (ch.unsignedEnv && os.Getenv(EnvAllowUnsignedName) == "1"))
 	// CHTYPES_OFFLINE=1 is the environment twin of the Offline option (rule
 	// r5/r6 prose, public issue #528): read once here, with the other
 	// environment variables; the option, when set, is the same answer.

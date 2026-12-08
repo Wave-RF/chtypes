@@ -4,10 +4,11 @@
     chtypes fetch <spelling>... | --all  [--platform <os-arch>] [--cache <dir>] [--lock <file>]
                                          [--frozen] [--offline] [--update] [--strict]
                                          [--allow-revoked] [--require-revocation-check]
+                                         [--allow-unsigned]
     chtypes verify [--cache <dir>] [--strict]   re-verify every installed build
     chtypes list   [--cache <dir>] [--offline] [--strict]
     chtypes where  [--cache <dir>] [--strict] [--all]   the cache root; --all: every search dir
-    chtypes resolve <spelling> [--json] [--cache <dir>] [--offline] [--strict]
+    chtypes resolve <spelling> [--json] [--cache <dir>] [--offline] [--strict] [--allow-unsigned]
                    the build and manifest each platform resolves to, verified; installs nothing
     chtypes prune  [--line <line>] [--keep <n>] [--dry-run] [--cache <dir>] [--strict]
                    remove the builds of each line newer ones supersede, keeping the newest n
@@ -95,6 +96,13 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", metavar="<command>")
     sub.required = True
 
+    def allow_unsigned_option(p: argparse.ArgumentParser) -> None:
+        p.add_argument(
+            "--allow-unsigned",
+            action="store_true",
+            help="use an artifact no trusted signature covers, with a warning (this call only)",
+        )
+
     def cache_option(p: argparse.ArgumentParser) -> None:
         p.add_argument(
             "--cache", metavar="<dir>", help="the cache directory (default: CHTYPES_CACHE)"
@@ -162,6 +170,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="a revocation status that cannot be read is the transport's error, not a warning",
     )
+    allow_unsigned_option(fetch)
 
     verify = sub.add_parser(
         "verify",
@@ -218,6 +227,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="answer from the cache; no network (or set CHTYPES_OFFLINE=1)",
     )
+    allow_unsigned_option(resolving)
 
     pruning = sub.add_parser(
         "prune",
@@ -265,6 +275,8 @@ def _options(args: argparse.Namespace, *, platform: str | None = None):
         update=getattr(args, "update", False),
         allow_revoked=getattr(args, "allow_revoked", False),
         require_revocation_check=getattr(args, "require_revocation_check", False),
+        # --allow-unsigned, or (None) what the active contract reads.
+        allow_unsigned=True if getattr(args, "allow_unsigned", False) else None,
     )
     return fetch._to_options(platform)
 

@@ -32,7 +32,7 @@ type FetchOptions struct {
 	SystemDirs    []string
 	TrustedKeys   []string // raw hex ed25519 public keys; CHTYPES_TRUSTED_KEYS
 	Token         string   // CHTYPES_DOWNLOAD_TOKEN
-	AllowUnsigned bool     // also set by CHTYPES_ALLOW_UNSIGNED=1
+	AllowUnsigned bool     // the v1 contract also reads CHTYPES_ALLOW_UNSIGNED=1
 	Offline       bool     // also set by CHTYPES_OFFLINE=1 (public issue #528); the cache only, no request
 	Frozen        bool
 	LockPath      string

@@ -279,6 +279,7 @@ def _resolve_platform(
         if not options.resolved_allow_unsigned():
             raise ArtifactUntrustedError(
                 f"chtypes: no trusted signature for {request.spelling} ({platform_key})"
+                + _channel.untrusted_hint()
             )
         warnings.append(C.WARNING_UNSIGNED)
         config_desc = manifest_config_descriptor(manifest_doc)

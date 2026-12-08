@@ -977,6 +977,7 @@ def _ensure_floating(
         if not options.resolved_allow_unsigned():
             raise ArtifactUntrustedError(
                 f"chtypes: no trusted signature for {request.spelling} ({platform_key})"
+                + _channel.untrusted_hint()
             )
         warnings.append(C.WARNING_UNSIGNED)
         # No signature verified and the call allows unsigned artifacts: the

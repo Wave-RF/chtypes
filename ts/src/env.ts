@@ -6,7 +6,7 @@
  *
  *   CHTYPES_DOWNLOAD_TOKEN   `token`
  *   CHTYPES_TRUSTED_KEYS     `trustedKeys`: comma-separated raw ed25519 keys, 64 hex characters each; REPLACES the default list
- *   CHTYPES_ALLOW_UNSIGNED   `allowUnsigned`: `1`, `true`, `yes` or `on`
+ *   CHTYPES_ALLOW_UNSIGNED   `allowUnsigned`: `1`, under the v1 contract only
  *   CHTYPES_TARGET           `platform`: one of the three platform keys
  *   CHTYPES_REGISTRY         retired: one warning, otherwise ignored
  *
@@ -32,11 +32,6 @@ import { activeChannel, type FetchV1Options, isPlatformKey, keyIdOfRawKey, type 
 
 const RAW_KEY = /^[0-9a-fA-F]{64}$/;
 let warnedRetired = false;
-
-function flag(name: string): boolean {
-  const v = process.env[name];
-  return v !== undefined && ['1', 'true', 'yes', 'on'].includes(v.trim().toLowerCase());
-}
 
 /**
  * Raw 32-byte ed25519 public keys, each as 64 hex characters (the
@@ -67,9 +62,11 @@ export function withEnvironment<T extends FetchV1Options>(options: T): T {
   }
   const token = process.env[ENV_TOKEN_NAME];
   if (out.token === undefined && token !== undefined && token !== '') out.token = token;
-  // The trust and unsigned overrides: read only where the fetch contract honors them.
+  // The trust override: read only where the fetch contract honors it. The
+  // unsigned variable: read, exactly `1`, only where the contract reads it (the
+  // v1 contract); the fetch layer names it, once, where it is not read.
   const overridable = activeChannel().overridable;
-  if (overridable && out.allowUnsigned === undefined && flag(ENV_ALLOW_UNSIGNED_NAME)) out.allowUnsigned = true;
+  if (activeChannel().unsignedEnv && out.allowUnsigned === undefined && process.env[ENV_ALLOW_UNSIGNED_NAME] === '1') out.allowUnsigned = true;
   const keys = process.env[ENV_TRUSTED_KEYS_NAME];
   if (overridable && out.trustedKeys === undefined && keys !== undefined && keys.trim() !== '') {
     out.trustedKeys = trustedKeysOfHex(

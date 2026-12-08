@@ -99,8 +99,8 @@ pub fn resolve(spelling: &str, mut options: Options) -> Result<(Vec<Resolution>,
         return Ok((out, warnings));
     }
 
-    // The option or `CHTYPES_ALLOW_UNSIGNED=1`, where the contract honors
-    // them; never under the dev channel.
+    // The option, or `CHTYPES_ALLOW_UNSIGNED=1` where the contract reads it;
+    // never under the dev channel.
     let allow_unsigned = channel::allow_unsigned(options.allow_unsigned);
     let source = Source {
         bases: &res.bases,
@@ -149,6 +149,12 @@ pub fn resolve(spelling: &str, mut options: Options) -> Result<(Vec<Resolution>,
                 Err(Error::ArtifactUntrusted(_)) if allow_unsigned => {
                     warnings.push(constants::WARNING_UNSIGNED.to_string());
                     unsigned_config(&source, &manifest)?
+                }
+                Err(Error::ArtifactUntrusted(message)) => {
+                    return Err(Error::ArtifactUntrusted(format!(
+                        "{message}{}",
+                        channel::untrusted_hint()
+                    )));
                 }
                 Err(e) => return Err(e),
             };

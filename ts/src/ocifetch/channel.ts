@@ -49,6 +49,7 @@ import {
   ENV_ALLOW_UNSIGNED_NAME,
   ENV_BASES_NAME,
   ENV_TRUSTED_KEYS_NAME,
+  HINT_ALLOW_UNSIGNED,
   PROD_V2_ABI_GENERATION,
   PROD_V2_BASES,
   PROD_V2_CACHE_DIR,
@@ -59,6 +60,8 @@ import {
   SCHEMA_VERSION,
   SPELLING_REGEX,
   SYSTEM_CACHE_DIRS,
+  WARNING_NAME_SLOT,
+  WARNING_VARIABLE_NOT_READ,
 } from './constants.gen.js';
 import { ArtifactUnpublishedError } from './errors.js';
 import type { FetchV1Options, TrustedKey } from './types.js';
@@ -121,6 +124,8 @@ export interface Channel {
   readonly ownFingerprint: string;
   /** Whether build-level revocation is on (`docs/guides/fetch-v1.md`, "Build-level revocation"): generation 2, the dev channel and the production one. The v1 contract has none of it. */
   readonly revocation: boolean;
+  /** Whether `CHTYPES_ALLOW_UNSIGNED=1` allows unsigned artifacts, as the `allowUnsigned` option does. Only the v1 contract reads it; a channel that honors the overrides without it names the variable once and ignores it (`warnNotRead`), and allows unsigned artifacts through the option alone. */
+  readonly unsignedEnv: boolean;
 }
 
 /** What a 2.0.0-dev SDK speaks, and what every process speaks unless a test selected another contract. */
@@ -134,6 +139,7 @@ const DEV_CHANNEL: Channel = {
   bases: [DEV_CHANNEL_BASE],
   keys: [{ keyid: DEV_KEY_ID, ed25519Hex: DEV_KEY_HEX }],
   overridable: false,
+  unsignedEnv: false,
   pinnable: false,
   // The generated constant (src/abi2/decls.gen.ts), never a hand-written one.
   ownFingerprint: ABI_FINGERPRINT.slice('sha256:'.length),
@@ -154,6 +160,7 @@ const FETCH_V1_CHANNEL: Channel = {
   pinnable: true,
   ownFingerprint: '',
   revocation: false,
+  unsignedEnv: true,
 };
 
 /**
@@ -177,6 +184,7 @@ const PROD_V2_CHANNEL: Channel = {
   pinnable: true,
   ownFingerprint: '',
   revocation: true,
+  unsignedEnv: false,
 };
 
 let current: Channel | undefined;
@@ -365,6 +373,19 @@ export function warnIgnored(setting: string): void {
   );
 }
 
+/** Prints, once per process per variable, the shared warning that the environment variable `name` is set on a channel that does not read it, through the same once-only path as `warnIgnored`. */
+export function warnNotRead(name: string): void {
+  const key = `not read: ${name}`;
+  if (warned.has(key)) return;
+  warned.add(key);
+  warnSink(`${WARNING_VARIABLE_NOT_READ.replace(WARNING_NAME_SLOT, name)}\n`);
+}
+
+/** What a message about an artifact no trusted signature covers ends with: on a channel that honors the unsigned allowance, the shared hint naming the CLI flag and the option; on one that does not, nothing, since no setting there gets past the check. */
+export function untrustedHint(): string {
+  return activeChannel().overridable ? ` (${HINT_ALLOW_UNSIGNED})` : '';
+}
+
 /** The settings warned about so far, sorted. */
 export function ignoredSettingsWarned(): readonly string[] {
   return [...warned].sort();
@@ -392,11 +413,18 @@ function envSet(name: string, trim: boolean): boolean {
 /**
  * Names, once each and loudly, every base, trust and unsigned override
  * `options` or the environment sets, when the active contract has none (rule
- * r6). Every seam entry point calls it first, so an ignored setting is named
- * whatever the command does with the network.
+ * r6), and `CHTYPES_ALLOW_UNSIGNED` when the active contract honors the
+ * overrides but does not read it (the production generation-2 channel). Every
+ * seam entry point calls it first, so an ignored setting is named whatever the
+ * command does with the network.
  */
 export function noteIgnoredOverrides(options: FetchV1Options): void {
-  if (activeChannel().overridable) return;
+  const channel = activeChannel();
+  if (channel.overridable) {
+    // A channel that honors the overrides without reading the unsigned variable names it once and ignores it.
+    if (!channel.unsignedEnv && envSet(ENV_ALLOW_UNSIGNED_NAME, false)) warnNotRead(ENV_ALLOW_UNSIGNED_NAME);
+    return;
+  }
   if (options.bases !== undefined && options.bases.length > 0) warnIgnored('the bases option');
   if (envSet(ENV_BASES_NAME, true)) warnIgnored(ENV_BASES_NAME);
   if (options.trustedKeys !== undefined) warnIgnored('the trustedKeys option');

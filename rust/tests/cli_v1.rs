@@ -468,3 +468,40 @@ fn resolve_offline_and_prune_over_a_dev_cache() {
     );
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// `--allow-unsigned` reaches the option on `fetch` and `resolve` (the dev
+/// channel this binary speaks names the option, once, as one it ignores), and
+/// every other command refuses it with the usage status.
+#[test]
+fn allow_unsigned_flag_reaches_the_option() {
+    let base = scratch("allow-unsigned");
+    let cache = base.join("cache");
+    let c = cache.to_str().unwrap();
+    let named = "WARNING: the allow_unsigned option is set and IGNORED";
+    for args in [
+        &["fetch", "26.8", "--offline", "--cache", c][..],
+        &["resolve", "26.8", "--offline", "--cache", c][..],
+    ] {
+        let (code, _, err) = run(args);
+        assert!(code == 1 && !err.contains(named), "{args:?}: {code} {err}");
+        let with: Vec<&str> = args.iter().copied().chain(["--allow-unsigned"]).collect();
+        let (code, _, err) = run(&with);
+        assert!(
+            code == 1 && err.matches(named).count() == 1,
+            "{with:?}: {code} {err}"
+        );
+    }
+    for args in [
+        &["list", "--offline", "--allow-unsigned", "--cache", c][..],
+        &["verify", "--allow-unsigned", "--cache", c][..],
+        &["where", "--allow-unsigned", "--cache", c][..],
+        &["prune", "--allow-unsigned", "--cache", c][..],
+    ] {
+        let (code, out, err) = run(args);
+        assert!(
+            code == 2 && out.is_empty() && err.contains("--allow-unsigned"),
+            "{args:?}: {code} {out:?} {err}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}

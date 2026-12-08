@@ -14,7 +14,7 @@ import { unlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { asString, field, items, parseJsonValue } from '../json.js';
-import { activeChannel, aheadOfRegistry, allowUnsigned, noteIgnoredOverrides, offlineMode, refusePinning, visibleToChannel, warnIgnored } from './channel.js';
+import { activeChannel, aheadOfRegistry, allowUnsigned, noteIgnoredOverrides, offlineMode, refusePinning, untrustedHint, visibleToChannel, warnIgnored } from './channel.js';
 import {
   BASE_SEPARATOR,
   CACHE_ANNOTATION_PREFIX,
@@ -839,7 +839,7 @@ export async function verifyManifestTrust(
     if (!allowUnsigned(options)) {
       throw new ArtifactUntrustedError(
         activeChannel().overridable
-          ? `chtypes: no referrer of ${manifest.digest} verified under a trusted key (CHTYPES_ALLOW_UNSIGNED=1 to proceed anyway)`
+          ? `chtypes: no referrer of ${manifest.digest} verified under a trusted key${untrustedHint()}`
           : `chtypes: no referrer of ${manifest.digest} verified under the staging key ${activeChannel().keys.map((k) => k.keyid).join(', ')}`,
       );
     }

@@ -95,6 +95,11 @@ type channel struct {
 	keys         []ReleaseKey
 	overridable  bool // the base, trust and unsigned overrides are honored
 	pinnable     bool // lock, frozen and update are honored
+	// unsignedEnv: CHTYPES_ALLOW_UNSIGNED=1 allows unsigned artifacts, as the
+	// AllowUnsigned option does. Only the v1 contract reads it; a channel that
+	// honors the overrides without it names the variable once and ignores it
+	// (warnNotRead), and allows unsigned artifacts through the option alone.
+	unsignedEnv bool
 	// ownFingerprint is the fingerprint, 64 lowercase hex, this contract's
 	// SDK speaks: a version request resolves its alias tag before the tag
 	// itself, and the cache lookups see only records signed with it. ""
@@ -135,6 +140,7 @@ var fetchV1Channel = channel{
 	keys:         ReleaseKeys,
 	overridable:  true,
 	pinnable:     true,
+	unsignedEnv:  true,
 }
 
 // prodV2Channel is the production generation-2 channel a 2.0.0 SDK speaks
@@ -352,6 +358,31 @@ func warnIgnored(setting string) {
 	ignoredWarned[setting] = true
 	fmt.Fprintf(ignoredOut, "chtypes: WARNING: %s is set and IGNORED: this is a 2.0.0-dev SDK, which fetches only from %s "+
 		"and trusts only the staging key %s (spec/abi-v2/docs.md, rule r6)\n", setting, DevChannelBase, DevKeyID)
+}
+
+// warnNotRead prints, once per process per variable, the shared warning that
+// the environment variable name is set on a channel that does not read it
+// (WarningVariableNotRead), through the same once-only path as warnIgnored.
+func warnNotRead(name string) {
+	ignoredMu.Lock()
+	defer ignoredMu.Unlock()
+	key := "not read: " + name
+	if ignoredWarned[key] {
+		return
+	}
+	ignoredWarned[key] = true
+	fmt.Fprintln(ignoredOut, strings.Replace(WarningVariableNotRead, WarningNameSlot, name, 1))
+}
+
+// untrustedHint is what a message about an artifact no trusted signature
+// covers ends with: on a channel that honors the unsigned allowance, the
+// shared hint naming the CLI flag and the option; on one that does not,
+// nothing, since no setting there gets past the check.
+func untrustedHint() string {
+	if !active().overridable {
+		return ""
+	}
+	return " (" + HintAllowUnsigned + ")"
 }
 
 // IgnoredSettingsWarned lists the settings warned about so far, sorted; for tests.

@@ -123,6 +123,9 @@
     "unsigned": "chtypes: WARNING: no signature verified under a trusted key; this artifact is used unsigned because the call allows unsigned artifacts",
     "variable_not_read": "chtypes: WARNING: {name} is set, and this channel does not read it; it is ignored"
   },
+  "hints": {
+    "allow_unsigned": "to use it unsigned anyway, pass --allow-unsigned or set the call's allow-unsigned option"
+  },
   "errors": {
     "CHTYPES_ARTIFACT_MISSING": 1,
     "CHTYPES_ARTIFACT_UNTRUSTED": 1,

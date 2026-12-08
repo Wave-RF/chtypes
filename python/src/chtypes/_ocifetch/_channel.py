@@ -137,6 +137,11 @@ class Channel:
     # revocation"): generation 2, the dev channel and the production one. The v1
     # contract has none of it.
     revocation: bool = False
+    # CHTYPES_ALLOW_UNSIGNED=1 allows unsigned artifacts, as the allow_unsigned
+    # option does. Only the v1 contract reads it; a channel that honors the
+    # overrides without it names the variable once and ignores it
+    # (`_warn_not_read`), and allows unsigned artifacts through the option alone.
+    unsigned_env: bool = False
 
 
 # What a 2.0.0-dev SDK speaks, and what every process speaks unless a test
@@ -169,6 +174,7 @@ FETCH_V1_CHANNEL: Final = Channel(
     keys=C.RELEASE_KEYS,
     overridable=True,
     pinnable=True,
+    unsigned_env=True,
 )
 
 # The production generation-2 channel a 2.0.0 SDK speaks after the lock: the v1
@@ -412,6 +418,27 @@ def _warn_ignored(setting: str) -> None:
     sys.stderr.flush()
 
 
+def _warn_not_read(name: str) -> None:
+    """Say, once per process per variable, with the shared warning, that the
+    environment variable `name` is set on a channel that does not read it,
+    through the same once-only path as `_warn_ignored`."""
+    key = f"not read: {name}"
+    with _warn_lock:
+        if key in _warned:
+            return
+        _warned.add(key)
+    sys.stderr.write(C.WARNING_VARIABLE_NOT_READ.replace(C.WARNING_NAME_SLOT, name, 1) + "\n")
+    sys.stderr.flush()
+
+
+def untrusted_hint() -> str:
+    """What a message about an artifact no trusted signature covers ends with:
+    on a channel that honors the unsigned allowance, the shared hint naming the
+    CLI flag and the option; on one that does not, nothing, since no setting
+    there gets past the check."""
+    return f" ({C.HINT_ALLOW_UNSIGNED})" if active().overridable else ""
+
+
 def ignored_settings_warned() -> list[str]:
     """The settings warned about so far, sorted; for tests."""
     with _warn_lock:
@@ -477,14 +504,19 @@ class PinningRefusedError(ValueError):
 def enforce(options: _OverrideOptions) -> None:
     """What the active contract does with `options` before anything else, the
     network above all: the dev channel refuses every pinning request, and names
-    each override it ignores, once, loudly (rule r6). The v1 contract does
-    neither."""
+    each override it ignores, once, loudly (rule r6). The production
+    generation-2 channel names CHTYPES_ALLOW_UNSIGNED, once, when it is set:
+    it does not read it. The v1 contract does none of this."""
     channel = active()
     if not channel.pinnable:
         requested = pinning_requested(options)
         if requested:
             raise PinningRefusedError(requested)
     if channel.overridable:
+        # A channel that honors the overrides without reading the unsigned
+        # variable names it once and ignores it.
+        if not channel.unsigned_env and os.environ.get(C.ENV_ALLOW_UNSIGNED_NAME, ""):
+            _warn_not_read(C.ENV_ALLOW_UNSIGNED_NAME)
         return
     if options.bases:
         _warn_ignored("the bases option")

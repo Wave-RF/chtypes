@@ -109,6 +109,12 @@ pub struct Channel {
     /// docs/guides/fetch-v1.md, "Build-level revocation"): generation 2, the
     /// dev channel and the production one. The v1 contract has none of it.
     pub revocation: bool,
+    /// Whether `CHTYPES_ALLOW_UNSIGNED=1` allows unsigned artifacts, as the
+    /// `allow_unsigned` option does. Only the v1 contract reads it; a channel
+    /// that honors the overrides without it names the variable once and
+    /// ignores it ([`warn_not_read`]), and allows unsigned artifacts through
+    /// the option alone.
+    pub unsigned_env: bool,
 }
 
 /// What a 2.0.0-dev SDK speaks, and what every non-test build of this crate
@@ -127,6 +133,7 @@ pub const DEV_CHANNEL: Channel = Channel {
     // The generated constant (abi_fingerprint.rs), never a hand-written one.
     own_fingerprint: Some(DEV_ABI_FINGERPRINT),
     revocation: true,
+    unsigned_env: false,
 };
 
 /// The v1 contract the fetch-v1 conformance cases specify, from the generated
@@ -148,6 +155,7 @@ const FETCH_V1_CHANNEL: Channel = Channel {
     pinnable: true,
     own_fingerprint: None,
     revocation: false,
+    unsigned_env: true,
 };
 
 /// The production generation-2 channel a 2.0.0 SDK speaks after the lock: the
@@ -173,6 +181,7 @@ const PROD_V2_CHANNEL: Channel = Channel {
     pinnable: true,
     own_fingerprint: None,
     revocation: true,
+    unsigned_env: false,
 };
 
 #[cfg(test)]
@@ -416,23 +425,52 @@ pub fn warning_text(setting: &str) -> String {
 
 /// Warn, once per process per setting, that a dev SDK ignores `setting`.
 pub fn warn_ignored(setting: &str) {
-    if captured(setting) {
+    warn_once(setting, &warning_text(setting));
+}
+
+/// The shared warning ([`constants::WARNING_VARIABLE_NOT_READ`]) that the
+/// environment variable `name` is set on a channel that does not read it.
+pub fn not_read_text(name: &str) -> String {
+    constants::WARNING_VARIABLE_NOT_READ.replacen(constants::WARNING_NAME_SLOT, name, 1)
+}
+
+/// Warn, once per process per variable, with [`not_read_text`], through the
+/// same once-only path as [`warn_ignored`].
+pub fn warn_not_read(name: &str) {
+    warn_once(&format!("not read: {name}"), &not_read_text(name));
+}
+
+/// What a message about an artifact no trusted signature covers ends with: on
+/// a channel that honors the unsigned allowance, the shared hint naming the
+/// CLI flag and the option; on one that does not, nothing, since no setting
+/// there gets past the check.
+pub fn untrusted_hint() -> String {
+    if active().overridable {
+        format!(" ({})", constants::HINT_ALLOW_UNSIGNED)
+    } else {
+        String::new()
+    }
+}
+
+/// Print `text`, once per process per `key`.
+fn warn_once(key: &str, text: &str) {
+    if captured(key, text) {
         return;
     }
     let mut warned = WARNED.lock().unwrap_or_else(|e| e.into_inner());
-    if warned.insert(setting.to_string()) {
-        eprintln!("{}", warning_text(setting));
+    if warned.insert(key.to_string()) {
+        eprintln!("{text}");
     }
 }
 
 /// Under [`capture_warnings_for_tests`], record the warning on this TEST
 /// thread instead of printing it.
 #[cfg(test)]
-fn captured(setting: &str) -> bool {
+fn captured(key: &str, warning: &str) -> bool {
     TEST_WARNINGS.with(|w| match w.borrow_mut().as_mut() {
         Some((set, text)) => {
-            if set.insert(setting.to_string()) {
-                text.push_str(&warning_text(setting));
+            if set.insert(key.to_string()) {
+                text.push_str(warning);
                 text.push('\n');
             }
             true
@@ -442,15 +480,23 @@ fn captured(setting: &str) -> bool {
 }
 
 #[cfg(not(test))]
-fn captured(_setting: &str) -> bool {
+fn captured(_key: &str, _warning: &str) -> bool {
     false
 }
 
 /// Under a contract with no override, name once each override `options` or the
 /// environment sets; it is then ignored by [`bases`], [`trusted_key_hexes`] and
-/// [`allow_unsigned`]. Nothing to do under a contract that honors them.
+/// [`allow_unsigned`]. Under a contract that honors them, name
+/// `CHTYPES_ALLOW_UNSIGNED` once when it is set and the contract does not read
+/// it (the production generation-2 channel).
 pub fn warn_overrides(options: &Options) {
-    if active().overridable {
+    let c = active();
+    if c.overridable {
+        if !c.unsigned_env
+            && std::env::var(constants::ENV_ALLOW_UNSIGNED_NAME).is_ok_and(|v| !v.is_empty())
+        {
+            warn_not_read(constants::ENV_ALLOW_UNSIGNED_NAME);
+        }
         return;
     }
     let env_set = |name: &str| std::env::var(name).is_ok_and(|v| !v.trim().is_empty());
@@ -534,11 +580,15 @@ pub fn trusted_key_hexes(explicit: Option<&[String]>) -> Vec<(Option<&'static st
     }
 }
 
-/// Whether one call proceeds unsigned: the option or `CHTYPES_ALLOW_UNSIGNED=1`
-/// under a contract that honors the override; never under the dev channel.
+/// Whether one call proceeds unsigned: under a contract that honors the
+/// override, the option, or `CHTYPES_ALLOW_UNSIGNED=1` where the contract reads
+/// it (the v1 contract); never under the dev channel.
 pub fn allow_unsigned(option: bool) -> bool {
-    active().overridable
-        && (option || std::env::var(constants::ENV_ALLOW_UNSIGNED_NAME).is_ok_and(|v| v == "1"))
+    let c = active();
+    c.overridable
+        && (option
+            || (c.unsigned_env
+                && std::env::var(constants::ENV_ALLOW_UNSIGNED_NAME).is_ok_and(|v| v == "1")))
 }
 
 /// The environment twin of the `offline` option (public issue #528):

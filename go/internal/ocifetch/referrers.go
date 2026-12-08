@@ -201,7 +201,7 @@ func (s *session) verifyManifestTrustListing(ctx context.Context, bases []string
 		return nil, listing, []string{WarningUnsigned}, nil
 	}
 	return nil, nil, nil, newError(CodeArtifactUntrusted, request, platform.Key, "", nil,
-		"no referrer signature for manifest %s verifies under a trusted key", manifestDigest)
+		"no referrer signature for manifest %s verifies under a trusted key%s", manifestDigest, untrustedHint())
 }
 
 // verifiedStatement is the accepted signature for one signed object.

@@ -9,17 +9,18 @@
  * usage status before anything else, and keeps its cache under `v2-dev`:
  *
  *   chtypes fetch <version>... | --all  [--frozen] [--offline] [--lock <file>] [--update] [--strict]
- *                                       [--allow-revoked] [--require-revocation-check]
+ *                                       [--allow-revoked] [--require-revocation-check] [--allow-unsigned]
  *   chtypes verify                      re-hash every installed library against its verified record
  *   chtypes list                        what is installed, and the lines the registry publishes
  *   chtypes where [--all]               the v1 cache root; --all: every directory searched
- *   chtypes resolve <version> [--json]  the build and manifest each platform resolves to, verified; installs nothing
+ *   chtypes resolve <version> [--json] [--allow-unsigned]
+ *                                       the build and manifest each platform resolves to, verified; installs nothing
  *   chtypes prune [--line <line>] [--keep <n>] [--dry-run]
  *                                       remove the builds of each line newer ones supersede, keeping the newest n
  *
  * Options per cli-common: `fetch` takes `--platform`, `--cache`, `--lock`, `--frozen`,
- * `--offline`, `--update`, `--allow-revoked`, `--require-revocation-check`; `verify`, `list` and `where` take `--cache` (`list` also
- * `--offline`); `resolve` takes `--cache`, `--offline` and `--json`; `prune` takes
+ * `--offline`, `--update`, `--allow-revoked`, `--require-revocation-check`, `--allow-unsigned`; `verify`, `list` and `where` take `--cache` (`list` also
+ * `--offline`); `resolve` takes `--cache`, `--offline`, `--json` and `--allow-unsigned`; `prune` takes
  * `--cache`, `--line`, `--keep` and `--dry-run`; every command takes `--strict`;
  * `-h/--help` anywhere, `--version` at top level. The registry base comes only from
  * `CHTYPES_ARTIFACTS_URL`.
@@ -93,11 +94,11 @@ export interface CliIo {
 const USAGE = `usage: chtypes <command> [options]
 
   chtypes fetch <version>... | --all  [--frozen] [--offline] [--lock <file>] [--update] [--strict]
-                                      [--allow-revoked] [--require-revocation-check]
+                                      [--allow-revoked] [--require-revocation-check] [--allow-unsigned]
   chtypes verify [--strict]
   chtypes list [--strict]
   chtypes where [--strict] [--all]
-  chtypes resolve <version> [--json] [--offline] [--strict]
+  chtypes resolve <version> [--json] [--offline] [--strict] [--allow-unsigned]
                                       the build and manifest each platform resolves to, verified; installs nothing
   chtypes prune [--line <line>] [--keep <n>] [--dry-run] [--strict]
                                       remove the builds of each line newer ones supersede, keeping the newest n (default 1)
@@ -117,6 +118,7 @@ const USAGE = `usage: chtypes <command> [options]
   --strict    a cache that cannot be read is CHTYPES_CACHE_UNUSABLE, never not-installed (default: CHTYPES_CACHE_STRICT=1)
   --allow-revoked             use a revoked build anyway, with a warning (this call only; never a lock or an update)
   --require-revocation-check  a revocation status that cannot be read is an error, not a warning
+  --allow-unsigned            with 'fetch' and 'resolve': use an artifact no trusted signature covers, with a warning (this call only)
   -h, --help  this text;  --version  "chtypes <version>"
 
 this is a 2.0.0-dev CLI (UNSTABLE, staging only, not for production): it fetches only from
@@ -148,6 +150,7 @@ const CONFIG = {
     strict: { type: 'boolean' },
     'allow-revoked': { type: 'boolean' },
     'require-revocation-check': { type: 'boolean' },
+    'allow-unsigned': { type: 'boolean' },
     json: { type: 'boolean' },
     line: { type: 'string' },
     keep: { type: 'string' },
@@ -162,6 +165,9 @@ const RESOLVE_AND_PRUNE_OPTIONS = ['json', 'line', 'keep', 'dry-run'] as const;
 
 /** The options only `fetch` takes (build-level revocation): every other command refuses them. */
 const FETCH_ONLY_REVOCATION_OPTIONS = ['allow-revoked', 'require-revocation-check'] as const;
+
+/** The option only the commands that fetch (`fetch` and `resolve`) take: every other command refuses it. */
+const FETCHING_ONLY_OPTIONS = ['allow-unsigned'] as const;
 
 type Parsed = ReturnType<typeof parseArgs<typeof CONFIG>>;
 type Values = Parsed['values'];
@@ -212,13 +218,13 @@ export async function runCli(argv: readonly string[], io: CliIo = defaultIo): Pr
         refuseOptions(command, values, RESOLVE_AND_PRUNE_OPTIONS);
         return await cmdFetch(rest, values, io);
       case 'verify':
-        refuseOptions(command, values, [...RESOLVE_AND_PRUNE_OPTIONS, ...FETCH_ONLY_REVOCATION_OPTIONS]);
+        refuseOptions(command, values, [...RESOLVE_AND_PRUNE_OPTIONS, ...FETCH_ONLY_REVOCATION_OPTIONS, ...FETCHING_ONLY_OPTIONS]);
         return await cmdVerify(rest, values, io);
       case 'list':
-        refuseOptions(command, values, [...RESOLVE_AND_PRUNE_OPTIONS, ...FETCH_ONLY_REVOCATION_OPTIONS]);
+        refuseOptions(command, values, [...RESOLVE_AND_PRUNE_OPTIONS, ...FETCH_ONLY_REVOCATION_OPTIONS, ...FETCHING_ONLY_OPTIONS]);
         return await cmdList(rest, values, io);
       case 'where':
-        refuseOptions(command, values, [...RESOLVE_AND_PRUNE_OPTIONS, ...FETCH_ONLY_REVOCATION_OPTIONS]);
+        refuseOptions(command, values, [...RESOLVE_AND_PRUNE_OPTIONS, ...FETCH_ONLY_REVOCATION_OPTIONS, ...FETCHING_ONLY_OPTIONS]);
         return await cmdWhere(rest, values, io);
       case 'resolve':
         return await cmdResolve(rest, values, io);
@@ -255,6 +261,7 @@ function fetchOptions(values: Values, forFetch: boolean): FetchV1Options {
     ...(values.platform !== undefined ? { platform: values.platform as PlatformKey } : {}),
     ...(lockPath !== undefined ? { lockPath } : {}),
     ...(values.strict === true ? { strictCache: true } : {}),
+    ...(values['allow-unsigned'] === true ? { allowUnsigned: true } : {}),
     ...(forFetch
       ? {
           ...(values.offline === true ? { offline: true } : {}),
@@ -403,7 +410,7 @@ async function cmdResolve(rest: readonly string[], values: Values, io: CliIo): P
 
 /** `chtypes prune` (public issue #494): remove the builds of each line newer installed builds supersede, keeping the newest n per platform, never one in use. */
 async function cmdPrune(rest: readonly string[], values: Values, io: CliIo): Promise<number> {
-  refuseOptions('prune', values, ['all', 'frozen', 'update', 'lock', 'platform', 'offline', 'json', ...FETCH_ONLY_REVOCATION_OPTIONS]);
+  refuseOptions('prune', values, ['all', 'frozen', 'update', 'lock', 'platform', 'offline', 'json', ...FETCH_ONLY_REVOCATION_OPTIONS, ...FETCHING_ONLY_OPTIONS]);
   if (rest.length > 0) throw new CliUsageError(`prune takes no positional arguments (${rest.join(' ')}); a line is --line <line>`);
   const keepText = values.keep ?? '1';
   if (!/^[+-]?[0-9]+$/.test(keepText)) throw new CliUsageError(`--keep takes a number of builds, at least 1, not ${JSON.stringify(keepText)}`);

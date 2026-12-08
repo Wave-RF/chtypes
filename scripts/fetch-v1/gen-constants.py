@@ -107,6 +107,9 @@ def validate(data: dict[str, Any]) -> list[str]:
         problems.append(
             f"warnings.variable_not_read does not hold exactly one {WARNING_NAME_SLOT} slot for the variable's name"
         )
+    hint = data.get("hints", {}).get("allow_unsigned", "")
+    if "--allow-unsigned" not in hint or "CHTYPES_" in hint:
+        problems.append("hints.allow_unsigned must name --allow-unsigned and no environment variable")
     return problems
 
 
@@ -296,6 +299,10 @@ def render_go(data: dict[str, Any], sha: str) -> str:
     lines.append(f"\tWarningVariableNotRead = {_go_string(data['warnings']['variable_not_read'])}")
     lines.append(f"\tWarningNameSlot        = {_go_string(WARNING_NAME_SLOT)}")
     lines.append(")")
+    lines.append("")
+    lines.append("// HintAllowUnsigned ends the message of an artifact no trusted signature")
+    lines.append("// covers, on a channel that honors the unsigned allowance.")
+    lines.append(f"const HintAllowUnsigned = {_go_string(data['hints']['allow_unsigned'])}")
     lines.append("")
     lines.append("// EnvRetired lists environment variables retired at v1; when one is set,")
     lines.append("// a fetch produces exactly one loud warning and otherwise ignores it.")
@@ -612,6 +619,10 @@ def render_python(data: dict[str, Any], sha: str) -> str:
     lines.extend(_py_final_str("WARNING_VARIABLE_NOT_READ", data["warnings"]["variable_not_read"]))
     lines.append(f"WARNING_NAME_SLOT: Final[str] = {_py_str(WARNING_NAME_SLOT)}")
     lines.append("")
+    lines.append("# HINT_ALLOW_UNSIGNED ends the message of an artifact no trusted signature")
+    lines.append("# covers, on a channel that honors the unsigned allowance.")
+    lines.extend(_py_final_str("HINT_ALLOW_UNSIGNED", data["hints"]["allow_unsigned"]))
+    lines.append("")
     lines.append("# docs/guides/fetch-v1.md §8: the six v0 codes carry v0's own real, measured")
     lines.append("# mapping (python/src/chtypes/__main__.py _EXIT_FOR_CODE; Go, TypeScript and")
     lines.append("# Rust agree); the four new v1-only codes are assigned here, not inherited.")
@@ -809,6 +820,10 @@ def render_ts(data: dict[str, Any], sha: str) -> str:
     lines.append(f"export const WARNING_VARIABLE_NOT_READ = {json.dumps(data['warnings']['variable_not_read'])} as const;")
     lines.append(f"export const WARNING_NAME_SLOT = {json.dumps(WARNING_NAME_SLOT)} as const;")
     lines.append("")
+    lines.append("// HINT_ALLOW_UNSIGNED ends the message of an artifact no trusted signature")
+    lines.append("// covers, on a channel that honors the unsigned allowance.")
+    lines.append(f"export const HINT_ALLOW_UNSIGNED = {json.dumps(data['hints']['allow_unsigned'])} as const;")
+    lines.append("")
     lines.append("// docs/guides/fetch-v1.md §8: the six v0 codes carry v0's own real, measured")
     lines.append("// mapping (ts/src/cli.ts EXIT / errorToExitCode; Go, Python and Rust agree);")
     lines.append("// the four new v1-only codes are assigned here, not inherited.")
@@ -1001,6 +1016,9 @@ def render_rust(data: dict[str, Any], sha: str) -> str:
     lines.append("/// shared warning text, with [`WARNING_NAME_SLOT`] for the variable's name.")
     lines.append(f"pub const WARNING_VARIABLE_NOT_READ: &str = {rs_str(data['warnings']['variable_not_read'])};")
     lines.append(f"pub const WARNING_NAME_SLOT: &str = {rs_str(WARNING_NAME_SLOT)};")
+    lines.append("/// Ends the message of an artifact no trusted signature covers, on a channel")
+    lines.append("/// that honors the unsigned allowance.")
+    lines.append(f"pub const HINT_ALLOW_UNSIGNED: &str = {rs_str(data['hints']['allow_unsigned'])};")
     lines.append("")
     lines.append("/// One (error code, exit status) pair (docs/guides/fetch-v1.md §8).")
     lines.append("pub struct ErrorExitCode {")

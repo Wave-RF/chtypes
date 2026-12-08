@@ -8,7 +8,7 @@
   "required": [
     "schema", "abi_generation", "registry", "env", "spelling", "platforms",
     "media_types", "dsse", "statement_type", "predicate_types", "trust",
-    "test_keys", "retry", "timeouts", "limits", "cache", "prod_v2", "lock", "autofetch", "warnings", "errors"
+    "test_keys", "retry", "timeouts", "limits", "cache", "prod_v2", "lock", "autofetch", "warnings", "hints", "errors"
   ],
   "properties": {
     "schema": {"const": 1},
@@ -261,6 +261,15 @@
       "properties": {
         "unsigned": {"type": "string", "pattern": "unsigned"},
         "variable_not_read": {"type": "string", "pattern": "\\{name\\}"}
+      }
+    },
+    "hints": {
+      "description": "Text an error message ends with, word for word in every binding. `allow_unsigned`: how a call uses an artifact that no trusted signature covers, on a channel that honors the allowance; it names the CLI flag and the option, never an environment variable.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["allow_unsigned"],
+      "properties": {
+        "allow_unsigned": {"type": "string", "pattern": "--allow-unsigned"}
       }
     },
     "errors": {

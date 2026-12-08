@@ -99,7 +99,8 @@ pub struct Options {
     /// dev channel.
     pub update: bool,
     /// Proceed, with a warning, when no bundle verifies. Ignored by the dev
-    /// channel.
+    /// channel. The v1 contract also reads `CHTYPES_ALLOW_UNSIGNED=1`; no other
+    /// channel reads it.
     pub allow_unsigned: bool,
     /// Strict mode (public issue #486): every fault of the cache and of an
     /// existing system dir is `CHTYPES_CACHE_UNUSABLE`, never "not
@@ -268,7 +269,7 @@ fn default_host_platform() -> String {
 pub fn ensure(request: &str, mut options: Options) -> Result<Resolved> {
     let version_request = VersionRequest::parse(request)?;
     let res = resources(&mut options)?;
-    // The option or `CHTYPES_ALLOW_UNSIGNED=1`, where the contract honors them;
+    // The option, or `CHTYPES_ALLOW_UNSIGNED=1` where the contract reads it;
     // never under the dev channel.
     options.allow_unsigned = res.allow_unsigned;
 
@@ -434,6 +435,12 @@ fn ensure_online(
                 vec![constants::WARNING_UNSIGNED.to_string()],
                 None,
             ),
+            Err(Error::ArtifactUntrusted(message)) => {
+                return Err(Error::ArtifactUntrusted(format!(
+                    "{message}{}",
+                    channel::untrusted_hint()
+                )));
+            }
             Err(e) => return Err(e),
         };
     // An empty `signed_by` means nothing verified: `predicate` is then the

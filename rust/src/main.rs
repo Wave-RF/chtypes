@@ -12,11 +12,11 @@
 //!
 //! ```text
 //! chtypes fetch <spelling>... | --all  [--platform <key>] [--cache <dir>] [--lock <file>] [--frozen] [--offline] [--update] [--strict]
-//!                                      [--allow-revoked] [--require-revocation-check]
+//!                                      [--allow-revoked] [--require-revocation-check] [--allow-unsigned]
 //! chtypes verify [--cache <dir>] [--strict]       re-verify the installed cache
 //! chtypes list [--cache <dir>] [--offline] [--strict]   installed builds, and the published lines unless --offline
 //! chtypes where [--cache <dir>] [--strict] [--all]  the cache root (the v2-dev one); --all: every directory searched
-//! chtypes resolve <spelling> [--json] [--cache <dir>] [--offline] [--strict]   what each platform resolves to; installs nothing
+//! chtypes resolve <spelling> [--json] [--cache <dir>] [--offline] [--strict] [--allow-unsigned]   what each platform resolves to; installs nothing
 //! chtypes prune [--line <line>] [--keep <n>] [--dry-run] [--cache <dir>] [--strict]   remove superseded builds
 //! ```
 //!
@@ -45,13 +45,13 @@ const USAGE: &str = "\
 chtypes: fetch, verify, list, resolve and prune ClickHouse artifacts for the chtypes SDKs
 
   chtypes fetch <spelling>... [--platform <os-arch>] [--cache <dir>] [--lock <file>] [--frozen] [--offline] [--update] [--strict]
-                              [--allow-revoked] [--require-revocation-check]
+                              [--allow-revoked] [--require-revocation-check] [--allow-unsigned]
   chtypes fetch --all         [--platform <os-arch>] [--cache <dir>] [--lock <file>] [--frozen] [--offline] [--update] [--strict]
-                              [--allow-revoked] [--require-revocation-check]
+                              [--allow-revoked] [--require-revocation-check] [--allow-unsigned]
   chtypes verify [--cache <dir>] [--strict]            re-verify the installed cache
   chtypes list [--cache <dir>] [--offline] [--strict]  installed builds; without --offline, published lines too
   chtypes where [--cache <dir>] [--strict] [--all]     the cache root (<dir>/v2-dev); --all: every directory searched
-  chtypes resolve <spelling> [--json] [--cache <dir>] [--offline] [--strict]
+  chtypes resolve <spelling> [--json] [--cache <dir>] [--offline] [--strict] [--allow-unsigned]
                                       the build and manifest each platform resolves to, verified; installs nothing
   chtypes prune  [--line <line>] [--keep <n>] [--dry-run] [--cache <dir>] [--strict]
                                       remove the builds of each line newer ones supersede, keeping the newest n (default 1)
@@ -73,7 +73,9 @@ running process holds (`in-use`); --dry-run prints what would go.
 CHTYPES_CACHE_UNUSABLE, never not-installed.
 --allow-revoked: use a revoked build anyway, with a warning (this call only;
 never a lock or an update). --require-revocation-check: a revocation status
-that cannot be read is an error, not a warning.
+that cannot be read is an error, not a warning. --allow-unsigned (fetch and
+resolve): use an artifact no trusted signature covers, with a warning (this
+call only).
 
 Environment: CHTYPES_CACHE (this 2.0.0-dev SDK uses its subroot
 <CHTYPES_CACHE>/v2-dev), CHTYPES_DOWNLOAD_TOKEN, CHTYPES_CACHE_STRICT,
@@ -104,6 +106,8 @@ struct Args {
     allow_revoked: bool,
     /// `fetch --require-revocation-check`.
     require_revocation_check: bool,
+    /// `fetch --allow-unsigned` and `resolve --allow-unsigned`.
+    allow_unsigned: bool,
     /// `resolve --json`.
     json: bool,
     /// `prune --dry-run`.
@@ -138,6 +142,7 @@ fn parse(argv: &[String]) -> Result<Args, Usage> {
             "--strict" => args.strict = true,
             "--allow-revoked" => args.allow_revoked = true,
             "--require-revocation-check" => args.require_revocation_check = true,
+            "--allow-unsigned" => args.allow_unsigned = true,
             "--json" => args.json = true,
             "--dry-run" => args.dry_run = true,
             "--platform" | "--lock" | "--cache" | "--line" | "--keep" => {
@@ -179,6 +184,7 @@ fn options(args: &Args) -> Options {
         strict_cache: args.strict.then_some(true),
         allow_revoked: args.allow_revoked,
         require_revocation_check: args.require_revocation_check,
+        allow_unsigned: args.allow_unsigned,
         ..Options::default()
     }
 }
@@ -289,9 +295,12 @@ fn refuse_flags(command: &str, args: &Args, refused: &[&str]) -> Result<(), Usag
         ("--keep", args.keep.is_some()),
         ("--allow-revoked", args.allow_revoked),
         ("--require-revocation-check", args.require_revocation_check),
+        ("--allow-unsigned", args.allow_unsigned),
     ];
     match set.into_iter().find(|&(flag, on)| {
-        on && (refused.contains(&flag) || (command != "fetch" && REVOCATION_FLAGS.contains(&flag)))
+        on && (refused.contains(&flag)
+            || (command != "fetch" && REVOCATION_FLAGS.contains(&flag))
+            || (command != "fetch" && command != "resolve" && flag == "--allow-unsigned"))
     }) {
         Some((flag, _)) => Err(Usage(format!("{flag} does not apply to {command}"))),
         None => Ok(()),

@@ -40,6 +40,8 @@ where-strict where --strict --cache @CACHE@
 where-all where --all --cache @CACHE@
 resolve-offline-empty resolve 26.8 --offline --cache @EMPTY@
 resolve-offline-empty-json resolve --json 26.8 --offline --cache @EMPTY@
+fetch-offline-empty-allow-unsigned fetch 26.8 --offline --allow-unsigned --cache @EMPTY@
+resolve-offline-empty-allow-unsigned resolve 26.8 --offline --allow-unsigned --cache @EMPTY@
 prune-empty prune --cache @EMPTY@
 prune-dry-run-empty prune --dry-run --keep 2 --line 26.8 --cache @EMPTY@
 usage-no-arguments
@@ -47,6 +49,7 @@ usage-unknown-command frobnicate
 usage-short-version -V
 usage-base-flag fetch --base x 26.8
 usage-list-platform list --platform x
+usage-list-allow-unsigned list --allow-unsigned --cache @EMPTY@
 usage-verify-platform verify --platform linux-arm64
 usage-where-platform where --platform linux-arm64
 usage-fetch-needs-a-version fetch
@@ -190,6 +193,7 @@ case "$1" in
     while [ $# -gt 0 ]; do
       case "$1" in
         --update) update=1 ;; --lock) lock=1; shift ;; --frozen) frozen=1 ;; --offline) offline=1 ;;
+        --cache) shift ;; --allow-unsigned) ;;
         --base) shift; bad ;;
         -*) bad ;;
         *) n=$((n + 1)) ;;
@@ -198,6 +202,8 @@ case "$1" in
     done
     if [ "$update" = 1 ] && { [ "$lock" = 0 ] || [ "$frozen" = 1 ] || [ "$offline" = 1 ]; }; then bad; fi
     [ "$update" = 1 ] || [ "$n" -gt 0 ] || bad
+    # Offline, with nothing installed: the offline miss.
+    if [ "$offline" = 1 ] && [ "$n" -gt 0 ]; then echo "chtypes: CHTYPES_ARTIFACT_MISSING" >&2; exit 1; fi
     exit 0 ;;
   verify | list | where)
     cmd="$1"; shift
@@ -231,7 +237,7 @@ case "$1" in
     n=0; offline=0
     while [ $# -gt 0 ]; do
       case "$1" in
-        --json | --strict) ;; --offline) offline=1 ;; --cache) shift ;;
+        --json | --strict | --allow-unsigned) ;; --offline) offline=1 ;; --cache) shift ;;
         -*) bad ;;
         *) n=$((n + 1)) ;;
       esac

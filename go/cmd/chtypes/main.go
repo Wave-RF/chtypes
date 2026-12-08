@@ -3,14 +3,14 @@
 //
 //	chtypes fetch <spelling>... | --all [--platform <os-arch>] [--cache <dir>]
 //	                                    [--lock <file>] [--frozen] [--offline] [--update] [--strict]
-//	                                    [--allow-revoked] [--require-revocation-check]
+//	                                    [--allow-revoked] [--require-revocation-check] [--allow-unsigned]
 //	chtypes verify [--cache <dir>] [--strict]
 //	                                    re-verify the installed cache
 //	chtypes list   [--cache <dir>] [--offline] [--strict]
 //	                                    what is installed, and what is published
 //	chtypes where  [--cache <dir>] [--strict] [--all]
 //	                                    the cache root; --all: every search directory
-//	chtypes resolve <spelling> [--json] [--cache <dir>] [--offline] [--strict]
+//	chtypes resolve <spelling> [--json] [--cache <dir>] [--offline] [--strict] [--allow-unsigned]
 //	                                    the build and manifest each platform resolves to; nothing installed
 //	chtypes prune  [--line <line>] [--keep <n>] [--dry-run] [--cache <dir>] [--strict]
 //	                                    remove the superseded builds of each line, keeping the newest n
@@ -57,14 +57,14 @@ import (
 const usageText = `usage:
   chtypes fetch <spelling>... | --all [--platform <os-arch>] [--cache <dir>]
                                       [--lock <file>] [--frozen] [--offline] [--update] [--strict]
-                                      [--allow-revoked] [--require-revocation-check]
+                                      [--allow-revoked] [--require-revocation-check] [--allow-unsigned]
   chtypes verify [--cache <dir>] [--strict]
                                       re-verify the installed cache
   chtypes list   [--cache <dir>] [--offline] [--strict]
                                       what is installed, and what is published
   chtypes where  [--cache <dir>] [--strict] [--all]
                                       the cache root; --all: every directory searched, in order
-  chtypes resolve <spelling> [--json] [--cache <dir>] [--offline] [--strict]
+  chtypes resolve <spelling> [--json] [--cache <dir>] [--offline] [--strict] [--allow-unsigned]
                                       the build and manifest each platform resolves to, verified; installs nothing
   chtypes prune  [--line <line>] [--keep <n>] [--dry-run] [--cache <dir>] [--strict]
                                       remove the builds of each line newer ones supersede, keeping the newest n (default 1)
@@ -74,6 +74,7 @@ const usageText = `usage:
 --strict (or CHTYPES_CACHE_STRICT=1): a cache that cannot be read is CHTYPES_CACHE_UNUSABLE, never "not installed"
 --allow-revoked: use a revoked build anyway, with a warning (this call only; never a lock or an update)
 --require-revocation-check: a revocation status that cannot be read is an error, not a warning
+--allow-unsigned: use an artifact no trusted signature covers, with a warning (this call only)
 exit statuses: 0 ok, 2 usage, otherwise the failure's own status (docs/guides/fetch-v1.md section 8)
 
 2.0.0-dev: UNSTABLE, staging only, not for production. Fetches only from the staging dev channel and
@@ -196,6 +197,7 @@ func parseInterleaved(fs *flag.FlagSet, args []string) ([]string, error) {
 type commonFlags struct {
 	platform, cache string
 	offline, strict bool
+	allowUnsigned   bool
 }
 
 func (c *commonFlags) bind(fs *flag.FlagSet, withPlatform, withOffline bool) {
@@ -209,10 +211,17 @@ func (c *commonFlags) bind(fs *flag.FlagSet, withPlatform, withOffline bool) {
 	}
 }
 
-// options are the fetch options every command shares: the cache, and strict
-// mode when --strict asks for it (else CHTYPES_CACHE_STRICT decides).
+// bindAllowUnsigned adds --allow-unsigned, which the commands that fetch
+// take.
+func (c *commonFlags) bindAllowUnsigned(fs *flag.FlagSet) {
+	fs.BoolVar(&c.allowUnsigned, "allow-unsigned", false, "use an artifact no trusted signature covers, with a warning (this call only)")
+}
+
+// options are the fetch options every command shares: the cache, strict mode
+// when --strict asks for it (else CHTYPES_CACHE_STRICT decides), and
+// --allow-unsigned where the command takes it.
 func (c *commonFlags) options() *ocifetch.Options {
-	opts := &ocifetch.Options{CacheDir: c.cache, Offline: c.offline}
+	opts := &ocifetch.Options{CacheDir: c.cache, Offline: c.offline, AllowUnsigned: c.allowUnsigned}
 	if c.strict {
 		strict := true
 		opts.StrictCache = &strict
@@ -267,6 +276,7 @@ func cmdFetch(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	fs := newFlagSet("fetch", stderr)
 	var cf commonFlags
 	cf.bind(fs, true, true)
+	cf.bindAllowUnsigned(fs)
 	var all, frozen, update, allowRevoked, requireRevocationCheck bool
 	var lock string
 	fs.BoolVar(&all, "all", false, "every line the registry publishes (or, with --frozen, every request the lock pins)")
@@ -517,6 +527,7 @@ func cmdResolve(ctx context.Context, args []string, stdout, stderr io.Writer) er
 	fs := newFlagSet("resolve", stderr)
 	var cf commonFlags
 	cf.bind(fs, false, true)
+	cf.bindAllowUnsigned(fs)
 	asJSON := fs.Bool("json", false, "print one JSON array, one object per platform, instead of one line per platform")
 	rest, err := parseInterleaved(fs, args)
 	if err != nil {

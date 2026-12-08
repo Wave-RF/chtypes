@@ -407,3 +407,35 @@ func copyTree(src, dst string) error {
 		return os.WriteFile(target, b, 0o644)
 	})
 }
+
+// --allow-unsigned reaches the fetch and resolve options: without it an
+// artifact no trusted signature covers is CHTYPES_ARTIFACT_UNTRUSTED (exit 1),
+// whose message names the flag and never the variable; with it the artifact
+// is used, with the unsigned warning. Under the production generation-2
+// channel the variable alone does not get past the check, and the flag does.
+func TestAllowUnsignedFlagReachesTheOption(t *testing.T) {
+	base, key := fixtureBase(t)
+	base = strings.Replace(base, "/trees/basic/", "/trees/trust/", 1)
+	const spelling = "t-no-bundle-allow-unsigned"
+	for _, channel := range []string{"v1", ocifetch.ProdV2Name} {
+		t.Run(channel, func(t *testing.T) {
+			if channel == ocifetch.ProdV2Name {
+				defer ocifetch.UseProdV2ForTests()()
+			}
+			env := map[string]string{"CHTYPES_ARTIFACTS_URL": base, "CHTYPES_TRUSTED_KEYS": key, "CHTYPES_CACHE": t.TempDir(), "CHTYPES_TARGET": "linux-arm64"}
+			if channel == ocifetch.ProdV2Name {
+				env["CHTYPES_ALLOW_UNSIGNED"] = "1"
+			}
+			for _, args := range [][]string{{"fetch", spelling}, {"resolve", spelling}} {
+				code, _, errText := runCLI(t, env, args...)
+				if code != 1 || !strings.Contains(errText, "CHTYPES_ARTIFACT_UNTRUSTED") || !strings.Contains(errText, "--allow-unsigned") || strings.Contains(errText, "ALLOW_UNSIGNED=") {
+					t.Errorf("%v = %d %q; want exit 1, CHTYPES_ARTIFACT_UNTRUSTED naming the flag", args, code, errText)
+				}
+				code, out, errText := runCLI(t, env, append(args, "--allow-unsigned")...)
+				if code != 0 || strings.TrimSpace(out) == "" || !strings.Contains(errText, ocifetch.WarningUnsigned) {
+					t.Errorf("%v --allow-unsigned = %d %q %q; want exit 0 and the unsigned warning", args, code, out, errText)
+				}
+			}
+		})
+	}
+}

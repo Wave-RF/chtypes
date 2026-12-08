@@ -109,6 +109,7 @@ class FetchOptions:
     # spells them; the key id is derived (sha256-first16hex). A non-empty list
     # REPLACES the default trust. A key that is not 64 hex digits is a UsageError.
     trusted_keys: Sequence[str] | None = None
+    # None reads CHTYPES_ALLOW_UNSIGNED=1 where the contract reads it: the v1 contract only.
     allow_unsigned: bool | None = None
     # Offline reads the cache only and makes no request. It is on when this is
     # set OR CHTYPES_OFFLINE=1; neither turns the other off (public issue #528).
@@ -151,10 +152,11 @@ class FetchOptions:
             token = os.environ.get(_fetch_constants.ENV_TOKEN_NAME) or None
         allow_unsigned = self.allow_unsigned
         if allow_unsigned is None:
-            # The dev channel does not honor the variable (rule r6); the fetch
-            # layer names it, once, when it is set.
+            # Only the v1 contract reads the variable; the dev channel and the
+            # production generation-2 channel do not, and the fetch layer names
+            # it, once, when it is set.
             allow_unsigned = (
-                _fetch_channel.active().overridable
+                _fetch_channel.active().unsigned_env
                 and os.environ.get(_fetch_constants.ENV_ALLOW_UNSIGNED_NAME) == "1"
             )
         return Options(

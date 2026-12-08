@@ -87,7 +87,7 @@ export interface FetchOptions {
   readonly systemDirs?: readonly string[] | undefined;
   /** Raw 32-byte ed25519 public keys, each as 64 hex characters (`CHTYPES_TRUSTED_KEYS`'s spelling); the key id is derived. A non-empty list REPLACES the default trust. */
   readonly trustedKeys?: readonly string[] | undefined;
-  /** Proceed, with a warning, when no signed statement verifies (`CHTYPES_ALLOW_UNSIGNED`). */
+  /** Proceed, with a warning, when no signed statement verifies. Unset, the v1 contract reads `CHTYPES_ALLOW_UNSIGNED=1`; no other channel reads it. */
   readonly allowUnsigned?: boolean | undefined;
   /** Sent as `Authorization: Bearer <token>` to configured base hosts only (`CHTYPES_DOWNLOAD_TOKEN`). */
   readonly token?: string | undefined;
