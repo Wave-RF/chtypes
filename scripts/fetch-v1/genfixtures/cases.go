@@ -35,6 +35,7 @@ func buildAll() *FileSet {
 	var cases []Case
 	cases = append(cases, buildResolveCases(fs)...)
 	cases = append(cases, buildTrustCases(fs)...)
+	cases = append(cases, buildTrustReferrerCases(fs)...)
 	cases = append(cases, buildBytesCases(fs)...)
 	cases = append(cases, buildCacheCases(fs)...)
 	cases = append(cases, buildRecordCases(fs)...)

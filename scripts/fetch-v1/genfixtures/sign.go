@@ -149,7 +149,9 @@ func injectDuplicateTopLevelKey(statementJSON []byte) []byte {
 }
 
 type dsseSignature struct {
-	Sig string `json:"sig"`
+	// KeyID is DSSE's optional signature keyid; omitted when empty.
+	KeyID string `json:"keyid,omitempty"`
+	Sig   string `json:"sig"`
 }
 
 type dsseEnvelope struct {
@@ -218,4 +220,28 @@ func signBundleCorruptSignature(hint string, priv ed25519.PrivateKey, statementJ
 		},
 	}
 	return canonicalJSON(b)
+}
+
+// bundleOf renders a bundle whose envelope carries payload under payloadType
+// and the given signatures, in order.
+func bundleOf(hint, payloadType string, payload []byte, signatures []dsseSignature) []byte {
+	b := SigstoreBundle{
+		MediaType: bundleMediaType,
+		VerificationMaterial: verificationMaterial{
+			PublicKey: publicKeyHint{Hint: hint},
+		},
+		DsseEnvelope: dsseEnvelope{
+			Payload:     base64.StdEncoding.EncodeToString(payload),
+			PayloadType: payloadType,
+			Signatures:  signatures,
+		},
+	}
+	return canonicalJSON(b)
+}
+
+// signBundleAs is signBundle with the envelope's payloadType named by the
+// caller: the signature covers the PAE of that payloadType and statementJSON.
+func signBundleAs(hint string, priv ed25519.PrivateKey, payloadType string, statementJSON []byte) []byte {
+	sig := ed25519.Sign(priv, pae(payloadType, statementJSON))
+	return bundleOf(hint, payloadType, statementJSON, []dsseSignature{{Sig: base64.StdEncoding.EncodeToString(sig)}})
 }
