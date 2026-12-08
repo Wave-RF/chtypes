@@ -17,7 +17,12 @@ edited together with a vector, so every listed file must also be pinned in
 vendor-vectors.py, and its line must carry that pin: the upstream sha256 for a
 byte-identical copy (BYTE_IDENTICAL), and the reduced file's own sha256 for a
 reduction (REDUCED_SHA256). A vector, its listed sum and the known answer taken
-from it therefore cannot change together. The exit code is the verdict: 0 only
+from it therefore cannot change together. SOURCES.md, the record of where each
+file comes from, must list the same sums: each pinned file's `## <name>`
+section carries the pinned upstream sha256 on its `Upstream file:` line and
+the pinned sha256 of the vendored file on its `Vendored file:` line. The
+folder itself, SHA256SUMS and SOURCES.md must be plain (no symbolic link, and
+no folder where a file belongs). The exit code is the verdict: 0 only
 when the check passed (or, for --selftest, when every planted fault was caught
 with its own message). Standard library only.
 """
@@ -39,9 +44,10 @@ NAME = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*")
 
 
 def pinned_sums(vendor_script=VENDOR_SCRIPT):
-    """Vendored name -> (the sha256 pinned in vendor-vectors.py, what it is).
-    Raises when the script or a pin is missing: a pin that cannot be read is a
-    failure, never a check that is skipped."""
+    """Vendored name -> (the sha256 pinned in vendor-vectors.py, what it is,
+    the sha256 of the upstream file it comes from). Raises when the script or a
+    pin is missing: a pin that cannot be read is a failure, never a check that
+    is skipped."""
     spec = importlib.util.spec_from_file_location("vendor_vectors", vendor_script)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -49,11 +55,14 @@ def pinned_sums(vendor_script=VENDOR_SCRIPT):
         raise ValueError("BYTE_IDENTICAL names no file")
     if not module.REDUCED_SHA256:
         raise ValueError("REDUCED_SHA256 names no file")
-    pins = {name: (module.UPSTREAM_SHA256[upstream], "upstream sha256") for name, upstream in module.BYTE_IDENTICAL.items()}
+    pins = {
+        name: (module.UPSTREAM_SHA256[upstream], "upstream sha256", module.UPSTREAM_SHA256[upstream])
+        for name, upstream in module.BYTE_IDENTICAL.items()
+    }
     for name, digest in module.REDUCED_SHA256.items():
         if name in pins:
             raise ValueError(f"{name} is pinned both as a byte-identical copy and as a reduction")
-        pins[name] = (digest, "reduced file's sha256")
+        pins[name] = (digest, "reduced file's sha256", module.UPSTREAM_SHA256[module.REDUCED_FROM[name]])
     return pins
 
 
@@ -68,11 +77,23 @@ def plain_name(name):
     return NAME.fullmatch(name) is not None and ".." not in name
 
 
+def plain_file(path):
+    """None, or why `path` is not a plain file: a symbolic link, or not a file."""
+    if path.is_symlink():
+        return "is a symbolic link; it is a plain file in the folder"
+    if not path.is_file():
+        return "is not a regular file"
+    return None
+
+
 def read_sums(folder):
     """(listed {name: sha256}, []) or (None, [failure])."""
     sums = folder / "SHA256SUMS"
-    if not sums.is_file() or sums.is_symlink():
+    if not sums.exists() and not sums.is_symlink():
         return None, [f"SHA256SUMS: missing in {folder}"]
+    why = plain_file(sums)
+    if why:
+        return None, [f"SHA256SUMS: {why}"]
     raw = sums.read_bytes()
     if b"\r" in raw:
         return None, ["SHA256SUMS: carries a carriage return; every line ends in \\n alone"]
@@ -101,9 +122,17 @@ def read_sums(folder):
 def check(folder, vendor_script=VENDOR_SCRIPT):
     """Return a list of failure messages; empty means the folder is exactly as listed and pinned."""
     folder = Path(folder)
+    if folder.is_symlink():
+        return [f"{folder.name}/: the vectors folder is a symbolic link; it is a plain folder in the tree"]
     listed, errors = read_sums(folder)
     if listed is None:
         return errors
+    for name in sorted(EXEMPT - {"SHA256SUMS"}):
+        path = folder / name
+        if path.exists() or path.is_symlink():
+            why = plain_file(path)
+            if why:
+                errors.append(f"{name}: {why}")
     for name, digest in sorted(listed.items()):
         path = folder / name
         if path.is_symlink():
@@ -119,14 +148,43 @@ def check(folder, vendor_script=VENDOR_SCRIPT):
         pins = pinned_sums(vendor_script)
     except Exception as e:  # noqa: BLE001 - any failure to read the pins fails the check
         return errors + [f"{vendor_script.name}: the pinned sums cannot be read: {type(e).__name__}: {e}"]
-    for name, (pinned, what) in sorted(pins.items()):
-        if name not in listed:
+    errors += sources_problems(folder / "SOURCES.md", pins, vendor_script)
+    for name, (pinned, what, _upstream) in sorted(pins.items()):
+        got = listed.get(name)
+        if got is None:
             errors.append(f"{name}: pinned in {vendor_script.name}, but not listed in SHA256SUMS")
-        elif listed[name] != pinned:
-            errors.append(f"{name}: SHA256SUMS lists {listed[name]}, not the {what} {pinned} pinned in {vendor_script.name}")
+        elif got != pinned:
+            errors.append(f"{name}: SHA256SUMS lists {got}, not the {what} {pinned} pinned in {vendor_script.name}")
     for name in sorted(set(listed) - set(pins)):
         errors.append(f"{name}: listed in SHA256SUMS but pinned nowhere in {vendor_script.name}")
     return errors
+
+
+def sources_problems(path, pins, vendor_script):
+    """SOURCES.md's listed sums against the pins: each pinned file has a
+    `## <name>` section whose `Upstream file:` and `Vendored file:` lines carry
+    the pinned upstream sha256 and the pinned sha256 of the vendored file."""
+    if plain_file(path):
+        return [f"SOURCES.md: missing or not a plain file, so its listed sums cannot be held to the pins"]
+    text = path.read_text(encoding="utf-8")
+    sections = {}
+    for block in re.split(r"(?m)^## ", text)[1:]:
+        title, _, body = block.partition("\n")
+        sections.setdefault(title.strip(), []).append(body)
+    problems = []
+    for name, (vendored, _what, upstream) in sorted(pins.items()):
+        bodies = sections.get(name, [])
+        if len(bodies) != 1:
+            problems.append(f"SOURCES.md: has {len(bodies)} `## {name}` sections, not one")
+            continue
+        for label, want in (("Upstream file", upstream), ("Vendored file", vendored)):
+            found = re.findall(rf"(?m)^- {label}: .*sha256 `([0-9a-f]{{64}})`", bodies[0])
+            if found != [want]:
+                problems.append(
+                    f"SOURCES.md: the {name} section's `{label}:` sha256 is {found}, not the {want} pinned in "
+                    f"{vendor_script.name}"
+                )
+    return problems
 
 
 def snapshot(folder):
@@ -141,8 +199,8 @@ def selftest(source):
     listed = read_sums(Path(source))[0]
     pins = pinned_sums()
     first = sorted(listed)[0]
-    byte_identical = sorted(n for n, (_, what) in pins.items() if what == "upstream sha256")[0]
-    reduced = sorted(n for n, (_, what) in pins.items() if what == "reduced file's sha256")[0]
+    byte_identical = sorted(n for n, (_, what, _u) in pins.items() if what == "upstream sha256")[0]
+    reduced = sorted(n for n, (_, what, _u) in pins.items() if what == "reduced file's sha256")[0]
 
     def sums_text(d):
         return (d / "SHA256SUMS").read_text(encoding="ascii")
@@ -212,6 +270,38 @@ def selftest(source):
     def script_removed(_d, script):
         script.unlink()
 
+    def replace_with_folder(name):
+        def plant(d, _script):
+            (d / name).unlink()
+            (d / name).mkdir()
+            (d / name / "extra-vector.json").write_text("{}\n")
+        return plant
+
+    def replace_with_link(name):
+        def plant(d, _script):
+            outside = d.parent / ("outside-" + name)
+            shutil.copy2(d / name, outside)
+            (d / name).unlink()
+            (d / name).symlink_to(outside)
+        return plant
+
+    def folder_link(d, _script):
+        elsewhere = d.parent / "vectors-elsewhere"
+        d.rename(elsewhere)
+        d.symlink_to(elsewhere)
+
+    def sources_edit(edit):
+        def plant(d, _script):
+            p = d / "SOURCES.md"
+            text = p.read_text(encoding="utf-8")
+            new = edit(text)
+            if new == text:
+                raise SystemExit("selftest: a SOURCES.md plant changed nothing")
+            p.write_text(new, encoding="utf-8")
+        return plant
+
+    upstream_of_reduced = pins[reduced][2]
+
     def remove_sums(d, _script):
         (d / "SHA256SUMS").unlink()
 
@@ -219,10 +309,28 @@ def selftest(source):
         (d / "SHA256SUMS").write_bytes((d / "SHA256SUMS").read_bytes() + f"{listed[first]}  é.json\n".encode("utf-8"))
 
     plants = (
+        ("SOURCES.md a folder of extra files", replace_with_folder("SOURCES.md"), "SOURCES.md: is not a regular file"),
+        ("SOURCES.md a symbolic link", replace_with_link("SOURCES.md"), "SOURCES.md: is a symbolic link"),
+        ("SHA256SUMS a symbolic link", replace_with_link("SHA256SUMS"), "SHA256SUMS: is a symbolic link"),
+        ("SHA256SUMS a folder", replace_with_folder("SHA256SUMS"), "SHA256SUMS: is not a regular file"),
+        ("the vectors folder a symbolic link", folder_link, "the vectors folder is a symbolic link"),
+        ("SOURCES.md removed", lambda d, _s: (d / "SOURCES.md").unlink(), "SOURCES.md: missing or not a plain file"),
+        ("SOURCES.md listing another upstream sum", sources_edit(lambda t: t.replace(upstream_of_reduced, "0" * 64, 1)),
+         f"SOURCES.md: the {reduced} section's `Upstream file:` sha256 is"),
+        ("SOURCES.md listing another vendored sum", sources_edit(lambda t: t.replace(listed[reduced], "0" * 64, 1)),
+         f"SOURCES.md: the {reduced} section's `Vendored file:` sha256 is"),
+        ("SOURCES.md without a file's section", sources_edit(lambda t: t.replace(f"## {reduced}", "## renamed", 1)),
+         f"SOURCES.md: has 0 `## {reduced}` sections"),
+        ("SOURCES.md with a file's section twice",
+         sources_edit(lambda t: t + "\n" + t[t.index(f"## {reduced}"):].replace(listed[reduced], "0" * 64)),
+         f"SOURCES.md: has 2 `## {reduced}` sections"),
+        ("a name with a folder in it", listed_also_as(f"sub/{first}"), f"'sub/{first}' is not a plain file name"),
+        ("a name starting with a dot", listed_also_as(f".{first}"), f"'.{first}' is not a plain file name"),
         ("SHA256SUMS removed", remove_sums, "SHA256SUMS: missing in "),
         ("a name that is not ASCII", non_ascii, "SHA256SUMS: is not ASCII"),
         ("one byte changed", flip(first), f"{first}: sha256 "),
         ("one extra file", extra, "planted-extra.json: in the folder but not listed"),
+        ("one extra .md file", lambda d, _s: (d / "NOTES.md").write_text("notes\n"), "NOTES.md: in the folder but not listed"),
         ("one extra file, listed with its sum", extra_listed, "planted-extra.json: listed in SHA256SUMS but pinned nowhere"),
         ("one file removed", remove, f"{first}: listed in SHA256SUMS but missing"),
         ("a byte-identical copy and its listed sum changed together", flip_with_sum(byte_identical), "not the upstream sha256"),
@@ -254,13 +362,16 @@ def selftest(source):
             shutil.copytree(source, work, symlinks=True)
             script = Path(tmp) / "vendor-vectors.py"
             shutil.copy2(VENDOR_SCRIPT, script)
-            before = (snapshot(work), script.read_bytes())
+            before = (snapshot(work), script.read_bytes(), work.is_symlink())
             plant(work, script)
-            after = (snapshot(work), script.read_bytes() if script.exists() else None)
+            after = (snapshot(work), script.read_bytes() if script.exists() else None, work.is_symlink())
             if after == before:
                 print(f"selftest: plant '{label}' changed nothing", file=sys.stderr)
                 return 1
-            errors = check(work, script)
+            try:
+                errors = check(work, script)
+            except Exception as exc:  # noqa: BLE001 - a crash is this plant's failure, by name
+                errors = [f"the check crashed: {type(exc).__name__}: {exc}"]
             hit = [e for e in errors if needle in e]
             if hit:
                 print(f"selftest: plant '{label}' caught: {hit[0]}")
