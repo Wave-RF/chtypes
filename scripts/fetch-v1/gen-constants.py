@@ -100,7 +100,19 @@ def validate(data: dict[str, Any]) -> list[str]:
     for k in data.get("test_keys", []):
         if k.get("trusted_by_default") is not False:
             problems.append(f"test key {k.get('keyid')!r} does not have trusted_by_default: false")
+    warnings = data.get("warnings", {})
+    if "unsigned" not in warnings.get("unsigned", ""):
+        problems.append("warnings.unsigned does not contain the word `unsigned`")
+    if warnings.get("variable_not_read", "").count(WARNING_NAME_SLOT) != 1:
+        problems.append(
+            f"warnings.variable_not_read does not hold exactly one {WARNING_NAME_SLOT} slot for the variable's name"
+        )
     return problems
+
+
+# The slot a warning template carries for a variable's name; every binding
+# replaces it literally.
+WARNING_NAME_SLOT = "{name}"
 
 
 # ------------------------------------------------------------------ renderers
@@ -275,6 +287,16 @@ def render_go(data: dict[str, Any], sha: str) -> str:
     lines.append(f"\tAutofetchUnpublishedMemoSeconds = {float(autofetch['unpublished_memo_s'])}")
     lines.append(")")
     lines.append("")
+    lines.append("// The shared warning texts. WarningUnsigned: an artifact used without a")
+    lines.append("// verified signature because the call allows unsigned artifacts.")
+    lines.append("// WarningVariableNotRead: an environment variable is set on a channel that")
+    lines.append("// does not read it; WarningNameSlot stands for the variable's name.")
+    lines.append("const (")
+    lines.append(f"\tWarningUnsigned        = {_go_string(data['warnings']['unsigned'])}")
+    lines.append(f"\tWarningVariableNotRead = {_go_string(data['warnings']['variable_not_read'])}")
+    lines.append(f"\tWarningNameSlot        = {_go_string(WARNING_NAME_SLOT)}")
+    lines.append(")")
+    lines.append("")
     lines.append("// EnvRetired lists environment variables retired at v1; when one is set,")
     lines.append("// a fetch produces exactly one loud warning and otherwise ignores it.")
     go_list = ", ".join(_go_string(v) for v in env["retired"])
@@ -399,6 +421,27 @@ def _py_str(s: str) -> str:
     file is already format-clean and `ruff format --check` never re-touches
     it."""
     return json.dumps(s)
+
+
+def _py_final_str(name: str, value: str, width: int = 100) -> list[str]:
+    """`NAME: Final[str] = "value"` as ruff format leaves it: on one line when
+    it fits `width`, otherwise as adjacent string literals in parentheses,
+    broken at spaces, each line within `width`."""
+    one = f"{name}: Final[str] = {_py_str(value)}"
+    if len(one) <= width:
+        return [one]
+    pieces: list[str] = []
+    current = ""
+    for word in value.split(" "):
+        candidate = word if not current else f"{current} {word}"
+        # 4 spaces of indent, the literal, and the space that joins it to the next.
+        if current and len(_py_str(candidate + " ")) + 4 > width:
+            pieces.append(current + " ")
+            current = word
+        else:
+            current = candidate
+    pieces.append(current)
+    return [f"{name}: Final[str] = (", *(f"    {_py_str(piece)}" for piece in pieces), ")"]
 
 
 def _py_tuple(reprs: list[str]) -> str:
@@ -560,6 +603,14 @@ def render_python(data: dict[str, Any], sha: str) -> str:
     lines.append(f"LOCK_DEFAULT_FILE: Final[str] = {_py_str(lock['default_file'])}")
     lines.append("")
     lines.append(f"AUTOFETCH_UNPUBLISHED_MEMO_S: Final[float] = {float(autofetch['unpublished_memo_s'])}")
+    lines.append("")
+    lines.append("# The shared warning texts. WARNING_UNSIGNED: an artifact used without a")
+    lines.append("# verified signature because the call allows unsigned artifacts.")
+    lines.append("# WARNING_VARIABLE_NOT_READ: an environment variable is set on a channel that")
+    lines.append("# does not read it; WARNING_NAME_SLOT stands for the variable's name.")
+    lines.extend(_py_final_str("WARNING_UNSIGNED", data["warnings"]["unsigned"]))
+    lines.extend(_py_final_str("WARNING_VARIABLE_NOT_READ", data["warnings"]["variable_not_read"]))
+    lines.append(f"WARNING_NAME_SLOT: Final[str] = {_py_str(WARNING_NAME_SLOT)}")
     lines.append("")
     lines.append("# docs/guides/fetch-v1.md §8: the six v0 codes carry v0's own real, measured")
     lines.append("# mapping (python/src/chtypes/__main__.py _EXIT_FOR_CODE; Go, TypeScript and")
@@ -750,6 +801,14 @@ def render_ts(data: dict[str, Any], sha: str) -> str:
     lines.append("")
     lines.append(f"export const AUTOFETCH_UNPUBLISHED_MEMO_S = {float(autofetch['unpublished_memo_s'])} as const;")
     lines.append("")
+    lines.append("// The shared warning texts. WARNING_UNSIGNED: an artifact used without a")
+    lines.append("// verified signature because the call allows unsigned artifacts.")
+    lines.append("// WARNING_VARIABLE_NOT_READ: an environment variable is set on a channel that")
+    lines.append("// does not read it; WARNING_NAME_SLOT stands for the variable's name.")
+    lines.append(f"export const WARNING_UNSIGNED = {json.dumps(data['warnings']['unsigned'])} as const;")
+    lines.append(f"export const WARNING_VARIABLE_NOT_READ = {json.dumps(data['warnings']['variable_not_read'])} as const;")
+    lines.append(f"export const WARNING_NAME_SLOT = {json.dumps(WARNING_NAME_SLOT)} as const;")
+    lines.append("")
     lines.append("// docs/guides/fetch-v1.md §8: the six v0 codes carry v0's own real, measured")
     lines.append("// mapping (ts/src/cli.ts EXIT / errorToExitCode; Go, Python and Rust agree);")
     lines.append("// the four new v1-only codes are assigned here, not inherited.")
@@ -934,6 +993,14 @@ def render_rust(data: dict[str, Any], sha: str) -> str:
     lines.append(f"pub const LOCK_DEFAULT_FILE: &str = {rs_str(lock['default_file'])};")
     lines.append("")
     lines.append(f"pub const AUTOFETCH_UNPUBLISHED_MEMO_S: f64 = {float(autofetch['unpublished_memo_s'])};")
+    lines.append("")
+    lines.append("/// An artifact used without a verified signature because the call allows")
+    lines.append("/// unsigned artifacts: the shared warning text.")
+    lines.append(f"pub const WARNING_UNSIGNED: &str = {rs_str(data['warnings']['unsigned'])};")
+    lines.append("/// An environment variable is set on a channel that does not read it: the")
+    lines.append("/// shared warning text, with [`WARNING_NAME_SLOT`] for the variable's name.")
+    lines.append(f"pub const WARNING_VARIABLE_NOT_READ: &str = {rs_str(data['warnings']['variable_not_read'])};")
+    lines.append(f"pub const WARNING_NAME_SLOT: &str = {rs_str(WARNING_NAME_SLOT)};")
     lines.append("")
     lines.append("/// One (error code, exit status) pair (docs/guides/fetch-v1.md §8).")
     lines.append("pub struct ErrorExitCode {")

@@ -8,7 +8,7 @@
   "required": [
     "schema", "abi_generation", "registry", "env", "spelling", "platforms",
     "media_types", "dsse", "statement_type", "predicate_types", "trust",
-    "test_keys", "retry", "timeouts", "limits", "cache", "prod_v2", "lock", "autofetch", "errors"
+    "test_keys", "retry", "timeouts", "limits", "cache", "prod_v2", "lock", "autofetch", "warnings", "errors"
   ],
   "properties": {
     "schema": {"const": 1},
@@ -251,6 +251,16 @@
       "required": ["unpublished_memo_s"],
       "properties": {
         "unpublished_memo_s": {"type": "number", "exclusiveMinimum": 0}
+      }
+    },
+    "warnings": {
+      "description": "Warning texts every binding prints word for word. `unsigned`: an artifact used without a verified signature because the call allows unsigned artifacts. `variable_not_read`: an environment variable is set on a channel that does not read it; `{name}` is the variable's name.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["unsigned", "variable_not_read"],
+      "properties": {
+        "unsigned": {"type": "string", "pattern": "unsigned"},
+        "variable_not_read": {"type": "string", "pattern": "\\{name\\}"}
       }
     },
     "errors": {
