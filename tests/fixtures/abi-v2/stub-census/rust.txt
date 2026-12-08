@@ -79,6 +79,11 @@ lib insert_projection_tests::the_line_counter_and_the_suffix_match_the_checkers_
 lib insert_stub_tests::insert_reaches_the_abi_with_its_arguments_and_decodes_over_the_stub
 lib library::tests::a_library_is_shareable_across_threads
 lib library::tests::an_unverified_open_needs_both_opt_ins_and_names_what_is_missing
+lib ocifetch::dsse::tests::a_bundle_no_trusted_key_signed_is_not_verified
+lib ocifetch::dsse::tests::a_signed_bundle_verifies
+lib ocifetch::dsse::tests::a_signed_payload_that_is_not_a_statement_is_corrupt
+lib ocifetch::dsse::tests::an_envelope_over_the_signature_cap_is_unreadable
+lib ocifetch::dsse::tests::an_unreadable_bundle_does_not_verify_and_is_not_corrupt
 lib ocifetch::dsse::tests::duplicate_nested_key_is_refused
 lib ocifetch::dsse::tests::duplicate_top_level_key_is_refused
 lib ocifetch::dsse::tests::no_duplicates_is_fine
@@ -130,6 +135,14 @@ lib ocifetch::oci::tests::wire_url_inserts_v2_for_http
 lib ocifetch::prune::tests::lines_are_two_numeric_parts
 lib ocifetch::prune::tests::misuse_is_refused_before_anything_is_read
 lib ocifetch::prune::tests::superseded_builds_go_oldest_first_and_a_held_one_stays
+lib ocifetch::referrers::tests::a_local_unreadable_bundle_is_skipped
+lib ocifetch::referrers::tests::a_referrer_that_is_not_one_bundle_layer_is_skipped
+lib ocifetch::referrers::tests::a_referrer_whose_bytes_do_not_match_their_digest_is_skipped
+lib ocifetch::referrers::tests::a_signed_payload_that_is_not_a_statement_is_corrupt_before_a_valid_bundle
+lib ocifetch::referrers::tests::an_unreadable_bundle_is_skipped_before_and_after_the_valid_one
+lib ocifetch::referrers::tests::no_bundle_verifying_beside_an_unreadable_one_is_untrusted
+lib ocifetch::referrers::tests::skipped_detail_counts_and_is_empty_for_none
+lib ocifetch::referrers::tests::untrusted_says_how_many_unreadable_referrers_were_skipped
 lib ocifetch::retired::tests::retired_message_answers_the_shared_table
 lib ocifetch::retired::tests::retired_text_with_and_without_a_message
 lib ocifetch::revocation::tests::a_password_in_a_base_is_redacted
