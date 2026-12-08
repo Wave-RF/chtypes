@@ -1,22 +1,24 @@
 #!/usr/bin/env python3
 r"""scripts/fetch-v1/schema_check.py — a Python-stdlib-only validator for
-the fixtures this repository generates against the frozen schemas lane 0A
-published (spec/fetch-v1/schema/*.json). No `jsonschema` dependency: the
-`v1-fixtures` job runs this with nothing but a checkout, the same
-discipline scripts/fetch-v1/gen-constants.py follows.
+the fixtures this repository generates against the frozen schemas in
+spec/fetch-v1/schema/*.json. No `jsonschema` dependency: the `v1-fixtures`
+job runs this with nothing but a checkout, the same discipline
+scripts/fetch-v1/gen-constants.py follows.
 
     scripts/fetch-v1/schema_check.py            validate everything this script covers
-    scripts/fetch-v1/schema_check.py --selftest  prove a deliberately broken fixture is
-                                                  refused, on an in-memory document —
-                                                  never a file on disk
+    scripts/fetch-v1/schema_check.py --selftest  prove each refusal below fires with its
+                                                  own message: documents and schemas held
+                                                  in memory, and the fixture folders in a
+                                                  temporary copy — never the real tree
 
 WHAT IT VALIDATES, and the one deliberate exclusion:
 
   - spec/fetch-v1/constants.json                  against constants.schema.json
   - tests/fixtures/fetch-v1/cases.json            against cases.schema.json
-  - tests/fixtures/fetch-v1/http/*.json           against http-script.schema.json
-  - tests/fixtures/fetch-v1/locks/expected/*.json against lock3.schema.json
-  - tests/fixtures/fetch-v1/layouts/<name>/unpacked/sha256/*/verified.json
+  - tests/fixtures/fetch-v1/http/**               against http-script.schema.json
+  - tests/fixtures/fetch-v1/locks/{inputs,expected}/**
+                                                  against lock3.schema.json
+  - tests/fixtures/fetch-v1/layouts/<name>/unpacked/sha256/<hex>/verified.json
                                                   against verified.schema.json, for every
                                                   layout whose name starts `cache-record-canonical`
                                                   (the foreign, schema-2 and 0.x layouts exist to
@@ -24,7 +26,7 @@ WHAT IT VALIDATES, and the one deliberate exclusion:
 
 and, from the generation-2 corpus (tests/fixtures/fetch-v2, the same case
 builders run with --abi=2, which alone carries the revocation cases), its
-cases.json and http/*.json, whose schemas are generation-neutral. Its locks and
+cases.json and http/**, whose schemas are generation-neutral. Its locks and
 records are not checked here: lock3.schema.json and verified.schema.json pin
 generation 1 (`abi` 1, `schema` 1), and the fetch-v2 runners refuse anything
 else themselves.
@@ -37,31 +39,61 @@ asserting the opposite of what they are for. Every other file under
 locks/inputs/ (not `invalid-*`) is schema-valid and IS checked, same as
 locks/expected/.
 
-SUPPORTED SUBSET of JSON Schema (draft 2020-12), exactly what the five
-schema files in spec/fetch-v1/schema/ use — not a general-purpose
-validator: type, const, enum, pattern, required, properties,
-additionalProperties (bool), items, minItems, maxItems, uniqueItems,
-minLength, maxLength, minimum, maximum, exclusiveMinimum, $ref (to a
-sibling #/$defs/<name> only), oneOf. `format` is accepted and ignored
-(every use in these schemas is "uri", which this script does not verify
-beyond "is a string" — the content of a predicateType or media type URL is
-not this gate's job). Every schema it loads is first checked for a keyword
-outside that subset: an unknown keyword would otherwise be ignored, and the
-rule it states would pass unchecked.
+A covered folder that is missing or holds no file is a failure, never a pass
+with nothing checked. Every file in a covered folder, subfolders included,
+must match one of the rules above (an http script or a lock is a `.json`
+file; a canonical layout holds `oci-layout`, `index.json` and
+`unpacked/sha256/<hex>/` folders, each with its `verified.json` and its
+library), and a symbolic link is refused, so a fixture cannot leave the check
+by being renamed, moved or linked. The ok line counts the files checked of
+each kind.
+
+JSON is read strictly: NaN, Infinity, -Infinity, a number too large to be
+finite, and a key that appears twice in one object are refused in every
+document and every schema, never read the way Python's json module would read
+them (as a float, or as the last value).
+
+SUPPORTED SUBSET of JSON Schema (draft 2020-12), exactly what the schema files
+in spec/fetch-v1/schema/ use — not a general-purpose validator: type, const,
+enum, pattern, required, properties, additionalProperties (bool or schema),
+items (one schema), minItems, maxItems, uniqueItems, minLength, maxLength,
+minimum, maximum, exclusiveMinimum, $ref (to #/$defs/<name> only, with no
+sibling but annotations and $defs), oneOf (with no sibling but annotations and
+$defs). `const`,
+`enum` and `uniqueItems` compare as JSON does: true is not 1, and arrays and
+objects compare member by member. `pattern` is an ECMA-262 regular
+expression, as JSON Schema defines it, translated to Python's dialect for the
+subset these schemas use (a final `$` is the end of the string, never before a
+final newline; `.` and `\d`/`\w` mean what they mean in ECMA-262); a pattern
+outside that subset is refused. `format` is accepted and ignored (every use in
+these schemas is "uri", which this script does not verify beyond "is a string"
+— the content of a predicateType or media type URL is not this gate's job).
+Every schema it loads is first walked for a keyword outside that subset, a
+keyword whose value has the wrong shape, a $ref or oneOf with a sibling, and a
+$ref that is not #/$defs/<name>: any of those would otherwise be ignored or
+misread, and the rule it states would pass unchecked.
 """
 
 from __future__ import annotations
 
 import json
+import math
+import os
 import re
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-SCHEMA_DIR = ROOT / "spec" / "fetch-v1" / "schema"
-FIXTURES_DIR = ROOT / "tests" / "fixtures" / "fetch-v1"
-FIXTURES_V2_DIR = ROOT / "tests" / "fixtures" / "fetch-v2"
+SCHEMA_RELDIR = "spec/fetch-v1/schema"
+CONSTANTS_RELPATH = "spec/fetch-v1/constants.json"
+FIXTURES_RELDIR = "tests/fixtures/fetch-v1"
+FIXTURES_V2_RELDIR = "tests/fixtures/fetch-v2"
+CANONICAL_LAYOUT = "cache-record-canonical"
+HEX64 = re.compile(r"[0-9a-f]{64}")
+KINDS = ("constants", "cases", "http-script", "lock3", "verified")
 
 
 class SchemaError(Exception):
@@ -69,6 +101,168 @@ class SchemaError(Exception):
         super().__init__(f"{path}: {message}")
         self.path = path
         self.message = message
+
+
+# ------------------------------------------------------------------ reading JSON
+
+
+class JSONRefused(ValueError):
+    """A document that parses under Python's json module but is not JSON this
+    script accepts."""
+
+
+def _object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in out:
+            raise JSONRefused(f"the key {key!r} appears twice in one object")
+        out[key] = value
+    return out
+
+
+def _constant(name: str) -> Any:
+    raise JSONRefused(f"{name} is not a JSON number")
+
+
+def _float(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise JSONRefused(f"the number {text} is not finite as a double")
+    return value
+
+
+def load_json(text: str) -> Any:
+    """json.loads, refusing NaN, Infinity, -Infinity, a number that overflows a
+    double, and a key that appears twice in one object."""
+    return json.loads(text, object_pairs_hook=_object, parse_constant=_constant, parse_float=_float)
+
+
+# ------------------------------------------------------------------ JSON equality
+
+
+def json_equal(a: Any, b: Any) -> bool:
+    """Equality as JSON Schema defines it for const, enum and uniqueItems: a
+    boolean equals only a boolean (true is not 1), numbers compare by value
+    (1 is 1.0), and arrays and objects compare member by member under the same
+    rule."""
+    if isinstance(a, bool) or isinstance(b, bool):
+        return isinstance(a, bool) and isinstance(b, bool) and a == b
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        return a == b
+    if isinstance(a, str) and isinstance(b, str):
+        return a == b
+    if a is None and b is None:
+        return True
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(json_equal(x, y) for x, y in zip(a, b))
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(json_equal(a[k], b[k]) for k in a)
+    return False
+
+
+# ------------------------------------------------------------------ ECMA-262 patterns
+
+# Escapes that mean the same in both dialects once written this way. Outside a
+# class `\-` is a syntax error in ECMA-262's unicode mode, so it is allowed only
+# inside one.
+_ATOM_ESCAPES = {"d": "[0-9]", "D": "[^0-9]", "w": "[A-Za-z0-9_]", "W": "[^A-Za-z0-9_]"}
+_CLASS_ESCAPES = {"d": "0-9", "w": "A-Za-z0-9_"}
+_SYNTAX = set("^$\\.*+?()[]{}|/")
+_QUANTIFIER = re.compile(r"\{[0-9]+(,[0-9]*)?\}")
+_PATTERNS: dict[str, re.Pattern[str]] = {}
+
+
+def ecma_to_python(pattern: str) -> str:
+    """The Python regular expression that matches what `pattern` matches as an
+    ECMA-262 regular expression (unicode mode, no flags), for the subset these
+    schemas use. Raises ValueError, naming the construct, for anything outside
+    it, so a pattern whose meaning differs between the two dialects is refused
+    rather than read Python's way."""
+    out: list[str] = []
+    i, n = 0, len(pattern)
+    while i < n:
+        c = pattern[i]
+        if c == "\\":
+            if i + 1 == n:
+                raise ValueError("a trailing backslash")
+            e = pattern[i + 1]
+            if e in _ATOM_ESCAPES:
+                out.append(_ATOM_ESCAPES[e])
+            elif e in _SYNTAX:
+                out.append("\\" + e)
+            else:
+                raise ValueError(f"the escape \\{e}")
+            i += 2
+        elif c == "[":
+            j = i + 1
+            body = ["["]
+            if j < n and pattern[j] == "^":
+                body.append("^")
+                j += 1
+            if j < n and pattern[j] == "]":
+                raise ValueError("an empty character class")
+            while True:
+                if j == n:
+                    raise ValueError("an unterminated character class")
+                d = pattern[j]
+                if d == "]":
+                    break
+                if d == "\\":
+                    if j + 1 == n:
+                        raise ValueError("a trailing backslash in a character class")
+                    e = pattern[j + 1]
+                    if e in _CLASS_ESCAPES:
+                        body.append(_CLASS_ESCAPES[e])
+                    elif e in _SYNTAX or e == "-":
+                        body.append("\\" + e)
+                    else:
+                        raise ValueError(f"the escape \\{e} in a character class")
+                    j += 2
+                    continue
+                if d == "-" and j + 1 < n and pattern[j + 1] == "-":
+                    raise ValueError("-- in a character class")
+                # Literal in ECMA-262; Python reserves [ and doubled & ~ | in a class.
+                body.append("\\" + d if d in "[&~|" else d)
+                j += 1
+            body.append("]")
+            out.append("".join(body))
+            i = j + 1
+        elif c == "(":
+            if pattern.startswith("(?", i):
+                if not pattern.startswith("(?:", i):
+                    raise ValueError("a group that starts (? other than (?:")
+                out.append("(?:")
+                i += 3
+            else:
+                out.append("(")
+                i += 1
+        elif c == "{":
+            m = _QUANTIFIER.match(pattern, i)
+            if not m:
+                raise ValueError("a { that is not a quantifier")
+            out.append(m.group(0))
+            i = m.end()
+        elif c in "}]":
+            raise ValueError(f"a lone {c}")
+        elif c == "$":
+            out.append(r"\Z")  # ECMA-262 $ without the m flag: the end of the input, never before a final newline
+            i += 1
+        elif c == ".":
+            out.append("[^\\n\\r\\u2028\\u2029]")  # ECMA-262 . excludes every line terminator
+            i += 1
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+def compiled_pattern(pattern: str) -> re.Pattern[str]:
+    if pattern not in _PATTERNS:
+        _PATTERNS[pattern] = re.compile(ecma_to_python(pattern))
+    return _PATTERNS[pattern]
+
+
+# ------------------------------------------------------------------ validation
 
 
 def _resolve_ref(ref: str, root_schema: dict[str, Any]) -> dict[str, Any]:
@@ -85,7 +279,6 @@ def _resolve_ref(ref: str, root_schema: dict[str, Any]) -> dict[str, Any]:
 def validate(instance: Any, schema: dict[str, Any], root_schema: dict[str, Any], path: str = "$") -> None:
     if "$ref" in schema:
         validate(instance, _resolve_ref(schema["$ref"], root_schema), root_schema, path)
-        return
 
     if "oneOf" in schema:
         errors: list[str] = []
@@ -98,14 +291,13 @@ def validate(instance: Any, schema: dict[str, Any], root_schema: dict[str, Any],
                 errors.append(e.message)
         if matches != 1:
             raise SchemaError(path, f"matched {matches} of {len(schema['oneOf'])} oneOf branches: {errors}")
-        return
 
     if "const" in schema:
-        if instance != schema["const"]:
+        if not json_equal(instance, schema["const"]):
             raise SchemaError(path, f"expected const {schema['const']!r}, got {instance!r}")
 
     if "enum" in schema:
-        if instance not in schema["enum"]:
+        if not any(json_equal(instance, one) for one in schema["enum"]):
             raise SchemaError(path, f"{instance!r} is not one of {schema['enum']!r}")
 
     t = schema.get("type")
@@ -115,7 +307,7 @@ def validate(instance: Any, schema: dict[str, Any], root_schema: dict[str, Any],
             raise SchemaError(path, f"expected type {t!r}, got {type(instance).__name__}: {instance!r}")
 
     if isinstance(instance, str):
-        if "pattern" in schema and not re.search(schema["pattern"], instance):
+        if "pattern" in schema and not compiled_pattern(schema["pattern"]).search(instance):
             raise SchemaError(path, f"{instance!r} does not match pattern {schema['pattern']!r}")
         if "minLength" in schema and len(instance) < schema["minLength"]:
             raise SchemaError(path, f"{instance!r} is shorter than minLength {schema['minLength']}")
@@ -135,8 +327,10 @@ def validate(instance: Any, schema: dict[str, Any], root_schema: dict[str, Any],
             raise SchemaError(path, f"has {len(instance)} items, minItems is {schema['minItems']}")
         if "maxItems" in schema and len(instance) > schema["maxItems"]:
             raise SchemaError(path, f"has {len(instance)} items, maxItems is {schema['maxItems']}")
-        if schema.get("uniqueItems") and len(instance) != len(set(map(_hashable, instance))):
-            raise SchemaError(path, "items are not unique")
+        if schema.get("uniqueItems") is True:
+            for i, item in enumerate(instance):
+                if any(json_equal(item, other) for other in instance[:i]):
+                    raise SchemaError(path, f"items are not unique: {item!r} appears twice")
         if "items" in schema:
             for i, item in enumerate(instance):
                 validate(item, schema["items"], root_schema, f"{path}[{i}]")
@@ -159,6 +353,9 @@ def validate(instance: Any, schema: dict[str, Any], root_schema: dict[str, Any],
                     validate(value, ap, root_schema, f"{path}.{key}")
 
 
+TYPES = ("object", "array", "string", "integer", "number", "boolean", "null")
+
+
 def _is_type(instance: Any, t: str) -> bool:
     if t == "object":
         return isinstance(instance, dict)
@@ -177,13 +374,7 @@ def _is_type(instance: Any, t: str) -> bool:
     raise SchemaError("$", f"unsupported schema type {t!r}")
 
 
-def _hashable(v: Any) -> Any:
-    if isinstance(v, dict):
-        return tuple(sorted((k, _hashable(x)) for k, x in v.items()))
-    if isinstance(v, list):
-        return tuple(_hashable(x) for x in v)
-    return v
-
+# ------------------------------------------------------------------ the schema walk
 
 # The keywords validate() implements, the annotations it may ignore, and the
 # keys whose value is a map of NAMES to subschemas (not keywords).
@@ -193,273 +384,619 @@ SUPPORTED_KEYWORDS = {
     "minimum", "maximum", "exclusiveMinimum", "$ref", "oneOf", "$defs",
 }
 ANNOTATIONS = {"$schema", "$id", "title", "description", "format", "$comment", "examples", "default"}
+REF = re.compile(r"#/\$defs/([A-Za-z0-9_-]+)")
 
 
-def unsupported_keywords(schema: Any, where: str = "#") -> list[str]:
-    """Every keyword in `schema` that validate() would silently ignore, as
-    '<json pointer>: <keyword>'. A boolean additionalProperties is a value,
-    not a subschema."""
+def _is_count(v: Any) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and v >= 0
+
+
+def _is_number(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _is_type_value(v: Any) -> bool:
+    if isinstance(v, list):
+        return bool(v) and all(one in TYPES for one in v) and len(set(v)) == len(v)
+    return v in TYPES
+
+
+# What each keyword's value must be; a value of another shape would be misread.
+VALUE_SHAPES: dict[str, tuple[Any, str]] = {
+    "type": (_is_type_value, f"one of {list(TYPES)} or a list of them"),
+    "enum": (lambda v: isinstance(v, list) and bool(v), "a non-empty list"),
+    "pattern": (lambda v: isinstance(v, str), "a string"),
+    "required": (lambda v: isinstance(v, list) and all(isinstance(k, str) for k in v), "a list of strings"),
+    "properties": (lambda v: isinstance(v, dict) and all(isinstance(s, dict) for s in v.values()),
+                   "an object of schemas"),
+    "$defs": (lambda v: isinstance(v, dict) and all(isinstance(s, dict) for s in v.values()), "an object of schemas"),
+    "additionalProperties": (lambda v: isinstance(v, (bool, dict)), "a boolean or a schema"),
+    "items": (lambda v: isinstance(v, dict), "one schema"),
+    "oneOf": (lambda v: isinstance(v, list) and bool(v) and all(isinstance(s, dict) for s in v),
+              "a non-empty list of schemas"),
+    "$ref": (lambda v: isinstance(v, str), "a string"),
+    "uniqueItems": (lambda v: isinstance(v, bool), "a boolean"),
+    "minItems": (_is_count, "a non-negative integer"),
+    "maxItems": (_is_count, "a non-negative integer"),
+    "minLength": (_is_count, "a non-negative integer"),
+    "maxLength": (_is_count, "a non-negative integer"),
+    "minimum": (_is_number, "a number"),
+    "maximum": (_is_number, "a number"),
+    "exclusiveMinimum": (_is_number, "a number"),
+}
+
+
+def unsupported_keywords(schema: Any, where: str = "#", root: Any = None) -> list[str]:
+    """Everything in `schema` that validate() would ignore or misread, as
+    '<json pointer>: <what>': a keyword outside the subset, a keyword whose
+    value has the wrong shape, a pattern outside the ECMA-262 subset, a $ref or
+    oneOf with a sibling that is not an annotation, and a $ref that is not
+    #/$defs/<name> naming an entry of the root schema's $defs. A boolean
+    additionalProperties is a value, not a subschema."""
+    root = schema if root is None else root
     found: list[str] = []
     if not isinstance(schema, dict):
-        return found
+        return [f"{where}: a schema here is {type(schema).__name__}, not an object"]
+    for applier in ("$ref", "oneOf"):
+        if applier in schema:
+            siblings = sorted(set(schema) - {applier, "$defs"} - ANNOTATIONS)
+            if siblings:
+                found.append(f"{where}: {siblings} beside {applier}, which this validator does not combine with it")
     for key, value in schema.items():
         if key not in SUPPORTED_KEYWORDS and key not in ANNOTATIONS:
             found.append(f"{where}: {key}")
             continue
-        if key in ("properties", "$defs"):
+        if key in VALUE_SHAPES:
+            ok, shape = VALUE_SHAPES[key]
+            if not ok(value):
+                found.append(f"{where}: {key} is {value!r}, not {shape}")
+                continue
+        if key == "pattern":
+            try:
+                re.compile(ecma_to_python(value))
+            except (ValueError, re.error) as e:
+                found.append(f"{where}: pattern {value!r} is outside the ECMA-262 subset this validator reads ({e})")
+        elif key == "$ref":
+            m = REF.fullmatch(value)
+            if not m:
+                found.append(f"{where}: $ref {value!r} is not #/$defs/<name>")
+            elif m.group(1) not in (root.get("$defs") or {}):
+                found.append(f"{where}: $ref {value!r} names no entry of the root schema's $defs")
+        elif key in ("properties", "$defs"):
             for name, sub in value.items():
-                found += unsupported_keywords(sub, f"{where}/{key}/{name}")
+                found += unsupported_keywords(sub, f"{where}/{key}/{name}", root)
         elif key in ("items", "additionalProperties") and isinstance(value, dict):
-            found += unsupported_keywords(value, f"{where}/{key}")
+            found += unsupported_keywords(value, f"{where}/{key}", root)
         elif key == "oneOf":
             for i, sub in enumerate(value):
-                found += unsupported_keywords(sub, f"{where}/oneOf/{i}")
+                found += unsupported_keywords(sub, f"{where}/oneOf/{i}", root)
     return found
 
 
-def load_schema(name: str) -> dict[str, Any]:
-    schema = json.loads((SCHEMA_DIR / name).read_text(encoding="utf-8"))
+def load_schema(name: str, root: Path = ROOT) -> dict[str, Any]:
+    path = root / SCHEMA_RELDIR / name
+    try:
+        schema = load_json(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise SystemExit(f"schema_check.py: {name} cannot be read: {type(e).__name__}: {e}")
     bad = unsupported_keywords(schema)
     if bad:
-        raise SystemExit(f"schema_check.py: {name} uses keywords this validator does not implement: {bad}")
+        raise SystemExit(f"schema_check.py: {name} uses what this validator does not implement: {bad}")
     return schema
 
 
-def validate_file(path: Path, schema: dict[str, Any]) -> list[str]:
+# ------------------------------------------------------------------ the fixtures
+
+
+def validate_file(path: Path, schema: dict[str, Any], root: Path = ROOT) -> list[str]:
+    where = _rel(path, root)
     try:
-        instance = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as e:
-        return [f"{path}: invalid JSON: {e}"]
+        instance = load_json(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        return [f"{where}: not JSON this script reads: {type(e).__name__}: {e}"]
     try:
         validate(instance, schema, schema)
     except SchemaError as e:
-        return [f"{path}: {e.message} (at {e.path})"]
+        return [f"{where}: {e.message} (at {e.path})"]
     return []
 
 
-def run_checks() -> list[str]:
+def _rel(path: Path, root: Path) -> str:
+    try:
+        return path.relative_to(root).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def _plain_files(folder: Path, what: str, root: Path, problems: list[str]) -> list[Path]:
+    """Every file under `folder`, subfolders included. A missing or empty
+    folder and a symbolic link are problems."""
+    if not folder.is_dir() or folder.is_symlink():
+        problems.append(f"{_rel(folder, root)}: does not exist as a folder, so no {what} is checked")
+        return []
+    files: list[Path] = []
+    for here, dirs, names in os.walk(folder):
+        for name in sorted(dirs + names):
+            p = Path(here) / name
+            if p.is_symlink():
+                problems.append(f"{_rel(p, root)}: a symbolic link; a fixture is a plain file or folder")
+            elif name in names:
+                files.append(p)
+        dirs[:] = sorted(d for d in dirs if not (Path(here) / d).is_symlink())
+    if not files:
+        problems.append(f"{_rel(folder, root)}: holds no file, so no {what} is checked")
+    return sorted(files)
+
+
+def run_checks(root: Path = ROOT) -> tuple[list[str], dict[str, int]]:
+    """(problems, files checked per kind) for the tree at `root`."""
     problems: list[str] = []
+    counts = {kind: 0 for kind in KINDS}
+    counts["invalid-* locks not validated"] = 0
 
-    constants_path = ROOT / "spec" / "fetch-v1" / "constants.json"
-    if constants_path.exists():
-        problems += validate_file(constants_path, load_schema("constants.schema.json"))
+    def check(path: Path, schema: dict[str, Any], kind: str) -> None:
+        problems.extend(validate_file(path, schema, root))
+        counts[kind] += 1
+
+    def no_rule(path: Path, rule: str) -> None:
+        problems.append(f"{_rel(path, root)}: matches no rule of this check ({rule})")
+
+    constants_path = root / CONSTANTS_RELPATH
+    if constants_path.is_file():
+        check(constants_path, load_schema("constants.schema.json", root), "constants")
     else:
-        problems.append(f"{constants_path}: does not exist")
+        problems.append(f"{CONSTANTS_RELPATH}: does not exist")
 
-    cases_schema = load_schema("cases.schema.json")
-    http_schema = load_schema("http-script.schema.json")
-    for corpus in (FIXTURES_DIR, FIXTURES_V2_DIR):
+    cases_schema = load_schema("cases.schema.json", root)
+    http_schema = load_schema("http-script.schema.json", root)
+    for corpus in (root / FIXTURES_RELDIR, root / FIXTURES_V2_RELDIR):
         cases_path = corpus / "cases.json"
-        if cases_path.exists():
-            problems += validate_file(cases_path, cases_schema)
+        if cases_path.is_file():
+            check(cases_path, cases_schema, "cases")
         else:
-            problems.append(f"{cases_path}: does not exist")
-        http_dir = corpus / "http"
-        if http_dir.is_dir():
-            for p in sorted(http_dir.glob("*.json")):
-                problems += validate_file(p, http_schema)
+            problems.append(f"{_rel(cases_path, root)}: does not exist")
+        for p in _plain_files(corpus / "http", "http script", root, problems):
+            if p.name.endswith(".json"):
+                check(p, http_schema, "http-script")
+            else:
+                no_rule(p, "an http script is a .json file")
 
-    lock_schema = load_schema("lock3.schema.json")
-    for sub in ("inputs", "expected"):
-        lock_dir = FIXTURES_DIR / "locks" / sub
-        if not lock_dir.is_dir():
-            continue
-        for p in sorted(lock_dir.glob("*.json")):
-            if sub == "inputs" and p.name.startswith("invalid-"):
-                continue  # deliberately not lock3-valid; see module docstring
-            problems += validate_file(p, lock_schema)
+    lock_schema = load_schema("lock3.schema.json", root)
+    locks_dir = root / FIXTURES_RELDIR / "locks"
+    for p in _plain_files(locks_dir, "lock", root, problems):
+        parts = p.relative_to(locks_dir).parts
+        if parts[0] not in ("inputs", "expected") or not p.name.endswith(".json"):
+            no_rule(p, "a lock is a .json file under locks/inputs/ or locks/expected/")
+        elif parts[0] == "inputs" and len(parts) == 2 and p.name.startswith("invalid-"):
+            counts["invalid-* locks not validated"] += 1  # deliberately not lock3-valid; see module docstring
+        else:
+            check(p, lock_schema, "lock3")
+    if locks_dir.is_dir():
+        for sub in ("inputs", "expected"):
+            _plain_files(locks_dir / sub, f"lock in locks/{sub}/", root, problems)
 
-    verified_schema = load_schema("verified.schema.json")
-    layouts_dir = FIXTURES_DIR / "layouts"
-    if layouts_dir.is_dir():
-        for layout in sorted(layouts_dir.glob("cache-record-canonical*")):
-            records = sorted(layout.glob("unpacked/sha256/*/verified.json"))
-            if not records:
-                problems.append(f"{layout}: a canonical-record layout carries no verified.json")
-            for p in records:
-                problems += validate_file(p, verified_schema)
+    verified_schema = load_schema("verified.schema.json", root)
+    layouts_dir = root / FIXTURES_RELDIR / "layouts"
+    if not layouts_dir.is_dir():
+        problems.append(f"{_rel(layouts_dir, root)}: does not exist as a folder, so no verified record is checked")
+        return problems, counts
+    canonical = []
+    for layout in sorted(layouts_dir.iterdir()):
+        if layout.name.startswith(CANONICAL_LAYOUT):
+            canonical.append(layout)
+        elif layout.name.lower().startswith(CANONICAL_LAYOUT):
+            problems.append(f"{_rel(layout, root)}: named like a canonical-record layout, but not `{CANONICAL_LAYOUT}*`")
+    if not canonical:
+        problems.append(f"{_rel(layouts_dir, root)}: holds no `{CANONICAL_LAYOUT}*` layout, so no verified record is checked")
+    for layout in canonical:
+        records = []
+        unpacked = set()
+        for p in _plain_files(layout, "verified record", root, problems):
+            parts = p.relative_to(layout).parts
+            if parts in (("oci-layout",), ("index.json",)):
+                continue
+            if len(parts) == 4 and parts[:2] == ("unpacked", "sha256") and HEX64.fullmatch(parts[2]):
+                unpacked.add(parts[2])
+                if parts[3] == "verified.json":
+                    records.append(p)
+                    continue
+                if not parts[3].lower().endswith(".json"):
+                    continue  # the unpacked library
+            no_rule(p, "a canonical layout holds oci-layout, index.json and "
+                       "unpacked/sha256/<hex>/{verified.json,<library>}")
+        for hexdir in sorted(unpacked):
+            if not (layout / "unpacked" / "sha256" / hexdir / "verified.json").is_file():
+                problems.append(f"{_rel(layout / 'unpacked' / 'sha256' / hexdir, root)}: an unpacked library "
+                                "without its verified.json")
+        if not records:
+            problems.append(f"{_rel(layout, root)}: a canonical-record layout carries no verified.json")
+        for p in records:
+            check(p, verified_schema, "verified")
 
+    return problems, counts
+
+
+# ------------------------------------------------------------------ selftest
+
+
+def _copy_covered(dst: Path) -> None:
+    """The folders run_checks reads, copied from the real tree into dst."""
+    shutil.copytree(ROOT / SCHEMA_RELDIR, dst / SCHEMA_RELDIR)
+    shutil.copy2(ROOT / CONSTANTS_RELPATH, dst / CONSTANTS_RELPATH)
+    for rel in (FIXTURES_RELDIR, FIXTURES_V2_RELDIR):
+        (dst / rel).mkdir(parents=True)
+        shutil.copy2(ROOT / rel / "cases.json", dst / rel / "cases.json")
+        shutil.copytree(ROOT / rel / "http", dst / rel / "http")
+    shutil.copytree(ROOT / FIXTURES_RELDIR / "locks", dst / FIXTURES_RELDIR / "locks")
+    for layout in sorted((ROOT / FIXTURES_RELDIR / "layouts").glob(f"{CANONICAL_LAYOUT}*")):
+        shutil.copytree(layout, dst / FIXTURES_RELDIR / "layouts" / layout.name)
+
+
+def _validate_refusals(doc: Any, schema: dict[str, Any]) -> list[str]:
+    try:
+        validate(doc, schema, schema)
+    except SchemaError as e:
+        return [str(e)]
+    return []
+
+
+def _load_refusals(text: str) -> list[str]:
+    try:
+        load_json(text)
+    except ValueError as e:
+        return [str(e)]
+    return []
+
+
+def _tree_refusals(base: Path, work: Path, plant: Any) -> list[str]:
+    if work.exists():
+        shutil.rmtree(work)
+    shutil.copytree(base, work, symlinks=True)
+    plant(work)
+    try:
+        problems, _ = run_checks(work)
+    except SystemExit as e:
+        return [str(e)]
     return problems
 
 
-def selftest() -> None:
-    schema = {
+def selftest() -> int:
+    failures: list[str] = []
+
+    def expect(label: str, refusals: list[str], needle: str) -> None:
+        hit = [r for r in refusals if needle in r]
+        if hit:
+            shown = hit[0] if len(hit[0]) <= 170 else f"{hit[0][:60]}…{hit[0][-100:]}"
+            print(f"schema_check --selftest: refused {label}: {shown}")
+        else:
+            failures.append(f"{label} was not refused with {needle!r}; it said {refusals}")
+
+    def accept(label: str, refusals: list[str]) -> None:
+        if refusals:
+            failures.append(f"{label} was refused: {refusals}")
+
+    # 1. Documents against schemas, in memory. Each plant draws its own message.
+    obj = {
         "type": "object",
         "additionalProperties": False,
         "required": ["schema", "id"],
         "properties": {"schema": {"const": 1}, "id": {"type": "string", "pattern": "^[a-z-]+$"}},
     }
-    good = {"schema": 1, "id": "ok-case"}
-    try:
-        validate(good, schema, schema)
-    except SchemaError as e:
-        print(f"schema_check --selftest: a known-good document was refused: {e}", file=sys.stderr)
-        sys.exit(1)
+    accept("a known-good document", _validate_refusals({"schema": 1, "id": "ok-case"}, obj))
+    expect("a wrong const", _validate_refusals({"schema": 2, "id": "ok"}, obj), "expected const 1, got 2")
+    expect("true for const 1", _validate_refusals(True, {"const": 1}), "expected const 1, got True")
+    expect("1 for const true", _validate_refusals(1, {"const": True}), "expected const True, got 1")
+    expect("a nested 1 for a nested const true",
+           _validate_refusals([1, {"a": 1}], {"const": [1, {"a": True}]}), "expected const [1, {'a': True}]")
+    accept("1.0 for const 1", _validate_refusals(1.0, {"const": 1}))
+    expect("true for enum [1, 2]", _validate_refusals(True, {"enum": [1, 2]}), "True is not one of [1, 2]")
+    expect("a wrong type", _validate_refusals("1", {"type": "integer"}), "expected type 'integer'")
+    expect("an unknown type name", _validate_refusals(1, {"type": "decimal"}), "unsupported schema type 'decimal'")
+    expect("a pattern violation", _validate_refusals({"schema": 1, "id": "Not Lowercase"}, obj),
+           "'Not Lowercase' does not match pattern")
+    expect("a final newline after a full match", _validate_refusals("ab\n", {"pattern": "^[a-f]{2}$"}),
+           "'ab\\n' does not match pattern")
+    expect("a line separator for .", _validate_refusals(" ", {"pattern": "^.$"}),
+           "'\\u2028' does not match pattern")
+    expect("a non-ASCII digit for \\d", _validate_refusals("٣", {"pattern": "^\\d$"}),
+           "'٣' does not match pattern")
+    expect("a short string", _validate_refusals("", {"minLength": 1}), "shorter than minLength 1")
+    expect("a long string", _validate_refusals("ab", {"maxLength": 1}), "longer than maxLength 1")
+    expect("a number under minimum", _validate_refusals(-1, {"minimum": 0}), "-1 < minimum 0")
+    expect("a number over maximum", _validate_refusals(2, {"maximum": 1}), "2 > maximum 1")
+    expect("a number at exclusiveMinimum", _validate_refusals(0, {"exclusiveMinimum": 0}), "0 <= exclusiveMinimum 0")
+    expect("too few items", _validate_refusals([], {"minItems": 1}), "minItems is 1")
+    expect("too many items", _validate_refusals([1, 2], {"maxItems": 1}), "maxItems is 1")
+    expect("a repeated object item", _validate_refusals([{"a": 1}, {"a": 1}], {"uniqueItems": True}),
+           "items are not unique")
+    accept("1 and true as unique items", _validate_refusals([1, True], {"uniqueItems": True}))
+    expect("an item against items", _validate_refusals([1, "x"], {"items": {"type": "integer"}}),
+           "$[1]: expected type 'integer'")
+    expect("a missing required property", _validate_refusals({"schema": 1}, obj), "missing required property: ['id']")
+    expect("an additional property", _validate_refusals({"schema": 1, "id": "ok", "extra": 1}, obj),
+           "additional property 'extra' is not allowed")
+    expect("an additional property against its schema",
+           _validate_refusals({"x": "s"}, {"additionalProperties": {"type": "integer"}}), "$.x: expected type 'integer'")
+    one_of = {"oneOf": [{"type": "string"}, {"type": "integer"}]}
+    accept("a value matching one oneOf branch", _validate_refusals(1, one_of))
+    expect("a value matching no oneOf branch", _validate_refusals(1.5, one_of), "matched 0 of 2 oneOf branches")
+    expect("a value matching two oneOf branches",
+           _validate_refusals(1, {"oneOf": [{"type": "integer"}, {"minimum": 0}]}), "matched 2 of 2 oneOf branches")
+    with_ref = {"$defs": {"leaf": {"enum": ["a", "b"]}}, "items": {"$ref": "#/$defs/leaf"}}
+    accept("items through a $ref", _validate_refusals(["a", "b"], with_ref))
+    expect("an item refused through a $ref", _validate_refusals(["c"], with_ref), "'c' is not one of ['a', 'b']")
+    expect("a $ref that does not resolve", _validate_refusals(1, {"$ref": "#/$defs/none"}), "does not resolve")
+    expect("a $ref that is not local", _validate_refusals(1, {"$ref": "other.json#/x"}), "only local #/... refs")
+    expect("a keyword beside $ref, applied", _validate_refusals({}, {"$defs": {"p": {}}, "$ref": "#/$defs/p", "required": ["x"]}),
+           "missing required property: ['x']")
+    expect("a keyword beside oneOf, applied", _validate_refusals({}, {"oneOf": [{}], "required": ["x"]}),
+           "missing required property: ['x']")
+    expect("a non-ASCII digit for [\\d]", _validate_refusals("\u0663", {"pattern": "^[\\d]$"}),
+           "'\u0663' does not match pattern")
 
-    broken_cases = [
-        ({"schema": 2, "id": "ok-case"}, "wrong const"),
-        ({"schema": 1, "id": "Not Lowercase"}, "pattern violation"),
-        ({"schema": 1}, "missing required property"),
-        ({"schema": 1, "id": "ok-case", "extra": True}, "additional property"),
-    ]
-    for doc, why in broken_cases:
-        try:
-            validate(doc, schema, schema)
-        except SchemaError:
-            continue
-        print(f"schema_check --selftest: a document broken by [{why}] was NOT refused: {doc}", file=sys.stderr)
-        sys.exit(1)
+    # 2. Reading JSON strictly.
+    expect("NaN", _load_refusals('{"a": NaN}'), "NaN is not a JSON number")
+    expect("Infinity", _load_refusals('{"a": Infinity}'), "Infinity is not a JSON number")
+    expect("-Infinity", _load_refusals('{"a": -Infinity}'), "-Infinity is not a JSON number")
+    expect("a number that overflows", _load_refusals('{"a": 1e400}'), "the number 1e400 is not finite")
+    expect("a duplicate key", _load_refusals('{"a": 1, "a": 2}'), "the key 'a' appears twice")
 
-    # oneOf, array and $ref coverage (the http-script response shape and
-    # cases.json's $defs/case both exercise these).
-    ref_schema = {
-        "$defs": {"leaf": {"type": "string", "enum": ["a", "b"]}},
-        "type": "array",
-        "items": {"$ref": "#/$defs/leaf"},
-        "minItems": 1,
-        "uniqueItems": True,
+    # 3. The schema walk: whatever validate() would ignore or misread is found.
+    def walk(schema: Any) -> list[str]:
+        return unsupported_keywords(schema)
+
+    expect("an unknown keyword at the root", walk({"minProperties": 1}), "#: minProperties")
+    expect("an unknown keyword under properties", walk({"properties": {"x": {"multipleOf": 2}}}),
+           "#/properties/x: multipleOf")
+    expect("an unknown keyword under $defs", walk({"$defs": {"d": {"not": {}}}}), "#/$defs/d: not")
+    expect("an unknown keyword under items", walk({"items": {"contains": {}}}), "#/items: contains")
+    expect("an unknown keyword under additionalProperties", walk({"additionalProperties": {"minProperties": 1}}),
+           "#/additionalProperties: minProperties")
+    expect("an unknown keyword under oneOf", walk({"oneOf": [{"dependentRequired": {}}]}),
+           "#/oneOf/0: dependentRequired")
+    accept("a property NAMED like a keyword", walk({"properties": {"multipleOf": {"type": "string"}}}))
+    expect("a sibling beside $ref", walk({"$defs": {"p": {}}, "properties": {"x": {"$ref": "#/$defs/p", "required": ["y"]}}}),
+           "['required'] beside $ref")
+    expect("a sibling beside oneOf", walk({"oneOf": [{"type": "string"}], "required": ["y"]}), "['required'] beside oneOf")
+    accept("annotations beside $ref and oneOf",
+           walk({"$defs": {"p": {}}, "oneOf": [{"$ref": "#/$defs/p", "description": "d"}], "title": "t"}))
+    expect("a $ref into an annotation", walk({"default": {}, "properties": {"x": {"$ref": "#/default"}}}),
+           "$ref '#/default' is not #/$defs/<name>")
+    expect("a $ref to a missing $defs entry", walk({"properties": {"x": {"$ref": "#/$defs/none"}}}),
+           "$ref '#/$defs/none' names no entry")
+    expect("a pattern outside the ECMA-262 subset", walk({"pattern": "^\\s+$"}), "is outside the ECMA-262 subset")
+    expect("a pattern with a Python-only group", walk({"pattern": "(?P<x>a)"}), "is outside the ECMA-262 subset")
+    expect("an enum that is a string", walk({"enum": "abc"}), "enum is 'abc', not a non-empty list")
+    expect("additionalProperties as a string", walk({"additionalProperties": "false"}),
+           "additionalProperties is 'false', not a boolean or a schema")
+    expect("items as a list", walk({"items": [{"type": "string"}]}), "items is [{'type': 'string'}], not one schema")
+    expect("an unknown type name in a schema", walk({"type": "decimal"}), "type is 'decimal', not one of")
+    expect("a subschema that is not an object", walk({"properties": {"x": True}}), "properties is {'x': True}, not an object")
+    expect("a schema document that is not an object", walk([1]), "#: a schema here is list, not an object")
+    wrong_shapes = {
+        "type": "decimal", "enum": "abc", "pattern": 5, "required": "id", "properties": [], "$defs": {"x": 1},
+        "additionalProperties": "false", "items": [], "oneOf": [], "$ref": 5, "uniqueItems": "true", "minItems": -1,
+        "maxItems": 1.5, "minLength": True, "maxLength": "1", "minimum": "0", "maximum": None, "exclusiveMinimum": False,
     }
-    try:
-        validate(["a", "b"], ref_schema, ref_schema)
-    except SchemaError as e:
-        print(f"schema_check --selftest: $ref/array/uniqueItems coverage failed: {e}", file=sys.stderr)
-        sys.exit(1)
-    try:
-        validate(["a", "a"], ref_schema, ref_schema)
-        print("schema_check --selftest: a duplicate item was not refused by uniqueItems", file=sys.stderr)
-        sys.exit(1)
-    except SchemaError:
-        pass
-    try:
-        validate(["c"], ref_schema, ref_schema)
-        print("schema_check --selftest: an out-of-enum $ref target was not refused", file=sys.stderr)
-        sys.exit(1)
-    except SchemaError:
-        pass
-
-    one_of_schema = {"oneOf": [{"type": "string"}, {"type": "integer"}]}
-    try:
-        validate("x", one_of_schema, one_of_schema)
-        validate(1, one_of_schema, one_of_schema)
-    except SchemaError as e:
-        print(f"schema_check --selftest: oneOf coverage failed: {e}", file=sys.stderr)
-        sys.exit(1)
-    try:
-        validate(1.5, {"oneOf": [{"type": "string"}, {"type": "integer"}]}, one_of_schema)
-        print("schema_check --selftest: a value matching zero oneOf branches was not refused", file=sys.stderr)
-        sys.exit(1)
-    except SchemaError:
-        pass
-
-    # The canonical record schema: a good record passes, and each rule the
-    # readers enforce is refused here too.
-    verified_schema = load_schema("verified.schema.json")
-    good_record = {
-        "schema": 1,
-        "platform": "linux-arm64",
-        "version": "26.8.15.10",
-        "channel": None,
-        "build": "20261001.183455",
-        "library": "libchtypes.so",
-        "library_sha256": "a" * 64,
-        "library_bytes": 3,
-        "digests": {
-            "index": None,
-            "manifest": "sha256:" + "b" * 64,
-            "layer": "sha256:" + "c" * 64,
-            "bundle": None,
-            "bundle_manifest": None,
-        },
-        "signed_by": None,
-        "predicate": {},
-    }
-    try:
-        validate(good_record, verified_schema, verified_schema)
-    except SchemaError as e:
-        print(f"schema_check --selftest: a canonical record was refused: {e}", file=sys.stderr)
-        sys.exit(1)
-
-    def mutated(fn: Any) -> dict[str, Any]:
-        doc = json.loads(json.dumps(good_record))
-        fn(doc)
-        return doc
-
-    for why, doc in [
-        ("schema 2", mutated(lambda d: d.update(schema=2))),
-        ("missing signed_by", mutated(lambda d: d.pop("signed_by"))),
-        ("missing digests.bundle_manifest", mutated(lambda d: d["digests"].pop("bundle_manifest"))),
-        ("library with a separator", mutated(lambda d: d.update(library="a/b"))),
-        ("short library_sha256", mutated(lambda d: d.update(library_sha256="abc"))),
-        ("negative library_bytes", mutated(lambda d: d.update(library_bytes=-1))),
-        ("unknown platform", mutated(lambda d: d.update(platform="plan9-mips"))),
-        ("three-part version", mutated(lambda d: d.update(version="26.8.15"))),
+    if set(wrong_shapes) != set(VALUE_SHAPES):
+        failures.append(f"the wrong-shape plants cover {sorted(wrong_shapes)}, not every shape {sorted(VALUE_SHAPES)}")
+    for key, value in wrong_shapes.items():
+        expect(f"{key} of the wrong shape", walk({key: value}), f"#: {key} is {value!r}, not ")
+    for bad, why in [
+        ("a\\", "a trailing backslash"), ("[a\\", "a trailing backslash in a character class"), ("[]a", "an empty character class"),
+        ("[a", "an unterminated character class"), ("[a--b]", "-- in a character class"),
+        ("a{,2}", "a { that is not a quantifier"), ("a}", "a lone }"), ("a]", "a lone ]"),
+        ("[\\s]", "the escape \\s in a character class"), ("(?=a)", "a group that starts (? other than (?:"),
+        ("\\b", "the escape \\b"),
     ]:
-        try:
-            validate(doc, verified_schema, verified_schema)
-        except SchemaError:
-            continue
-        print(f"schema_check --selftest: a record broken by [{why}] was NOT refused", file=sys.stderr)
-        sys.exit(1)
+        expect(f"the pattern {bad!r}", walk({"pattern": bad}), f"is outside the ECMA-262 subset this validator reads ({why})")
 
-    # The constants: the real file passes, and a broken copy of it, held in
-    # memory, is refused for each rule below.
-    constants_schema = load_schema("constants.schema.json")
-    constants = json.loads((ROOT / "spec" / "fetch-v1" / "constants.json").read_text(encoding="utf-8"))
-    try:
-        validate(constants, constants_schema, constants_schema)
-    except SchemaError as e:
-        print(f"schema_check --selftest: the real constants.json was refused: {e}", file=sys.stderr)
-        sys.exit(1)
+    # 4. The fixture folders, in a temporary copy of what run_checks reads.
+    with tempfile.TemporaryDirectory(prefix="schema-check-selftest-") as tmp:
+        base = Path(tmp) / "base"
+        work = Path(tmp) / "work"
+        _copy_covered(base)
+        problems, counts = run_checks(base)
+        if problems or not all(counts[kind] for kind in KINDS):
+            print(f"schema_check --selftest: FAIL — a copy of the real fixtures does not pass: {problems} {counts}",
+                  file=sys.stderr)
+            return 1
+        print(f"schema_check --selftest: a copy of the real fixtures passes ({_counts_line(counts)})")
 
-    def broken_constants(fn: Any) -> dict[str, Any]:
-        doc = json.loads(json.dumps(constants))
-        fn(doc)
-        if doc == constants:
-            print("schema_check --selftest: a constants plant changed nothing", file=sys.stderr)
-            sys.exit(1)
-        return doc
+        v1, v2 = FIXTURES_RELDIR, FIXTURES_V2_RELDIR
+        lock = f"{v1}/locks/expected/update-re-resolves.json"
+        canonical = f"{v1}/layouts/{CANONICAL_LAYOUT}"
 
-    for why, doc in [
-        ("an unknown top-level member", broken_constants(lambda d: d.update(planted=1))),
-        ("a third signature algorithm", broken_constants(lambda d: d["signature_algorithms"].update(Ed448={}))),
-        ("a string where a size is", broken_constants(
-            lambda d: d["signature_algorithms"]["Ed25519"].update(signature_bytes="64"))),
-        ("max_redirects removed", broken_constants(lambda d: d["limits"].pop("max_redirects"))),
-    ]:
-        try:
-            validate(doc, constants_schema, constants_schema)
-        except SchemaError:
-            continue
-        print(f"schema_check --selftest: constants broken by [{why}] were NOT refused", file=sys.stderr)
-        sys.exit(1)
+        def first_http(d: Path, rel: str = v1) -> Path:
+            return sorted((d / rel / "http").glob("*.json"))[0]
 
-    # A keyword this validator does not implement is found, not ignored.
-    if not unsupported_keywords({"properties": {"x": {"type": "string", "multipleOf": 2}}}):
-        print("schema_check --selftest: an unsupported keyword was not found", file=sys.stderr)
-        sys.exit(1)
-    if unsupported_keywords({"properties": {"multipleOf": {"type": "string"}}, "additionalProperties": False}):
-        print("schema_check --selftest: a property NAMED like a keyword was taken for one", file=sys.stderr)
-        sys.exit(1)
+        def rewrite(rel: str, edit: Any) -> Any:
+            def plant(d: Path) -> None:
+                p = d / rel
+                text = p.read_text(encoding="utf-8")
+                new = edit(text)
+                if new == text:
+                    raise SystemExit(f"schema_check --selftest: a plant changed nothing in {rel}")
+                p.write_text(new, encoding="utf-8")
+            return plant
 
-    print("schema_check --selftest: OK")
+        def remove(rel: str) -> Any:
+            return lambda d: shutil.rmtree(d / rel)
+
+        def empty(rel: str) -> Any:
+            def plant(d: Path) -> None:
+                shutil.rmtree(d / rel)
+                (d / rel).mkdir()
+            return plant
+
+        def nested_broken_http(d: Path) -> None:
+            src = first_http(d)
+            (src.parent / "nested").mkdir()
+            (src.parent / "nested" / src.name).write_text(
+                src.read_text(encoding="utf-8").replace('"schema": 1', '"schema": 99', 1), encoding="utf-8")
+            src.unlink()
+
+        def http_upper_suffix(d: Path) -> None:
+            src = first_http(d)
+            src.rename(src.with_name(src.stem + ".JSON"))
+
+        def http_symlink(d: Path) -> None:
+            src = first_http(d, v2)
+            (src.parent / "linked.json").symlink_to(src)
+
+        def stray_in_locks(d: Path) -> None:
+            shutil.copy2(d / lock, d / v1 / "locks" / "stray.json")
+
+        def invalid_in_expected(d: Path) -> None:
+            shutil.copy2(d / v1 / "locks" / "inputs" / "invalid-schema-2.json",
+                         d / v1 / "locks" / "expected" / "invalid-schema-2.json")
+
+        def misspelled_layout(d: Path) -> None:
+            (d / canonical).rename(d / f"{v1}/layouts/Cache-Record-Canonical")
+
+        def only_misspelled(d: Path) -> None:
+            for layout in sorted((d / v1 / "layouts").iterdir()):
+                layout.rename(layout.with_name(layout.name.upper()))
+
+        def stray_record(d: Path) -> None:
+            record = sorted((d / canonical).glob("unpacked/sha256/*/verified.json"))[0]
+            record.rename(record.with_name("VERIFIED.JSON"))
+
+        def a_record(d: Path) -> Path:
+            return sorted((d / canonical).glob("unpacked/sha256/*/verified.json"))[0]
+
+        def json_beside_record(d: Path) -> None:
+            shutil.copy2(a_record(d), a_record(d).with_name("extra.json"))
+
+        def record_moved(parts: tuple[str, ...]) -> Any:
+            def plant(d: Path) -> None:
+                record = a_record(d)
+                dst = d / canonical / Path(*parts)
+                dst.parent.mkdir(parents=True)
+                record.rename(dst)
+                shutil.rmtree(record.parent)
+            return plant
+
+        def no_unpacked(d: Path) -> None:
+            shutil.rmtree(d / canonical / "unpacked")
+
+        def lock_renamed(src: str, dst: str) -> Any:
+            def plant(d: Path) -> None:
+                (d / v1 / "locks" / dst).parent.mkdir(parents=True, exist_ok=True)
+                (d / v1 / "locks" / src).rename(d / v1 / "locks" / dst)
+            return plant
+
+        def record_removed_beside_library(d: Path) -> None:
+            records = sorted((d / canonical).glob("unpacked/sha256/*/verified.json"))
+            new = d / canonical / "unpacked" / "sha256" / ("0" * 64)
+            new.mkdir()
+            shutil.copy2(sorted(records[0].parent.glob("lib*"))[0], new / "libchtypes.so")
+
+        def schema_duplicate_key(d: Path) -> None:
+            p = d / SCHEMA_RELDIR / "lock3.schema.json"
+            text = p.read_text(encoding="utf-8")
+            p.write_text(text.replace('"type": "object",', '"type": "array", "type": "object",', 1), encoding="utf-8")
+
+        def schema_unknown_keyword(d: Path) -> None:
+            p = d / SCHEMA_RELDIR / "verified.schema.json"
+            schema = load_json(p.read_text(encoding="utf-8"))
+            schema["properties"]["library_bytes"]["multipleOf"] = 2
+            p.write_text(json.dumps(schema, indent=2) + "\n", encoding="utf-8")
+
+        for label, plant, needle, where in [
+            ("constants.json removed", lambda d: (d / CONSTANTS_RELPATH).unlink(), "does not exist", CONSTANTS_RELPATH),
+            ("constants.json with schema 2", rewrite(CONSTANTS_RELPATH, lambda t: t.replace('"schema": 1', '"schema": 2', 1)),
+             "expected const 1, got 2", CONSTANTS_RELPATH),
+            ("constants.json with schema true",
+             rewrite(CONSTANTS_RELPATH, lambda t: t.replace('"schema": 1', '"schema": true', 1)),
+             "expected const 1, got True", CONSTANTS_RELPATH),
+            ("constants.json with a duplicate key",
+             rewrite(CONSTANTS_RELPATH, lambda t: t.replace('"schema": 1', '"schema": 2, "schema": 1', 1)),
+             "the key 'schema' appears twice", CONSTANTS_RELPATH),
+            ("constants.json with NaN",
+             rewrite(CONSTANTS_RELPATH, lambda t: re.sub(r'("first_wait_s": )[0-9.]+', r"\1NaN", t, count=1)),
+             "NaN is not a JSON number", CONSTANTS_RELPATH),
+            ("a lock digest with a final newline",
+             rewrite(lock, lambda t: re.sub(r'("manifest": "sha256:[0-9a-f]{64})"', r'\1\\n"', t, count=1)),
+             "does not match pattern '^sha256:[0-9a-f]{64}$'", lock),
+            ("cases.json removed", lambda d: (d / v2 / "cases.json").unlink(), "does not exist", f"{v2}/cases.json"),
+            ("the http folder removed", remove(f"{v1}/http"), "does not exist as a folder", f"{v1}/http"),
+            ("the generation-2 http folder emptied", empty(f"{v2}/http"), "holds no file", f"{v2}/http"),
+            ("a broken http script in a subfolder", nested_broken_http, "expected const 1, got 99", "/http/nested/"),
+            ("an http script saved as .JSON", http_upper_suffix, "matches no rule", ".JSON"),
+            ("a symbolic link among the http scripts", http_symlink, "a symbolic link", f"{v2}/http/linked.json"),
+            ("the locks folder removed", remove(f"{v1}/locks"), "does not exist as a folder", f"{v1}/locks"),
+            ("locks/expected emptied", empty(f"{v1}/locks/expected"), "holds no file", f"{v1}/locks/expected"),
+            ("a lock outside inputs/ and expected/", stray_in_locks, "matches no rule", f"{v1}/locks/stray.json"),
+            ("an invalid-* lock in expected/", invalid_in_expected, "missing required properties",
+             f"{v1}/locks/expected/invalid-schema-2.json"),
+            ("the layouts folder removed", remove(f"{v1}/layouts"), "does not exist as a folder", f"{v1}/layouts"),
+            ("a canonical layout renamed in another case", misspelled_layout, "named like a canonical-record layout",
+             "Cache-Record-Canonical"),
+            ("no canonical layout left", only_misspelled, "holds no `cache-record-canonical*` layout", f"{v1}/layouts"),
+            ("a record saved as VERIFIED.JSON", stray_record, "matches no rule", "VERIFIED.JSON"),
+            ("an unpacked library without its record", record_removed_beside_library, "without its verified.json",
+             "0" * 64),
+            ("a schema with a duplicate key", schema_duplicate_key, "the key 'type' appears twice", "lock3.schema.json"),
+            ("a schema with an unknown keyword", schema_unknown_keyword, "multipleOf", "verified.schema.json"),
+            ("cases.json with schema 2", rewrite(f"{v1}/cases.json", lambda t: t.replace('"schema": 1', '"schema": 2', 1)),
+             "expected const 1, got 2", f"{v1}/cases.json"),
+            ("a lock input with schema 2",
+             rewrite(f"{v1}/locks/inputs/frozen-warm.json", lambda t: t.replace('"schema": 3', '"schema": 2', 1)),
+             "expected const 3, got 2", f"{v1}/locks/inputs/frozen-warm.json"),
+            ("a lock saved as .JSON", lock_renamed("expected/update-re-resolves.json", "expected/update-re-resolves.JSON"),
+             "matches no rule", "update-re-resolves.JSON"),
+            ("a lock in a third locks/ folder", lock_renamed("expected/update-re-resolves.json", "other/update-re-resolves.json"),
+             "matches no rule", f"{v1}/locks/other/"),
+            ("an invalid-* lock one folder down in inputs/",
+             lock_renamed("inputs/invalid-schema-2.json", "inputs/sub/invalid-schema-2.json"),
+             "missing required properties", f"{v1}/locks/inputs/sub/invalid-schema-2.json"),
+            ("a record with schema 2",
+             lambda d: a_record(d).write_text(a_record(d).read_text(encoding="utf-8").replace('"schema": 1', '"schema": 2', 1),
+                                              encoding="utf-8"),
+             "expected const 1, got 2", "/verified.json"),
+            ("a .json file beside a record", json_beside_record, "matches no rule", "/extra.json"),
+            ("a record at a canonical layout's top", lambda d: shutil.copy2(a_record(d), d / canonical / "verified.json"),
+             "matches no rule", f"{canonical}/verified.json"),
+            ("a record under a folder that is not a sha256", record_moved(("unpacked", "sha256", "x" * 64, "verified.json")),
+             "matches no rule", "x" * 64),
+            ("a record outside unpacked/sha256/", record_moved(("unpacked", "sha512", "0" * 64, "verified.json")),
+             "matches no rule", "unpacked/sha512/"),
+            ("a record one folder down", record_moved(("unpacked", "sha256", "0" * 64, "sub", "verified.json")),
+             "matches no rule", "/sub/verified.json"),
+            ("a canonical layout with nothing unpacked", no_unpacked, "carries no verified.json", canonical),
+        ]:
+            refusals = _tree_refusals(base, work, plant)
+            expect(label, [r for r in refusals if where in r], needle)
+
+    if failures:
+        for f in failures:
+            print(f"schema_check --selftest: FAIL — {f}", file=sys.stderr)
+        print(f"schema_check --selftest: FAIL, {len(failures)} plant(s) not refused as required", file=sys.stderr)
+        return 1
+    print("schema_check --selftest: OK, every plant was refused with its own message and the real fixtures pass")
+    return 0
+
+
+def _counts_line(counts: dict[str, int]) -> str:
+    return ", ".join(f"{kind} {n}" for kind, n in counts.items())
 
 
 def main() -> int:
     argv = sys.argv[1:]
     if argv == ["--selftest"]:
-        selftest()
-        return 0
+        return selftest()
     if argv:
         print(f"schema_check.py: unknown arguments: {argv}", file=sys.stderr)
         return 2
 
-    problems = run_checks()
+    problems, counts = run_checks()
     if problems:
         print("schema_check.py: fixtures do not match their schemas:", file=sys.stderr)
         for p in problems:
             print(f"  {p}", file=sys.stderr)
         return 1
-    print("schema_check.py: every checked fixture matches its schema")
+    print(f"schema_check.py: every checked fixture matches its schema ({_counts_line(counts)})")
     return 0
 
 
