@@ -34,7 +34,11 @@ fetch-v1.md §10). Python stdlib only.
         with none; and a closed gate (GATES below) logs and parks a case's
         request, serves every other case meanwhile, reports it parked, and
         releases it when opened, after which requests pass straight through
-        and a parked count that is never reached answers 504.
+        and a parked count that is never reached answers 504; and for each of
+        the two cases about sending the download token, the first origin
+        answers 401 to any of its requests, a manifest or not, that carries
+        no token, another token or the bare value, and serves one that
+        carries exactly the token, while the second origin asks for none.
         Exits nonzero and prints which assertion failed, same discipline
         as every other --selftest in this repository.
 
@@ -77,9 +81,9 @@ case id's own log, readable at `GET /_log/s-<case-id>` as a JSON array —
 never reset except by restarting the server, so a whole conformance run's
 request counts are inspectable after the fact.
 
-TWO SPECIAL-CASED SCRIPTS. The http-script schema (spec/fetch-v1/schema/
+SPECIAL-CASED SCRIPTS. The http-script schema (spec/fetch-v1/schema/
 http-script.schema.json, frozen by lane 0A) has no way to make a response
-conditional on a REQUEST header, so two cases need bespoke server logic
+conditional on a REQUEST header, so these cases need bespoke server logic
 rather than a purely declarative response sequence:
 
   - "anon-token-flow": the manifest route's first response is always the
@@ -90,6 +94,14 @@ rather than a purely declarative response sequence:
     scripted from_tree, so the retry loop never terminates and the case
     genuinely fails if the token dance is wrong. `GET .../token` returns
     `{"token": "<opaque>"}`.
+  - "download-token-sent" and "redirect-cross-origin-drops-auth": every
+    request to the first origin (a tag list, a manifest, a referrers list, a
+    blob) gets a 401 unless it carries `Authorization: Bearer <the
+    CHTYPES_DOWNLOAD_TOKEN value of the case's own env map in cases.json>`:
+    the token goes to the configured base host on every request
+    (docs/guides/fetch-v1.md §2), and neither case has a request that goes
+    without it. The second origin asks for none: whether a request carried
+    one there is in the log.
   - "retry-after-date": a `Retry-After` header value of the literal string
     "@date+N" is replaced with an HTTP-date N seconds after this
     response's own `Date` header — computed fresh per response, which a
@@ -231,6 +243,13 @@ class ScriptState:
             self.request_log[case_id].append(entry)
 
 
+# The cases about sending the download token, and the variable of a case's env
+# map that holds it. The handler refuses every first-origin request of theirs
+# without it.
+TOKEN_SENT_CASES = ("download-token-sent", "redirect-cross-origin-drops-auth")
+TOKEN_ENV = "CHTYPES_DOWNLOAD_TOKEN"
+
+
 def load_cases(fixtures: Path) -> dict[str, dict]:
     cases_path = fixtures / "cases.json"
     data = json.loads(cases_path.read_text(encoding="utf-8"))
@@ -341,9 +360,20 @@ class Handler(BaseHTTPRequestHandler):
                 # the case genuinely fails for a client that does not send
                 # it — the declarative schema has no "assert this header
                 # was present" field, so this is enforced the same way
-                # anon-token-flow enforces its own header, by making the
-                # WRONG behavior visibly fail rather than merely logging it.
+                # anon-token-flow and the two token cases below enforce
+                # their own header, by making the WRONG behavior visibly
+                # fail rather than merely logging it.
                 self._send_status(400)
+                return
+
+        if case_id in TOKEN_SENT_CASES and self.origin_label == "primary":
+            # The case is about sending the download token: the first origin
+            # serves a request (a tag list, a manifest, a referrers list, a
+            # blob) only when it carries exactly the token the case's own env
+            # map names (and none, if it names no token).
+            token = (case.get("env") or {}).get(TOKEN_ENV)
+            if not token or self.headers.get("Authorization") != f"Bearer {token}":
+                self._send_status(401)
                 return
 
         script = load_script(FIXTURES, case_id)
@@ -662,6 +692,9 @@ def _run_selftest(tmp: Path) -> None:
     import urllib.request
 
     ua = {"User-Agent": "chtypes-python/0.0.0-dev"}
+    # The cases about sending the download token, named here rather than read
+    # from TOKEN_SENT_CASES, so a case left out of the handler's rule fails.
+    token_cases = ("download-token-sent", "redirect-cross-origin-drops-auth")
 
     def get(u: str):  # noqa: ANN202 - selftest helper
         return urllib.request.urlopen(urllib.request.Request(u, headers=ua), timeout=5)
@@ -825,7 +858,7 @@ def _run_selftest(tmp: Path) -> None:
                             "trust": "test",
                             "bases": ["{base}"],
                         },
-                        "env": {},
+                        "env": {TOKEN_ENV: "a-token"} if cid in token_cases else {},
                         "expect": {
                             "ok": True,
                             "version": None,
@@ -839,7 +872,17 @@ def _run_selftest(tmp: Path) -> None:
                             "lock_after": None,
                         },
                     }
-                    for cid in ("retry-then-ok", "redirect-case", "closer", "no-script", "gone", "gated", "truncated", "truncated-chunked")
+                    for cid in (
+                        "retry-then-ok",
+                        "redirect-case",
+                        "closer",
+                        "no-script",
+                        "gone",
+                        "gated",
+                        "truncated",
+                        "truncated-chunked",
+                        *token_cases,
+                    )
                 ],
             }
         )
@@ -1034,6 +1077,31 @@ def _run_selftest(tmp: Path) -> None:
                 raise AssertionError(f"expected 404 for {bad}")
             except urllib.error.HTTPError as e:
                 assert e.code == 404, f"expected 404 for {bad}, got {e.code}"
+
+        # 10. The cases about sending the download token, each of them: the
+        # first origin serves a request of theirs, a manifest or not, that
+        # carries exactly the token of the case's env map, and refuses one with
+        # no token, another token or the bare value with 401; the second origin
+        # asks for none.
+        second_origin = f"http://127.0.0.1:{srv2.server_address[1]}"
+        for cid in token_cases:
+            for tail in ("manifests/26.8", "referrers/sha256:abc"):
+                token_path = f"/v2/s-{cid}/chtypes/v1/{tail}"
+                sent = urllib.request.Request(origin + token_path, headers={**ua, "Authorization": "Bearer a-token"})
+                with urllib.request.urlopen(sent, timeout=5) as r:
+                    assert r.status == 200, f"{token_path}: expected 200 with the token, got {r.status}"
+                for wrong in (None, "Bearer another-token", "a-token"):
+                    headers = ua if wrong is None else {**ua, "Authorization": wrong}
+                    try:
+                        urllib.request.urlopen(urllib.request.Request(origin + token_path, headers=headers), timeout=5)
+                        raise AssertionError(f"{token_path}: expected 401 for Authorization {wrong!r}")
+                    except urllib.error.HTTPError as e:
+                        assert e.code == 401, f"{token_path}: expected 401 for Authorization {wrong!r}, got {e.code}"
+                try:
+                    with get(second_origin + token_path) as r:
+                        assert r.status == 200, f"{token_path}: the second origin answered {r.status}"
+                except urllib.error.HTTPError as e:
+                    raise AssertionError(f"{token_path}: the second origin asked for the token ({e.code})") from e
     finally:
         srv1.shutdown()
         srv2.shutdown()

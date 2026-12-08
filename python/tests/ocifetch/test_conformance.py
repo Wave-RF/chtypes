@@ -3,8 +3,16 @@
 tests/ocifetch/test_conformance.py`.
 
 Reads `CHTYPES_V1_CONFORMANCE=<absolute tests/fixtures/fetch-v1 path>`.
-Unset, or a fixtures tree with no `cases.json` yet, every case here is
-skipped LOUDLY, by name, never a silent pass.
+Unset, every case here is skipped LOUDLY, by name, never a silent pass. Set to
+a directory with no `cases.json`, the run fails: the corpus it was asked for is
+missing.
+
+A run produces one row for every (case, transport) pair it has to execute:
+`file` and `http` always, `registry` only where `CHTYPES_V1_REGISTRY_BASE`
+names a registry. A pair that raises anything the runner has no handling for
+is that pair's FAIL row and the run goes on; rows that are not exactly the
+expected pairs, each once, fail the run. The tests named `test_plant_*` at the
+end of this file plant each of those and require the run's own named failure.
 
 Writes `CHTYPES_V1_REPORT` (schema `spec/fetch-v1/schema/report.schema.json`)
 when both env vars are set, one JSON file per toolchain leg, for the parity
@@ -13,6 +21,9 @@ gate to read.
 
 from __future__ import annotations
 
+import collections
+import contextlib
+import dataclasses
 import hashlib
 import json
 import os
@@ -22,6 +33,7 @@ import subprocess
 import sys
 import tempfile
 import urllib.request
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -39,7 +51,6 @@ from chtypes._ocifetch._dsse import (
 )
 from chtypes._ocifetch._ensure import (
     Clock,
-    Options,
     Request,
     check_installed,
     ensure,
@@ -55,6 +66,7 @@ from chtypes._ocifetch._oci import manifest_layer_descriptor, manifest_single_la
 from chtypes._ocifetch._prune import Superseded, prune
 from chtypes._ocifetch._resolve import Resolution, resolve
 from chtypes._ocifetch._unpack import unpack_tar_zst
+from chtypes.registry import FetchOptions
 
 FIXTURES_ENV = "CHTYPES_V1_CONFORMANCE"
 REPORT_ENV = "CHTYPES_V1_REPORT"
@@ -63,6 +75,9 @@ REPORT_ENV = "CHTYPES_V1_REPORT"
 # (docs/guides/fetch-v1.md, "Generation 2 after the lock").
 V2_FIXTURES_ENV = "CHTYPES_V2_CONFORMANCE"
 V2_REPORT_ENV = "CHTYPES_V2_REPORT"
+# The registry `{base}` expands to on the `registry` transport. That transport
+# is opt-in: unset, its pairs are left out of the run, by name.
+REGISTRY_ENV = "CHTYPES_V1_REGISTRY_BASE"
 
 
 class _Corpus:
@@ -115,7 +130,7 @@ def _fixtures_root(env: str) -> Path:
         )
     root = Path(raw).resolve()
     if not (root / "cases.json").is_file():
-        pytest.skip(f"{env}={root} has no cases.json yet — nothing to run")
+        pytest.fail(f"{env}={root} has no cases.json: the corpus this run was asked for is missing")
     return root
 
 
@@ -140,13 +155,24 @@ def _repo_root(fixtures_root: Path) -> Path:
     return fixtures_root.parents[2]
 
 
-@pytest.fixture(scope="module")
-def http_server(fixtures_root: Path):
-    """Starts the fixtures/server/parity lane's scripted HTTP server once
-    for the module. Yields `(port, second_origin_port)`."""
+class _FixtureServer:
+    """The scripted HTTP server's two ports, or why it is not running."""
+
+    def __init__(self, port: int | None = None, port2: int | None = None, down: str = "") -> None:
+        self.port = port
+        self.port2 = port2  # the second origin
+        self.down = down  # non-empty: there is no server, and this says why
+
+
+@contextlib.contextmanager
+def _fixture_server(fixtures_root: Path) -> Iterator[_FixtureServer]:
+    """Starts the fixtures/server/parity lane's scripted HTTP server for the
+    corpus at `fixtures_root`. A script that is not found, or does not start,
+    yields a server that is down with the reason: the run then fails every
+    `http` pair by name (`_run_corpus`), it never leaves one out."""
     server_script = _repo_root(fixtures_root) / "scripts" / "fetch-v1" / "server.py"
     if not server_script.is_file():
-        yield None
+        yield _FixtureServer(down=f"{server_script} is not a file")
         return
     proc = subprocess.Popen(
         [sys.executable, str(server_script), "--fixtures", str(fixtures_root), "--port", "0"],
@@ -157,16 +183,28 @@ def http_server(fixtures_root: Path):
     try:
         line = proc.stdout.readline() if proc.stdout else ""
         parts = line.split()
-        if len(parts) < 3 or parts[0] != "LISTENING":
-            proc.terminate()
-            raise RuntimeError(f"{server_script.name}: unexpected startup line {line!r}")
-        yield (int(parts[1]), int(parts[2]))
+        if (
+            len(parts) >= 3
+            and parts[0] == "LISTENING"
+            and parts[1].isdigit()
+            and parts[2].isdigit()
+        ):
+            yield _FixtureServer(int(parts[1]), int(parts[2]))
+        else:
+            yield _FixtureServer(down=f"{server_script.name}: unexpected startup line {line!r}")
     finally:
         proc.terminate()
         try:
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
+
+
+@pytest.fixture(scope="module")
+def http_server(fixtures_root: Path) -> Iterator[_FixtureServer]:
+    """The scripted HTTP server, started once for the module."""
+    with _fixture_server(fixtures_root) as server:
+        yield server
 
 
 def _expand_base(
@@ -178,6 +216,7 @@ def _expand_base(
     case_id: str,
     http_port: int | None,
     http_port2: int | None = None,
+    registry_base: str | None = None,
 ) -> str:
     if "{base}" not in template and "{base2}" not in template:
         return template  # a second, non-templated mirror base, used verbatim.
@@ -186,7 +225,7 @@ def _expand_base(
         base2 = base  # file transport has no second origin; unused by any file case.
     elif transport == "http":
         if http_port is None:
-            pytest.skip("the fixtures/server/parity lane's HTTP server is not available")
+            raise RuntimeError("http transport with no fixture server")
         base = f"http://127.0.0.1:{http_port}/s-{case_id}/chtypes/v1"
         # docs/guides/fetch-v1.md "{base2}": server.py's SECOND origin, same
         # s-<case-id>/chtypes/v1 suffix, its own response-sequence cursor
@@ -194,16 +233,16 @@ def _expand_base(
         # genuinely independent bases over one case id (mirror-failover-*).
         if "{base2}" in template:
             if http_port2 is None:
-                pytest.skip("the fixtures/server/parity lane's second origin is not available")
+                raise RuntimeError("http transport with no second origin")
             base2 = f"http://127.0.0.1:{http_port2}/s-{case_id}/chtypes/v1"
         else:
             base2 = base
     elif transport == "registry":
         # The registry transport expands {base} to CHTYPES_V1_REGISTRY_BASE
-        # (the staging run); unset, the pairs SKIP loudly by name.
-        registry_base = os.environ.get("CHTYPES_V1_REGISTRY_BASE")
+        # (the staging run). Unset, the run leaves these pairs out, by name,
+        # before any is run (`_not_run_from_env`).
         if not registry_base:
-            pytest.skip("CHTYPES_V1_REGISTRY_BASE is not set: no staging registry for this pair")
+            raise RuntimeError(f"registry transport with no {REGISTRY_ENV} set")
         base = registry_base
         base2 = base
     else:
@@ -506,6 +545,7 @@ def _run_case(
     http_port2: int | None,
     request_log: _RequestLog,
     subroot: str = "",
+    registry_base: str | None = None,
 ) -> tuple[str, str]:
     """Drives one (case, transport) pair through `ensure()`. Returns
     (verdict, detail) for the report (schema: "pass"/"fail")."""
@@ -523,6 +563,7 @@ def _run_case(
             case_id=case["id"],
             http_port=http_port,
             http_port2=http_port2,
+            registry_base=registry_base,
         )
         for b in req["bases"]
     )
@@ -592,19 +633,24 @@ def _run_case(
     # cases reuse manifests across cache directories, which one process never
     # sees in use).
     reset_revocation_memo_for_tests()
-    options = Options(
-        platform=req["platform"],
-        bases=bases,
-        cache_dir=cache_dir,
+    # The case's env map is in the process environment for this pair
+    # (`_case_environment`), and the public options type is the layer that reads
+    # it: it is given what the case's request names, and fills the rest from the
+    # variables. The fixture trust, the clock and the hook are the harness's own.
+    options = dataclasses.replace(
+        FetchOptions(
+            bases=bases,
+            cache_dir=cache_dir,
+            allow_unsigned=True if req["allow_unsigned"] else None,
+            offline=req["offline"],
+            frozen=req["frozen"],
+            lock_path=lock_path if (setup.get("lock") or req.get("lock_write")) else None,
+            lock_write=req["lock_write"],
+            update=req["update"],
+            allow_revoked=req.get("allow_revoked", False),
+            require_revocation_check=req.get("require_revocation_check", False),
+        )._to_options(req["platform"]),
         trusted_keys=trusted_keys,
-        allow_unsigned=req["allow_unsigned"],
-        offline=req["offline"],
-        frozen=req["frozen"],
-        lock_path=lock_path if (setup.get("lock") or req.get("lock_write")) else None,
-        lock_write=req["lock_write"],
-        update=req["update"],
-        allow_revoked=req.get("allow_revoked", False),
-        require_revocation_check=req.get("require_revocation_check", False),
         clock=clock,
         before_index_rename=before_index_rename,
     )
@@ -636,20 +682,34 @@ def _run_case(
             return (resolve_cache_root(cache_dir), *_system_dirs)
 
         _ensure_module.search_roots = _fake_search_roots
+    # Whether the call raised: a case that expects a failure fails when nothing
+    # did, whatever the call returned.
+    raised = False
     try:
         if opens is not None:
             # The registry-open driver (docs/guides/fetch-v1.md §10): the two calls a
             # registry makes before it loads a build, resolve_installed then
             # check_installed, N times in one process; the last open is judged and
             # every open's warnings are counted. A miss is CHTYPES_ARTIFACT_MISSING.
+            # An open that fails ends that open, not the loop: the last one's
+            # failure is raised to be judged, and an earlier one's is not.
+            failed: FetchError | TransportError | ValueError | None = None
             for _ in range(opens):
                 resolved = None  # each open is judged on its own
-                opened = resolve_installed(Request(req["spelling"]), req["platform"], options)
-                if opened is None:
-                    raise ArtifactMissingError(f"no installed artifact satisfies {req['spelling']}")
-                open_warnings.extend(opened.warnings)
-                open_warnings.extend(check_installed(opened, options))
-                resolved = opened
+                failed = None
+                try:
+                    opened = resolve_installed(Request(req["spelling"]), req["platform"], options)
+                    if opened is None:
+                        raise ArtifactMissingError(
+                            f"no installed artifact satisfies {req['spelling']}"
+                        )
+                    open_warnings.extend(opened.warnings)
+                    open_warnings.extend(check_installed(opened, options))
+                    resolved = opened
+                except (FetchError, TransportError, ValueError) as e:
+                    failed = e
+            if failed is not None:
+                raise failed
         elif case["id"].startswith("resolve-build-"):
             # What a request resolves to on every platform, never a layer
             # (docs/guides/fetch-v1.md §10).
@@ -683,6 +743,7 @@ def _run_case(
         else:
             resolved = ensure(Request(req["spelling"]), options)
     except (FetchError, TransportError) as e:
+        raised = True
         code = getattr(e, "code", None)
         if expect["ok"] or code != expect["code"]:
             mismatches.append(
@@ -697,6 +758,7 @@ def _run_case(
             if bad in text:
                 mismatches.append(f"the error {text!r} contains {bad!r}")
     except ValueError as e:
+        raised = True
         # A client-side refusal (e.g. a bad spelling) has no `code`.
         if expect["ok"] or expect["code"] is not None:
             mismatches.append(f"unexpected ValueError: {e}")
@@ -707,44 +769,49 @@ def _run_case(
         for d in system_dirs:
             _chmod_tree(d, dir_mode=0o755, file_mode=0o644)
 
-    if generic_result is not None:
-        if not expect["ok"]:
-            mismatches.append(f"expected failure {expect['code']!r}, got a resolved artifact")
+    if not expect["ok"] and not raised:
+        if resolved is not None or generic_result is not None:
+            got = "a resolved artifact"
+        elif listed is not None:
+            got = f"the listing {listed!r}"
+        elif resolutions is not None:
+            got = f"{len(resolutions)} resolution(s)"
+        elif pruned is not None:
+            got = f"a prune reporting {len(pruned)} build(s)"
         else:
-            actual_manifest = generic_result["digests"].get("manifest")
-            if expect["manifest"] is not None and actual_manifest != expect["manifest"]:
-                mismatches.append(f"manifest {actual_manifest!r} != {expect['manifest']!r}")
-            if expect["library_sha256"] is not None:
-                actual_sha = hashlib.sha256(Path(generic_result["path"]).read_bytes()).hexdigest()
-                if actual_sha != expect["library_sha256"]:
-                    mismatches.append(
-                        f"library_sha256 {actual_sha!r} != {expect['library_sha256']!r}"
-                    )
+            got = "no error"
+        mismatches.append(f"{case['id']}: expected failure {expect['code']!r}, got {got}")
 
-    if resolved is not None:
-        if not expect["ok"]:
-            mismatches.append(f"expected failure {expect['code']!r}, got a resolved artifact")
-        else:
-            if expect["version"] is not None and resolved.version != expect["version"]:
-                mismatches.append(f"version {resolved.version!r} != {expect['version']!r}")
-            if expect["build"] is not None and resolved.build != expect["build"]:
-                mismatches.append(f"build {resolved.build!r} != {expect['build']!r}")
-            actual_manifest = resolved.digests.get("manifest")
-            if expect["manifest"] is not None and actual_manifest != expect["manifest"]:
-                mismatches.append(f"manifest {actual_manifest!r} != {expect['manifest']!r}")
-            if expect["library_sha256"] is not None:
-                actual = resolved.predicate.get("library_sha256")
-                if actual != expect["library_sha256"]:
-                    mismatches.append(f"library_sha256 {actual!r} != {expect['library_sha256']!r}")
-            all_warnings = open_warnings if opens is not None else list(resolved.warnings)
-            for keyword in expect["warnings"]:
-                if not any(keyword in w for w in all_warnings):
-                    mismatches.append(f"warnings: no warning contains {keyword!r}: {all_warnings}")
-            warnings_max = expect.get("warnings_max")
-            if warnings_max is not None and len(all_warnings) > warnings_max:
-                mismatches.append(
-                    f"{len(all_warnings)} warnings, want at most {warnings_max}: {all_warnings}"
-                )
+    if generic_result is not None and expect["ok"]:
+        actual_manifest = generic_result["digests"].get("manifest")
+        if expect["manifest"] is not None and actual_manifest != expect["manifest"]:
+            mismatches.append(f"manifest {actual_manifest!r} != {expect['manifest']!r}")
+        if expect["library_sha256"] is not None:
+            actual_sha = hashlib.sha256(Path(generic_result["path"]).read_bytes()).hexdigest()
+            if actual_sha != expect["library_sha256"]:
+                mismatches.append(f"library_sha256 {actual_sha!r} != {expect['library_sha256']!r}")
+
+    if resolved is not None and expect["ok"]:
+        if expect["version"] is not None and resolved.version != expect["version"]:
+            mismatches.append(f"version {resolved.version!r} != {expect['version']!r}")
+        if expect["build"] is not None and resolved.build != expect["build"]:
+            mismatches.append(f"build {resolved.build!r} != {expect['build']!r}")
+        actual_manifest = resolved.digests.get("manifest")
+        if expect["manifest"] is not None and actual_manifest != expect["manifest"]:
+            mismatches.append(f"manifest {actual_manifest!r} != {expect['manifest']!r}")
+        if expect["library_sha256"] is not None:
+            actual = resolved.predicate.get("library_sha256")
+            if actual != expect["library_sha256"]:
+                mismatches.append(f"library_sha256 {actual!r} != {expect['library_sha256']!r}")
+        all_warnings = open_warnings if opens is not None else list(resolved.warnings)
+        for keyword in expect["warnings"]:
+            if not any(keyword in w for w in all_warnings):
+                mismatches.append(f"warnings: no warning contains {keyword!r}: {all_warnings}")
+        warnings_max = expect.get("warnings_max")
+        if warnings_max is not None and len(all_warnings) > warnings_max:
+            mismatches.append(
+                f"{len(all_warnings)} warnings, want at most {warnings_max}: {all_warnings}"
+            )
 
     for stored in expect.get("stored_revocations") or []:
         path = (
@@ -787,7 +854,9 @@ def _run_case(
     requests_mismatch = _check_requests(request_log, expect["requests"])
     if requests_mismatch:
         mismatches.append(requests_mismatch)
-    if transport == "http" and http_port is not None:
+    if transport == "http":
+        if http_port is None:
+            raise RuntimeError("http transport with no fixture server")
         registry_mismatch = _check_registry_log(http_port, case["id"], expect["requests"])
         if registry_mismatch:
             mismatches.append(registry_mismatch)
@@ -815,7 +884,7 @@ def test_conformance(
     fixtures_root: Path,
     cases_doc: dict,
     cases_sha256: str,
-    http_server,
+    http_server: _FixtureServer,
     tmp_path_factory,
     request_log: _RequestLog,
 ) -> None:
@@ -839,62 +908,713 @@ def test_conformance(
             restore()
 
 
+def _not_run_from_env() -> dict[str, str]:
+    """The transports a run leaves out, each with its reason. `file` and `http`
+    always run. `registry` is opt-in: it runs only where
+    CHTYPES_V1_REGISTRY_BASE names a registry to run against."""
+    if os.environ.get(REGISTRY_ENV):
+        return {}
+    return {"registry": f"{REGISTRY_ENV} is not set"}
+
+
+def _expected_pairs(cases: list[dict], not_run: dict[str, str]) -> list[tuple[str, str]]:
+    """Every (case id, transport) pair a run must produce one row for, in corpus
+    order: each transport each case lists, less the transports left out. A
+    corpus that names a pair twice is refused."""
+    pairs: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for case in cases:
+        for transport in case["transports"]:
+            pair = (case["id"], transport)
+            if pair in seen:
+                pytest.fail(f"cases.json names {case['id']} [{transport}] more than once")
+            seen.add(pair)
+            if transport not in not_run:
+                pairs.append(pair)
+    return pairs
+
+
+def _check_rows(
+    expected: list[tuple[str, str]], results: list[dict]
+) -> tuple[list[tuple[str, str]], list[tuple[str, str]], list[tuple[str, str]]]:
+    """The rows a run produced against the pairs it had to produce: the pairs
+    with no row, the rows for no expected pair, and the pairs with more than
+    one row. All three are empty when the rows are exactly the expected pairs,
+    each once."""
+    counts = collections.Counter((r["id"], r["transport"]) for r in results)
+    wanted = set(expected)
+    missing = [pair for pair in expected if pair not in counts]
+    extra = [pair for pair in counts if pair not in wanted]
+    duplicated = [pair for pair, n in counts.items() if n > 1]
+    return missing, extra, duplicated
+
+
+def _name_pairs(pairs: list[tuple[str, str]]) -> str:
+    return ", ".join(f"{case_id} [{transport}]" for case_id, transport in pairs)
+
+
+def _record_row(results: list[dict], row: dict) -> None:
+    """Adds one pair's row to the run's results."""
+    results.append(row)
+
+
+_CASE_ENV_PREFIX = "CHTYPES_"  # every variable the fetch layer and its callers read
+
+
+@contextlib.contextmanager
+def _case_environment(env: dict[str, str]) -> Iterator[None]:
+    """One pair's process environment: what its case names, and nothing else of
+    the CHTYPES_ namespace. Every such variable the process holds is unset, so
+    a run does not depend on the shell it was started from, and then the case's
+    `env` map is set. On the way out, whatever the pair raised, the environment
+    is put back exactly as it was. The runner translates no variable into an
+    option: the binding reads them.
+
+    The process environment is one per process: pytest runs one test at a time
+    in one process, so no other test runs inside a pair."""
+    names = {n for n in os.environ if n.startswith(_CASE_ENV_PREFIX)} | set(env)
+    before = {n: os.environ.get(n) for n in names}
+    try:
+        for name in names:
+            os.environ.pop(name, None)
+        os.environ.update(env)
+        yield
+    finally:
+        for name in names | {n for n in os.environ if n.startswith(_CASE_ENV_PREFIX)}:
+            os.environ.pop(name, None)
+        os.environ.update({n: v for n, v in before.items() if v is not None})
+
+
+def _run_pair(
+    case: dict,
+    transport: str,
+    *,
+    fixtures_root: Path,
+    http_server: _FixtureServer,
+    tmp_path_factory,
+    request_log: _RequestLog,
+    subroot: str,
+) -> tuple[str, str]:
+    """One (case, transport) pair's verdict and detail. It never leaves a pair
+    without one: anything the pair raises that the runner has no handling for
+    is that pair's FAIL, named by type and message, and the run goes on to the
+    next pair. pytest's own skip and fail are among them (neither is an
+    `Exception`): raised from inside a pair, either would end the whole corpus
+    as one skipped or failed test with no row for the pairs after it."""
+    if transport == "http" and http_server.down:
+        return "fail", f"the fixture server is not running: {http_server.down}"
+    # The runner's own variable, read before the pair's environment replaces it.
+    registry_base = os.environ.get(REGISTRY_ENV)
+    try:
+        with _case_environment(case["env"]):
+            return _run_case(
+                case,
+                transport,
+                fixtures_root=fixtures_root,
+                tmp_path=tmp_path_factory.mktemp(f"{case['id']}-{transport}"),
+                http_port=http_server.port,
+                http_port2=http_server.port2,
+                request_log=request_log,
+                subroot=subroot,
+                registry_base=registry_base,
+            )
+    except pytest.exit.Exception:
+        raise
+    except (Exception, SystemExit, pytest.skip.Exception, pytest.fail.Exception) as e:
+        return "fail", f"the runner raised {type(e).__name__}: {e}"
+
+
 def _run_corpus(
     corpus: _Corpus,
     fixtures_root: Path,
     cases_doc: dict,
     cases_sha256: str,
-    http_server,
+    http_server: _FixtureServer,
     tmp_path_factory,
     request_log: _RequestLog,
+    not_run: dict[str, str] | None = None,
 ) -> None:
     print(f"fetch contract: {_channel.channel_name()} (corpus {corpus.name})")
     assert _channel.channel_name() == corpus.channel, (
         f"the {corpus.name} conformance cases must run under the {corpus.channel!r} contract, "
         f"not {_channel.channel_name()!r}"
     )
-    results = []
-    for case in cases_doc["cases"]:
+    cases = cases_doc["cases"]
+    # Which pairs this run must produce a row for is settled before any runs:
+    # the corpus, less the transports left out, each named here with its reason.
+    if not_run is None:
+        not_run = _not_run_from_env()
+    expected = _expected_pairs(cases, not_run)
+    per_transport = collections.Counter(transport for _, transport in expected)
+    print(
+        f"{corpus.name} conformance selection: {len(expected)} pair(s) to run"
+        f" ({', '.join(f'{t} {n}' for t, n in sorted(per_transport.items())) or 'none'})"
+    )
+    for transport, reason in sorted(not_run.items()):
+        left_out = [c["id"] for c in cases if transport in c["transports"]]
+        print(
+            f"{corpus.name} conformance selection: {transport} not run ({reason}):"
+            f" {len(left_out)} pair(s): {', '.join(left_out)}"
+        )
+
+    results: list[dict] = []
+    for case in cases:
         for transport in case["transports"]:
-            case_tmp = tmp_path_factory.mktemp(f"{case['id']}-{transport}")
-            http_port = http_server[0] if http_server else None
-            http_port2 = http_server[1] if http_server else None
-            try:
-                verdict, detail = _run_case(
-                    case,
-                    transport,
-                    fixtures_root=fixtures_root,
-                    tmp_path=case_tmp,
-                    http_port=http_port,
-                    http_port2=http_port2,
-                    request_log=request_log,
-                    subroot=corpus.subroot,
-                )
-            except pytest.skip.Exception:
-                continue
-            results.append(
-                {"id": case["id"], "transport": transport, "verdict": verdict, "detail": detail}
+            if transport in not_run:
+                continue  # named in the selection above, and not an expected pair
+            verdict, detail = _run_pair(
+                case,
+                transport,
+                fixtures_root=fixtures_root,
+                http_server=http_server,
+                tmp_path_factory=tmp_path_factory,
+                request_log=request_log,
+                subroot=corpus.subroot,
+            )
+            _record_row(
+                results,
+                {"id": case["id"], "transport": transport, "verdict": verdict, "detail": detail},
             )
 
+    # The rows against the pairs: a run that lost a row, or grew one, fails, and
+    # its report says so. A pair with no row is written as a FAIL row, so a
+    # report can never be shorter than the run it stands for and read as a pass.
+    missing, extra, duplicated = _check_rows(expected, results)
     report_path = os.environ.get(corpus.report_env)
     if report_path:
+        no_result = [
+            {
+                "id": case_id,
+                "transport": transport,
+                "verdict": "fail",
+                "detail": "no result: the run produced no row for this pair",
+            }
+            for case_id, transport in missing
+        ]
         report = {
             "schema": 1,
             "binding": BINDING,
             "toolchain": _toolchain(),
             "cases_sha256": cases_sha256,
-            "results": results,
+            "results": results + no_result,
         }
         with open(report_path, "w", encoding="utf-8") as f:
             json.dump(report, f, indent=2, sort_keys=True)
 
-    n_cases = len(cases_doc["cases"])
+    n_cases = len(cases)
     print(f"{corpus.name} conformance: {len(results)} result(s) over {n_cases} case(s)")
-    failures = [r for r in results if r["verdict"] == "fail"]
+    failures = [r for r in results if r["verdict"] != "pass"]
+    problems: list[str] = []
     if failures:
         detail = "\n".join(f"  {r['id']} ({r['transport']}): {r['detail']}" for r in failures)
-        pytest.fail(
+        problems.append(
             f"{len(failures)}/{len(results)} {corpus.name} conformance cases failed:\n{detail}"
         )
+    if missing or extra or duplicated:
+        rows = [f"the rows are not the {len(expected)} expected pair(s), each once:"]
+        if missing:
+            rows.append(f"  missing: {_name_pairs(missing)}")
+        if extra:
+            rows.append(f"  extra: {_name_pairs(extra)}")
+        if duplicated:
+            rows.append(f"  duplicated: {_name_pairs(duplicated)}")
+        problems.append("\n".join(rows))
     if not results:
-        pytest.fail("0 cases ran — the fixtures tree is present but produced no results")
+        problems.append("0 cases ran — the fixtures tree is present but produced no results")
+    # The run's verdict, in one line that says what the exit code says.
+    counts = f"{len(expected)} expected pair(s), {len(results)} row(s)"
+    if problems:
+        print(
+            f"{corpus.name} conformance verdict: FAIL ({counts}: {len(failures)} failed,"
+            f" {len(missing)} missing, {len(extra)} extra, {len(duplicated)} duplicated)"
+        )
+        pytest.fail("\n".join(problems))
+    print(f"{corpus.name} conformance verdict: pass ({counts})")
+
+
+# ---------------------------------------------------------------------------
+# The runner's own guards, planted. Each `test_plant_*` below runs the runner
+# itself (`_run_corpus`, the function `test_conformance` runs) over the
+# repository's own fetch-v1 corpus with one thing planted, and passes only when
+# the run fails by its own named verdict. A plant that did not happen fails the
+# test, and so does a run that merely aborted: neither is a caught plant. They
+# need no variable set and no network: the corpus is found by path, and only a
+# transport that needs no server is run.
+# ---------------------------------------------------------------------------
+
+_NOT_SELECTED = "not selected by this test"
+_PLANT_MESSAGE = "planted by test_plant_unexpected_exception_is_a_fail_row"
+
+
+def _repo_corpus(name: str = "fetch-v1") -> Path:
+    """The repository's own corpus of that name. A copy of this package without
+    the repository around it has none: the plants then skip by name, and fail
+    instead where CHTYPES_REQUIRE_FIXTURES is "1" (the repository's main CI)."""
+    root = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / name
+    if not (root / "cases.json").is_file():
+        if os.environ.get("CHTYPES_REQUIRE_FIXTURES") == "1":
+            pytest.fail(f"CHTYPES_REQUIRE_FIXTURES=1 and the {name} corpus is absent: {root}")
+        pytest.skip(f"the {name} corpus is absent ({root}); this plant did not run")
+    return root
+
+
+class _PlantedRun:
+    """What one planted run did: its own failure, or how it aborted, with the
+    report it wrote and the lines it printed."""
+
+    def __init__(self) -> None:
+        self.failure: str | None = None  # the run's own verdict: what pytest.fail was given
+        self.aborted: BaseException | None = None  # anything else that ended the run
+        self.report: dict | None = None
+        self.output = ""
+        self.expected: list[tuple[str, str]] = []
+
+    def rows(self) -> list[dict]:
+        assert self.report is not None, "the run wrote no report"
+        return self.report["results"]
+
+    def produced(self) -> int:
+        """The row count on the run's summary line."""
+        found = re.search(
+            r"^v1 conformance: (\d+) result\(s\) over \d+ case\(s\)$", self.output, re.M
+        )
+        assert found, f"the run printed no summary line:\n{self.output}"
+        return int(found.group(1))
+
+
+def _planted_run(
+    fixtures_root: Path,
+    http_server: _FixtureServer,
+    not_run: dict[str, str],
+    tmp_path: Path,
+    tmp_path_factory,
+    request_log: _RequestLog,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    corpus: _Corpus = CORPORA["v1"],
+) -> _PlantedRun:
+    raw = (fixtures_root / "cases.json").read_bytes()
+    cases_doc = json.loads(raw)
+    report_path = tmp_path / "report.json"
+    monkeypatch.setenv(corpus.report_env, str(report_path))
+    run = _PlantedRun()
+    run.expected = _expected_pairs(cases_doc["cases"], not_run)
+    capsys.readouterr()
+    try:
+        _run_corpus(
+            corpus,
+            fixtures_root,
+            cases_doc,
+            hashlib.sha256(raw).hexdigest(),
+            http_server,
+            tmp_path_factory,
+            request_log,
+            not_run=not_run,
+        )
+    except pytest.fail.Exception as e:
+        run.failure = str(e)
+    except (Exception, SystemExit, pytest.skip.Exception) as e:
+        run.aborted = e
+    run.output = capsys.readouterr().out
+    if report_path.is_file():
+        run.report = json.loads(report_path.read_text())
+    return run
+
+
+def test_plant_unexpected_exception_is_a_fail_row(
+    tmp_path: Path,
+    tmp_path_factory,
+    request_log: _RequestLog,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A pair that raises what the runner has no handling for reads FAIL: the
+    run fails, the pair's row names the exception, and the pairs after it still
+    run and have their rows."""
+    fixtures_root = _repo_corpus()
+    real_ensure = ensure
+    calls = 0
+    raised: list[str] = []
+
+    def raising_ensure(request, options):
+        nonlocal calls
+        calls += 1
+        if calls == 2:  # not the first call: a pair before it has passed
+            raised.append(_PLANT_MESSAGE)
+            raise AttributeError(_PLANT_MESSAGE)
+        return real_ensure(request, options)
+
+    monkeypatch.setattr(sys.modules[__name__], "ensure", raising_ensure)
+    run = _planted_run(
+        fixtures_root,
+        _FixtureServer(down=_NOT_SELECTED),
+        {"http": _NOT_SELECTED, "registry": _NOT_SELECTED},
+        tmp_path,
+        tmp_path_factory,
+        request_log,
+        monkeypatch,
+        capsys,
+    )
+
+    assert raised, f"the plant did not happen: ensure() was called {calls} time(s), never a second"
+    assert run.aborted is None, (
+        f"NOT CAUGHT: the run aborted on the planted exception and recorded no row: {run.aborted!r}"
+    )
+    assert run.failure is not None, "NOT CAUGHT: the run passed with the planted exception in it"
+    rows = run.rows()
+    planted = [i for i, r in enumerate(rows) if _PLANT_MESSAGE in r["detail"]]
+    assert len(planted) == 1, f"{len(planted)} row(s) name the planted exception, want 1"
+    row = rows[planted[0]]
+    assert row["verdict"] == "fail", f"the planted pair's verdict is {row['verdict']!r}"
+    assert "AttributeError" in row["detail"], f"the row does not name the type: {row['detail']!r}"
+    # The run went on: every expected pair has its row, and each pair after the
+    # planted one passed, as it does with nothing planted.
+    assert [(r["id"], r["transport"]) for r in rows] == run.expected
+    after = rows[planted[0] + 1 :]
+    assert len(after) > 100, f"only {len(after)} pair(s) ran after the planted one"
+    assert [r for r in after if r["verdict"] != "pass"] == []
+    assert f"{row['id']} ({row['transport']}): {row['detail']}" in run.failure
+    assert "v1 conformance verdict: FAIL" in run.output
+    assert run.produced() == len(run.expected)
+
+
+def test_plant_dropped_row_fails_the_run(
+    tmp_path: Path,
+    tmp_path_factory,
+    request_log: _RequestLog,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A run that loses a row fails, names the pair with no row, and cannot
+    leave a shorter report that reads as a pass."""
+    fixtures_root = _repo_corpus()
+    dropped: list[tuple[str, str]] = []
+
+    def dropping(results: list[dict], row: dict) -> None:
+        if len(results) == 1 and not dropped:  # the second row the run produces
+            dropped.append((row["id"], row["transport"]))
+            return
+        results.append(row)
+
+    monkeypatch.setattr(sys.modules[__name__], "_record_row", dropping)
+    run = _planted_run(
+        fixtures_root,
+        _FixtureServer(down=_NOT_SELECTED),
+        {"http": _NOT_SELECTED, "registry": _NOT_SELECTED},
+        tmp_path,
+        tmp_path_factory,
+        request_log,
+        monkeypatch,
+        capsys,
+    )
+
+    assert dropped, "the plant did not happen: no row was dropped"
+    assert run.aborted is None, f"the run aborted, so the plant cannot be judged: {run.aborted!r}"
+    assert run.produced() == len(run.expected) - 1, (
+        f"the plant did not happen: the run produced {run.produced()} row(s) of {len(run.expected)}"
+    )
+    assert run.failure is not None, "NOT CAUGHT: a run that lost a row passed"
+    assert f"missing: {_name_pairs(dropped)}" in run.failure, run.failure
+    # The report holds the pair as a FAIL row, so it is no shorter than the run.
+    of_pair = [r for r in run.rows() if (r["id"], r["transport"]) == dropped[0]]
+    assert [r["verdict"] for r in of_pair] == ["fail"], of_pair
+    assert of_pair[0]["detail"].startswith("no result"), of_pair[0]["detail"]
+    assert sorted((r["id"], r["transport"]) for r in run.rows()) == sorted(run.expected)
+    assert "v1 conformance verdict: FAIL" in run.output
+    assert " 1 missing," in run.output
+
+
+def test_plant_fixture_server_not_found_fails_every_http_pair(
+    tmp_path: Path,
+    tmp_path_factory,
+    request_log: _RequestLog,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The corpus in a folder the fixture server cannot be found from: every
+    `http` pair is a FAIL row that says so, and none is left out of the run."""
+    real = _repo_corpus()
+    moved = tmp_path / "elsewhere" / "fixtures" / "fetch-v1"
+    moved.mkdir(parents=True)
+    shutil.copyfile(real / "cases.json", moved / "cases.json")
+    for entry in real.iterdir():
+        if entry.name != "cases.json":
+            (moved / entry.name).symlink_to(entry, target_is_directory=entry.is_dir())
+
+    with _fixture_server(moved) as server:
+        assert server.down, (
+            "the plant did not happen: the fixture server started for a moved corpus"
+        )
+        run = _planted_run(
+            moved,
+            server,
+            {"registry": _NOT_SELECTED},
+            tmp_path,
+            tmp_path_factory,
+            request_log,
+            monkeypatch,
+            capsys,
+        )
+
+    http_pairs = [pair for pair in run.expected if pair[1] == "http"]
+    assert len(http_pairs) > 100, (
+        f"the plant did not happen: {len(http_pairs)} http pair(s) expected"
+    )
+    assert run.aborted is None, f"the run aborted, so the plant cannot be judged: {run.aborted!r}"
+    assert run.failure is not None, "NOT CAUGHT: a run with no fixture server passed"
+    rows = run.rows()
+    assert [(r["id"], r["transport"]) for r in rows] == run.expected, "a pair was left out"
+    assert run.produced() == len(run.expected)
+    http_rows = [r for r in rows if r["transport"] == "http"]
+    not_named = [r for r in http_rows if r["verdict"] != "fail" or server.down not in r["detail"]]
+    assert not_named == [], f"{len(not_named)} http row(s) do not fail by naming the server"
+    assert [r for r in rows if r["transport"] == "file" and r["verdict"] != "pass"] == []
+    assert f"{len(http_rows)}/{len(rows)} v1 conformance cases failed" in run.failure
+    assert "v1 conformance verdict: FAIL" in run.output
+
+
+def test_plant_case_environment(
+    tmp_path: Path,
+    tmp_path_factory,
+    request_log: _RequestLog,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A pair runs in its case's environment and in nothing else of that
+    namespace. With two stray variables in the process environment, and one
+    case given a variable of its own: no pair sees a stray one, only that case's
+    pair sees its variable, the strays are back when the run ends, and no
+    verdict moves."""
+    real = _repo_corpus()
+    stray = {C.ENV_ALLOW_UNSIGNED_NAME: "1", C.ENV_TRUSTED_KEYS_NAME: "0" * 64}
+    own_name, own_value = C.ENV_TOKEN_NAME, "set for one pair"
+    for name, value in stray.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv(own_name, raising=False)
+
+    # The corpus's first cases as a corpus of its own, the second of them given
+    # a variable; every other entry of the corpus is linked beside them.
+    doc = json.loads((real / "cases.json").read_bytes())
+    doc["cases"] = doc["cases"][:26]
+    own_case = doc["cases"][1]["id"]
+    doc["cases"][1]["env"] = {own_name: own_value}
+    short = tmp_path / "short" / "fixtures" / "fetch-v1"
+    short.mkdir(parents=True)
+    (short / "cases.json").write_text(json.dumps(doc), encoding="utf-8")
+    for entry in real.iterdir():
+        if entry.name != "cases.json":
+            (short / entry.name).symlink_to(entry, target_is_directory=entry.is_dir())
+
+    saw: list[tuple[str, str, dict[str, str], str | None]] = []
+    real_run_case = _run_case
+
+    def watching(case: dict, transport: str, **kwargs) -> tuple[str, str]:
+        strays = {n: os.environ[n] for n in stray if n in os.environ}
+        saw.append((case["id"], transport, strays, os.environ.get(own_name)))
+        return real_run_case(case, transport, **kwargs)
+
+    monkeypatch.setattr(sys.modules[__name__], "_run_case", watching)
+    run = _planted_run(
+        short,
+        _FixtureServer(down=_NOT_SELECTED),
+        {"http": _NOT_SELECTED, "registry": _NOT_SELECTED},
+        tmp_path,
+        tmp_path_factory,
+        request_log,
+        monkeypatch,
+        capsys,
+    )
+
+    # The plant happened: the strays were in the process environment around the
+    # run, and the run reached pairs before and after the case with a variable.
+    for name, value in stray.items():
+        assert os.environ.get(name) == value, (
+            f"{name} is {os.environ.get(name)!r} after the run, want {value!r}:"
+            " the run did not put the environment back"
+        )
+    assert own_name not in os.environ, (
+        f"NOT HELD: {own_name}={os.environ[own_name]!r} is still set after the run:"
+        " a case's variable outlived its case"
+    )
+    assert run.aborted is None, f"the run aborted, so the plant cannot be judged: {run.aborted!r}"
+    assert [(i, t) for i, t, _, _ in saw] == run.expected and len(saw) >= 20, (
+        f"the plant did not happen: {len(saw)} pair(s) ran of {len(run.expected)} expected"
+    )
+    for case_id, transport, strays, own in saw:
+        assert not strays, f"NOT HELD: {case_id} [{transport}] ran with {strays} in its environment"
+        if case_id == own_case:
+            assert own == own_value, (
+                f"NOT HELD: {case_id} [{transport}] ran with {own_name}={own!r},"
+                f" want the case's own {own_value!r}"
+            )
+        else:
+            assert own is None, (
+                f"NOT HELD: {case_id} [{transport}] ran with {own_name}={own!r},"
+                f" which belongs to {own_case}"
+            )
+    assert [i for i, _, _, _ in saw].count(own_case) == 1, (
+        f"the plant did not happen: no pair of {own_case} ran"
+    )
+    # No verdict moved: every pair has its row, and every row passes.
+    assert run.failure is None, (
+        f"NOT HELD: the run failed with the stray variables set: {run.failure}"
+    )
+    assert [(r["id"], r["transport"], r["verdict"]) for r in run.rows()] == [
+        (i, t, "pass") for i, t in run.expected
+    ]
+
+
+def test_plant_failure_not_raised(
+    tmp_path: Path,
+    tmp_path_factory,
+    request_log: _RequestLog,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A call that a case expects to fail and that returns instead reads FAIL,
+    naming the case. With `resolve` planted to return no resolution where it
+    would have refused, each `resolve-build-` pair that expects a failure fails
+    by name, and no other verdict moves."""
+    fixtures_root = _repo_corpus()
+    real_resolve = resolve
+    swallowed: list[str] = []
+
+    def swallowing_resolve(request, options):
+        try:
+            return real_resolve(request, options)
+        except (FetchError, TransportError) as e:
+            swallowed.append(str(getattr(e, "code", None)))
+            return [], []
+
+    monkeypatch.setattr(sys.modules[__name__], "resolve", swallowing_resolve)
+    run = _planted_run(
+        fixtures_root,
+        _FixtureServer(down=_NOT_SELECTED),
+        {"http": _NOT_SELECTED, "registry": _NOT_SELECTED},
+        tmp_path,
+        tmp_path_factory,
+        request_log,
+        monkeypatch,
+        capsys,
+    )
+
+    cases = json.loads((fixtures_root / "cases.json").read_bytes())["cases"]
+    want = [
+        (c["id"], "file", c["expect"]["code"])
+        for c in cases
+        if c["id"].startswith("resolve-build-")
+        and not c["expect"]["ok"]
+        and "file" in c["transports"]
+    ]
+    assert want, "the plant did not happen: no resolve-build- case expects a failure"
+    assert swallowed == [code for _, _, code in want], (
+        f"the plant did not happen: resolve refused {swallowed}, want {want}"
+    )
+    assert run.aborted is None, f"the run aborted, so the plant cannot be judged: {run.aborted!r}"
+    assert run.failure is not None, "NOT CAUGHT: a run whose resolve did not refuse passed"
+    rows = run.rows()
+    assert [(r["id"], r["transport"]) for r in rows] == run.expected
+    failed = [(r["id"], r["transport"]) for r in rows if r["verdict"] != "pass"]
+    assert failed == [(i, t) for i, t, _ in want], (
+        f"NOT CAUGHT: the rows that fail are {failed}, want {want}"
+    )
+    for case_id, transport, code in want:
+        (row,) = [r for r in rows if (r["id"], r["transport"]) == (case_id, transport)]
+        named = f"{case_id}: expected failure {code!r}, got 0 resolution(s)"
+        assert named in row["detail"], f"NOT CAUGHT: {case_id} [{transport}]: {row['detail']!r}"
+    assert "v1 conformance verdict: FAIL" in run.output
+
+
+def test_plant_last_open_is_judged(
+    tmp_path: Path,
+    tmp_path_factory,
+    request_log: _RequestLog,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A case that opens a build more than once is judged on its last open.
+    Generation 2's open-warm-revoked opens a revoked build twice and expects
+    the refusal. With `check_installed` planted to answer OK on the second open
+    only, the case's pair fails: the first open's refusal does not stand in for
+    the last open's answer."""
+    case_id = "open-warm-revoked"
+    real = _repo_corpus("fetch-v2")
+    doc = json.loads((real / "cases.json").read_bytes())
+    doc["cases"] = [c for c in doc["cases"] if c["id"] == case_id]
+    assert len(doc["cases"]) == 1, f"the fetch-v2 corpus's cases named {case_id}"
+    case = doc["cases"][0]
+    opens = case["request"]["opens"]
+    code = case["expect"]["code"]
+    assert opens == 2 and not case["expect"]["ok"] and "file" in case["transports"], case
+    # The one case as a corpus of its own; every other entry of the corpus is
+    # linked beside it.
+    short = tmp_path / "short" / "fixtures" / "fetch-v2"
+    short.mkdir(parents=True)
+    (short / "cases.json").write_text(json.dumps(doc), encoding="utf-8")
+    for entry in real.iterdir():
+        if entry.name != "cases.json":
+            (short / entry.name).symlink_to(entry, target_is_directory=entry.is_dir())
+
+    real_check = check_installed
+    checks: list[str] = []  # each open's check: what it answered
+
+    def last_check_answers_ok(opened, options):
+        if len(checks) == opens - 1:
+            checks.append("planted ok")
+            return []
+        try:
+            warnings = real_check(opened, options)
+        except (FetchError, TransportError) as e:
+            checks.append(f"raised {getattr(e, 'code', None)}")
+            raise
+        checks.append("ok")
+        return warnings
+
+    monkeypatch.setattr(sys.modules[__name__], "check_installed", last_check_answers_ok)
+    restore = _channel.use_prod_v2_for_tests()
+    try:
+        run = _planted_run(
+            short,
+            _FixtureServer(down=_NOT_SELECTED),
+            {"http": _NOT_SELECTED, "registry": _NOT_SELECTED},
+            tmp_path,
+            tmp_path_factory,
+            request_log,
+            monkeypatch,
+            capsys,
+            corpus=CORPORA["prod-v2"],
+        )
+    finally:
+        restore()
+
+    assert checks[:1] == [f"raised {code}"], (
+        f"the plant did not happen: the first open's check answered {checks}, want a {code}"
+    )
+    assert checks == [f"raised {code}", "planted ok"], (
+        f"NOT CAUGHT: the run checked {len(checks)} of {case_id}'s {opens} opens ({checks}):"
+        " a failed open ended the opens"
+    )
+    assert run.aborted is None, f"the run aborted, so the plant cannot be judged: {run.aborted!r}"
+    assert run.failure is not None, "NOT CAUGHT: the run passed with the last open answering OK"
+    rows = run.rows()
+    assert [(r["id"], r["transport"]) for r in rows] == [(case_id, "file")], rows
+    named = f"{case_id}: expected failure {code!r}, got a resolved artifact"
+    assert rows[0]["verdict"] == "fail" and named in rows[0]["detail"], (
+        f"NOT CAUGHT: the row of {case_id} [file] does not fail on its last open: {rows[0]}"
+    )
+    assert "prod-v2 conformance verdict: FAIL" in run.output
+
+
+def test_check_rows_names_each_kind() -> None:
+    """The row check on its own: a missing pair, a row for no pair and a pair
+    with two rows are each named, and rows that are exactly the pairs are not."""
+    expected = [("a", "file"), ("a", "http"), ("b", "file")]
+
+    def rows(*pairs: tuple[str, str]) -> list[dict]:
+        return [{"id": i, "transport": t, "verdict": "pass", "detail": ""} for i, t in pairs]
+
+    assert _check_rows(expected, rows(*expected)) == ([], [], [])
+    assert _check_rows(expected, rows(("a", "file"), ("b", "file"))) == ([("a", "http")], [], [])
+    assert _check_rows(expected, rows(*expected, ("c", "file"))) == ([], [("c", "file")], [])
+    assert _check_rows(expected, rows(*expected, ("b", "file"))) == ([], [], [("b", "file")])
+    assert _check_rows(expected, []) == (expected, [], [])

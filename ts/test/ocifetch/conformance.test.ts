@@ -8,17 +8,26 @@
  * a `prune-` case `prune`), and writes `CHTYPES_V1_REPORT`. Unset, it
  * **skips loudly by name**.
  *
+ * A run produces one row for every (case, transport) pair it has to execute:
+ * `file` and `http` always, `registry` only where `CHTYPES_V1_REGISTRY_BASE`
+ * names a registry. A pair that throws is that pair's FAIL row and the run
+ * goes on; rows that are not exactly the expected pairs, each once, fail the
+ * run. The plant tests at the end of this file plant each of those and require
+ * the run's own named failure.
+ *
  * CI runs this exact command (plan §3.3, `.github/workflows/v1.yml`):
  * `cd ts && pnpm exec vitest run test/ocifetch/conformance.test.ts`.
  */
 
 import { type ChildProcessByStdio, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cp, lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { cp, lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { Readable } from 'node:stream';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
+import { withEnvironment } from '../../src/env.js';
 import { checkInstalled, ensure, fetchSigned, listTags, resolveInstalled } from '../../src/ocifetch/ensure.js';
 import { FIXTURES_REPO_SUFFIX, PREDICATE_TYPE_FIXTURES, PREDICATE_TYPE_GOLDENS, RELEASE_KEYS, TEST_KEYS } from '../../src/ocifetch/constants.gen.js';
 import { ArtifactMissingError, type FetchV1ErrorCode } from '../../src/ocifetch/errors.js';
@@ -207,28 +216,46 @@ function recordingClock(sleeps: number[]): Clock {
 
 type ServerProcess = ChildProcessByStdio<null, Readable, Readable>;
 
-async function startServer(conformanceDir: string): Promise<{ proc: ServerProcess; port: number; port2: number } | undefined> {
+/** The scripted HTTP server and its two ports, or why it is not running. */
+type FixtureServer = { readonly proc: ServerProcess; readonly port: number; readonly port2: number } | { readonly down: string };
+
+/**
+ * Starts `scripts/fetch-v1/server.py` for the corpus at `conformanceDir`. A
+ * script that is not found, or does not start, is a server that is down with
+ * the reason: the run then fails every `http` pair by name, it never leaves
+ * one out.
+ */
+async function startServer(conformanceDir: string): Promise<FixtureServer> {
   const scriptPath = path.resolve(conformanceDir, '..', '..', '..', 'scripts', 'fetch-v1', 'server.py');
+  if (!existsSync(scriptPath)) return { down: `${scriptPath} is not a file` };
   return new Promise((resolve) => {
     let proc: ServerProcess;
     try {
       proc = spawn('python3', [scriptPath, '--fixtures', conformanceDir, '--port', '0'], { stdio: ['ignore', 'pipe', 'pipe'] });
-    } catch {
-      resolve(undefined);
+    } catch (err) {
+      resolve({ down: `python3 ${scriptPath} could not be started: ${err instanceof Error ? err.message : String(err)}` });
       return;
     }
+    const patience = setTimeout(() => {
+      proc.kill();
+      resolve({ down: `${scriptPath} printed no LISTENING line within 60 s` });
+    }, 60_000);
+    const settle = (server: FixtureServer) => {
+      clearTimeout(patience);
+      resolve(server);
+    };
     let buf = '';
     const onData = (chunk: Buffer) => {
       buf += chunk.toString('utf8');
       const m = /LISTENING (\d+) (\d+)/.exec(buf);
       if (m?.[1] !== undefined && m[2] !== undefined) {
         proc.stdout.off('data', onData);
-        resolve({ proc, port: Number.parseInt(m[1], 10), port2: Number.parseInt(m[2], 10) });
+        settle({ proc, port: Number.parseInt(m[1], 10), port2: Number.parseInt(m[2], 10) });
       }
     };
     proc.stdout.on('data', onData);
-    proc.once('error', () => resolve(undefined));
-    proc.once('exit', () => resolve(undefined));
+    proc.once('error', (err) => settle({ down: `python3 ${scriptPath} could not be started: ${err.message}` }));
+    proc.once('exit', (code) => settle({ down: `${scriptPath} exited (code ${code}) before it was listening` }));
   });
 }
 
@@ -291,64 +318,260 @@ function deepEqual(a: unknown, b: unknown): boolean {
 
 // ------------------------------------------------------------------ the suite
 
+/** The transports a run leaves out, each with its reason. */
+type NotRun = Readonly<Record<string, string>>;
+
+/**
+ * `file` and `http` always run. `registry` is opt-in: it runs only where
+ * CHTYPES_V1_REGISTRY_BASE names a live repository root (the v1-network and
+ * staging jobs set it); everywhere else its pairs are left out, by name.
+ */
+function notRunFromEnv(): NotRun {
+  return REGISTRY_BASE === undefined ? { registry: 'CHTYPES_V1_REGISTRY_BASE is unset' } : {};
+}
+
+/** One (case id, transport) pair. */
+interface Pair {
+  readonly id: string;
+  readonly transport: string;
+}
+
+const pairKey = (p: Pair): string => JSON.stringify([p.id, p.transport]);
+const namePairs = (pairs: readonly Pair[]): string => pairs.map((p) => `${p.id} [${p.transport}]`).join(', ');
+
+/**
+ * Every pair a run must produce one row for, in corpus order: each transport
+ * each case lists, less the transports left out. A corpus that names a pair
+ * twice is refused.
+ */
+function expectedPairs(cases: readonly ConformanceCase[], notRun: NotRun): Pair[] {
+  const pairs: Pair[] = [];
+  const seen = new Set<string>();
+  for (const c of cases) {
+    for (const transport of c.transports) {
+      const pair = { id: c.id, transport };
+      if (seen.has(pairKey(pair))) throw new Error(`cases.json names ${c.id} [${transport}] more than once`);
+      seen.add(pairKey(pair));
+      if (notRun[transport] === undefined) pairs.push(pair);
+    }
+  }
+  return pairs;
+}
+
+/**
+ * The rows a run produced against the pairs it had to produce: the pairs with
+ * no row, the rows for no expected pair, and the pairs with more than one row.
+ * All three are empty when the rows are exactly the expected pairs, each once.
+ */
+function checkRows(expected: readonly Pair[], rows: readonly Pair[]): { missing: Pair[]; extra: Pair[]; duplicated: Pair[] } {
+  const counts = new Map<string, { pair: Pair; n: number }>();
+  for (const r of rows) {
+    const seen = counts.get(pairKey(r));
+    if (seen === undefined) counts.set(pairKey(r), { pair: { id: r.id, transport: r.transport }, n: 1 });
+    else seen.n += 1;
+  }
+  const wanted = new Set(expected.map(pairKey));
+  return {
+    missing: expected.filter((p) => !counts.has(pairKey(p))),
+    extra: [...counts.values()].filter((c) => !wanted.has(pairKey(c.pair))).map((c) => c.pair),
+    duplicated: [...counts.values()].filter((c) => c.n > 1).map((c) => c.pair),
+  };
+}
+
+/** A run's own verdict: thrown by a run that fails, and by nothing else. */
+class RunFailed extends Error {}
+
+/** The two points a plant test replaces; absent is the runner's own. */
+interface Seams {
+  /** Runs one pair and returns its detail, empty for a pass. */
+  readonly runOne?: typeof runOne;
+  /** Whether a row the run produced is kept. */
+  readonly keepRow?: (row: ReportResult) => boolean;
+}
+
+/**
+ * What a run holds open and has so far. `closeRun` ends it exactly once,
+ * whoever calls first: the run itself when it ends, or the suite's `afterAll`
+ * when the test timed out under it.
+ */
+interface Live {
+  server?: ServerProcess;
+  restoreChannel?: (() => void) | undefined;
+  report?: { readonly path: string; readonly casesSha256: string; readonly expected: readonly Pair[]; readonly rows: readonly ReportResult[] };
+  closed?: boolean;
+  /** The pair under way, in its case's environment. */
+  pair?: Promise<string>;
+}
+
+async function closeRun(live: Live): Promise<void> {
+  if (live.closed === true) return;
+  live.closed = true;
+  live.server?.kill();
+  // A run closed from outside (its test timed out) may have a pair under way:
+  // it settles, and its environment is put back, before the next test starts.
+  await live.pair?.catch(() => undefined);
+  live.restoreChannel?.();
+  const r = live.report;
+  if (r === undefined) return;
+  // A pair with no row is written as a FAIL row, so a report can never be
+  // shorter than the run it stands for and read as a pass.
+  const noResult = checkRows(r.expected, r.rows).missing.map((p) => ({
+    id: p.id,
+    transport: p.transport,
+    verdict: 'fail',
+    detail: 'no result: the run produced no row for this pair',
+  }));
+  const report = { schema: 1, binding: 'ts', toolchain: toolchainId(), cases_sha256: r.casesSha256, results: [...r.rows, ...noResult] };
+  await mkdir(path.dirname(r.path), { recursive: true });
+  await writeFile(r.path, JSON.stringify(report, null, 2));
+}
+
+/**
+ * Runs every pair of one corpus that `notRun` does not leave out, writes the
+ * report, and throws `RunFailed` unless the run passed.
+ */
+async function runCorpus(run: Run, notRun: NotRun, live: Live = {}, seams: Seams = {}): Promise<void> {
+  const dir = run.dir;
+  if (dir === undefined || dir === '') throw new RunFailed(`the ${run.label} conformance run was given no corpus`);
+  const rows: ReportResult[] = [];
+  let expected: Pair[];
+  let caseCount: number;
+  try {
+    // The v1 cases are the v1 fetch contract's specification; the 2.0.0-dev
+    // binding's dev channel narrows it, and its own rules are tested apart.
+    // The production-v2 corpus runs under the production generation-2 channel.
+    live.restoreChannel = run.select?.();
+    console.log(`fetch contract: ${channelName()} (corpus ${run.label})`);
+    if (channelName() !== run.channel) throw new Error(`the ${run.label} conformance cases must run under the ${run.channel} contract, not ${channelName()}`);
+    const raw = await readFile(path.join(dir, 'cases.json'));
+    const casesSha256 = createHash('sha256').update(raw).digest('hex');
+    const caseFile = JSON.parse(raw.toString('utf8')) as CaseFile;
+    caseCount = caseFile.cases.length;
+
+    // Which pairs this run must produce a row for is settled before any runs:
+    // the corpus, less the transports left out, each named here with its reason.
+    expected = expectedPairs(caseFile.cases, notRun);
+    if (run.report !== undefined && run.report !== '') live.report = { path: run.report, casesSha256, expected, rows };
+    const perTransport = new Map<string, number>();
+    for (const p of expected) perTransport.set(p.transport, (perTransport.get(p.transport) ?? 0) + 1);
+    const counted = [...perTransport].sort(([a], [b]) => (a < b ? -1 : 1)).map(([t, n]) => `${t} ${n}`);
+    console.log(`${run.label} conformance selection: ${expected.length} pair(s) to run (${counted.join(', ') || 'none'})`);
+    for (const transport of Object.keys(notRun).sort()) {
+      const leftOut = caseFile.cases.filter((c) => (c.transports as readonly string[]).includes(transport)).map((c) => c.id);
+      console.log(`${run.label} conformance selection: ${transport} not run (${notRun[transport]}): ${leftOut.length} pair(s): ${leftOut.join(', ')}`);
+    }
+
+    // The fixture server is needed exactly when an http pair is expected.
+    let server: { readonly port: number; readonly port2: number } | undefined;
+    let serverDown = '';
+    if (perTransport.has('http')) {
+      const started = await startServer(dir);
+      if ('down' in started) serverDown = started.down;
+      else {
+        server = started;
+        live.server = started.proc;
+      }
+    }
+
+    const exec = seams.runOne ?? runOne;
+    // A run closed from outside (its test timed out) stops at the next pair:
+    // the pairs it did not reach have no row, and are named below as missing.
+    const closedEarly = (): boolean => live.closed === true;
+    for (const c of caseFile.cases) {
+      if (closedEarly()) break;
+      for (const transport of c.transports) {
+        if (notRun[transport] !== undefined) continue; // named in the selection above, and not an expected pair
+        if (closedEarly()) break;
+        live.pair = inCaseEnv(c.env, async () =>
+          transport === 'http' && server === undefined
+            ? `the fixture server is not running: ${serverDown}`
+            : exec(c, transport, dir, run.subroot, server?.port, server?.port2).catch(
+                (err: unknown) => `runner threw: ${err instanceof Error ? err.stack ?? err.message : String(err)}`,
+              ),
+        );
+        const detail = await live.pair;
+        const row: ReportResult = { id: c.id, transport, verdict: detail === '' ? 'pass' : 'fail', detail };
+        if (seams.keepRow?.(row) ?? true) rows.push(row);
+      }
+    }
+  } finally {
+    await closeRun(live);
+  }
+
+  // The rows against the pairs: a run that lost a row, or grew one, fails.
+  const { missing, extra, duplicated } = checkRows(expected, rows);
+  // A census that cannot be empty: a run that executed nothing is a failure.
+  console.log(`${run.label} conformance: ${rows.length} result(s) over ${caseCount} case(s)`);
+  const failures = rows.filter((r) => r.verdict !== 'pass');
+  const problems: string[] = [];
+  if (rows.length === 0) problems.push('the conformance run executed zero cases');
+  if (failures.length > 0) problems.push(failures.map((f) => `${f.id}/${f.transport}: ${f.detail}`).join('\n'));
+  if (missing.length + extra.length + duplicated.length > 0) {
+    const lines = [`the rows are not the ${expected.length} expected pair(s), each once:`];
+    if (missing.length > 0) lines.push(`  missing: ${namePairs(missing)}`);
+    if (extra.length > 0) lines.push(`  extra: ${namePairs(extra)}`);
+    if (duplicated.length > 0) lines.push(`  duplicated: ${namePairs(duplicated)}`);
+    problems.push(lines.join('\n'));
+  }
+  // The run's verdict, in one line that says what the exit code says.
+  const counts = `${expected.length} expected pair(s), ${rows.length} row(s)`;
+  if (problems.length > 0) {
+    console.log(`${run.label} conformance verdict: FAIL (${counts}: ${failures.length} failed, ${missing.length} missing, ${extra.length} extra, ${duplicated.length} duplicated)`);
+    throw new RunFailed(problems.join('\n'));
+  }
+  console.log(`${run.label} conformance verdict: pass (${counts})`);
+}
+
+/** The namespace of every variable the fetch layer and its callers read. */
+const CASE_ENV_PREFIX = 'CHTYPES_';
+
+/**
+ * One pair's process environment: what its case names, and nothing else of the
+ * CHTYPES_ namespace. Every such variable the process holds is unset, so a run
+ * does not depend on the shell it was started from, and then the case's `env`
+ * map is set. The function returned puts the environment back exactly as it
+ * was. The runner translates no variable into an option: the binding reads
+ * them (`withEnvironment`).
+ *
+ * `process.env` is one per worker. The tests of a worker run one at a time
+ * (nothing here is `concurrent`), and a test file has a worker of its own, so
+ * no other test runs inside a pair. A test that timed out leaves its run going:
+ * `closeRun` waits for that run's pair before the next test starts.
+ */
+function applyCaseEnv(env: Readonly<Record<string, string>>): () => void {
+  const held = (): string[] => Object.keys(process.env).filter((name) => name.startsWith(CASE_ENV_PREFIX));
+  const before = new Map<string, string | undefined>();
+  for (const name of [...held(), ...Object.keys(env)]) before.set(name, process.env[name]);
+  for (const name of before.keys()) delete process.env[name];
+  Object.assign(process.env, env);
+  return () => {
+    for (const name of [...held(), ...before.keys()]) delete process.env[name];
+    for (const [name, value] of before) if (value !== undefined) process.env[name] = value;
+  };
+}
+
+/** Runs one pair in its case's environment, which is put back when the pair settles, however it does. */
+async function inCaseEnv<T>(env: Readonly<Record<string, string>>, pair: () => Promise<T>): Promise<T> {
+  const restore = applyCaseEnv(env);
+  try {
+    return await pair();
+  } finally {
+    restore();
+  }
+}
+
 for (const run of RUNS) {
-  const CONFORMANCE_DIR = run.dir;
-  const REPORT_PATH = run.report;
-  describe.skipIf(CONFORMANCE_DIR === undefined || CONFORMANCE_DIR === '')(`${run.label} conformance`, () => {
-    let caseFile: CaseFile;
-    let casesSha256: string;
-    let server: { proc: ServerProcess; port: number; port2: number } | undefined;
-    let restoreChannel: (() => void) | undefined;
-    const results: ReportResult[] = [];
+  describe.skipIf(run.dir === undefined || run.dir === '')(`${run.label} conformance`, () => {
+    const live: Live = {};
 
-    beforeAll(async () => {
-      if (CONFORMANCE_DIR === undefined || CONFORMANCE_DIR === '') return;
-      // The v1 cases are the v1 fetch contract's specification; the 2.0.0-dev
-      // binding's dev channel narrows it, and its own rules are tested apart.
-      // The production-v2 corpus runs under the production generation-2 channel.
-      restoreChannel = run.select?.();
-      console.log(`fetch contract: ${channelName()} (corpus ${run.label})`);
-      if (channelName() !== run.channel) throw new Error(`the ${run.label} conformance cases must run under the ${run.channel} contract, not ${channelName()}`);
-      const raw = await readFile(path.join(CONFORMANCE_DIR, 'cases.json'));
-      casesSha256 = createHash('sha256').update(raw).digest('hex');
-      caseFile = JSON.parse(raw.toString('utf8')) as CaseFile;
-      if (caseFile.cases.some((c) => c.transports.includes('http'))) {
-        server = await startServer(CONFORMANCE_DIR);
-      }
-    }, 30_000);
-
+    // The run closes itself when it ends. This is for a test that timed out
+    // under it: the server is stopped and the report written all the same.
     afterAll(async () => {
-      server?.proc.kill();
-      restoreChannel?.();
-      if (REPORT_PATH !== undefined && REPORT_PATH !== '' && caseFile !== undefined) {
-        const report = { schema: 1, binding: 'ts', toolchain: toolchainId(), cases_sha256: casesSha256, results };
-        await mkdir(path.dirname(REPORT_PATH), { recursive: true });
-        await writeFile(REPORT_PATH, JSON.stringify(report, null, 2));
-      }
+      await closeRun(live);
     });
 
     it('every case in cases.json passes on every transport it lists (file, http, and registry when CHTYPES_V1_REGISTRY_BASE is set)', async () => {
-      if (CONFORMANCE_DIR === undefined) return;
-      for (const c of caseFile.cases) {
-        for (const transport of c.transports) {
-          // The `registry` transport runs only where CHTYPES_V1_REGISTRY_BASE
-          // names a live repository root (the v1-network and staging jobs set
-          // it); everywhere else its pairs are skipped LOUDLY, by name.
-          if (transport === 'registry' && REGISTRY_BASE === undefined) {
-            console.warn(`SKIP ${c.id}/registry: CHTYPES_V1_REGISTRY_BASE is unset`);
-            continue;
-          }
-          const detail = await runOne(c, transport, CONFORMANCE_DIR, run.subroot, server?.port, server?.port2).catch(
-            (err: unknown) => `runner threw: ${err instanceof Error ? err.stack ?? err.message : String(err)}`,
-          );
-          results.push({ id: c.id, transport, verdict: detail === '' ? 'pass' : 'fail', detail });
-        }
-      }
-      // A census that cannot be empty: a run that executed nothing is a failure.
-      console.log(`${run.label} conformance: ${results.length} result(s) over ${caseFile.cases.length} case(s)`);
-      expect(results.length, 'the conformance run executed zero cases').toBeGreaterThan(0);
-      const failures = results.filter((r) => r.verdict === 'fail');
-      expect(failures, failures.map((f) => `${f.id}/${f.transport}: ${f.detail}`).join('\n')).toEqual([]);
+      await runCorpus(run, notRunFromEnv(), live);
     }, 300_000);
   });
 }
@@ -367,6 +590,7 @@ async function runOne(
   // cases reuse manifests across cache directories, which one process never
   // sees in use).
   resetRevocationMemoForTests();
+  if (transport === 'http' && (serverPort === undefined || serverPort2 === undefined)) return 'http transport with no fixture server';
   const work = await mkdtemp(path.join(tmpdir(), 'ocifetch-v1-case-'));
   try {
     const cacheDir = path.join(work, 'cache');
@@ -421,14 +645,17 @@ async function runOne(
 
     const sleeps: number[] = [];
     const bases = c.request.bases.map((b) => expandBase(b, transport, serverPort, serverPort2, c.id, c.tree, conformanceDir));
-    const token = c.env['CHTYPES_DOWNLOAD_TOKEN'];
 
-    const baseOptions = {
+    // The case's env map is in the process environment for this pair
+    // (applyCaseEnv), and withEnvironment is the layer that reads it: it is
+    // given what the case's request names, and fills the rest from the
+    // variables. The fixture trust, the clock and the hook are the harness's own.
+    const baseOptions = withEnvironment({
       bases,
       platform: c.request.platform,
       offline: c.request.offline,
       frozen: c.request.frozen,
-      allowUnsigned: c.request.allow_unsigned,
+      ...(c.request.allow_unsigned ? { allowUnsigned: true } : {}),
       clock: recordingClock(sleeps),
       cacheDir,
       systemDirs: systemDirRoots,
@@ -436,9 +663,8 @@ async function runOne(
       trustedKeys,
       ...(c.request.allow_revoked === true ? { allowRevoked: true } : {}),
       ...(c.request.require_revocation_check === true ? { requireRevocationCheck: true } : {}),
-      ...(token !== undefined ? { token } : {}),
       ...(beforeIndexRename !== undefined ? { beforeIndexRename } : {}),
-    };
+    });
 
     // records_intact: each named install's directory, as the pre-install left
     // it, compared after the call.
@@ -853,3 +1079,273 @@ function indexRenameHook(name: string, cacheDir: string): () => Promise<void> {
   }
   return async () => {};
 }
+
+// ------------------------------------------------------------------ the plants
+
+/**
+ * The runner's own guards, planted. Each test below runs the runner itself
+ * (`runCorpus`, the function the suites above run) over the repository's own
+ * fetch-v1 corpus with one thing planted, and passes only when the run fails by
+ * its own named verdict. A plant that did not happen fails the test, and so
+ * does a run that merely threw: neither is a caught plant. They need no
+ * variable set and no network: the corpus is found by path, and only a
+ * transport that needs no server is run. Each runs the corpus's first
+ * PLANT_CASES cases, enough for a pair before the planted one and several
+ * after it, and for the two cases about an unsigned build: the corpus's whole
+ * `file` selection can take this runner minutes on a busy machine.
+ *
+ * The corpus lives outside this package, so a bare copy of `ts/` does not have
+ * it: then the plants are skipped by name (and say so on stderr). Where
+ * CHTYPES_REQUIRE_FIXTURES is "1" (the repository's main CI) an absent corpus
+ * fails instead.
+ */
+const REPO_CORPUS = path.resolve(import.meta.dirname, '../../../tests/fixtures/fetch-v1');
+const corpusPresent = existsSync(path.join(REPO_CORPUS, 'cases.json'));
+if (!corpusPresent) {
+  console.error(`SKIP: the fetch-v1 corpus is absent (${REPO_CORPUS}); the conformance runner's plants did not run`);
+}
+const NOT_SELECTED = 'not selected by this test';
+const PLANT_CASES = 26;
+
+/**
+ * The corpus's first `PLANT_CASES` cases, as a corpus of their own somewhere
+ * else: that many cases in `cases.json`, and every other entry of the
+ * repository's corpus linked beside it. The fixture server's script is found
+ * from the corpus, so from here there is none to find.
+ */
+async function shortCorpus(parent: string): Promise<string> {
+  const dir = path.join(parent, 'elsewhere', 'fixtures', 'fetch-v1');
+  await mkdir(dir, { recursive: true });
+  const doc = JSON.parse(await readFile(path.join(REPO_CORPUS, 'cases.json'), 'utf8')) as CaseFile;
+  await writeFile(path.join(dir, 'cases.json'), JSON.stringify({ ...doc, cases: doc.cases.slice(0, PLANT_CASES) }));
+  for (const entry of await readdir(REPO_CORPUS)) {
+    if (entry !== 'cases.json') await symlink(path.join(REPO_CORPUS, entry), path.join(dir, entry));
+  }
+  return dir;
+}
+
+it.runIf(!corpusPresent && process.env['CHTYPES_REQUIRE_FIXTURES'] === '1')('the fetch-v1 corpus is present', () => {
+  throw new Error(`CHTYPES_REQUIRE_FIXTURES=1 and the fetch-v1 corpus is absent: ${REPO_CORPUS}`);
+});
+
+/** What one planted run did. */
+interface Planted {
+  /** The run's own verdict, when it failed. */
+  readonly failure: RunFailed | undefined;
+  /** Anything else the run threw: it aborted. */
+  readonly aborted: unknown;
+  /** The rows of the report the run wrote. */
+  readonly rows: readonly ReportResult[];
+  readonly expected: readonly Pair[];
+  /** What the run printed. */
+  readonly output: string;
+  /** The row count on the run's summary line. */
+  readonly produced: number;
+}
+
+async function plantedRun(seams: Seams, notRun: NotRun, before?: (dir: string) => Promise<void>): Promise<Planted> {
+  const work = await mkdtemp(path.join(tmpdir(), 'ocifetch-v1-plant-'));
+  const dir = await shortCorpus(work);
+  await before?.(dir);
+  const lines: string[] = [];
+  const log = vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+    lines.push(args.map(String).join(' '));
+  });
+  try {
+    const report = path.join(work, 'report.json');
+    let failure: RunFailed | undefined;
+    let aborted: unknown;
+    try {
+      await runCorpus({ label: 'v1', dir, report, channel: 'v1', subroot: '', select: undefined }, notRun, {}, seams);
+    } catch (err) {
+      if (err instanceof RunFailed) failure = err;
+      else aborted = err ?? new Error('the run threw nothing it can be named by');
+    }
+    const cases = (JSON.parse(await readFile(path.join(dir, 'cases.json'), 'utf8')) as CaseFile).cases;
+    const written = await readFile(report, 'utf8').catch(() => undefined);
+    const output = lines.join('\n');
+    const summary = /^v1 conformance: (\d+) result\(s\) over \d+ case\(s\)$/m.exec(output);
+    return {
+      failure,
+      aborted,
+      rows: written === undefined ? [] : (JSON.parse(written) as { results: ReportResult[] }).results,
+      expected: expectedPairs(cases, notRun),
+      output,
+      produced: summary?.[1] === undefined ? -1 : Number.parseInt(summary[1], 10),
+    };
+  } finally {
+    log.mockRestore();
+    await rm(work, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+describe.skipIf(!corpusPresent)('the conformance runner, planted', () => {
+  it('a pair that throws reads FAIL: the run fails, the row names what was thrown, and the pairs after it still run', async () => {
+    const message = 'planted by the conformance runner plant';
+    let calls = 0;
+    let thrown = false;
+    const run = await plantedRun(
+      {
+        runOne: async (...args) => {
+          calls += 1;
+          if (calls === 2) {
+            // not the first pair: one before it has passed
+            thrown = true;
+            throw new TypeError(message);
+          }
+          return runOne(...args);
+        },
+      },
+      { http: NOT_SELECTED, registry: NOT_SELECTED },
+    );
+
+    expect(thrown, `the plant did not happen: ${calls} pair(s) ran, never a second`).toBe(true);
+    expect(run.aborted, 'NOT CAUGHT: the run aborted on the planted throw and recorded no row').toBeUndefined();
+    expect(run.failure, 'NOT CAUGHT: the run passed with the planted throw in it').toBeInstanceOf(RunFailed);
+    const planted = run.rows.flatMap((r, i) => (r.detail.includes(message) ? [i] : []));
+    expect(planted.length, 'the rows that name the planted throw').toBe(1);
+    const at = planted[0]!;
+    const row = run.rows[at]!;
+    expect(row.verdict).toBe('fail');
+    expect(row.detail).toContain('TypeError');
+    // The run went on: every expected pair has its row, and each pair after the
+    // planted one passed, as it does with nothing planted.
+    expect(run.rows.map((r) => ({ id: r.id, transport: r.transport }))).toEqual(run.expected);
+    const after = run.rows.slice(at + 1);
+    expect(after.length, 'the pairs that ran after the planted one').toBeGreaterThan(10);
+    expect(after.filter((r) => r.verdict !== 'pass')).toEqual([]);
+    expect(run.failure?.message).toBe(`${row.id}/${row.transport}: ${row.detail}`);
+    expect(run.output).toContain('v1 conformance verdict: FAIL');
+    expect(run.produced).toBe(run.expected.length);
+  }, 120_000);
+
+  it('a run that loses a row fails, names the pair with no row, and leaves no shorter report that reads as a pass', async () => {
+    const dropped: Pair[] = [];
+    let kept = 0;
+    const run = await plantedRun(
+      {
+        keepRow: (row) => {
+          if (kept === 1 && dropped.length === 0) {
+            // the second row the run produces
+            dropped.push({ id: row.id, transport: row.transport });
+            return false;
+          }
+          kept += 1;
+          return true;
+        },
+      },
+      { http: NOT_SELECTED, registry: NOT_SELECTED },
+    );
+
+    expect(dropped.length, 'the plant did not happen: no row was dropped').toBe(1);
+    expect(run.aborted, 'the run aborted, so the plant cannot be judged').toBeUndefined();
+    expect(run.produced, 'the plant did not happen: the run did not produce one row fewer').toBe(run.expected.length - 1);
+    expect(run.failure, 'NOT CAUGHT: a run that lost a row passed').toBeInstanceOf(RunFailed);
+    expect(run.failure?.message, 'NOT CAUGHT: the run failed without naming the missing pair').toContain(`missing: ${namePairs(dropped)}`);
+    // The report holds the pair as a FAIL row, so it is no shorter than the run.
+    const ofPair = run.rows.filter((r) => r.id === dropped[0]!.id && r.transport === dropped[0]!.transport);
+    expect(ofPair.map((r) => r.verdict)).toEqual(['fail']);
+    expect(ofPair[0]!.detail).toMatch(/^no result/);
+    expect(run.rows.length).toBe(run.expected.length);
+    expect(run.output).toContain('v1 conformance verdict: FAIL');
+    expect(run.output).toContain(' 1 missing,');
+  }, 120_000);
+
+  it('a corpus the fixture server cannot be found from fails every http pair by name, and leaves none out', async () => {
+    let down = false;
+    const run = await plantedRun({}, { registry: NOT_SELECTED }, async (dir) => {
+      const server = await startServer(dir);
+      if ('down' in server) down = true;
+      else server.proc.kill();
+    });
+
+    const httpRows = run.rows.filter((r) => r.transport === 'http');
+    expect(down, 'the plant did not happen: the fixture server started for this corpus').toBe(true);
+    expect(run.expected.filter((p) => p.transport === 'http').length, 'the plant did not happen: the http pairs expected').toBeGreaterThan(10);
+    expect(run.aborted, 'the run aborted, so the plant cannot be judged').toBeUndefined();
+    expect(run.failure, 'NOT CAUGHT: a run with no fixture server passed').toBeInstanceOf(RunFailed);
+    expect(run.rows.map((r) => ({ id: r.id, transport: r.transport })), 'a pair was left out').toEqual(run.expected);
+    expect(run.produced).toBe(run.expected.length);
+    expect(httpRows.filter((r) => r.verdict !== 'fail' || !r.detail.startsWith('the fixture server is not running: ')), 'http rows that do not fail by naming the server').toEqual([]);
+    expect(run.rows.filter((r) => r.transport === 'file' && r.verdict !== 'pass')).toEqual([]);
+    expect(run.output).toContain('v1 conformance verdict: FAIL');
+  }, 120_000);
+
+  // With two stray variables in the process environment, and one case given a
+  // variable of its own: no pair sees a stray one, only that case's pair sees
+  // its variable, the strays are back when the run ends, and no verdict moves.
+  it("a pair runs in its case's environment and in nothing else of that namespace", async () => {
+    const stray: Readonly<Record<string, string>> = { CHTYPES_ALLOW_UNSIGNED: '1', CHTYPES_TRUSTED_KEYS: '0'.repeat(64) };
+    const ownName = 'CHTYPES_DOWNLOAD_TOKEN';
+    const ownValue = 'set for one pair';
+    const names = [...Object.keys(stray), ownName];
+    const outer = new Map(names.map((name) => [name, process.env[name]] as const));
+    const saw: { id: string; transport: string; strays: string[]; own: string | undefined }[] = [];
+    let ownCase = '';
+    let after: Record<string, string | undefined> = {};
+    let run: Planted;
+    try {
+      Object.assign(process.env, stray);
+      delete process.env[ownName];
+      run = await plantedRun(
+        {
+          runOne: async (...args) => {
+            const strays = Object.keys(stray).flatMap((name) => (process.env[name] === undefined ? [] : [`${name}=${process.env[name]}`]));
+            saw.push({ id: args[0].id, transport: args[1], strays, own: process.env[ownName] });
+            return runOne(...args);
+          },
+        },
+        { http: NOT_SELECTED, registry: NOT_SELECTED },
+        async (dir) => {
+          // The corpus's second case is given a variable of its own.
+          const file = path.join(dir, 'cases.json');
+          const doc = JSON.parse(await readFile(file, 'utf8')) as { cases: { id: string; env: Record<string, string> }[] };
+          const second = doc.cases[1]!;
+          ownCase = second.id;
+          second.env = { [ownName]: ownValue };
+          await writeFile(file, JSON.stringify(doc));
+        },
+      );
+      after = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+    } finally {
+      for (const [name, value] of outer) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
+
+    // The plant happened: the strays were in the process environment around the
+    // run, and the run reached pairs before and after the case with a variable.
+    expect(after, 'the run did not put the environment back').toEqual({ ...stray, [ownName]: undefined });
+    expect(run.aborted, 'the run aborted, so the plant cannot be judged').toBeUndefined();
+    expect(saw.map((s) => ({ id: s.id, transport: s.transport })), 'the plant did not happen: the pairs that ran').toEqual(run.expected);
+    expect(saw.length, 'the plant did not happen: the pairs that ran').toBeGreaterThanOrEqual(20);
+    expect(saw.filter((s) => s.strays.length > 0), 'NOT HELD: pairs that ran with a stray variable in their environment').toEqual([]);
+    expect(saw.filter((s) => s.id === ownCase).map((s) => s.own), `NOT HELD: ${ownCase} did not run, once, with the case's own ${ownName}`).toEqual([ownValue]);
+    expect(saw.filter((s) => s.id !== ownCase && s.own !== undefined), `NOT HELD: pairs that ran with ${ownName}, which belongs to ${ownCase}`).toEqual([]);
+    // No verdict moved: every pair has its row, and every row passes.
+    expect(run.failure?.message, 'NOT HELD: the run failed with the stray variables set').toBeUndefined();
+    expect(run.rows.map((r) => ({ id: r.id, transport: r.transport, verdict: r.verdict }))).toEqual(run.expected.map((pair) => ({ ...pair, verdict: 'pass' })));
+  }, 120_000);
+});
+
+describe('the conformance row check', () => {
+  const expected: Pair[] = [
+    { id: 'a', transport: 'file' },
+    { id: 'a', transport: 'http' },
+    { id: 'b', transport: 'file' },
+  ];
+
+  it('names a missing pair, a row for no pair and a pair with two rows, and nothing when the rows are exactly the pairs', () => {
+    expect(checkRows(expected, expected)).toEqual({ missing: [], extra: [], duplicated: [] });
+    expect(checkRows(expected, [expected[0]!, expected[2]!])).toEqual({ missing: [expected[1]], extra: [], duplicated: [] });
+    expect(checkRows(expected, [...expected, { id: 'c', transport: 'file' }])).toEqual({ missing: [], extra: [{ id: 'c', transport: 'file' }], duplicated: [] });
+    expect(checkRows(expected, [...expected, expected[2]!])).toEqual({ missing: [], extra: [], duplicated: [expected[2]] });
+    expect(checkRows(expected, [])).toEqual({ missing: expected, extra: [], duplicated: [] });
+  });
+
+  it('refuses a corpus that names a pair twice', () => {
+    const twice = [{ id: 'a', transports: ['file', 'file'] }] as unknown as readonly ConformanceCase[];
+    expect(() => expectedPairs(twice, {})).toThrow('more than once');
+  });
+});

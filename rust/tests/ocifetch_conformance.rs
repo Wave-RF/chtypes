@@ -7,6 +7,13 @@
 //! reporting nothing — the same discipline every other
 //! binding's fixture-backed suite in this repository follows.
 //!
+//! A run produces one row for every (case, transport) pair it has to execute:
+//! `file` and `http` always, `registry` only where `CHTYPES_V1_REGISTRY_BASE`
+//! names a registry. A pair that panics is that pair's FAIL row and the run
+//! goes on; rows that are not exactly the expected pairs, each once, fail the
+//! run. The `plant_*` tests at the end of this file plant each of those and
+//! require the run's own named failure.
+//!
 //! This file recompiles `src/ocifetch/` under its own crate root via
 //! `#[path]`: `mod ocifetch;` in `lib.rs` is deliberately private (plan §4
 //! "Lane Rust", one line only), so an ordinary integration test — a
@@ -74,8 +81,9 @@ const RUN_PROD_V2: Run = Run {
     channel: ocifetch::constants::PROD_V2_NAME,
     subroot: Some(ocifetch::constants::PROD_V2_CACHE_DIR),
 };
-/// Set only by the `v1-network` job: the registry base `{base}` expands to on
-/// the `registry` transport. Unset, every `registry` pair is skipped loudly.
+/// Set only by the `v1-network` and staging jobs: the registry base `{base}`
+/// expands to on the `registry` transport. That transport is opt-in: unset,
+/// its pairs are left out of the run, by name.
 const ENV_REGISTRY_BASE: &str = "CHTYPES_V1_REGISTRY_BASE";
 
 /// An injected `Clock` (`ocifetch::http::Clock`) that never really sleeps —
@@ -197,15 +205,12 @@ struct PruneExpect {
 struct Expect {
     ok: bool,
     version: Option<String>,
-    #[allow(dead_code)]
     build: Option<String>,
     manifest: Option<String>,
     library_sha256: Option<String>,
     code: Option<String>,
-    #[allow(dead_code)]
     sleeps: Vec<f64>,
     warnings: Vec<String>,
-    #[allow(dead_code)]
     requests: RequestsExpect,
     lock_after: Option<String>,
     /// A `list-tags-` case's listing, in order.
@@ -256,11 +261,10 @@ fn check_failure(expect: &Expect, e: &ocifetch::error::Error) -> Result<(), Stri
 
 #[derive(Deserialize, Clone)]
 struct RequestsExpect {
-    #[allow(dead_code)]
     max: Option<u64>,
-    #[allow(dead_code)]
     none_matching: Vec<String>,
-    #[allow(dead_code)]
+    /// Whether any request the registry logged on its second origin carried an
+    /// `Authorization` header (the header name compared case-insensitively).
     auth_on_second_origin: bool,
 }
 
@@ -285,133 +289,501 @@ struct ReportResult {
 
 /// `transport`s this runner drives. `registry` runs only when
 /// `CHTYPES_V1_REGISTRY_BASE` names a live registry (the `v1-network` job);
-/// otherwise each `registry` pair is skipped loudly by name.
+/// otherwise its pairs are left out of the run, by name.
 const RUNNER_TRANSPORTS: &[&str] = &["file", "http", "registry"];
 
-/// Both corpora run in this one test, one after the other: the cases set
-/// process environment variables, so two runs must never overlap.
+/// The mark a process started by `alone` carries: the one test it runs.
+const ENV_ALONE: &str = "OCIFETCH_CONFORMANCE_ALONE";
+
+/// A corpus run sets process environment variables for its cases, and this
+/// binary also holds the fetch layer's own unit tests, which the test harness
+/// runs on other threads at the same time. So every test that runs a corpus
+/// runs alone: it starts this binary again for exactly itself, on one thread,
+/// and passes when that process does. `true` in that process, which goes on to
+/// the test's body; `false` in the first one, which has nothing more to do.
+fn alone(test: &str) -> bool {
+    let alone_args = [test, "--exact", "--nocapture", "--test-threads=1"];
+    if std::env::var(ENV_ALONE).as_deref() == Ok(test) {
+        // Set by hand, the mark would run a corpus beside the other tests.
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        assert!(
+            args == alone_args,
+            "{ENV_ALONE}={test} is set, and this process was not started by that test \
+             (its arguments are {args:?}): unset it"
+        );
+        return true;
+    }
+    let exe = std::env::current_exe().expect("the path of this test binary");
+    let ran = Command::new(exe)
+        .args(alone_args)
+        .env(ENV_ALONE, test)
+        .output()
+        .expect("starting this test binary again");
+    // What that process printed is this test's own output.
+    let stdout = String::from_utf8_lossy(&ran.stdout);
+    print!("{stdout}");
+    eprint!("{}", String::from_utf8_lossy(&ran.stderr));
+    // Its exit status alone would pass a process that ran no test.
+    assert!(
+        ran.status.success() && stdout.contains("test result: ok. 1 passed; 0 failed;"),
+        "{test}, run alone in a process of its own, did not pass ({}); its output is above",
+        ran.status
+    );
+    false
+}
+
+/// Both corpora run in this one test, one after the other. Each gives its own
+/// verdict: a failing first corpus does not keep the second from running.
 #[test]
 fn conformance() {
+    if !alone("conformance") {
+        return;
+    }
     // The fetch-v1 cases specify the v1 contract, and this run speaks it: the
     // ABI v2 dev channel this 2.0.0-dev binding ships narrows it (rules r5 and
     // r6), and its own rules are tests/devchannel.rs. The seam is test-only and
     // per thread; every case runs on this one.
-    {
+    let v1 = {
         let _v1 = ocifetch::channel::use_fetch_v1_for_tests();
-        run_corpus(&RUN_V1);
-    }
-    let _prod = ocifetch::channel::use_prod_v2_for_tests();
-    run_corpus(&RUN_PROD_V2);
+        run_corpus(&RUN_V1)
+    };
+    let prod_v2 = {
+        let _prod = ocifetch::channel::use_prod_v2_for_tests();
+        run_corpus(&RUN_PROD_V2)
+    };
+    let failures: Vec<String> = [v1, prod_v2].into_iter().filter_map(Result::err).collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-fn run_corpus(run: &Run) {
+/// Runs one (case, transport) pair: `execute_case`, or a plant test's stand-in.
+type Execute<'a> = dyn Fn(&Case, &str, &Path, Option<&ServerHandle>, Option<&str>, Option<&str>) -> Result<(), String>
+    + 'a;
+
+/// What one run is given, beside which corpus it is (`Run`).
+struct Inputs<'a> {
+    fixtures_root: PathBuf,
+    /// Where the report goes; `None` writes none.
+    report_path: Option<PathBuf>,
+    /// What `{base}` expands to on the `registry` transport.
+    registry_base: Option<String>,
+    /// The transports this run leaves out, each with its reason.
+    not_run: Vec<(&'static str, String)>,
+    /// The two points a plant test replaces: how a pair is run, and whether a
+    /// row the run produced is kept.
+    execute: &'a Execute<'a>,
+    keep_row: &'a dyn Fn(&ReportResult) -> bool,
+}
+
+/// What one corpus run did.
+struct Outcome {
+    /// Its summary and verdict lines, as printed.
+    lines: Vec<String>,
+    /// Why it failed; `None` is a pass.
+    failure: Option<String>,
+}
+
+/// One corpus, as the environment names it: a skip, loudly, when its variable
+/// is unset, and otherwise the run's own verdict.
+fn run_corpus(run: &Run) -> Result<(), String> {
     let env_fixtures = run.env_fixtures;
     let env_report = run.env_report;
-    eprintln!(
-        "fetch contract: {} (corpus {})",
-        ocifetch::channel::active().name,
-        run.label
-    );
-    assert_eq!(
-        ocifetch::channel::active().name,
-        run.channel,
-        "the {} conformance cases must run under the {} contract",
-        run.label,
-        run.channel
-    );
     let Ok(fixtures_env) = std::env::var(env_fixtures) else {
         eprintln!(
             "SKIP: {env_fixtures} is not set — the {} conformance suite needs its fixtures \
              (tests/fixtures/fetch-v1/ or fetch-v2/); this run does nothing without it.",
             run.label
         );
-        return;
+        return Ok(());
     };
-    let fixtures_root = PathBuf::from(&fixtures_env);
-    if !fixtures_root.is_dir() {
-        panic!("{env_fixtures}={fixtures_env:?} is not a directory");
-    }
-
-    let cases_path = fixtures_root.join("cases.json");
-    let cases_bytes = std::fs::read(&cases_path)
-        .unwrap_or_else(|e| panic!("reading {}: {e}", cases_path.display()));
-    let cases_sha256 = ocifetch::oci::sha256_hex(&cases_bytes);
-    let cases_file: CasesFile = serde_json::from_slice(&cases_bytes)
-        .unwrap_or_else(|e| panic!("parsing {}: {e}", cases_path.display()));
-    assert_eq!(cases_file.schema, 1, "cases.json schema");
-
-    let server = ServerHandle::start(&fixtures_root);
-    let mut results = Vec::new();
-
     let registry_base = std::env::var(ENV_REGISTRY_BASE)
         .ok()
         .filter(|v| !v.is_empty());
+    let mut not_run = Vec::new();
+    if registry_base.is_none() {
+        // the v1-network job produces registry-transport results
+        not_run.push(("registry", format!("{ENV_REGISTRY_BASE} is not set")));
+    }
+    let report_path = std::env::var(env_report).ok().map(PathBuf::from);
+    if report_path.is_none() {
+        eprintln!("note: {env_report} is not set; the report below was computed but not written");
+    }
+    let outcome = run_corpus_in(
+        run,
+        &Inputs {
+            fixtures_root: PathBuf::from(&fixtures_env),
+            report_path,
+            registry_base,
+            not_run,
+            execute: &execute_case,
+            keep_row: &|_| true,
+        },
+    );
+    match outcome.failure {
+        Some(failure) => Err(format!(
+            "{} conformance ({env_fixtures}={fixtures_env:?}): {failure}",
+            run.label
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Runs every pair of one corpus that `inputs` selects, writes the report and
+/// gives the run's verdict.
+fn run_corpus_in(run: &Run, inputs: &Inputs) -> Outcome {
+    let mut lines = Vec::new();
+    let mut say = |line: String| {
+        eprintln!("{line}");
+        lines.push(line);
+    };
+    say(format!(
+        "fetch contract: {} (corpus {})",
+        ocifetch::channel::active().name,
+        run.label
+    ));
+    let failure = run_pairs(run, inputs, &mut say).err();
+    Outcome { lines, failure }
+}
+
+fn run_pairs(run: &Run, inputs: &Inputs, say: &mut dyn FnMut(String)) -> Result<(), String> {
+    if ocifetch::channel::active().name != run.channel {
+        return Err(format!(
+            "the {} conformance cases must run under the {} contract, not {}",
+            run.label,
+            run.channel,
+            ocifetch::channel::active().name
+        ));
+    }
+    let fixtures_root = &inputs.fixtures_root;
+    if !fixtures_root.is_dir() {
+        return Err(format!("{} is not a directory", fixtures_root.display()));
+    }
+
+    let cases_path = fixtures_root.join("cases.json");
+    let cases_bytes =
+        std::fs::read(&cases_path).map_err(|e| format!("reading {}: {e}", cases_path.display()))?;
+    let cases_sha256 = ocifetch::oci::sha256_hex(&cases_bytes);
+    let cases_file: CasesFile = serde_json::from_slice(&cases_bytes)
+        .map_err(|e| format!("parsing {}: {e}", cases_path.display()))?;
+    if cases_file.schema != 1 {
+        return Err(format!("cases.json schema {}, want 1", cases_file.schema));
+    }
+
+    // Which pairs this run must produce a row for is settled before any runs:
+    // the corpus, less the transports left out, each named here with its reason.
+    let left_out = |transport: &str| inputs.not_run.iter().any(|(t, _)| *t == transport);
+    let expected = expected_pairs(&cases_file.cases, &left_out)?;
+    let mut per_transport = std::collections::BTreeMap::new();
+    for (_, transport) in &expected {
+        *per_transport.entry(transport.as_str()).or_insert(0usize) += 1;
+    }
+    let counted: Vec<String> = per_transport
+        .iter()
+        .map(|(t, n)| format!("{t} {n}"))
+        .collect();
+    say(format!(
+        "{} conformance selection: {} pair(s) to run ({})",
+        run.label,
+        expected.len(),
+        if counted.is_empty() {
+            "none".to_string()
+        } else {
+            counted.join(", ")
+        }
+    ));
+    let mut not_run: Vec<&(&'static str, String)> = inputs.not_run.iter().collect();
+    not_run.sort();
+    for (transport, reason) in not_run {
+        let ids: Vec<&str> = cases_file
+            .cases
+            .iter()
+            .filter(|c| c.transports.iter().any(|t| t == transport))
+            .map(|c| c.id.as_str())
+            .collect();
+        say(format!(
+            "{} conformance selection: {transport} not run ({reason}): {} pair(s): {}",
+            run.label,
+            ids.len(),
+            ids.join(", ")
+        ));
+    }
+
+    // The fixture server is needed exactly when an http pair is expected. One
+    // that does not start fails every http pair by name (`execute_case`).
+    let server = if per_transport.contains_key("http") {
+        ServerHandle::start(fixtures_root)
+    } else {
+        None
+    };
+    let mut results = Vec::new();
 
     for case in &cases_file.cases {
         for transport in RUNNER_TRANSPORTS {
             if !case.transports.iter().any(|t| t == transport) {
                 continue;
             }
-            if *transport == "registry" && registry_base.is_none() {
-                eprintln!(
-                    "SKIP: {} [registry]: {ENV_REGISTRY_BASE} is not set (the v1-network job produces registry-transport results)",
-                    case.id
-                );
-                continue;
+            if left_out(transport) {
+                continue; // named in the selection above, and not an expected pair
             }
             let (verdict, detail) = run_case(
+                inputs.execute,
                 case,
                 transport,
-                &fixtures_root,
+                fixtures_root,
                 server.as_ref(),
-                registry_base.as_deref(),
+                inputs.registry_base.as_deref(),
                 run.subroot,
             );
-            results.push(ReportResult {
+            let row = ReportResult {
                 id: case.id.clone(),
                 transport: transport.to_string(),
                 verdict,
                 detail,
+            };
+            if (inputs.keep_row)(&row) {
+                results.push(row);
+            }
+        }
+    }
+
+    // The rows against the pairs: a run that lost a row, or grew one, fails.
+    let produced: Vec<(String, String)> = results
+        .iter()
+        .map(|r| (r.id.clone(), r.transport.clone()))
+        .collect();
+    let rows = check_rows(&expected, &produced);
+    let failed: Vec<String> = results
+        .iter()
+        .filter(|r| r.verdict != "pass")
+        .map(|r| format!("  {} [{}]: {}\n", r.id, r.transport, r.detail))
+        .collect();
+    let mut problems = Vec::new();
+    if !failed.is_empty() {
+        problems.push(format!(
+            "{} of {} (case, transport) pairs failed:\n{}",
+            failed.len(),
+            results.len(),
+            failed.concat()
+        ));
+    }
+    if !rows.is_clean() {
+        let mut msg = format!(
+            "the rows are not the {} expected pair(s), each once:",
+            expected.len()
+        );
+        for (kind, pairs) in [
+            ("missing", &rows.missing),
+            ("extra", &rows.extra),
+            ("duplicated", &rows.duplicated),
+        ] {
+            if !pairs.is_empty() {
+                msg.push_str(&format!("\n  {kind}: {}", name_pairs(pairs)));
+            }
+        }
+        problems.push(msg);
+    }
+    if results.is_empty() {
+        problems.push(
+            "0 (case, transport) pairs ran — a suite that ran nothing is not a pass".to_string(),
+        );
+    }
+    // A census that cannot be empty: a run that executed nothing is a failure.
+    say(format!(
+        "{} conformance: {} result(s) over {} case(s)",
+        run.label,
+        results.len(),
+        cases_file.cases.len()
+    ));
+    // The run's verdict, in one line that says what the exit code says.
+    let counts = format!(
+        "{} expected pair(s), {} row(s)",
+        expected.len(),
+        results.len()
+    );
+    if problems.is_empty() {
+        say(format!(
+            "{} conformance verdict: pass ({counts})",
+            run.label
+        ));
+    } else {
+        say(format!(
+            "{} conformance verdict: FAIL ({counts}: {} failed, {} missing, {} extra, {} duplicated)",
+            run.label,
+            failed.len(),
+            rows.missing.len(),
+            rows.extra.len(),
+            rows.duplicated.len()
+        ));
+    }
+
+    if let Some(report_path) = &inputs.report_path {
+        // A pair with no row is written as a FAIL row, so a report can never be
+        // shorter than the run it stands for and read as a pass.
+        for (id, transport) in &rows.missing {
+            results.push(ReportResult {
+                id: id.clone(),
+                transport: transport.clone(),
+                verdict: "fail",
+                detail: "no result: the run produced no row for this pair".to_string(),
             });
         }
+        let report = ReportFile {
+            schema: 1,
+            binding: "rust",
+            toolchain: toolchain_string(),
+            cases_sha256,
+            results,
+        };
+        let bytes = serde_json::to_vec_pretty(&report)
+            .map_err(|e| format!("serializing the report: {e}"))?;
+        std::fs::write(report_path, bytes)
+            .map_err(|e| format!("writing the report to {}: {e}", report_path.display()))?;
     }
 
-    let toolchain = toolchain_string();
-    let report = ReportFile {
-        schema: 1,
-        binding: "rust",
-        toolchain,
-        cases_sha256,
-        results,
-    };
-    if let Ok(report_path) = std::env::var(env_report) {
-        let bytes = serde_json::to_vec_pretty(&report).expect("serializing the report");
-        std::fs::write(&report_path, bytes)
-            .unwrap_or_else(|e| panic!("writing {env_report}={report_path:?}: {e}"));
+    if problems.is_empty() {
+        Ok(())
     } else {
-        eprintln!("note: {env_report} is not set; the report below was computed but not written");
+        Err(problems.join("\n"))
     }
+}
 
-    let failed: Vec<&ReportResult> = report
-        .results
-        .iter()
-        .filter(|r| r.verdict == "fail")
-        .collect();
-    if !failed.is_empty() {
-        let mut msg = format!(
-            "{} of {} (case, transport) pairs failed:\n",
-            failed.len(),
-            report.results.len()
-        );
-        for r in &failed {
-            msg.push_str(&format!("  {} [{}]: {}\n", r.id, r.transport, r.detail));
+/// Every (case id, transport) pair a run must produce one row for, in corpus
+/// order: each transport each case lists, less the transports left out. A
+/// corpus that names a pair twice is refused.
+fn expected_pairs(
+    cases: &[Case],
+    left_out: &dyn Fn(&str) -> bool,
+) -> Result<Vec<(String, String)>, String> {
+    let mut pairs = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for case in cases {
+        for transport in &case.transports {
+            let pair = (case.id.clone(), transport.clone());
+            if !seen.insert(pair.clone()) {
+                return Err(format!(
+                    "cases.json names {} [{transport}] more than once",
+                    case.id
+                ));
+            }
+            if !left_out(transport) {
+                pairs.push(pair);
+            }
         }
-        panic!("{msg}");
     }
-    assert!(
-        !report.results.is_empty(),
-        "0 (case, transport) pairs ran — a suite that ran nothing is not a pass"
-    );
+    Ok(pairs)
+}
+
+/// The rows a run produced against the pairs it had to produce.
+#[derive(Debug, Default, PartialEq)]
+struct RowCheck {
+    /// The pairs with no row.
+    missing: Vec<(String, String)>,
+    /// The rows for no expected pair.
+    extra: Vec<(String, String)>,
+    /// The pairs with more than one row.
+    duplicated: Vec<(String, String)>,
+}
+
+impl RowCheck {
+    /// The rows are exactly the expected pairs, each once.
+    fn is_clean(&self) -> bool {
+        self.missing.is_empty() && self.extra.is_empty() && self.duplicated.is_empty()
+    }
+}
+
+fn check_rows(expected: &[(String, String)], rows: &[(String, String)]) -> RowCheck {
+    let mut counts: HashMap<&(String, String), usize> = HashMap::new();
+    let mut order = Vec::new();
+    for row in rows {
+        let n = counts.entry(row).or_insert(0);
+        if *n == 0 {
+            order.push(row);
+        }
+        *n += 1;
+    }
+    let wanted: std::collections::HashSet<&(String, String)> = expected.iter().collect();
+    RowCheck {
+        missing: expected
+            .iter()
+            .filter(|p| !counts.contains_key(p))
+            .cloned()
+            .collect(),
+        extra: order
+            .iter()
+            .filter(|p| !wanted.contains(*p))
+            .map(|p| (*p).clone())
+            .collect(),
+        duplicated: order
+            .iter()
+            .filter(|p| counts[*p] > 1)
+            .map(|p| (*p).clone())
+            .collect(),
+    }
+}
+
+fn name_pairs(pairs: &[(String, String)]) -> String {
+    pairs
+        .iter()
+        .map(|(id, transport)| format!("{id} [{transport}]"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The namespace of every variable the fetch layer and its callers read.
+const CASE_ENV_PREFIX: &str = "CHTYPES_";
+
+/// One pair's process environment: what its case names, and nothing else of
+/// the `CHTYPES_` namespace. `apply` unsets every such variable the process
+/// holds, so a run does not depend on the shell it was started from, and then
+/// sets the case's `env` map; dropping the value puts the environment back
+/// exactly as it was. The runner translates no variable into an option: the
+/// fetch layer reads them.
+struct CaseEnv {
+    before: Vec<(String, Option<std::ffi::OsString>)>,
+}
+
+impl CaseEnv {
+    fn apply(env: &HashMap<String, String>) -> CaseEnv {
+        let names: std::collections::BTreeSet<String> = std::env::vars_os()
+            .filter_map(|(name, _)| name.into_string().ok())
+            .filter(|name| name.starts_with(CASE_ENV_PREFIX))
+            .chain(env.keys().cloned())
+            .collect();
+        let held = CaseEnv {
+            before: names
+                .into_iter()
+                .map(|name| {
+                    let value = std::env::var_os(&name);
+                    (name, value)
+                })
+                .collect(),
+        };
+        // SAFETY: the process environment is one per process, and no other
+        // thread of this process may read it meanwhile. Every test that runs a
+        // corpus runs alone in a process of its own, on one thread (`alone`).
+        unsafe {
+            for (name, _) in &held.before {
+                std::env::remove_var(name);
+            }
+            for (name, value) in env {
+                std::env::set_var(name, value);
+            }
+        }
+        held
+    }
+}
+
+impl Drop for CaseEnv {
+    fn drop(&mut self) {
+        // SAFETY: as in `apply`.
+        unsafe {
+            for (name, value) in &self.before {
+                match value {
+                    Some(value) => std::env::set_var(name, value),
+                    None => std::env::remove_var(name),
+                }
+            }
+        }
+    }
 }
 
 /// Run one (case, transport) pair, catching a panic from inside `ensure()`
@@ -419,6 +791,7 @@ fn run_corpus(run: &Run) {
 /// aborting the whole suite — one bad case must not hide every other
 /// result.
 fn run_case(
+    execute: &Execute,
     case: &Case,
     transport: &str,
     fixtures_root: &Path,
@@ -427,7 +800,9 @@ fn run_case(
     subroot: Option<&str>,
 ) -> (&'static str, String) {
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        execute_case(
+        // Dropped on a return and on a panic alike.
+        let _env = CaseEnv::apply(&case.env);
+        execute(
             case,
             transport,
             fixtures_root,
@@ -440,12 +815,12 @@ fn run_case(
         Ok(Ok(())) => ("pass", String::new()),
         Ok(Err(detail)) => ("fail", detail),
         Err(payload) => {
-            let detail = payload
+            let raised = payload
                 .downcast_ref::<String>()
                 .cloned()
                 .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
-                .unwrap_or_else(|| "panic with a non-string payload".to_string());
-            ("fail", detail)
+                .unwrap_or_else(|| "a non-string payload".to_string());
+            ("fail", format!("the runner panicked: {raised}"))
         }
     }
 }
@@ -630,12 +1005,8 @@ fn execute_case(
         Vec::new()
     };
 
-    for (k, v) in &case.env {
-        // SAFETY: this test runs single-threaded per case via
-        // `catch_unwind`'s synchronous call, and the conformance binary
-        // forks no other threads that read these during the window.
-        unsafe { std::env::set_var(k, v) };
-    }
+    // The case's `env` map is in the process environment for this pair
+    // (`CaseEnv`, in `run_case`): the fetch layer reads each variable itself.
 
     // A real Clock would make every retry/backoff case actually sleep its
     // real duration — seconds per case, and the suite has a few dozen
@@ -792,10 +1163,6 @@ fn execute_case(
         }
     };
 
-    for k in case.env.keys() {
-        unsafe { std::env::remove_var(k) };
-    }
-
     if outcome.is_ok() {
         let got_sleeps = recorded_sleeps.lock().unwrap().clone();
         if got_sleeps != case.expect.sleeps {
@@ -806,8 +1173,9 @@ fn execute_case(
         }
     }
 
-    // `requests.max`/`none_matching` (http transport only — there is no
-    // request log for `file://`; see `fetch_request_log`'s doc).
+    // `requests.max`/`none_matching`/`auth_on_second_origin` (http transport
+    // only — there is no request log for `file://`; see `fetch_request_log`'s
+    // doc).
     if transport == "http" {
         if let Some(server) = server {
             match fetch_request_log(server.port, &case.id) {
@@ -1199,6 +1567,11 @@ fn check_expectation(
                     return Err(format!("version = {:?}, want {want:?}", resolved.version));
                 }
             }
+            if let Some(want) = &expect.build {
+                if &resolved.build != want {
+                    return Err(format!("build = {:?}, want {want:?}", resolved.build));
+                }
+            }
             if let Some(want) = &expect.manifest {
                 if &resolved.digests.manifest != want {
                     return Err(format!(
@@ -1317,9 +1690,9 @@ fn check_generic_expectation(
 struct RequestLogEntry {
     method: String,
     path: String,
-    #[allow(dead_code)]
+    /// `primary` or `second`: which of the server's two origins was asked.
     origin: String,
-    #[allow(dead_code)]
+    /// The request's headers, by the name the client sent.
     headers: HashMap<String, String>,
 }
 
@@ -1348,6 +1721,8 @@ fn fetch_request_log(primary_port: u16, case_id: &str) -> Result<Vec<RequestLogE
 /// (a `GET .*<suffix>` wildcard, a bare substring, or the one negative-
 /// lookahead pattern `fixtures-digest-pin-no-tag-fallback` needs) — never a
 /// general regex engine, which this crate has no dependency on.
+/// `auth_on_second_origin` is whether any request logged on the second origin
+/// carried an `Authorization` header, by a case-insensitive name.
 fn check_request_log(expect: &RequestsExpect, log: &[RequestLogEntry]) -> Result<(), String> {
     if let Some(max) = expect.max {
         if log.len() as u64 > max {
@@ -1371,6 +1746,18 @@ fn check_request_log(expect: &RequestsExpect, log: &[RequestLogEntry]) -> Result
                     .join(", ")
             ));
         }
+    }
+    let auth_on_second = log.iter().any(|e| {
+        e.origin == "second"
+            && e.headers
+                .keys()
+                .any(|name| name.eq_ignore_ascii_case("authorization"))
+    });
+    if auth_on_second != expect.auth_on_second_origin {
+        return Err(format!(
+            "auth_on_second_origin = {auth_on_second}, want {}",
+            expect.auth_on_second_origin
+        ));
     }
     Ok(())
 }
@@ -1576,4 +1963,604 @@ mod tempdir {
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// The runner's own guards, planted. Each `plant_*` test below runs the runner
+// itself (`run_corpus_in`, the function `conformance` runs for each corpus)
+// over the repository's own fetch-v1 corpus with one thing planted, and passes
+// only when the run fails by its own named verdict. A plant that did not happen
+// fails the test, and so does a run that merely panicked: neither is a caught
+// plant. They need no variable set and no network: the corpus is found by
+// path, and only a transport that needs no server is run.
+// ---------------------------------------------------------------------------
+
+const NOT_SELECTED: &str = "not selected by this test";
+
+/// The repository's own fetch-v1 corpus. A copy of this crate without the
+/// repository around it has none: the plants then skip by name, and fail
+/// instead where `CHTYPES_REQUIRE_FIXTURES` is "1" (the repository's main CI).
+fn repo_corpus(plant: &str) -> Option<PathBuf> {
+    let root = repo_root()?.join("tests").join("fixtures").join("fetch-v1");
+    if root.join("cases.json").is_file() {
+        return Some(root);
+    }
+    assert!(
+        std::env::var("CHTYPES_REQUIRE_FIXTURES").as_deref() != Ok("1"),
+        "CHTYPES_REQUIRE_FIXTURES=1 and the fetch-v1 corpus is absent: {}",
+        root.display()
+    );
+    eprintln!(
+        "SKIP: {plant}: the fetch-v1 corpus is absent ({}); this plant did not run",
+        root.display()
+    );
+    None
+}
+
+/// What one planted run did.
+struct Planted {
+    /// The run's own verdict, when it failed.
+    failure: Option<String>,
+    /// What the run panicked with, when it aborted instead.
+    aborted: Option<String>,
+    /// The rows of the report the run wrote: (id, transport, verdict, detail).
+    rows: Vec<(String, String, String, String)>,
+    expected: Vec<(String, String)>,
+    /// The run's summary and verdict lines.
+    lines: Vec<String>,
+}
+
+impl Planted {
+    /// The row count on the run's summary line.
+    fn produced(&self) -> Option<usize> {
+        self.lines.iter().find_map(|line| {
+            line.strip_prefix("v1 conformance: ")?
+                .split_once(" result(s) over ")?
+                .0
+                .parse()
+                .ok()
+        })
+    }
+
+    fn pairs(&self) -> Vec<(String, String)> {
+        self.rows
+            .iter()
+            .map(|r| (r.0.clone(), r.1.clone()))
+            .collect()
+    }
+}
+
+/// Runs `run_corpus_in` over the repository's v1 corpus on the `file`
+/// transport alone, with the plant the two closures carry, and reads back what
+/// the run did.
+fn planted_run(
+    fixtures_root: PathBuf,
+    execute: &Execute,
+    keep_row: &dyn Fn(&ReportResult) -> bool,
+) -> Planted {
+    planted_run_on(&["http", "registry"], fixtures_root, execute, keep_row)
+}
+
+/// `planted_run`, leaving out the transports `left_out` names instead.
+fn planted_run_on(
+    left_out: &[&'static str],
+    fixtures_root: PathBuf,
+    execute: &Execute,
+    keep_row: &dyn Fn(&ReportResult) -> bool,
+) -> Planted {
+    let _v1 = ocifetch::channel::use_fetch_v1_for_tests();
+    let scratch = tempdir::TempDir::new("ocifetch-conformance-plant").expect("a scratch directory");
+    let report_path = scratch.path().join("report.json");
+    let inputs = Inputs {
+        fixtures_root: fixtures_root.clone(),
+        report_path: Some(report_path.clone()),
+        registry_base: None,
+        not_run: left_out
+            .iter()
+            .map(|transport| (*transport, NOT_SELECTED.to_string()))
+            .collect(),
+        execute,
+        keep_row,
+    };
+    let cases: CasesFile = serde_json::from_slice(
+        &std::fs::read(fixtures_root.join("cases.json")).expect("reading the corpus"),
+    )
+    .expect("parsing the corpus");
+    let expected = expected_pairs(&cases.cases, &|transport| {
+        inputs.not_run.iter().any(|(t, _)| *t == transport)
+    })
+    .expect("the corpus's pairs");
+
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run_corpus_in(&RUN_V1, &inputs)
+    }));
+    let (failure, lines, aborted) = match ran {
+        Ok(outcome) => (outcome.failure, outcome.lines, None),
+        Err(payload) => {
+            let raised = payload
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_else(|| "a non-string payload".to_string());
+            (None, Vec::new(), Some(raised))
+        }
+    };
+    let rows = match std::fs::read(&report_path) {
+        Ok(bytes) => {
+            let report: serde_json::Value =
+                serde_json::from_slice(&bytes).expect("the run's report is JSON");
+            let text = |row: &serde_json::Value, key: &str| {
+                row[key]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("a report row has no {key}"))
+                    .to_string()
+            };
+            report["results"]
+                .as_array()
+                .expect("the report's results")
+                .iter()
+                .map(|row| {
+                    (
+                        text(row, "id"),
+                        text(row, "transport"),
+                        text(row, "verdict"),
+                        text(row, "detail"),
+                    )
+                })
+                .collect()
+        }
+        Err(_) => Vec::new(),
+    };
+    Planted {
+        failure,
+        aborted,
+        rows,
+        expected,
+        lines,
+    }
+}
+
+/// A pair that panics reads FAIL: the run fails, the pair's row names what was
+/// raised, and the pairs after it still run and have their rows.
+#[test]
+fn plant_panic_is_a_fail_row() {
+    const MESSAGE: &str = "planted by plant_panic_is_a_fail_row";
+    if !alone("plant_panic_is_a_fail_row") {
+        return;
+    }
+    let Some(fixtures_root) = repo_corpus("plant_panic_is_a_fail_row") else {
+        return;
+    };
+    let calls = std::cell::Cell::new(0usize);
+    let raised = std::cell::Cell::new(false);
+    let run = planted_run(
+        fixtures_root,
+        &|case, transport, root, server, registry, subroot| {
+            calls.set(calls.get() + 1);
+            if calls.get() == 2 {
+                // not the first pair: one before it has passed
+                raised.set(true);
+                panic!("{MESSAGE}");
+            }
+            execute_case(case, transport, root, server, registry, subroot)
+        },
+        &|_| true,
+    );
+
+    assert!(
+        raised.get(),
+        "the plant did not happen: {} pair(s) ran, never a second",
+        calls.get()
+    );
+    assert!(
+        run.aborted.is_none(),
+        "NOT CAUGHT: the run aborted on the planted panic and recorded no row: {:?}",
+        run.aborted
+    );
+    let failure = run
+        .failure
+        .as_deref()
+        .expect("NOT CAUGHT: the run passed with the planted panic in it");
+    let planted: Vec<usize> = run
+        .rows
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.3.contains(MESSAGE))
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(planted.len(), 1, "the rows that name the planted panic");
+    let at = planted[0];
+    let (id, transport, verdict, detail) = &run.rows[at];
+    assert_eq!(verdict, "fail", "the planted pair's verdict");
+    assert!(
+        detail.contains("panicked"),
+        "the row does not say it panicked: {detail:?}"
+    );
+    // The run went on: every expected pair has its row, and each pair after the
+    // planted one passed, as it does with nothing planted.
+    assert_eq!(run.pairs(), run.expected);
+    assert_eq!(run.produced(), Some(run.expected.len()));
+    let after = &run.rows[at + 1..];
+    assert!(
+        after.len() > 100,
+        "only {} pair(s) ran after the planted one",
+        after.len()
+    );
+    let not_passed: Vec<_> = after.iter().filter(|r| r.2 != "pass").collect();
+    assert!(
+        not_passed.is_empty(),
+        "pairs after the planted one did not pass: {not_passed:?}"
+    );
+    assert!(
+        failure.contains(&format!("  {id} [{transport}]: {detail}\n")),
+        "NOT CAUGHT: the run failed without naming the planted pair: {failure}"
+    );
+    assert!(
+        run.lines
+            .iter()
+            .any(|l| l.starts_with("v1 conformance verdict: FAIL")),
+        "the run failed and its verdict line does not say so: {:?}",
+        run.lines
+    );
+}
+
+/// A run that loses a row fails, names the pair with no row, and cannot leave
+/// a shorter report that reads as a pass.
+#[test]
+fn plant_dropped_row_fails_the_run() {
+    if !alone("plant_dropped_row_fails_the_run") {
+        return;
+    }
+    let Some(fixtures_root) = repo_corpus("plant_dropped_row_fails_the_run") else {
+        return;
+    };
+    let kept = std::cell::Cell::new(0usize);
+    let dropped = std::cell::RefCell::new(Vec::new());
+    let run = planted_run(fixtures_root, &execute_case, &|row| {
+        if kept.get() == 1 && dropped.borrow().is_empty() {
+            // the second row the run produces
+            dropped
+                .borrow_mut()
+                .push((row.id.clone(), row.transport.clone()));
+            return false;
+        }
+        kept.set(kept.get() + 1);
+        true
+    });
+    let dropped = dropped.into_inner();
+
+    assert_eq!(
+        dropped.len(),
+        1,
+        "the plant did not happen: no row was dropped"
+    );
+    assert!(
+        run.aborted.is_none(),
+        "the run aborted, so the plant cannot be judged: {:?}",
+        run.aborted
+    );
+    assert_eq!(
+        run.produced(),
+        Some(run.expected.len() - 1),
+        "the plant did not happen: the run did not produce one row fewer"
+    );
+    let failure = run
+        .failure
+        .as_deref()
+        .expect("NOT CAUGHT: a run that lost a row passed");
+    assert!(
+        failure.contains(&format!("missing: {}", name_pairs(&dropped))),
+        "NOT CAUGHT: the run failed without naming the missing pair: {failure}"
+    );
+    // The report holds the pair as a FAIL row, so it is no shorter than the run.
+    let of_pair: Vec<_> = run
+        .rows
+        .iter()
+        .filter(|r| (r.0.clone(), r.1.clone()) == dropped[0])
+        .collect();
+    assert_eq!(of_pair.len(), 1, "the report's rows for the dropped pair");
+    assert_eq!(of_pair[0].2, "fail");
+    assert!(of_pair[0].3.starts_with("no result"), "{:?}", of_pair[0].3);
+    assert_eq!(run.rows.len(), run.expected.len());
+    assert!(
+        run.lines
+            .iter()
+            .any(|l| l.starts_with("v1 conformance verdict: FAIL") && l.contains(" 1 missing,")),
+        "the run failed and its verdict line does not say so: {:?}",
+        run.lines
+    );
+}
+
+/// A pair runs in its case's environment and in nothing else of that
+/// namespace. With two stray variables in the process environment, and one
+/// case given a variable of its own: no pair sees a stray one, only that case's
+/// pair sees its variable, the strays are back when the run ends, and no
+/// verdict moves. (Unix only: it links the corpus's entries.)
+#[cfg(unix)]
+#[test]
+fn plant_case_environment() {
+    const OWN_NAME: &str = "CHTYPES_DOWNLOAD_TOKEN";
+    const OWN_VALUE: &str = "set for one pair";
+    if !alone("plant_case_environment") {
+        return;
+    }
+    let Some(real) = repo_corpus("plant_case_environment") else {
+        return;
+    };
+    let stray = [
+        ("CHTYPES_ALLOW_UNSIGNED", "1".to_string()),
+        ("CHTYPES_TRUSTED_KEYS", "0".repeat(64)),
+    ];
+    // SAFETY: this process runs this one test, on one thread (`alone`).
+    unsafe {
+        for (name, value) in &stray {
+            std::env::set_var(name, value);
+        }
+        std::env::remove_var(OWN_NAME);
+    }
+
+    // The corpus's first cases as a corpus of its own, the second of them given
+    // a variable; every other entry of the corpus is linked beside them.
+    let scratch = tempdir::TempDir::new("ocifetch-conformance-plant").expect("a scratch directory");
+    let short = scratch.path().join("fixtures").join("fetch-v1");
+    std::fs::create_dir_all(&short).expect("the plant's corpus directory");
+    let mut doc: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(real.join("cases.json")).expect("reading the corpus"),
+    )
+    .expect("parsing the corpus");
+    let cases = doc["cases"].as_array_mut().expect("the corpus's cases");
+    cases.truncate(26);
+    let own_case = cases[1]["id"].as_str().expect("a case id").to_string();
+    cases[1]["env"] = serde_json::json!({ OWN_NAME: OWN_VALUE });
+    std::fs::write(
+        short.join("cases.json"),
+        serde_json::to_vec(&doc).expect("the plant's corpus"),
+    )
+    .expect("writing the plant's corpus");
+    for entry in std::fs::read_dir(&real).expect("reading the corpus") {
+        let entry = entry.expect("a corpus entry");
+        if entry.file_name() != "cases.json" {
+            std::os::unix::fs::symlink(entry.path(), short.join(entry.file_name()))
+                .expect("linking the corpus");
+        }
+    }
+
+    // What each pair found in its environment: the strays, and the variable.
+    type Seen = (String, String, Vec<String>, Option<String>);
+    let saw: std::cell::RefCell<Vec<Seen>> = std::cell::RefCell::new(Vec::new());
+    let run = planted_run(
+        short,
+        &|case, transport, root, server, registry, subroot| {
+            let strays = stray
+                .iter()
+                .filter_map(|(name, _)| Some(format!("{name}={}", std::env::var(name).ok()?)))
+                .collect();
+            saw.borrow_mut().push((
+                case.id.clone(),
+                transport.to_string(),
+                strays,
+                std::env::var(OWN_NAME).ok(),
+            ));
+            execute_case(case, transport, root, server, registry, subroot)
+        },
+        &|_| true,
+    );
+    let saw = saw.into_inner();
+
+    // The plant happened: the strays were in the process environment around the
+    // run, and the run reached pairs before and after the case with a variable.
+    for (name, value) in &stray {
+        assert_eq!(
+            std::env::var(name).ok().as_ref(),
+            Some(value),
+            "{name} after the run: the run did not put the environment back"
+        );
+    }
+    assert_eq!(
+        std::env::var(OWN_NAME).ok(),
+        None,
+        "NOT HELD: {OWN_NAME} is still set after the run: a case's variable outlived its case"
+    );
+    assert!(
+        run.aborted.is_none(),
+        "the run aborted, so the plant cannot be judged: {:?}",
+        run.aborted
+    );
+    let ran: Vec<(String, String)> = saw.iter().map(|s| (s.0.clone(), s.1.clone())).collect();
+    assert!(
+        ran == run.expected && ran.len() >= 20,
+        "the plant did not happen: {} pair(s) ran of {} expected",
+        ran.len(),
+        run.expected.len()
+    );
+    for (id, transport, strays, own) in &saw {
+        assert!(
+            strays.is_empty(),
+            "NOT HELD: {id} [{transport}] ran with {strays:?} in its environment"
+        );
+        if *id == own_case {
+            assert_eq!(
+                own.as_deref(),
+                Some(OWN_VALUE),
+                "NOT HELD: {id} [{transport}] did not run with the case's own {OWN_NAME}"
+            );
+        } else {
+            assert_eq!(
+                own.as_deref(),
+                None,
+                "NOT HELD: {id} [{transport}] ran with {OWN_NAME}, which belongs to {own_case}"
+            );
+        }
+    }
+    assert_eq!(
+        saw.iter().filter(|s| s.0 == own_case).count(),
+        1,
+        "the plant did not happen: the pairs of {own_case} that ran"
+    );
+    // No verdict moved: every pair has its row, and every row passes.
+    assert!(
+        run.failure.is_none(),
+        "NOT HELD: the run failed with the stray variables set: {:?}",
+        run.failure
+    );
+    let verdicts: Vec<(String, String, String)> = run
+        .rows
+        .iter()
+        .map(|r| (r.0.clone(), r.1.clone(), r.2.clone()))
+        .collect();
+    let all_pass: Vec<(String, String, String)> = run
+        .expected
+        .iter()
+        .map(|(id, transport)| (id.clone(), transport.clone(), "pass".to_string()))
+        .collect();
+    assert_eq!(verdicts, all_pass, "the rows of the run");
+}
+
+/// A binding that keeps its token across the cross-origin redirect of
+/// `redirect-cross-origin-drops-auth` fails that case: with a request to the
+/// redirect's target on the second origin, carrying the case's token, planted
+/// in the registry's log, the case's `http` row fails and names
+/// `auth_on_second_origin`. (Unix only: it links the corpus's entries.)
+#[cfg(unix)]
+#[test]
+fn plant_auth_on_second_origin() {
+    const CASE: &str = "redirect-cross-origin-drops-auth";
+    const WANT: &str = "auth_on_second_origin = true, want false";
+    if !alone("plant_auth_on_second_origin") {
+        return;
+    }
+    let Some(real) = repo_corpus("plant_auth_on_second_origin") else {
+        return;
+    };
+
+    // The one case as a corpus of its own; every other entry of the corpus is
+    // linked beside it.
+    let scratch = tempdir::TempDir::new("ocifetch-conformance-plant").expect("a scratch directory");
+    let short = scratch.path().join("fixtures").join("fetch-v1");
+    std::fs::create_dir_all(&short).expect("the plant's corpus directory");
+    let mut doc: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(real.join("cases.json")).expect("reading the corpus"),
+    )
+    .expect("parsing the corpus");
+    let cases = doc["cases"].as_array_mut().expect("the corpus's cases");
+    cases.retain(|c| c["id"] == CASE);
+    assert_eq!(cases.len(), 1, "the corpus's cases named {CASE}");
+    std::fs::write(
+        short.join("cases.json"),
+        serde_json::to_vec(&doc).expect("the plant's corpus"),
+    )
+    .expect("writing the plant's corpus");
+    for entry in std::fs::read_dir(&real).expect("reading the corpus") {
+        let entry = entry.expect("a corpus entry");
+        if entry.file_name() != "cases.json" {
+            std::os::unix::fs::symlink(entry.path(), short.join(entry.file_name()))
+                .expect("linking the corpus");
+        }
+    }
+
+    // What a binding that kept its token across the redirect sends: the
+    // redirect's target, on the second origin, with the case's token.
+    let planted: std::cell::RefCell<Vec<Result<u16, String>>> = std::cell::RefCell::new(Vec::new());
+    let run = planted_run_on(
+        &["registry"],
+        short,
+        &|case, transport, root, server, registry, subroot| {
+            if case.id == CASE && transport == "http" {
+                if let Some(server) = server {
+                    let token = case
+                        .env
+                        .get(ocifetch::constants::ENV_TOKEN_NAME)
+                        .cloned()
+                        .unwrap_or_default();
+                    let url = format!(
+                        "http://127.0.0.1:{}/v2/s-{CASE}/chtypes/v1/manifests/{}",
+                        server.second_port, case.request.spelling
+                    );
+                    let sent = ureq::Agent::new_with_defaults()
+                        .get(&url)
+                        .header("User-Agent", ocifetch::http::user_agent())
+                        .header("Authorization", format!("Bearer {token}"))
+                        .call()
+                        .map(|resp| resp.status().as_u16())
+                        .map_err(|e| format!("GET {url}: {e}"));
+                    planted.borrow_mut().push(sent);
+                }
+            }
+            execute_case(case, transport, root, server, registry, subroot)
+        },
+        &|_| true,
+    );
+    let planted = planted.into_inner();
+
+    assert_eq!(
+        planted,
+        vec![Ok::<u16, String>(200)],
+        "the plant did not happen: the planted request(s) and their answers"
+    );
+    assert!(
+        run.aborted.is_none(),
+        "the run aborted, so the plant cannot be judged: {:?}",
+        run.aborted
+    );
+    assert_eq!(
+        run.expected,
+        vec![(CASE.to_string(), "http".to_string())],
+        "the plant's pairs"
+    );
+    assert_eq!(run.pairs(), run.expected, "the rows of the run");
+    let failure = run
+        .failure
+        .as_deref()
+        .expect("NOT CAUGHT: the run passed with Authorization sent to the second origin");
+    let (_, _, verdict, detail) = &run.rows[0];
+    assert!(
+        verdict == "fail" && detail.contains(WANT),
+        "NOT CAUGHT: the row of {CASE} [http] does not fail on {WANT:?}: {verdict} {detail:?}"
+    );
+    assert!(
+        failure.contains(WANT),
+        "NOT CAUGHT: the run failed without naming {WANT:?}: {failure}"
+    );
+}
+
+/// The row check on its own: a missing pair, a row for no pair and a pair with
+/// two rows are each named, and rows that are exactly the pairs are not.
+#[test]
+fn row_check_names_each_kind() {
+    let pair = |id: &str, transport: &str| (id.to_string(), transport.to_string());
+    let expected = vec![pair("a", "file"), pair("a", "http"), pair("b", "file")];
+    let with = |more: (String, String)| {
+        let mut rows = expected.clone();
+        rows.push(more);
+        rows
+    };
+    assert_eq!(check_rows(&expected, &expected), RowCheck::default());
+    assert_eq!(
+        check_rows(&expected, &[pair("a", "file"), pair("b", "file")]),
+        RowCheck {
+            missing: vec![pair("a", "http")],
+            ..RowCheck::default()
+        }
+    );
+    assert_eq!(
+        check_rows(&expected, &with(pair("c", "file"))),
+        RowCheck {
+            extra: vec![pair("c", "file")],
+            ..RowCheck::default()
+        }
+    );
+    assert_eq!(
+        check_rows(&expected, &with(pair("b", "file"))),
+        RowCheck {
+            duplicated: vec![pair("b", "file")],
+            ..RowCheck::default()
+        }
+    );
+    assert_eq!(
+        check_rows(&expected, &[]),
+        RowCheck {
+            missing: expected.clone(),
+            ..RowCheck::default()
+        }
+    );
 }
