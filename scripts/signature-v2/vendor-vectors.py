@@ -32,6 +32,13 @@ UPSTREAM_SHA256 = {
     "testvectors.json": "a60f697f9fd94c3cd5e4501a40c4396d9a9ffc7cf0f8a1ddd87dedbb46a7abf0",
 }
 
+# Vendored files that are byte-identical copies of an upstream file, by
+# vendored name. check-vectors.py holds each one's line in SHA256SUMS to the
+# upstream sum above, so a vector and its listed sum cannot change together.
+BYTE_IDENTICAL = {
+    "wycheproof-mldsa-65-verify.json": "mldsa_65_verify_test.json",
+}
+
 COMPOSITE_TCID = "id-MLDSA65-Ed25519-SHA512"
 
 
@@ -71,10 +78,8 @@ def main(argv):
         die("usage: vendor-vectors.py <upstream-dir> <out-dir>")
     src, dst = Path(argv[1]), Path(argv[2])
     dst.mkdir(parents=True, exist_ok=True)
-    files = {
-        "wycheproof-mldsa-65-verify.json": load(src, "mldsa_65_verify_test.json"),
-        "rfc10073-mldsa65-ed25519.json": composite(src),
-    }
+    files = {name: load(src, upstream) for name, upstream in BYTE_IDENTICAL.items()}
+    files["rfc10073-mldsa65-ed25519.json"] = composite(src)
     for name, data in files.items():
         (dst / name).write_bytes(data)
         print(f"wrote {name} ({len(data)} bytes, sha256 {hashlib.sha256(data).hexdigest()})")

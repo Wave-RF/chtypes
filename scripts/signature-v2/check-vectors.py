@@ -1,21 +1,24 @@
 #!/usr/bin/env python3
 """check-vectors.py: the vendored signature test vectors are exactly what
-SHA256SUMS says.
+SHA256SUMS says, and SHA256SUMS says what upstream published.
 
     scripts/signature-v2/check-vectors.py [--dir FOLDER]   check the folder
-    scripts/signature-v2/check-vectors.py --selftest       plant three faults in a
+    scripts/signature-v2/check-vectors.py --selftest       plant four faults in a
                                                            copy and require each to fail
 
 The folder is tests/fixtures/signature-v2/vectors by default. Every file named
 in SHA256SUMS must exist with that sha256, and the folder must hold no file
-that is not listed (SHA256SUMS and SOURCES.md aside). The exit code is the
-verdict: 0 only when the check passed (or, for --selftest, when all three
-planted faults were caught with a message naming the file). Standard library
-only.
+that is not listed (SHA256SUMS and SOURCES.md aside). SHA256SUMS alone can be
+edited together with a vector, so each file that is a byte-identical copy of
+an upstream file (BYTE_IDENTICAL in vendor-vectors.py) must also be listed
+with the upstream sha256 pinned there. The exit code is the verdict: 0 only
+when the check passed (or, for --selftest, when all four planted faults were
+caught with a message naming the file). Standard library only.
 """
 
 import argparse
 import hashlib
+import importlib.util
 import shutil
 import sys
 import tempfile
@@ -23,6 +26,20 @@ from pathlib import Path
 
 DEFAULT_DIR = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "signature-v2" / "vectors"
 EXEMPT = {"SHA256SUMS", "SOURCES.md"}
+VENDOR_SCRIPT = Path(__file__).resolve().with_name("vendor-vectors.py")
+
+
+def upstream_pins():
+    """Vendored name -> the upstream sha256 pinned in vendor-vectors.py, for
+    every byte-identical copy. Raises when the script or a pin is missing: a
+    pin that cannot be read is a failure, never a check that is skipped."""
+    spec = importlib.util.spec_from_file_location("vendor_vectors", VENDOR_SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    pins = {name: module.UPSTREAM_SHA256[upstream] for name, upstream in module.BYTE_IDENTICAL.items()}
+    if not pins:
+        raise ValueError("BYTE_IDENTICAL names no file")
+    return pins
 
 
 def sha256_of(path):
@@ -57,6 +74,17 @@ def check(folder):
     present = {p.name for p in folder.iterdir()} - EXEMPT
     for name in sorted(present - set(listed)):
         errors.append(f"{name}: in the folder but not listed in SHA256SUMS")
+    try:
+        pins = upstream_pins()
+    except Exception as e:  # noqa: BLE001 - any failure to read the pins fails the check
+        return errors + [f"{VENDOR_SCRIPT.name}: the pinned upstream sums cannot be read: {type(e).__name__}: {e}"]
+    for name, pinned in sorted(pins.items()):
+        if name not in listed:
+            errors.append(f"{name}: a byte-identical upstream copy, but not listed in SHA256SUMS")
+        elif listed[name] != pinned:
+            errors.append(
+                f"{name}: SHA256SUMS lists {listed[name]}, not the upstream sha256 {pinned} pinned in {VENDOR_SCRIPT.name}"
+            )
     return errors
 
 
@@ -87,8 +115,31 @@ def selftest(source):
         (d / first).unlink()
         return first
 
+    pinned = sorted(upstream_pins())[0]
+
+    def flip_with_sum(d):
+        # The fault SHA256SUMS alone cannot see: a vector and its listed sum
+        # changed together. Only the pinned upstream sum catches it.
+        p = d / pinned
+        b = bytearray(p.read_bytes())
+        b[len(b) // 2] ^= 0x01
+        p.write_bytes(bytes(b))
+        sums = d / "SHA256SUMS"
+        lines = sums.read_text(encoding="utf-8").splitlines()
+        new = [f"{sha256_of(p)}  {pinned}" if line.endswith("  " + pinned) else line for line in lines]
+        if new == lines:
+            raise SystemExit(f"selftest: {pinned} has no line in SHA256SUMS to change")
+        sums.write_text("\n".join(new) + "\n", encoding="utf-8")
+        return pinned
+
+    plants = (
+        ("one byte changed", flip, None),
+        ("one extra file", extra, None),
+        ("one file removed", remove, None),
+        ("one byte and its listed sum changed together", flip_with_sum, "upstream sha256"),
+    )
     caught = 0
-    for label, plant in (("one byte changed", flip), ("one extra file", extra), ("one file removed", remove)):
+    for label, plant, only in plants:
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp) / "vectors"
             shutil.copytree(source, work)
@@ -99,15 +150,20 @@ def selftest(source):
                 return 1
             errors = check(work)
             hit = [e for e in errors if e.startswith(name + ":")]
+            if only is not None and (len(errors) != 1 or only not in errors[0]):
+                # This plant must be invisible to every other check, or it
+                # proves nothing about the one it is here for.
+                print(f"selftest: plant '{label}' was not caught by the pinned-sum check alone: {errors}", file=sys.stderr)
+                return 1
             if hit:
                 print(f"selftest: plant '{label}' caught: {hit[0]}")
                 caught += 1
             else:
                 print(f"selftest: plant '{label}' NOT caught by a message naming {name}: {errors}", file=sys.stderr)
-    if caught != 3:
-        print(f"selftest: FAIL, {caught} of 3 plants caught", file=sys.stderr)
+    if caught != len(plants):
+        print(f"selftest: FAIL, {caught} of {len(plants)} plants caught", file=sys.stderr)
         return 1
-    print("selftest: ok, 3 of 3 plants caught")
+    print(f"selftest: ok, {caught} of {len(plants)} plants caught")
     return 0
 
 
@@ -124,7 +180,11 @@ def main():
     if errors:
         return 1
     n = len([1 for line in (args.dir / "SHA256SUMS").read_text().splitlines() if line.strip()])
-    print(f"check-vectors: ok, {n} files match SHA256SUMS and nothing else is in {args.dir.name}/")
+    held = len(upstream_pins())
+    print(
+        f"check-vectors: ok, {n} files match SHA256SUMS, {held} of them held to its pinned upstream sha256, "
+        f"and nothing else is in {args.dir.name}/"
+    )
     return 0
 
 

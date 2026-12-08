@@ -241,9 +241,9 @@ jobs:
       # sources (tests/fixtures/signature-v2/vectors/SOURCES.md). The check
       # holds each to its recorded sha256 and refuses a file that is not
       # listed. No network, no artifact.
-      - name: selftest — the vendored signature vectors checker catches a changed byte, an extra file and a removed file
+      - name: selftest — the vendored signature vectors checker catches a changed byte, an extra file, a removed file, and a vector changed together with its listed sum
         run: scripts/signature-v2/check-vectors.py --selftest
-      - name: the vendored signature vectors match their SHA256SUMS and nothing else is in the folder
+      - name: the vendored signature vectors match their SHA256SUMS, the upstream copy matches its pinned upstream sum, and nothing else is in the folder
         run: scripts/signature-v2/check-vectors.py
       # The Rust toolchain pin has two halves. scripts/assert-rust-toolchain.sh
       # runs in every Rust job, right after the install, and asks the tools
