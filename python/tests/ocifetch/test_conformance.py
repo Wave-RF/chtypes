@@ -6,6 +6,11 @@ Reads `CHTYPES_V1_CONFORMANCE=<absolute tests/fixtures/fetch-v1 path>`.
 Unset, or a fixtures tree with no `cases.json` yet, every case here is
 skipped LOUDLY, by name, never a silent pass.
 
+A pair that raises anything the runner has no handling for is that pair's FAIL
+row: the run goes on to the next pair and fails at its end.
+`test_plant_unexpected_exception_is_a_fail_row`, at the end of this file, plants
+one and requires the run's own named failure.
+
 Writes `CHTYPES_V1_REPORT` (schema `spec/fetch-v1/schema/report.schema.json`)
 when both env vars are set, one JSON file per toolchain leg, for the parity
 gate to read.
@@ -872,6 +877,12 @@ def _run_corpus(
                 )
             except pytest.skip.Exception:
                 continue
+            except pytest.exit.Exception:
+                raise
+            except (Exception, SystemExit, pytest.fail.Exception) as e:
+                # Anything else a pair raises is that pair's FAIL row: the run
+                # goes on to the next pair, and fails at its end.
+                verdict, detail = "fail", f"the runner raised {type(e).__name__}: {e}"
             results.append(
                 {"id": case["id"], "transport": transport, "verdict": verdict, "detail": detail}
             )
@@ -898,3 +909,142 @@ def _run_corpus(
         )
     if not results:
         pytest.fail("0 cases ran — the fixtures tree is present but produced no results")
+
+
+# ---------------------------------------------------------------------------
+# The runner's own guard, planted. `test_plant_unexpected_exception_is_a_fail_row`
+# runs the runner itself (`_run_corpus`, the function `test_conformance` runs)
+# over the repository's own fetch-v1 corpus with one thing planted, and passes
+# only when the run fails by its own named verdict. A plant that did not happen
+# fails the test, and so does a run that merely aborted: neither is a caught
+# plant. It needs no variable set and no network: the corpus is found by path,
+# and only the transport that needs no server is run.
+# ---------------------------------------------------------------------------
+
+_PLANT_MESSAGE = "planted by test_plant_unexpected_exception_is_a_fail_row"
+
+
+def _repo_corpus() -> Path:
+    """The repository's own fetch-v1 corpus. A copy of this package without the
+    repository around it has none: the plant then skips by name, and fails
+    instead where CHTYPES_REQUIRE_FIXTURES is "1" (the repository's main CI)."""
+    root = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "fetch-v1"
+    if not (root / "cases.json").is_file():
+        if os.environ.get("CHTYPES_REQUIRE_FIXTURES") == "1":
+            pytest.fail(f"CHTYPES_REQUIRE_FIXTURES=1 and the fetch-v1 corpus is absent: {root}")
+        pytest.skip(f"the fetch-v1 corpus is absent ({root}); this plant did not run")
+    return root
+
+
+class _PlantedRun:
+    """What one planted run did: its own failure, or how it aborted, with the
+    report it wrote and the lines it printed."""
+
+    def __init__(self) -> None:
+        self.failure: str | None = None  # the run's own verdict: what pytest.fail was given
+        self.aborted: BaseException | None = None  # anything else that ended the run
+        self.report: dict | None = None
+        self.output = ""
+        self.expected: list[tuple[str, str]] = []
+
+    def rows(self) -> list[dict]:
+        assert self.report is not None, "the run wrote no report"
+        return self.report["results"]
+
+    def produced(self) -> int:
+        """The row count on the run's summary line."""
+        found = re.search(
+            r"^v1 conformance: (\d+) result\(s\) over \d+ case\(s\)$", self.output, re.M
+        )
+        assert found, f"the run printed no summary line:\n{self.output}"
+        return int(found.group(1))
+
+
+def _planted_run(
+    fixtures_root: Path,
+    tmp_path: Path,
+    tmp_path_factory,
+    request_log: _RequestLog,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> _PlantedRun:
+    corpus = CORPORA["v1"]
+    raw = (fixtures_root / "cases.json").read_bytes()
+    # The `file` pairs alone: that transport needs no server and no network.
+    cases_doc = {
+        "cases": [
+            {**case, "transports": ["file"]}
+            for case in json.loads(raw)["cases"]
+            if "file" in case["transports"]
+        ]
+    }
+    report_path = tmp_path / "report.json"
+    monkeypatch.setenv(corpus.report_env, str(report_path))
+    run = _PlantedRun()
+    run.expected = [(case["id"], "file") for case in cases_doc["cases"]]
+    capsys.readouterr()
+    try:
+        _run_corpus(
+            corpus,
+            fixtures_root,
+            cases_doc,
+            hashlib.sha256(raw).hexdigest(),
+            None,
+            tmp_path_factory,
+            request_log,
+        )
+    except pytest.fail.Exception as e:
+        run.failure = str(e)
+    except (Exception, SystemExit, pytest.skip.Exception) as e:
+        run.aborted = e
+    run.output = capsys.readouterr().out
+    if report_path.is_file():
+        run.report = json.loads(report_path.read_text())
+    return run
+
+
+def test_plant_unexpected_exception_is_a_fail_row(
+    tmp_path: Path,
+    tmp_path_factory,
+    request_log: _RequestLog,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A pair that raises what the runner has no handling for reads FAIL: the
+    run fails, the pair's row names the exception, and the pairs after it still
+    run and have their rows."""
+    fixtures_root = _repo_corpus()
+    real_ensure = ensure
+    calls = 0
+    raised: list[str] = []
+
+    def raising_ensure(request, options):
+        nonlocal calls
+        calls += 1
+        if calls == 2:  # not the first call: a pair before it has passed
+            raised.append(_PLANT_MESSAGE)
+            raise AttributeError(_PLANT_MESSAGE)
+        return real_ensure(request, options)
+
+    monkeypatch.setattr(sys.modules[__name__], "ensure", raising_ensure)
+    run = _planted_run(fixtures_root, tmp_path, tmp_path_factory, request_log, monkeypatch, capsys)
+
+    assert raised, f"the plant did not happen: ensure() was called {calls} time(s), never a second"
+    assert run.aborted is None, (
+        f"NOT CAUGHT: the run aborted on the planted exception and recorded no row: {run.aborted!r}"
+    )
+    assert run.failure is not None, "NOT CAUGHT: the run passed with the planted exception in it"
+    rows = run.rows()
+    planted = [i for i, r in enumerate(rows) if _PLANT_MESSAGE in r["detail"]]
+    assert len(planted) == 1, f"{len(planted)} row(s) name the planted exception, want 1"
+    row = rows[planted[0]]
+    assert row["verdict"] == "fail", f"the planted pair's verdict is {row['verdict']!r}"
+    assert "AttributeError" in row["detail"], f"the row does not name the type: {row['detail']!r}"
+    # The run went on: every pair has its row, and each pair after the planted
+    # one passed, as it does with nothing planted.
+    assert [(r["id"], r["transport"]) for r in rows] == run.expected
+    after = rows[planted[0] + 1 :]
+    assert len(after) > 100, f"only {len(after)} pair(s) ran after the planted one"
+    assert [r for r in after if r["verdict"] != "pass"] == []
+    assert f"{row['id']} ({row['transport']}): {row['detail']}" in run.failure
+    assert run.produced() == len(run.expected)
