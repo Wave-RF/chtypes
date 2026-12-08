@@ -27,7 +27,7 @@ import {
   SPELLING_REGEX,
   TAGS_LIST_MAX_BYTES,
 } from './constants.gen.js';
-import { checkArtifactStatement, checkGenericStatement, parseStatement, skippedDetail, type SkippedReferrers, type TrustResult, verifyAnyReferrerBundle, verifyBundleSignature } from './dsse.js';
+import { checkArtifactStatement, checkGenericStatement, parseStatement, requireBundleLayer, skippedDetail, type SkippedReferrers, type TrustResult, verifyAnyReferrerBundle, verifyBundleSignature } from './dsse.js';
 import {
   ArtifactCorruptError,
   ArtifactMissingError,
@@ -1291,6 +1291,7 @@ async function fetchGoldens(
       let bundleDigest: string;
       try {
         const bundleManifest = await fetchManifestByDigest([repository], bundleRef.digest, reqOptions);
+        requireBundleLayer(bundleManifest);
         bundleDigest = bundleManifest.layer.digest;
         bundleBytes = await fetchBlobBytesByDigest([repository], bundleManifest.layer, reqOptions);
       } catch (err) {

@@ -19,7 +19,7 @@
 import { createHash, createPublicKey, verify as cryptoVerify } from 'node:crypto';
 import { items, type Json, parseJsonValue } from '../json.js';
 import { activeChannel } from './channel.js';
-import { DSSE_MAX_SIGNATURES, DSSE_PAYLOAD_TYPE, SPELLING_REGEX } from './constants.gen.js';
+import { DSSE_MAX_SIGNATURES, DSSE_PAYLOAD_TYPE, MEDIA_TYPE_BUNDLE, SPELLING_REGEX } from './constants.gen.js';
 import { ArtifactCorruptError } from './errors.js';
 import { fetchBlobBytesByDigest, fetchManifestByDigest, type ManifestInfo } from './oci.js';
 import type { RequestOptions } from './http.js';
@@ -186,10 +186,23 @@ export function isReadableBundle(bundleBytes: Buffer): boolean {
 }
 
 /**
+ * Throws unless `manifest`'s one layer is of the bundle media type: a
+ * signature referrer is exactly that (guide §4), and a caller trying several
+ * referrers passes over one that is not.
+ */
+export function requireBundleLayer(manifest: ManifestInfo): void {
+  if (manifest.layer.mediaType !== MEDIA_TYPE_BUNDLE) {
+    throw new ArtifactCorruptError(
+      `chtypes: signature referrer ${manifest.digest}'s layer has media type ${JSON.stringify(manifest.layer.mediaType)}, expected ${JSON.stringify(MEDIA_TYPE_BUNDLE)}`,
+    );
+  }
+}
+
+/**
  * What a `CHTYPES_ARTIFACT_UNTRUSTED` message ends with when `n` referrers of
  * the signature artifactType were skipped as unreadable: ones that could not
- * be fetched, are not one layer, or hold no bundle this fetcher reads (guide
- * §4). Empty for `n === 0`.
+ * be fetched, are not one layer of the bundle media type, or hold no bundle
+ * this fetcher reads (guide §4). Empty for `n === 0`.
  */
 export function skippedDetail(n: number): string {
   return n === 0 ? '' : `; unreadable referrers skipped: ${n}`;
@@ -395,7 +408,8 @@ export interface TrustResult {
  * signatures, so one listing serves the trust check and the revocation check).
  *
  * `skipped`, when given, counts the candidates skipped as unreadable: one that
- * could not be fetched, and one whose bundle is not readable
+ * could not be fetched or is not one layer of the bundle media type
+ * (`requireBundleLayer`), and one whose bundle is not readable
  * (`isReadableBundle`). A readable bundle no trusted key signed is not counted.
  *
  * Returns `undefined` when no candidate's signature verified under any
@@ -418,6 +432,7 @@ export async function verifyAnyReferrerBundle(
     let referrerManifest: ManifestInfo;
     try {
       referrerManifest = await fetchManifestByDigest([repositoryRoot], candidate.digest, options);
+      requireBundleLayer(referrerManifest);
       bundleBytes = await fetchBlobBytesByDigest([repositoryRoot], referrerManifest.layer, options);
     } catch (err) {
       // A 410 (guide §2) is the answer, never a reason to try the next candidate.

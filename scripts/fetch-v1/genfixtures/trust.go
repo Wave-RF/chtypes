@@ -15,7 +15,9 @@ import (
 // signature bundle (buildTrustReferrerCases), and a third,
 // "trust-referrers-refused", the cases about referrers that expect a refusal
 // (buildTrustReferrerRefusedCases). "trust-signature-cap" holds the case of an
-// envelope over dsse.max_signatures (buildTrustSignatureCapCases).
+// envelope over dsse.max_signatures (buildTrustSignatureCapCases), and
+// "trust-referrers-layer-type" the case of a bundle under another layer media
+// type (buildTrustLayerTypeCases).
 
 func buildTrustCases(fs *FileSet) []Case {
 	var cases []Case
@@ -488,6 +490,31 @@ func buildTrustSignatureCapCases(fs *FileSet) []Case {
 	const tag = "t-over-signature-cap"
 	tree.PutManifest(tag, ociManifestMediaType, artifactIndexBytes(tree, art))
 	c := newCase("bundle-over-signature-cap-only", tree.Name, "file", "http")
+	c.Request.Spelling = tag
+	c.Expect.OK = false
+	c.Expect.Code = strp("CHTYPES_ARTIFACT_UNTRUSTED")
+	c.Expect.MessageContains = strp(skippedOne)
+
+	flushTrees(fs, tree)
+	return []Case{c}
+}
+
+// buildTrustLayerTypeCases builds the "trust-referrers-layer-type" tree: one
+// platform manifest whose only referrer of the signature artifactType holds
+// the valid bundle, signed by the test key, as a layer of another media type.
+func buildTrustLayerTypeCases(fs *FileSet) []Case {
+	tree := NewTree("trust-referrers-layer-type")
+	art := buildPlatformArtifact(tree, testKey, "linux-arm64", "26.8.5.1", "20260805.000001", "lts",
+		ArtifactOptions{SkipSigning: true, LibraryContentSeed: tree.Name + "-1"})
+	subjectName := libraryNameFor(art.PlatformKey) + "-" + art.PlatformKey + ".tar.zst"
+	statement := buildStatement(subjectName, digestHexPart(art.LayerDesc.Digest), C.PredicateTypes.Artifact, art.Predicate)
+
+	layerDesc := tree.PutBlob(otherLayerMediaType, signBundle(testKey.KeyID, testKey.Private, statement))
+	tree.AddReferrer(art.ManifestDesc.Digest, buildReferrerManifest(tree, art.ManifestDesc, C.MediaTypes.Bundle, layerDesc))
+
+	const tag = "t-other-layer-type-only"
+	tree.PutManifest(tag, ociManifestMediaType, artifactIndexBytes(tree, art))
+	c := newCase("bundle-under-other-layer-type-only", tree.Name, "file", "http")
 	c.Request.Spelling = tag
 	c.Expect.OK = false
 	c.Expect.Code = strp("CHTYPES_ARTIFACT_UNTRUSTED")

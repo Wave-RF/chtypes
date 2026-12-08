@@ -17,13 +17,14 @@ import {
   isReadableBundle,
   parseJsonNoDuplicates,
   parseStatement,
+  requireBundleLayer,
   skippedDetail,
   verifyBundleSignature,
   verifyEd25519,
   versionWithinRequest,
 } from '../../src/ocifetch/dsse.js';
 import { ArtifactCorruptError } from '../../src/ocifetch/errors.js';
-import { DSSE_MAX_SIGNATURES, DSSE_PAYLOAD_TYPE } from '../../src/ocifetch/constants.gen.js';
+import { DSSE_MAX_SIGNATURES, DSSE_PAYLOAD_TYPE, MEDIA_TYPE_BUNDLE } from '../../src/ocifetch/constants.gen.js';
 import type { TrustedKey } from '../../src/ocifetch/types.js';
 import { useFetchV1ForTests } from '../../src/ocifetch/channel.js';
 
@@ -190,6 +191,24 @@ describe('isReadableBundle', () => {
     const overCap = repeated(DSSE_MAX_SIGNATURES + 1);
     expect(isReadableBundle(overCap)).toBe(false);
     expect(verifyBundleSignature(overCap, [trusted])).toBeUndefined();
+  });
+});
+
+describe('requireBundleLayer', () => {
+  const referrer = (mediaType: string) => ({
+    digest: `sha256:${'a'.repeat(64)}`,
+    bytes: Buffer.alloc(0),
+    layer: { mediaType, digest: `sha256:${'b'.repeat(64)}`, size: 1 },
+    config: undefined,
+  });
+
+  it('accepts a referrer whose layer is of the bundle media type', () => {
+    expect(() => requireBundleLayer(referrer(MEDIA_TYPE_BUNDLE))).not.toThrow();
+  });
+
+  it('refuses a referrer whose layer is of another media type', () => {
+    expect(() => requireBundleLayer(referrer('application/vnd.example.layer+json'))).toThrow(ArtifactCorruptError);
+    expect(() => requireBundleLayer(referrer(''))).toThrow(ArtifactCorruptError);
   });
 });
 

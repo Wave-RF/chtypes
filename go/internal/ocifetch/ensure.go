@@ -1396,12 +1396,13 @@ func (l *layout) bundleReferrers(layers map[Digest]bool) map[Digest][]localRefer
 	return out
 }
 
-// verifyLocalBundle returns the first of refs whose one layer is a bundle
-// that verifies under trustedKeys and whose statement validates against
-// layerDigest (and against platform and request, when platform is not nil).
+// verifyLocalBundle returns the first of refs whose one layer, of the bundle
+// media type, is a bundle that verifies under trustedKeys and whose statement
+// validates against layerDigest (and against platform and request, when
+// platform is not nil).
 func verifyLocalBundle(l *layout, refs []localReferrer, trustedKeys []ed25519.PublicKey, layerDigest Digest, platform *Platform, request string) *verifiedStatement {
 	for _, ref := range refs {
-		if len(ref.manifest.Layers) != 1 {
+		if len(ref.manifest.Layers) != 1 || ref.manifest.Layers[0].MediaType != MediaTypeBundle {
 			continue
 		}
 		bundleBody, ok := l.readBlob(ref.manifest.Layers[0].Digest)

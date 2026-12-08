@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -271,6 +272,65 @@ func TestEnsureUntrustedWithoutMatchingKey(t *testing.T) {
 	var fe *FetchError
 	if !errors.As(err, &fe) || fe.Code != CodeArtifactUntrusted {
 		t.Fatalf("error = %v, want CHTYPES_ARTIFACT_UNTRUSTED", err)
+	}
+}
+
+// relayerSignature replaces the registry's one signature referrer with a
+// copy whose single layer, the same valid bundle, has mediaType.
+func relayerSignature(t *testing.T, reg *fakeRegistry, mediaType string) {
+	t.Helper()
+	listingKey := ""
+	for key := range reg.routes {
+		if strings.HasPrefix(key, "referrers/") {
+			listingKey = key
+		}
+	}
+	var listing ImageIndex
+	if err := json.Unmarshal(reg.routes[listingKey], &listing); err != nil || len(listing.Manifests) != 1 {
+		t.Fatalf("the registry's referrers listing: %v, %d entries", err, len(listing.Manifests))
+	}
+	var wrapper ImageManifest
+	if err := json.Unmarshal(reg.routes["manifests/"+string(listing.Manifests[0].Digest)], &wrapper); err != nil {
+		t.Fatalf("the signature referrer's manifest: %v", err)
+	}
+	wrapper.Layers[0].MediaType = mediaType
+	wrapperBytes, err := json.Marshal(wrapper)
+	if err != nil {
+		t.Fatalf("marshal the referrer manifest: %v", err)
+	}
+	listing.Manifests[0].Digest = digestOf(wrapperBytes)
+	listing.Manifests[0].Size = int64(len(wrapperBytes))
+	listingBytes, err := json.Marshal(listing)
+	if err != nil {
+		t.Fatalf("marshal the referrers listing: %v", err)
+	}
+	reg.routes["manifests/"+string(listing.Manifests[0].Digest)] = wrapperBytes
+	reg.routes[listingKey] = listingBytes
+}
+
+// A signature referrer is one layer of the bundle media type: the valid
+// bundle under another layer media type is skipped, and counted.
+func TestEnsureSkipsASignatureReferrerWhoseLayerIsNotABundle(t *testing.T) {
+	reg, _ := buildFakeRegistry(t)
+	relayerSignature(t, reg, "application/vnd.example.layer+json")
+	srv := httptest.NewServer(reg.handler())
+	defer srv.Close()
+
+	_, err := Ensure(context.Background(), Request{Spelling: "26.8", Platform: "linux-arm64"}, testOptions(t, srv.URL))
+	if !errors.Is(err, ErrArtifactUntrusted) {
+		t.Fatalf("Ensure: %v, want %v", err, ErrArtifactUntrusted)
+	}
+	if want := "unreadable referrers skipped: 1"; !strings.Contains(err.Error(), want) {
+		t.Fatalf("Ensure: %q does not contain %q", err, want)
+	}
+
+	// The same rewrite with the bundle media type still verifies.
+	reg, _ = buildFakeRegistry(t)
+	relayerSignature(t, reg, MediaTypeBundle)
+	srv2 := httptest.NewServer(reg.handler())
+	defer srv2.Close()
+	if _, err := Ensure(context.Background(), Request{Spelling: "26.8", Platform: "linux-arm64"}, testOptions(t, srv2.URL)); err != nil {
+		t.Fatalf("Ensure with the bundle media type: %v", err)
 	}
 }
 

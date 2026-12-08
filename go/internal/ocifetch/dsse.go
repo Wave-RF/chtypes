@@ -153,8 +153,9 @@ func verifyBundle(body []byte, trustedKeys []ed25519.PublicKey) (bundleVerifyRes
 
 // skippedDetail is what a CHTYPES_ARTIFACT_UNTRUSTED message ends with when
 // n referrers of the signature artifactType were skipped as unreadable: ones
-// that could not be fetched, are not one layer, or hold no bundle this
-// fetcher reads (docs/guides/fetch-v1.md §4). It is empty for n == 0.
+// that could not be fetched, are not one layer of the bundle media type, or
+// hold no bundle this fetcher reads (docs/guides/fetch-v1.md §4). It is empty
+// for n == 0.
 func skippedDetail(n int) string {
 	if n == 0 {
 		return ""
