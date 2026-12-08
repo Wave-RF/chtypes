@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "source": {
-    "generator_commit": "008e3f1ba0c34fc8548e573a4ccec00ca0c20307",
+    "generator_commit": "9c622d455faaf3251a7b12ab6c0ff361dfe1b2de",
     "go_sum_sha256": "e998462ee1660f7d0b42c45fd0e16ddef8c688e81aaa22c466ada3c69565eec9"
   },
   "cases": [
@@ -2716,7 +2716,7 @@
         "lock_after": null,
         "tags": null,
         "records_intact": [],
-        "message_contains": null,
+        "message_contains": "unreadable referrers skipped: 1",
         "message_excludes": [],
         "resolutions": null,
         "prune": null,

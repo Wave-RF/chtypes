@@ -29,6 +29,7 @@ from chtypes._ocifetch import _constants as C
 from chtypes._ocifetch._errors import ArtifactCorruptError
 
 __all__ = [
+    "SkippedReferrers",
     "Statement",
     "TrustedKey",
     "UnreadableBundle",
@@ -39,6 +40,7 @@ __all__ = [
     "env_trusted_keys",
     "pae_encode",
     "release_trusted_keys",
+    "skipped_detail",
     "verify_bundle",
 ]
 
@@ -69,6 +71,26 @@ class UnreadableBundle:
     """A document that is not a signature bundle this fetcher reads, and why."""
 
     reason: str
+
+
+@dataclass
+class SkippedReferrers:
+    """What a search for a verifying signature passed over.
+
+    `unreadable` counts the referrers of the signature artifactType skipped
+    before any signature check: ones that could not be fetched, are not one
+    layer of the bundle media type, or hold no bundle this fetcher reads
+    (docs/guides/fetch-v1.md §4). A readable bundle no trusted key signed is
+    not counted.
+    """
+
+    unreadable: int = 0
+
+
+def skipped_detail(n: int) -> str:
+    """What a CHTYPES_ARTIFACT_UNTRUSTED message ends with after `n` unreadable
+    referrers were skipped; empty for 0."""
+    return "" if n == 0 else f"; unreadable referrers skipped: {n}"
 
 
 def _hex_to_bytes(s: str) -> bytes:

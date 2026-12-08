@@ -14,8 +14,10 @@ import {
   checkArtifactStatement,
   checkGenericStatement,
   dssePAE,
+  isReadableBundle,
   parseJsonNoDuplicates,
   parseStatement,
+  skippedDetail,
   verifyBundleSignature,
   verifyEd25519,
   versionWithinRequest,
@@ -142,6 +144,46 @@ describe('verifyBundleSignature', () => {
     };
     const result = verifyBundleSignature(Buffer.from(JSON.stringify(bundle)), [trusted]);
     expect(result).toBeUndefined();
+  });
+});
+
+describe('isReadableBundle', () => {
+  const { trusted, privateKey } = freshKey();
+  const good = bundleFor(statementFor(), privateKey, trusted.keyid);
+  const edit = (change: (envelope: Record<string, unknown>) => void): Buffer => {
+    const doc = JSON.parse(good.toString('utf8')) as { dsseEnvelope: Record<string, unknown> };
+    change(doc.dsseEnvelope);
+    return Buffer.from(JSON.stringify(doc), 'utf8');
+  };
+
+  it('reads a bundle whether or not a trusted key signed it', () => {
+    expect(isReadableBundle(good)).toBe(true);
+    expect(verifyBundleSignature(good, [trusted])?.signedBy).toBe(trusted.keyid);
+    expect(verifyBundleSignature(good, [freshKey().trusted])).toBeUndefined();
+  });
+
+  it.each([
+    ['not JSON', Buffer.from('not json\n', 'utf8')],
+    ['empty', Buffer.alloc(0)],
+    ['a JSON array', Buffer.from('[]\n', 'utf8')],
+    ['a JSON string', Buffer.from('"text"', 'utf8')],
+    ['no envelope', Buffer.from('{"mediaType":"application/vnd.example.bundle+json"}', 'utf8')],
+    ['another payloadType', edit((e) => { e['payloadType'] = 'application/vnd.example.payload+json'; })],
+    ['a payload that is not base64', edit((e) => { e['payload'] = 'not base64 !'; })],
+    ['a payload that is not a string', edit((e) => { e['payload'] = 7; })],
+    ['no signatures', edit((e) => { e['signatures'] = []; })],
+    ['signatures that are not a list', edit((e) => { e['signatures'] = {}; })],
+  ])('does not read %s, and it does not verify', (_name, bytes) => {
+    expect(isReadableBundle(bytes)).toBe(false);
+    expect(verifyBundleSignature(bytes, [trusted])).toBeUndefined();
+  });
+});
+
+describe('skippedDetail', () => {
+  it('is empty when nothing was skipped, and names the count otherwise', () => {
+    expect(skippedDetail(0)).toBe('');
+    expect(skippedDetail(1)).toBe('; unreadable referrers skipped: 1');
+    expect(skippedDetail(3)).toBe('; unreadable referrers skipped: 3');
   });
 });
 

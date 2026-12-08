@@ -486,6 +486,28 @@ def test_ensure_no_bundle_verifies_beside_an_unreadable_one_is_untrusted(
         ensure(Request("26.8"), _options(tree, tmp_path, platform="linux-arm64"))
 
 
+def test_ensure_untrusted_says_how_many_unreadable_referrers_it_skipped(tmp_path: Path) -> None:
+    """Two unreadable referrers and a readable bundle no trusted key signed:
+    the message counts the two."""
+    tree = build_tree(tmp_path / "registry")
+    _unlist_valid_referrer(tree)
+    _list_referrer(tree, [_put_blob(tree, _UNREADABLE_BUNDLES["not-json"])])
+    _list_referrer(tree, [_put_blob(tree, _other_key_bundle(tree))])
+    _list_referrer(tree, [_put_blob(tree, b"one"), _put_blob(tree, b"two")])
+    with pytest.raises(ArtifactUntrustedError) as excinfo:
+        ensure(Request("26.8"), _options(tree, tmp_path, platform="linux-arm64"))
+    assert str(excinfo.value).endswith("; unreadable referrers skipped: 2")
+
+
+def test_ensure_untrusted_with_nothing_skipped_has_no_count(tmp_path: Path) -> None:
+    tree = build_tree(tmp_path / "registry")
+    _unlist_valid_referrer(tree)
+    _list_referrer(tree, [_put_blob(tree, _other_key_bundle(tree))])
+    with pytest.raises(ArtifactUntrustedError) as excinfo:
+        ensure(Request("26.8"), _options(tree, tmp_path, platform="linux-arm64"))
+    assert "skipped" not in str(excinfo.value)
+
+
 @pytest.mark.parametrize("kind", sorted(_UNREADABLE_BUNDLES))
 def test_ensure_frozen_unreadable_pinned_bundle_is_untrusted(tmp_path: Path, kind: str) -> None:
     """`--frozen` verifies the one bundle the lock pins: an unreadable one is

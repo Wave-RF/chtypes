@@ -420,12 +420,13 @@ func buildTrustReferrerRefusedCases(fs *FileSet) []Case {
 	// multiple-referrers-none-valid-one-unreadable: two referrers of the
 	// signature artifactType, in this order: one whose layer is a JSON object
 	// with no dsseEnvelope, then a bundle of the statement signed by the other
-	// key.
+	// key. The message counts the first and not the second.
 	art, statement := mk(1)
 	layerDesc := tree.PutBlob(C.MediaTypes.Bundle, otherShapeBundle())
 	tree.AddReferrer(art.ManifestDesc.Digest, buildReferrerManifest(tree, art.ManifestDesc, C.MediaTypes.Bundle, layerDesc))
 	attachSignatureReferrer(tree, art.ManifestDesc, signBundle(otherKey.KeyID, otherKey.Private, statement))
 	addCase("multiple-referrers-none-valid-one-unreadable", "t-none-valid-one-unreadable", art, "CHTYPES_ARTIFACT_UNTRUSTED")
+	cases[len(cases)-1].Expect.MessageContains = strp(skippedOne)
 
 	// bundle-statement-invalid-after-valid-signature-first: two referrers of
 	// the signature artifactType, in this order: a bundle the test key signed
@@ -457,6 +458,10 @@ func buildTrustReferrerRefusedCases(fs *FileSet) []Case {
 	flushTrees(fs, tree)
 	return cases
 }
+
+// skippedOne is what a CHTYPES_ARTIFACT_UNTRUSTED message says after one
+// referrer of the signature artifactType was skipped as unreadable.
+const skippedOne = "unreadable referrers skipped: 1"
 
 // otherShapeBundle is a JSON object with a mediaType and no dsseEnvelope.
 func otherShapeBundle() []byte {

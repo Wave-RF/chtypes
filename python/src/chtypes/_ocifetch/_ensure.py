@@ -28,10 +28,13 @@ from chtypes._ocifetch import _channel
 from chtypes._ocifetch import _constants as C
 from chtypes._ocifetch import _revocation as _rev
 from chtypes._ocifetch._dsse import (
+    SkippedReferrers,
     TrustedKey,
+    UnreadableBundle,
     VerifiedBundle,
     check_bundle_bytes,
     env_trusted_keys,
+    skipped_detail,
 )
 from chtypes._ocifetch._errors import (
     ArtifactCorruptError,
@@ -454,6 +457,7 @@ def _find_verified_signature(
     retry: RetryPolicy,
     trusted_keys: tuple[TrustedKey, ...],
     scratch_root: Path,
+    skipped: SkippedReferrers | None = None,
 ):
     """`_find_verified_signature_listing` without the listing."""
     return _find_verified_signature_listing(
@@ -463,6 +467,7 @@ def _find_verified_signature(
         retry=retry,
         trusted_keys=trusted_keys,
         scratch_root=scratch_root,
+        skipped=skipped,
     )[0]
 
 
@@ -474,6 +479,7 @@ def _find_verified_signature_listing(
     retry: RetryPolicy,
     trusted_keys: tuple[TrustedKey, ...],
     scratch_root: Path,
+    skipped: SkippedReferrers | None = None,
 ) -> tuple[tuple | None, ReferrerListing]:
     """Try every referrer bundle of `manifest_digest` until one verifies.
 
@@ -487,7 +493,9 @@ def _find_verified_signature_listing(
     not a bundle this fetcher reads (`_dsse.check_bundle`); and one whose
     signatures do not verify under a trusted key. Returns `None`, never
     raises, when no referrer verifies; the caller then decides whether that
-    is UNTRUSTED or an allow-unsigned fallback.
+    is UNTRUSTED or an allow-unsigned fallback. `skipped`, when given, counts
+    the referrers skipped before any signature check, for that UNTRUSTED
+    message (`_dsse.skipped_detail`).
 
     Two things are raised at once and end the search: a 410 (§2), and the
     `ArtifactCorruptError` of a bundle whose signature verified under a
@@ -495,6 +503,8 @@ def _find_verified_signature_listing(
     (`statement-duplicate-key` expects `CHTYPES_ARTIFACT_CORRUPT`, not
     `CHTYPES_ARTIFACT_UNTRUSTED`).
     """
+    if skipped is None:
+        skipped = SkippedReferrers()
     listing = read_listing(bases, manifest_digest, policy=policy, retry=retry)
     for ref in listing.signatures:
         try:
@@ -505,6 +515,7 @@ def _find_verified_signature_listing(
         except GoneHttpError:
             raise
         except (TransportError, FetchError):
+            skipped.unreadable += 1
             continue
         tmp_dir = tempfile.mkdtemp(dir=str(scratch_root))
         try:
@@ -522,12 +533,15 @@ def _find_verified_signature_listing(
         except GoneHttpError:
             raise
         except (TransportError, FetchError):
+            skipped.unreadable += 1
             continue
         finally:
             shutil.rmtree(tmp_dir, ignore_errors=True)
         checked = check_bundle_bytes(bundle_bytes, trusted_keys)
         if isinstance(checked, VerifiedBundle):
             return (checked, blob_desc.digest, ref.digest), listing
+        if isinstance(checked, UnreadableBundle):
+            skipped.unreadable += 1
     return None, listing
 
 
@@ -677,6 +691,7 @@ def _resolve_other_platform_pins(
             bases, manifest_digest, policy=policy, retry=retry
         )
         layer_desc = manifest_layer_descriptor(other_manifest_doc)
+        skipped = SkippedReferrers()
         found, listing = _find_verified_signature_listing(
             bases,
             manifest_digest,
@@ -684,10 +699,12 @@ def _resolve_other_platform_pins(
             retry=retry,
             trusted_keys=trusted_keys,
             scratch_root=scratch_root,
+            skipped=skipped,
         )
         if found is None:
             raise ArtifactUntrustedError(
                 f"chtypes: --lock: no trusted signature for {request_spelling} ({key})"
+                f"{skipped_detail(skipped.unreadable)}"
             )
         verified, bundle_digest, _referrer_digest = found
         statement = verified.statement
@@ -890,6 +907,7 @@ def _ensure_floating(
     layer_desc = manifest_layer_descriptor(manifest_doc)
 
     trusted_keys = options.resolved_trusted_keys()
+    skipped = SkippedReferrers()
     found, listing = _find_verified_signature_listing(
         bases,
         platform_desc.digest,
@@ -897,6 +915,7 @@ def _ensure_floating(
         retry=retry,
         trusted_keys=trusted_keys,
         scratch_root=scratch_root,
+        skipped=skipped,
     )
 
     warnings: list[str] = []
@@ -904,6 +923,7 @@ def _ensure_floating(
         if not options.resolved_allow_unsigned():
             raise ArtifactUntrustedError(
                 f"chtypes: no trusted signature for {request.spelling} ({platform_key})"
+                f"{skipped_detail(skipped.unreadable)}"
             )
         warnings.append("CHTYPES_ALLOW_UNSIGNED: no trusted signature found; proceeding unsigned")
         config_desc = manifest_config_descriptor(manifest_doc)
@@ -1778,6 +1798,7 @@ def _fetch_signed_impl(repository: str, ref: str, predicate_type: str, options: 
         )
 
     layer_desc = manifest_single_layer(doc)
+    skipped = SkippedReferrers()
     found = _find_verified_signature(
         bases,
         manifest_digest,
@@ -1785,12 +1806,16 @@ def _fetch_signed_impl(repository: str, ref: str, predicate_type: str, options: 
         retry=retry,
         trusted_keys=trusted_keys,
         scratch_root=scratch_root,
+        skipped=skipped,
     )
     bundle_digest: str | None = None
     statement_predicate: dict | None = None
     if found is None:
         if not options.resolved_allow_unsigned():
-            raise ArtifactUntrustedError(f"chtypes: no trusted signature for {repository}@{ref}")
+            raise ArtifactUntrustedError(
+                f"chtypes: no trusted signature for {repository}@{ref}"
+                f"{skipped_detail(skipped.unreadable)}"
+            )
     else:
         verified, bundle_digest, _referrer_digest = found
         if verified.statement.predicate_type != predicate_type:

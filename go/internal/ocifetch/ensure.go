@@ -1487,12 +1487,14 @@ func FetchSigned(ctx context.Context, repositorySuffix, ref, predicateType strin
 	if err != nil {
 		return nil, err
 	}
+	skipped := 0
 	for _, cand := range candidates {
 		body, bundleDigest, bundleManifestDigest, ferr := s.fetchReferrerContent(ctx, bases, cand)
 		if isGone(ferr) {
 			return nil, ferr
 		}
 		if ferr != nil {
+			skipped++
 			continue
 		}
 		vr, verr := verifyBundle(body, ro.trustedKeys)
@@ -1500,6 +1502,9 @@ func FetchSigned(ctx context.Context, repositorySuffix, ref, predicateType strin
 			return nil, newError(CodeArtifactCorrupt, ref, "", base, verr, "signed statement is corrupt: %v", verr)
 		}
 		if !vr.verified {
+			if vr.unreadable {
+				skipped++
+			}
 			continue
 		}
 		if cerr := validateStatement(vr.statement, predicateType, layerDesc.Digest, nil, ""); cerr != nil {
@@ -1519,7 +1524,7 @@ func FetchSigned(ctx context.Context, repositorySuffix, ref, predicateType strin
 			Warnings: []string{"chtypes: no signature found; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned"},
 		}, nil
 	}
-	return nil, newError(CodeArtifactUntrusted, ref, "", base, nil, "no referrer signature verifies under a trusted key")
+	return nil, newError(CodeArtifactUntrusted, ref, "", base, nil, "no referrer signature verifies under a trusted key%s", skippedDetail(skipped))
 }
 
 // ensureFrozen implements --frozen: skip resolution entirely, fetch the

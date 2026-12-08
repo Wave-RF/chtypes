@@ -172,12 +172,14 @@ func (s *session) verifyManifestTrustListing(ctx context.Context, bases []string
 		return nil, nil, nil, err
 	}
 
+	skipped := 0
 	for _, cand := range listing.signatures {
 		body, bundleDigest, bundleManifestDigest, ferr := s.fetchReferrerContent(ctx, bases, cand)
 		if isGone(ferr) {
 			return nil, nil, nil, ferr
 		}
 		if ferr != nil {
+			skipped++
 			continue
 		}
 		vr, verr := verifyBundle(body, trustedKeys)
@@ -185,6 +187,9 @@ func (s *session) verifyManifestTrustListing(ctx context.Context, bases []string
 			return nil, nil, nil, newError(CodeArtifactCorrupt, request, platform.Key, "", verr, "signed statement is corrupt: %v", verr)
 		}
 		if !vr.verified {
+			if vr.unreadable {
+				skipped++
+			}
 			continue
 		}
 		if cerr := validateStatement(vr.statement, PredicateTypeArtifact, layerDigest, &platform, request); cerr != nil {
@@ -201,7 +206,7 @@ func (s *session) verifyManifestTrustListing(ctx context.Context, bases []string
 		return nil, listing, []string{"chtypes: no referrer signature verified under a trusted key; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned"}, nil
 	}
 	return nil, nil, nil, newError(CodeArtifactUntrusted, request, platform.Key, "", nil,
-		"no referrer signature for manifest %s verifies under a trusted key", manifestDigest)
+		"no referrer signature for manifest %s verifies under a trusted key%s", manifestDigest, skippedDetail(skipped))
 }
 
 // verifiedStatement is the accepted signature for one signed object.

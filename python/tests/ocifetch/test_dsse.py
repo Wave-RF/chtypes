@@ -16,6 +16,7 @@ from chtypes._ocifetch._dsse import (
     check_bundle_bytes,
     loads_no_duplicate_keys,
     pae_encode,
+    skipped_detail,
     verify_bundle,
 )
 from chtypes._ocifetch._errors import ArtifactCorruptError
@@ -33,6 +34,12 @@ def test_pae_encode_matches_dsse_spec_example() -> None:
 
 def test_pae_encode_empty_body() -> None:
     assert pae_encode("t", b"") == b"DSSEv1 1 t 0 "
+
+
+def test_skipped_detail_counts_and_is_empty_for_none() -> None:
+    assert skipped_detail(0) == ""
+    assert skipped_detail(1) == "; unreadable referrers skipped: 1"
+    assert skipped_detail(3) == "; unreadable referrers skipped: 3"
 
 
 def test_loads_no_duplicate_keys_accepts_normal_json() -> None:

@@ -270,6 +270,44 @@ fn listing_index(
     Ok(None)
 }
 
+/// What a `CHTYPES_ARTIFACT_UNTRUSTED` message ends with after `n` referrers of
+/// the signature artifactType were skipped as unreadable: ones that could not
+/// be fetched, are not one layer of the bundle media type, or hold no bundle
+/// this fetcher reads (docs/guides/fetch-v1.md §4). Empty for 0.
+fn skipped_detail(n: usize) -> String {
+    if n == 0 {
+        String::new()
+    } else {
+        format!("; unreadable referrers skipped: {n}")
+    }
+}
+
+/// The first of `candidates` whose bundle verifies under a trusted key. A
+/// candidate that does not verify is passed over, whatever the reason
+/// ([`check_one`]); only what `check_one` returns as an `Err` ends the search.
+/// When none verifies, the error says how many were skipped as unreadable.
+fn first_verified(
+    source: &Source<'_>,
+    subject_digest: &str,
+    candidates: &[Descriptor],
+    trust: &[TrustedKey],
+) -> Result<VerifiedStatement> {
+    let mut skipped = 0;
+    for d in candidates {
+        match check_one(source, d, trust)? {
+            BundleCheck::Verified(stmt) => return Ok(stmt),
+            BundleCheck::Unreadable(_) => skipped += 1,
+            BundleCheck::NotVerified => {}
+        }
+    }
+    Err(Error::ArtifactUntrusted(format!(
+        "no referrer of {subject_digest} (checked the referrers API and the fallback tag) \
+         carries a {} signature that verifies under a trusted key{}",
+        constants::MEDIA_TYPE_BUNDLE,
+        skipped_detail(skipped)
+    )))
+}
+
 /// [`find_trusted_statement`] over a listing read once ([`read_listing`]),
 /// which it returns beside the statement: an install, a lock and an update read
 /// their revocation candidates from it at no extra listing request.
@@ -279,44 +317,21 @@ pub fn trusted_statement_with_listing(
     trust: &[TrustedKey],
 ) -> Result<(VerifiedStatement, Listing)> {
     let listing = read_listing(source, subject_digest)?;
-    let mut verified = None;
-    for d in &listing.signatures {
-        if let BundleCheck::Verified(stmt) = check_one(source, d, trust)? {
-            verified = Some(stmt);
-            break;
-        }
-    }
-    match verified {
-        Some(stmt) => Ok((stmt, listing)),
-        None => Err(Error::ArtifactUntrusted(format!(
-            "no referrer of {subject_digest} (checked the referrers API and the fallback tag) \
-             carries a {} signature that verifies under a trusted key",
-            constants::MEDIA_TYPE_BUNDLE
-        ))),
-    }
+    let stmt = first_verified(source, subject_digest, &listing.signatures, trust)?;
+    Ok((stmt, listing))
 }
 
 /// Find a referrer of `subject_digest` whose bundle verifies under a
 /// trusted key, trying every candidate (a key rotation adds a second
-/// bundle, never a second signature in one envelope) before giving up.
-/// A candidate that does not verify is passed over, whatever the reason
-/// ([`check_one`]); only what `check_one` returns as an `Err` ends the search.
+/// bundle, never a second signature in one envelope) before giving up
+/// ([`first_verified`]).
 pub fn find_trusted_statement(
     source: &Source<'_>,
     subject_digest: &str,
     trust: &[TrustedKey],
 ) -> Result<VerifiedStatement> {
     let candidates = find_candidates(source, subject_digest, constants::MEDIA_TYPE_BUNDLE)?;
-    for d in &candidates {
-        if let BundleCheck::Verified(stmt) = check_one(source, d, trust)? {
-            return Ok(stmt);
-        }
-    }
-    Err(Error::ArtifactUntrusted(format!(
-        "no referrer of {subject_digest} (checked the referrers API and the fallback tag) \
-         carries a {} signature that verifies under a trusted key",
-        constants::MEDIA_TYPE_BUNDLE
-    )))
+    first_verified(source, subject_digest, &candidates, trust)
 }
 
 /// Find the single referrer of `subject_digest` whose `artifactType` is
@@ -735,6 +750,48 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Two unreadable referrers and a readable bundle no trusted key signed:
+    /// the message counts the two, and counts nothing when none was skipped.
+    #[test]
+    fn untrusted_says_how_many_unreadable_referrers_were_skipped() {
+        let signer = key(7);
+        let mut tree = Tree::new("skipped-count");
+        tree.refer_bundle(b"not json");
+        tree.refer_bundle(&bundle(&key(8), &statement()));
+        let one = tree.blob(b"one", constants::MEDIA_TYPE_BUNDLE);
+        let two = tree.blob(b"two", constants::MEDIA_TYPE_BUNDLE);
+        tree.refer(vec![one, two]);
+        for found in tree.search(&trust(&signer)) {
+            match found {
+                Err(Error::ArtifactUntrusted(detail)) => assert!(
+                    detail.ends_with("; unreadable referrers skipped: 2"),
+                    "{detail}"
+                ),
+                Err(e) => panic!("{e}"),
+                Ok(_) => panic!("verified"),
+            }
+        }
+
+        let mut tree = Tree::new("skipped-none");
+        tree.refer_bundle(&bundle(&key(8), &statement()));
+        for found in tree.search(&trust(&signer)) {
+            match found {
+                Err(Error::ArtifactUntrusted(detail)) => {
+                    assert!(!detail.contains("skipped"), "{detail}")
+                }
+                Err(e) => panic!("{e}"),
+                Ok(_) => panic!("verified"),
+            }
+        }
+    }
+
+    #[test]
+    fn skipped_detail_counts_and_is_empty_for_none() {
+        assert_eq!(skipped_detail(0), "");
+        assert_eq!(skipped_detail(1), "; unreadable referrers skipped: 1");
+        assert_eq!(skipped_detail(3), "; unreadable referrers skipped: 3");
     }
 
     #[test]

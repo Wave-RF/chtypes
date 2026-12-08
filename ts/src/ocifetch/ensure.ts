@@ -27,7 +27,7 @@ import {
   SPELLING_REGEX,
   TAGS_LIST_MAX_BYTES,
 } from './constants.gen.js';
-import { checkArtifactStatement, checkGenericStatement, parseStatement, type TrustResult, verifyAnyReferrerBundle, verifyBundleSignature } from './dsse.js';
+import { checkArtifactStatement, checkGenericStatement, parseStatement, skippedDetail, type SkippedReferrers, type TrustResult, verifyAnyReferrerBundle, verifyBundleSignature } from './dsse.js';
 import {
   ArtifactCorruptError,
   ArtifactMissingError,
@@ -747,6 +747,7 @@ export async function verifyManifestTrust(
 ): Promise<ManifestTrust> {
   const info = platformInfo(platform);
   const listing = await readListing([repositoryRoot], manifest.digest, { ...baseReqOptions, maxBytes: 0 });
+  const skipped: SkippedReferrers = { unreadable: 0 };
   const trust = await verifyAnyReferrerBundle(
     repositoryRoot,
     manifest.digest,
@@ -760,13 +761,15 @@ export async function verifyManifestTrust(
       }),
     { ...baseReqOptions, maxBytes: 0 },
     listing.signatures,
+    skipped,
   );
   if (trust === undefined) {
     if (!allowUnsigned(options)) {
       throw new ArtifactUntrustedError(
-        activeChannel().overridable
+        (activeChannel().overridable
           ? `chtypes: no referrer of ${manifest.digest} verified under a trusted key (CHTYPES_ALLOW_UNSIGNED=1 to proceed anyway)`
-          : `chtypes: no referrer of ${manifest.digest} verified under the staging key ${activeChannel().keys.map((k) => k.keyid).join(', ')}`,
+          : `chtypes: no referrer of ${manifest.digest} verified under the staging key ${activeChannel().keys.map((k) => k.keyid).join(', ')}`) +
+          skippedDetail(skipped.unreadable),
       );
     }
     const predicate = await unsignedPredicateFallback(repositoryRoot, manifest, request, info, baseReqOptions);
@@ -1193,6 +1196,7 @@ export async function fetchSigned(
   const manifest = await fetchManifestByDigest([repository], ref, { ...baseReqOptions, maxBytes: 0 });
   const layerBytes = await fetchBlobBytesByDigest([repository], manifest.layer, { ...baseReqOptions, maxBytes: 0 });
 
+  const skipped: SkippedReferrers = { unreadable: 0 };
   const trust = await verifyAnyReferrerBundle(
     repository,
     manifest.digest,
@@ -1200,9 +1204,11 @@ export async function fetchSigned(
     trustedKeys,
     (statement) => checkGenericStatement(statement, predicateType, manifest.layer.digest),
     { ...baseReqOptions, maxBytes: 0 },
+    undefined,
+    skipped,
   );
   if (trust === undefined && !allowUnsigned(options)) {
-    throw new ArtifactUntrustedError(`chtypes: no referrer of ${manifest.digest} verified under a trusted key`);
+    throw new ArtifactUntrustedError(`chtypes: no referrer of ${manifest.digest} verified under a trusted key${skippedDetail(skipped.unreadable)}`);
   }
 
   const dest = await installBlob(root, hexOfDigest(manifest.layer.digest), layerBytes);
