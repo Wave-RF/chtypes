@@ -67,10 +67,11 @@ WHAT "PASS" MEANS, for every enrolled binding:
      against an older case table — never counts, even if every result in it
      says "pass");
   4. every (case, transport) pair in each corpus whose transport is "file"
-     or "http" is present, with verdict "pass", across that binding's
-     toolchain-leg reports for that corpus, with no extras (a toolchain-leg
-     report is never expected to attempt the "registry" transport, so one is
-     never an "extra" relative to those reports alone — see point 5);
+     or "http" is present exactly once, with verdict "pass", in EACH of that
+     binding's toolchain-leg reports for that corpus (one leg's row never
+     stands in for another's), with no extras (a toolchain-leg report is
+     never expected to attempt the "registry" transport, so one is never an
+     "extra" relative to those reports alone — see point 5);
   5. every fetch-v1 (case, transport="registry") pair is present, with
      verdict "pass", in some report for that binding whose toolchain is
      exactly "registry" (the v1-network job's own report). The fetch-v2
@@ -339,23 +340,25 @@ def check_binding(
     problems: list[str] = []
     own_reports = [r for r in reports if r.get("binding") == binding and "_parse_error" not in r]
 
+    non_registry_required = {(cid, t) for cid, t in required_pairs if t != "registry"}
+    registry_required = {(cid, t) for cid, t in required_pairs if t == "registry"}
+
+    # Each toolchain leg's report is judged on its own: one leg's row never
+    # stands in for another leg's missing one.
     for toolchain in TOOLCHAINS[binding]:
         matching = [r for r in own_reports if r.get("toolchain") == toolchain]
         if not matching:
             problems.append(f"{tag}: missing report for toolchain {toolchain!r}")
             continue
+        if len(matching) > 1:
+            problems.append(f"{tag}/{toolchain}: {len(matching)} reports name this leg, want one")
         for r in matching:
             if r.get("cases_sha256") != cases_sha256:
                 problems.append(
                     f"{tag}/{toolchain}: cases_sha256 {r.get('cases_sha256')!r} does not match the head's "
                     f"{of_cases} ({cases_sha256!r}) — stale report"
                 )
-
-    non_registry_required = {(cid, t) for cid, t in required_pairs if t != "registry"}
-    registry_required = {(cid, t) for cid, t in required_pairs if t == "registry"}
-
-    toolchain_reports = [r for r in own_reports if r.get("toolchain") in TOOLCHAINS[binding]]
-    problems += _check_pairs(f"{tag} (toolchain legs)", toolchain_reports, non_registry_required, allow_registry=False)
+            problems += _check_pairs(f"{tag}/{toolchain}", [r], non_registry_required, allow_registry=False)
 
     if corpus != V1_CORPUS:
         return problems  # no leg runs the fetch-v2 registry pairs (see point 5 above)
@@ -394,7 +397,10 @@ def _check_pairs(label: str, reports: list[dict[str, Any]], required: set[tuple[
                 continue  # toolchain-leg reports never attempt registry; not an "extra" to flag twice
             problems.append(f"{label}: extra result not in cases.json: case {pair[0]!r} transport {pair[1]!r}")
             continue
-        if any(v != "pass" for v in verdicts):
+        if len(reports) == 1 and len(verdicts) > 1:
+            problems.append(f"{label}: duplicated result: case {pair[0]!r} transport {pair[1]!r} "
+                            f"has {len(verdicts)} rows {verdicts}, want one")
+        elif any(v != "pass" for v in verdicts):
             problems.append(f"{label}: case {pair[0]!r} transport {pair[1]!r} did not pass: {verdicts}")
 
     return problems
@@ -591,19 +597,24 @@ def selftest() -> None:
         def dump(d: Path, name: str, doc: Any) -> None:
             (d / name).write_text(json.dumps(doc))
 
-        # The one all-green set every plant below starts from: "go" enrolled,
-        # every one of its legs' files.
+        # The one all-green set every plant below starts from: "go" (one
+        # toolchain leg) and "python" (three) enrolled, every one of their
+        # legs' files.
         (enrolled_dir / "go").touch()
+        (enrolled_dir / "python").touch()
         green = tmp / "green"
         green.mkdir()
-        for leg in legs_of("go"):
+        for leg in legs_of("go") + legs_of("python"):
             if leg.job == CONFORMANCE_JOB:
-                dump(green, leg.report, report("go", leg.toolchain, rows(cases_doc, registry=False), cases_sha))
+                dump(green, leg.report, report(leg.binding, leg.toolchain, rows(cases_doc, registry=False), cases_sha))
                 assert leg.v2_report
-                dump(green, leg.v2_report, report("go", leg.toolchain, rows(v2_cases_doc, registry=False), v2_sha))
+                dump(green, leg.v2_report,
+                     report(leg.binding, leg.toolchain, rows(v2_cases_doc, registry=False), v2_sha))
             else:
-                dump(green, leg.report, report("go", leg.toolchain, rows(cases_doc, registry=True), cases_sha))
+                dump(green, leg.report, report(leg.binding, leg.toolchain, rows(cases_doc, registry=True), cases_sha))
             cli_write_status(green / leg.status, leg, 0)
+        py_last = legs_of("python")[-2]  # the last of python's toolchain legs
+        assert py_last.job == CONFORMANCE_JOB and py_last.toolchain == TOOLCHAINS["python"][-1], py_last
         conf_leg = legs_of("go")[0]
         net_leg = legs_of("go")[-1]
         assert conf_leg.job == CONFORMANCE_JOB and net_leg.job == NETWORK_JOB
@@ -615,6 +626,7 @@ def selftest() -> None:
         assert code == 0 and not problems, f"the all-green set must pass:\n{out}"
         assert out.splitlines()[-1].startswith("v1-parity: pass ("), f"the last line is not the pass verdict:\n{out}"
         assert f"{conf_leg.name}: exit 0" in out and f"{net_leg.name}: exit 0" in out, out
+        assert "v1-parity: pass (2 enrolled binding(s), 6 leg(s) exited 0" in out, out
         assert "1 registry-transport pair(s) are run by no leg" in out, out
 
         planted = 0
@@ -660,20 +672,34 @@ def selftest() -> None:
         # --- the fetch-v1 rows (unchanged refusals) ---
         plant("v1-missing-report", remove(conf_leg.report),
               must=["go: missing report for toolchain 'go1.27.x'"],
-              allowed=["go: missing report for toolchain 'go1.27.x'", "go (toolchain legs): missing result for case"])
+              allowed=["go: missing report for toolchain 'go1.27.x'", "go/go1.27.x: missing result for case"])
         plant("v1-failed-case", edit(conf_leg.report, set_verdict("a", "file", "fail")),
-              must=["go (toolchain legs): case 'a' transport 'file' did not pass: ['fail']"])
+              must=["go/go1.27.x: case 'a' transport 'file' did not pass: ['fail']"])
         plant("v1-extra-row", edit(conf_leg.report, lambda doc: doc["results"].append(
                   {"id": "nonexistent-case", "transport": "file", "verdict": "pass", "detail": ""})),
-              must=["go (toolchain legs): extra result not in cases.json: case 'nonexistent-case' transport 'file'"])
+              must=["go/go1.27.x: extra result not in cases.json: case 'nonexistent-case' transport 'file'"])
         plant("v1-stale", edit(conf_leg.report, lambda doc: doc.update(cases_sha256="f" * 64)),
               must=["go/go1.27.x: cases_sha256 'ffff", "— stale report"])
         plant("v1-registry-failed", edit(net_leg.report, set_verdict("b", "registry", "fail")),
               must=["go (registry): case 'b' transport 'registry' did not pass: ['fail']"])
+        # Each leg on its own: python's other two legs hold the pair this one
+        # lost, and that never makes up for it.
+        plant("v1-leg-lost-a-row", edit(py_last.report, lambda doc: doc.update(
+                  results=[x for x in doc["results"] if (x["id"], x["transport"]) != ("a", "http")])),
+              must=["python/3.14: missing result for case 'a' transport 'http'"])
+        plant("v1-leg-duplicated-row", edit(py_last.report, lambda doc: doc["results"].append(dict(doc["results"][0]))),
+              must=["python/3.14: duplicated result: case 'a' transport 'file' has 2 rows ['pass', 'pass'], want one"])
+        # report-python-3.11.json holding a report that names 3.14.
+        plant("v1-two-reports-one-leg", lambda d: (d / legs_of("python")[0].report).write_bytes(
+                  (d / py_last.report).read_bytes()),
+              must=["python: missing report for toolchain '3.11'", "python/3.14: 2 reports name this leg, want one"])
+        plant("v2-leg-lost-a-row", edit(legs_of("python")[1].v2_report or "", lambda doc: doc.update(
+                  results=[x for x in doc["results"] if (x["id"], x["transport"]) != ("r", "file")])),
+              must=["fetch-v2 python/3.13: missing result for case 'r' transport 'file'"])
         plant("v1-unreadable-report", lambda d: (d / conf_leg.report).write_text("{not json"),
               must=["unreadable report: report-go-go1.27.x.json"],
               allowed=["unreadable report: report-go-go1.27.x.json", "go: missing report for toolchain 'go1.27.x'",
-                       "go (toolchain legs): missing result for case"])
+                       "go/go1.27.x: missing result for case"])
 
         # --- the exit-status records ---
         plant("status-missing", remove(conf_leg.status),
@@ -710,9 +736,9 @@ def selftest() -> None:
         plant("leg-missing-entirely", remove(*conf_leg.files()),
               must=["v1-conformance (go go1.27.x): wrote nothing: no report and no exit-status record"],
               allowed=["v1-conformance (go go1.27.x): wrote nothing", "go: missing report for toolchain 'go1.27.x'",
-                       "go (toolchain legs): missing result for case",
+                       "go/go1.27.x: missing result for case",
                        "fetch-v2 go: missing report for toolchain 'go1.27.x'",
-                       "fetch-v2 go (toolchain legs): missing result for case"])
+                       "fetch-v2 go/go1.27.x: missing result for case"])
         plant("network-leg-missing-entirely", remove(*net_leg.files()),
               must=["v1-network (go registry): wrote nothing: no report and no exit-status record"],
               allowed=["v1-network (go registry): wrote nothing",
@@ -728,23 +754,23 @@ def selftest() -> None:
         plant("v2-report-missing", remove(conf_leg.v2_report),
               must=["fetch-v2 go: missing report for toolchain 'go1.27.x'"],
               allowed=["fetch-v2 go: missing report for toolchain 'go1.27.x'",
-                       "fetch-v2 go (toolchain legs): missing result for case"])
+                       "fetch-v2 go/go1.27.x: missing result for case"])
         plant("v2-row-failed", edit(conf_leg.v2_report, set_verdict("r", "http", "fail")),
-              must=["fetch-v2 go (toolchain legs): case 'r' transport 'http' did not pass: ['fail']"])
+              must=["fetch-v2 go/go1.27.x: case 'r' transport 'http' did not pass: ['fail']"])
         plant("v2-row-missing", edit(conf_leg.v2_report, lambda doc: doc.update(
                   results=[x for x in doc["results"] if (x["id"], x["transport"]) != ("r", "file")])),
-              must=["fetch-v2 go (toolchain legs): missing result for case 'r' transport 'file'"])
+              must=["fetch-v2 go/go1.27.x: missing result for case 'r' transport 'file'"])
         plant("v2-stale", edit(conf_leg.v2_report, lambda doc: doc.update(cases_sha256=cases_sha)),
               must=[f"fetch-v2 go/go1.27.x: cases_sha256 '{cases_sha}' does not match the head's fetch-v2 cases.json",
                     "— stale report"])
         plant("v2-unreadable-report", lambda d: (d / conf_leg.v2_report).write_text("[]"),
               must=["unreadable fetch-v2 report: v2-report-go-go1.27.x.json: not a JSON object"],
               allowed=["unreadable fetch-v2 report", "fetch-v2 go: missing report for toolchain 'go1.27.x'",
-                       "fetch-v2 go (toolchain legs): missing result for case"])
+                       "fetch-v2 go/go1.27.x: missing result for case"])
         # A fetch-v1 report where the fetch-v2 one belongs is stale, never current.
         plant("v2-swapped-for-v1", lambda d: (d / conf_leg.v2_report).write_bytes((d / conf_leg.report).read_bytes()),
               must=["fetch-v2 go/go1.27.x: cases_sha256", "— stale report",
-                    "fetch-v2 go (toolchain legs): missing result for case 'r'"])
+                    "fetch-v2 go/go1.27.x: missing result for case 'r'"])
 
         # --- the writer refuses what it cannot name ---
         done = subprocess.run(
@@ -764,7 +790,7 @@ def selftest() -> None:
         # An enrolled binding with an EMPTY reports directory: every leg wrote nothing.
         code, out, problems = evaluate(cases_path, enrolled_dir, tmp / "reports-empty", None, v2_cases_path)
         assert code != 0, f"an enrolled binding with no files at all must fail:\n{out}"
-        for leg in legs_of("go"):
+        for leg in legs_of("go") + legs_of("python"):
             assert f"{leg.name}: wrote nothing" in out, f"{leg.name} is not named as having written nothing:\n{out}"
 
         # a base ref that cannot be read FAILS, never skips.
@@ -784,9 +810,9 @@ def selftest() -> None:
         assert enrolled_at_ref("refs/heads/no-such-branch-for-selftest") is None, "a missing ref must read as None"
         assert isinstance(enrolled_at_ref("HEAD"), set), "HEAD must read as a set, empty or not"
 
-        # enrolled-shrink: base had "go" and "python"; now only "go".
+        # enrolled-shrink: base had "go", "python" and "ts"; now only "go" and "python".
         def fake_enrolled_at_ref(ref: str) -> set[str] | None:
-            return {"go", "python"}
+            return {"go", "python", "ts"}
 
         original = enrolled_at_ref
         enrolled_at_ref = fake_enrolled_at_ref  # type: ignore[assignment]
