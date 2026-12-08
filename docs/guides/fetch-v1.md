@@ -162,7 +162,7 @@ Each platform manifest's signature is one or more **Sigstore bundle v0.3** refer
 
 Verifying one bundle:
 
-1. parse the bundle JSON: an object with a DSSE envelope whose `payloadType` is `application/vnd.in-toto+json`, whose payload is base64, and which carries at least one signature;
+1. parse the bundle JSON: an object with a DSSE envelope whose `payloadType` is `application/vnd.in-toto+json`, whose payload is base64, and which carries at least one signature and at most `dsse.max_signatures` (4);
 2. compute the DSSE envelope's **pre-authentication encoding (PAE)** over the payload;
 3. verify one ed25519 signature against the trusted key list, using the primitive each binding already ships for v0 (Go `crypto/ed25519`, Python's own RFC 8032 verifier, Node `node:crypto`, Rust `ed25519-dalek`) — never a new Sigstore client library, and never a bundle whose model requires a certificate (sigstore-python and sigstore-rs cannot verify a key-only bundle at all; this is why every binding hand-verifies instead of delegating to one);
 4. parse the in-toto **Statement v1** payload and check it against the request:
@@ -181,7 +181,7 @@ Verifying one bundle:
 
 **No referrer of the signature artifactType verifying under a trusted key at all is `CHTYPES_ARTIFACT_UNTRUSTED`.** When referrers were passed over before any signature check (not fetched, not one layer, or not the bundle step 1 describes), the error's message ends with their count: `unreadable referrers skipped: N`. A readable bundle no trusted key signed is not counted. `--frozen` (§6) checks the one bundle its lock pins, and that bundle failing step 1, 2 or 3 is `CHTYPES_ARTIFACT_UNTRUSTED` too.
 
-The `multiple-referrers-one-*-first` and `multiple-referrers-one-*-last` cases (§10) list one skipped referrer before or after the valid bundle and expect the fetch to succeed. `multiple-referrers-none-valid-one-unreadable` (the count), `bundle-statement-invalid-after-valid-signature-first` (the error, with the valid bundle listed after it) and `frozen-locked-bundle-unreadable` pin the refusals, in every binding.
+The `multiple-referrers-one-*-first` and `multiple-referrers-one-*-last` cases (§10) list one skipped referrer before or after the valid bundle and expect the fetch to succeed. `multiple-referrers-none-valid-one-unreadable` (the count), `bundle-statement-invalid-after-valid-signature-first` (the error, with the valid bundle listed after it) and `frozen-locked-bundle-unreadable` pin the refusals, in every binding. `bundle-over-signature-cap-only` pins an envelope of five signatures, a valid one first, as skipped.
 
 `CHTYPES_ALLOW_UNSIGNED=1` skips verification with one loud warning, exactly as in v0 — never silently.
 

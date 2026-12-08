@@ -151,13 +151,12 @@ def test_verify_bundle_multiple_signatures_one_valid() -> None:
     assert result is not None
 
 
-def test_verify_bundle_too_many_signatures_raises_corrupt() -> None:
+def test_check_bundle_at_the_signature_cap_verifies() -> None:
     seed, pub = generate_keypair()
     bundle = build_bundle(seed, "test-key", subject_sha256=sha256_hex(b"x"))
     one_sig = bundle["dsseEnvelope"]["signatures"][0]
-    bundle["dsseEnvelope"]["signatures"] = [one_sig] * (C.DSSE_MAX_SIGNATURES + 1)
-    with pytest.raises(ArtifactCorruptError, match="signatures"):
-        verify_bundle(bundle, _trusted(pub))
+    bundle["dsseEnvelope"]["signatures"] = [one_sig] * C.DSSE_MAX_SIGNATURES
+    assert isinstance(check_bundle(bundle, _trusted(pub)), VerifiedBundle)
 
 
 def _unreadable(bundle: object, keys: tuple[TrustedKey, ...], reason: str) -> None:
@@ -166,6 +165,16 @@ def _unreadable(bundle: object, keys: tuple[TrustedKey, ...], reason: str) -> No
     assert isinstance(checked, UnreadableBundle), checked
     assert reason in checked.reason
     assert verify_bundle(bundle, keys) is None
+
+
+def test_check_bundle_over_the_signature_cap_is_unreadable() -> None:
+    """One signature more than the cap, a valid one first: the bundle is not
+    read, so it does not verify."""
+    seed, pub = generate_keypair()
+    bundle = build_bundle(seed, "test-key", subject_sha256=sha256_hex(b"x"))
+    one_sig = bundle["dsseEnvelope"]["signatures"][0]
+    bundle["dsseEnvelope"]["signatures"] = [one_sig] * (C.DSSE_MAX_SIGNATURES + 1)
+    _unreadable(bundle, _trusted(pub), "signatures")
 
 
 def test_check_bundle_wrong_payload_type_is_unreadable() -> None:

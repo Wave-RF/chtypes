@@ -157,8 +157,9 @@ function parseEnvelope(bundleBytes: Buffer): ParsedEnvelope | null {
   } catch {
     return null;
   }
+  if (signaturesRaw.length > DSSE_MAX_SIGNATURES) return null;
   const signatures: { sig: Buffer; keyid: string | undefined }[] = [];
-  for (const row of signaturesRaw.slice(0, DSSE_MAX_SIGNATURES)) {
+  for (const row of signaturesRaw) {
     if (row === null || typeof row !== 'object') continue;
     const sigB64 = (row as Record<string, unknown>)['sig'];
     const keyid = (row as Record<string, unknown>)['keyid'];
@@ -175,7 +176,7 @@ function parseEnvelope(bundleBytes: Buffer): ParsedEnvelope | null {
 /**
  * Whether `bundleBytes` is a signature bundle this fetcher reads: a JSON
  * object with a DSSE envelope of the in-toto payload type, a base64 payload
- * and at least one signature. A referrer whose bundle is not one never
+ * and from one to `DSSE_MAX_SIGNATURES` signatures. A referrer whose bundle is not one never
  * verifies, and `verifyAnyReferrerBundle` counts it as skipped unreadable.
  */
 export function isReadableBundle(bundleBytes: Buffer): boolean {

@@ -162,6 +162,13 @@ fn read_envelope(bundle_bytes: &[u8]) -> std::result::Result<(DsseEnvelope, Vec<
     if env.signatures.is_empty() {
         return Err("DSSE envelope carries no signatures".to_string());
     }
+    if env.signatures.len() as u32 > constants::DSSE_MAX_SIGNATURES {
+        return Err(format!(
+            "DSSE envelope carries {} signatures, over the {} cap",
+            env.signatures.len(),
+            constants::DSSE_MAX_SIGNATURES
+        ));
+    }
     let payload =
         b64_decode(&env.payload).map_err(|e| format!("DSSE payload is not base64: {e}"))?;
     Ok((env, payload))
@@ -190,13 +197,6 @@ pub fn check_bundle(
         Ok(read) => read,
         Err(reason) => return Ok(BundleCheck::Unreadable(reason)),
     };
-    if env.signatures.len() as u32 > constants::DSSE_MAX_SIGNATURES {
-        return Err(Error::ArtifactCorrupt(format!(
-            "DSSE envelope carries {} signatures, over the {} cap",
-            env.signatures.len(),
-            constants::DSSE_MAX_SIGNATURES
-        )));
-    }
     let pae_bytes = pae(&env.payload_type, &payload);
 
     let mut signed_by: Option<String> = None;
@@ -534,6 +534,26 @@ mod tests {
                 Ok(_) => panic!("{what}: verified"),
             }
         }
+    }
+
+    /// At the signature cap a bundle is read; with one signature more, a
+    /// valid one first, it is not, so it does not verify.
+    #[test]
+    fn an_envelope_over_the_signature_cap_is_unreadable() {
+        let signer = key(7);
+        let mut doc = bundle(&signer, &statement());
+        let one = doc["dsseEnvelope"]["signatures"][0].clone();
+        let cap = constants::DSSE_MAX_SIGNATURES as usize;
+        doc["dsseEnvelope"]["signatures"] = serde_json::Value::Array(vec![one.clone(); cap]);
+        assert!(matches!(
+            check_bundle(&bytes(&doc), &trust(&signer), constants::STATEMENT_TYPE),
+            Ok(BundleCheck::Verified(_))
+        ));
+        doc["dsseEnvelope"]["signatures"] = serde_json::Value::Array(vec![one; cap + 1]);
+        assert!(matches!(
+            check_bundle(&bytes(&doc), &trust(&signer), constants::STATEMENT_TYPE),
+            Ok(BundleCheck::Unreadable(_))
+        ));
     }
 
     #[test]

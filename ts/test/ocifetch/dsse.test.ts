@@ -23,7 +23,7 @@ import {
   versionWithinRequest,
 } from '../../src/ocifetch/dsse.js';
 import { ArtifactCorruptError } from '../../src/ocifetch/errors.js';
-import { DSSE_PAYLOAD_TYPE } from '../../src/ocifetch/constants.gen.js';
+import { DSSE_MAX_SIGNATURES, DSSE_PAYLOAD_TYPE } from '../../src/ocifetch/constants.gen.js';
 import type { TrustedKey } from '../../src/ocifetch/types.js';
 import { useFetchV1ForTests } from '../../src/ocifetch/channel.js';
 
@@ -176,6 +176,20 @@ describe('isReadableBundle', () => {
   ])('does not read %s, and it does not verify', (_name, bytes) => {
     expect(isReadableBundle(bytes)).toBe(false);
     expect(verifyBundleSignature(bytes, [trusted])).toBeUndefined();
+  });
+
+  it('reads an envelope at the signature cap, and not one over it', () => {
+    const repeated = (n: number): Buffer =>
+      edit((e) => {
+        const [one] = e['signatures'] as unknown[];
+        e['signatures'] = Array.from({ length: n }, () => one);
+      });
+    const atCap = repeated(DSSE_MAX_SIGNATURES);
+    expect(isReadableBundle(atCap)).toBe(true);
+    expect(verifyBundleSignature(atCap, [trusted])?.signedBy).toBe(trusted.keyid);
+    const overCap = repeated(DSSE_MAX_SIGNATURES + 1);
+    expect(isReadableBundle(overCap)).toBe(false);
+    expect(verifyBundleSignature(overCap, [trusted])).toBeUndefined();
   });
 });
 

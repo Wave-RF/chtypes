@@ -234,8 +234,7 @@ def check_bundle(
     other referrer bundles tries the next one (docs/guides/fetch-v1.md §4).
 
     Raises `ArtifactCorruptError` when a signature verified under a trusted
-    key and the payload it covers is not a statement, and for an envelope
-    that carries more signatures than `DSSE_MAX_SIGNATURES`.
+    key and the payload it covers is not a statement.
     """
     if not isinstance(bundle, dict):
         return UnreadableBundle("a signature bundle was not a JSON object")
@@ -254,7 +253,7 @@ def check_bundle(
     if not isinstance(signatures, list) or not signatures:
         return UnreadableBundle("a signature bundle's DSSE envelope had no signatures")
     if len(signatures) > C.DSSE_MAX_SIGNATURES:
-        raise ArtifactCorruptError(
+        return UnreadableBundle(
             f"a signature bundle carried {len(signatures)} signatures, "
             f"more than the {C.DSSE_MAX_SIGNATURES} this fetcher accepts"
         )

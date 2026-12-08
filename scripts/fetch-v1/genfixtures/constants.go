@@ -52,6 +52,10 @@ type constantsFile struct {
 		Ed25519Hex       string `json:"ed25519_hex"`
 		TrustedByDefault bool   `json:"trusted_by_default"`
 	} `json:"test_keys"`
+	DSSE struct {
+		// MaxSignatures is the most signatures an envelope may carry.
+		MaxSignatures int `json:"max_signatures"`
+	} `json:"dsse"`
 	Limits struct {
 		ManifestBytes    int64 `json:"manifest_bytes"`
 		BundleBytes      int64 `json:"bundle_bytes"`

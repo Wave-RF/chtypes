@@ -14,7 +14,8 @@ import (
 // tree, "trust-referrers", holds the cases about referrers beside the valid
 // signature bundle (buildTrustReferrerCases), and a third,
 // "trust-referrers-refused", the cases about referrers that expect a refusal
-// (buildTrustReferrerRefusedCases).
+// (buildTrustReferrerRefusedCases). "trust-signature-cap" holds the case of an
+// envelope over dsse.max_signatures (buildTrustSignatureCapCases).
 
 func buildTrustCases(fs *FileSet) []Case {
 	var cases []Case
@@ -457,6 +458,43 @@ func buildTrustReferrerRefusedCases(fs *FileSet) []Case {
 
 	flushTrees(fs, tree)
 	return cases
+}
+
+// buildTrustSignatureCapCases builds the "trust-signature-cap" tree: one
+// platform manifest whose only referrer is one bundle. Its envelope carries
+// one signature more than dsse.max_signatures, in this order: the test key's
+// ed25519 signature under its own keyid, then 64-byte values under other
+// keyids.
+func buildTrustSignatureCapCases(fs *FileSet) []Case {
+	tree := NewTree("trust-signature-cap")
+	art := buildPlatformArtifact(tree, testKey, "linux-arm64", "26.8.4.1", "20260804.000001", "lts",
+		ArtifactOptions{SkipSigning: true, LibraryContentSeed: tree.Name + "-1"})
+	subjectName := libraryNameFor(art.PlatformKey) + "-" + art.PlatformKey + ".tar.zst"
+	statement := buildStatement(subjectName, digestHexPart(art.LayerDesc.Digest), C.PredicateTypes.Artifact, art.Predicate)
+
+	signatures := []dsseSignature{
+		{KeyID: testKey.KeyID, Sig: base64.StdEncoding.EncodeToString(ed25519Sign(testKey, statement))},
+	}
+	for i := 1; i <= C.DSSE.MaxSignatures; i++ {
+		seed := "bundle-over-signature-cap-only-" + strconv.Itoa(i)
+		other, err := hex.DecodeString(fakeHex(seed, 2*ed25519.SignatureSize))
+		if err != nil {
+			panic(err)
+		}
+		signatures = append(signatures, dsseSignature{KeyID: fakeHex(seed+"-keyid", 16), Sig: base64.StdEncoding.EncodeToString(other)})
+	}
+	attachSignatureReferrer(tree, art.ManifestDesc, bundleOf(testKey.KeyID, dssePayloadType, statement, signatures))
+
+	const tag = "t-over-signature-cap"
+	tree.PutManifest(tag, ociManifestMediaType, artifactIndexBytes(tree, art))
+	c := newCase("bundle-over-signature-cap-only", tree.Name, "file", "http")
+	c.Request.Spelling = tag
+	c.Expect.OK = false
+	c.Expect.Code = strp("CHTYPES_ARTIFACT_UNTRUSTED")
+	c.Expect.MessageContains = strp(skippedOne)
+
+	flushTrees(fs, tree)
+	return []Case{c}
 }
 
 // skippedOne is what a CHTYPES_ARTIFACT_UNTRUSTED message says after one

@@ -125,6 +125,7 @@ In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. 
 - Opening a line no longer waits for another line's fetch: the registry never holds its lock across network I/O, and concurrent opens of one request share one fetch (#491).
 - A signature referrer that is not a readable bundle is skipped and the next referrer is tried, as the Go and TypeScript bindings do. A referrer of the signature artifact type whose layer was JSON with no DSSE envelope, an envelope of another payload type, a payload that is not base64, or an envelope with no signatures ended the fetch with `CHTYPES_ARTIFACT_CORRUPT`, even with a valid bundle listed beside it. The fetch now fails only when no referrer verifies, with `CHTYPES_ARTIFACT_UNTRUSTED`. A bundle whose signature verifies under a trusted key over an invalid statement is still `CHTYPES_ARTIFACT_CORRUPT` at once. `--frozen` with an unreadable locked bundle is `CHTYPES_ARTIFACT_UNTRUSTED`, and an unreadable signature of a goldens document is passed over the same way (`docs/guides/fetch-v1.md` §4).
 - A signature bundle whose JSON was not an object raised `AttributeError`; it is now skipped like any other unreadable bundle.
+- A signature bundle whose DSSE envelope carries more than 4 signatures (`dsse.max_signatures`) is skipped like any other unreadable bundle, as the Go binding does. It ended the fetch with `CHTYPES_ARTIFACT_CORRUPT`, even with a valid bundle listed beside it.
 
 ## [1.1.0] — 2026-10-06
 
