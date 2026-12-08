@@ -73,6 +73,8 @@ jobs:
           scripts/release-channel.sh tag rust "$TAG_NAME"
           scripts/release-channel.sh gate rust "$TAG_NAME" "$RELEASE_DRY_RUN"
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
+        with:
+          toolchain: "1.100.1"
       - name: the tag and the crate agree on the version
         env:
           TAG_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
@@ -127,6 +129,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
+        with:
+          toolchain: "1.100.1"
       - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
         id: auth
       - run: cd rust && cargo publish --locked
@@ -155,6 +159,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
+        with:
+          toolchain: "1.100.1"
       - name: what crates.io and a plain cargo add pick (dev, still the recorded 1.x; stable, this version), and this version is served (a dry run asserts it against crates.io as it is)
         env:
           TAG_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
@@ -201,6 +207,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
+        with:
+          toolchain: "1.100.1"
       - name: the verify script's own selftest (the list parser and every channel check)
         run: scripts/release-verify.sh --selftest
       - name: the crate installs, speaks include/v2/chtypes.h's fingerprint, and lists, fetches and loads from the mode's registry only (a stable dry run, from the stand-in)

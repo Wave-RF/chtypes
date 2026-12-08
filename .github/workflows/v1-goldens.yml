@@ -118,7 +118,7 @@ jobs:
       - if: matrix.binding == 'rust'
         uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
         with:
-          toolchain: stable
+          toolchain: "1.100.1"
       - name: install the binding's dependencies
         run: |
           case "${{ matrix.binding }}" in

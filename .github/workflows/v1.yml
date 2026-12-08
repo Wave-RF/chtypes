@@ -250,7 +250,7 @@ jobs:
       - if: steps.runner_file.outputs.exists == 'true' && matrix.binding == 'rust'
         uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
         with:
-          toolchain: ${{ matrix.toolchain }}
+          toolchain: ${{ matrix.toolchain == 'stable' && '1.100.1' || matrix.toolchain }}
 
       - name: install dependencies (the last step with network access)
         if: steps.runner_file.outputs.exists == 'true'
@@ -430,7 +430,7 @@ jobs:
       - if: steps.runners.outputs.rust == 'true'
         uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
         with:
-          toolchain: stable
+          toolchain: "1.100.1"
       - name: install dependencies for the bindings that have a runner
         run: |
           [ "${{ steps.runners.outputs.go }}" = true ] && (cd go && go mod download)
@@ -886,7 +886,7 @@ jobs:
           cache-dependency-path: ts/pnpm-lock.yaml
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
         with:
-          toolchain: stable
+          toolchain: "1.100.1"
       # Derived, printed and asserted, never assumed: `announce` names the
       # major each binding is tested at, and `assert-layer` refuses unless the
       # binding's compiled-in generated layer is that major's.
@@ -1127,7 +1127,7 @@ jobs:
           cache-dependency-path: ts/pnpm-lock.yaml
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
         with:
-          toolchain: stable
+          toolchain: "1.100.1"
       # Derived, printed and asserted, never assumed: `announce` names the
       # major each binding is tested at, and `assert-layer` refuses unless the
       # binding's compiled-in generated layer is that major's.
@@ -1488,7 +1488,7 @@ jobs:
       - if: steps.gate.outputs.run == 'true' && matrix.binding == 'rust'
         uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
         with:
-          toolchain: ${{ matrix.toolchain }}
+          toolchain: ${{ matrix.toolchain == 'stable' && '1.100.1' || matrix.toolchain }}
       - name: install dependencies
         if: steps.gate.outputs.run == 'true'
         run: |

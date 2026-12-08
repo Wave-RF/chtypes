@@ -245,6 +245,10 @@ jobs:
         run: scripts/signature-v2/check-vectors.py --selftest
       - name: the vendored signature vectors match their SHA256SUMS and nothing else is in the folder
         run: scripts/signature-v2/check-vectors.py
+      - name: selftest — the toolchain pin checker catches a floating channel, a missing input, a second stable version, an unmapped matrix label and an unpinned cargo-audit
+        run: scripts/check-rust-toolchain-pin.py --selftest
+      - name: every Rust toolchain and the cargo-audit install is pinned to an exact version
+        run: scripts/check-rust-toolchain-pin.py
       # docs/support-v2.md is GENERATED (public issue #438) and holds only what
       # the SDK owns, so no publish can make it stale and none opens a pull
       # request here: the per-line page is the artifact producer's, served with
@@ -443,6 +447,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
         with:
+          toolchain: "1.100.1"
           components: clippy, rustfmt
       - name: build, clippy, fmt
         run: cd rust && cargo build --locked && cargo clippy --locked --all-targets -- -D warnings && cargo fmt --check
@@ -497,6 +502,8 @@ jobs:
         with:
           node-version: 22
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
+        with:
+          toolchain: "1.100.1"
       # A tour runs against a real library its binding fetches through its own
       # CLI, so a binding at ABI v2 fetches from the staging dev channel only
       # (spec/abi-v2/docs.md r6; examples/chplay.sh picks its line there).
@@ -566,6 +573,8 @@ jobs:
       # Stable, for `cargo install cargo-public-api`; the pinned nightly that
       # tool needs for rustdoc JSON is installed by the script itself.
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
+        with:
+          toolchain: "1.100.1"
       # The installed tools (apidiff, cargo-public-api), each under a
       # directory named by its pinned version. Restore-only here; saved from
       # a push to main (below). A changed script restores the newest older
@@ -627,6 +636,8 @@ jobs:
           cache: pnpm
           cache-dependency-path: ts/pnpm-lock.yaml
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
+        with:
+          toolchain: "1.100.1"
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/chtypes/api-surface
@@ -888,11 +899,13 @@ jobs:
         run: cd ts && pnpm install --frozen-lockfile && pnpm audit
 
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
+        with:
+          toolchain: "1.100.1"
       - name: cargo audit (rust)
         id: cargo-audit
         continue-on-error: true
         run: |
-          cargo install cargo-audit --locked
+          cargo install cargo-audit --locked --version "=0.23.0"
           cd rust && "$HOME/.cargo/bin/cargo-audit" audit
 
       - name: verdict — all four scanners' outcomes, and this step is red if any is `failure`

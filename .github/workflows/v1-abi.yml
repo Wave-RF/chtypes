@@ -392,7 +392,7 @@ jobs:
         if: matrix.binding == 'rust'
         uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
         with:
-          toolchain: ${{ matrix.toolchain == 'msrv' && steps.msrv.outputs.version || matrix.toolchain }}
+          toolchain: ${{ matrix.toolchain == 'msrv' && steps.msrv.outputs.version || matrix.toolchain == 'stable' && '1.100.1' || matrix.toolchain }}
 
       - name: run every ABI case through the binding against the stubs, and upload the report
         id: run
@@ -596,6 +596,7 @@ jobs:
       # comment's context list in the same change.
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
         with:
+          toolchain: "1.100.1"
           components: clippy, rustfmt
       # Two steps, selftest first — the same shape as v1-abi-linked above and
       # ci.yml's check-linked-build.sh — so scripts/check-selftests-wired.py
