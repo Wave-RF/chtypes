@@ -3,14 +3,17 @@
 by exact version, never by a floating channel name.
 
     scripts/check-rust-toolchain-pin.py             check .github/workflows
-    scripts/check-rust-toolchain-pin.py --selftest  plant five faults in a copy
-                                                    and require each to fail
+    scripts/check-rust-toolchain-pin.py --selftest  plant faults in a copy and
+                                                    require each to fail
 
 Every dtolnay/rust-toolchain step names its toolchain. One MAJOR.MINOR.PATCH
 version is installed for the stable role across all workflows, a matrix label
 `stable` is mapped to that version in the expression, every other literal
 version equals `rust-version` in rust/Cargo.toml, and the cargo-audit install
-names `--version "=X.Y.Z"`. Raising a pin is a one-line change per use, and
+names `--version "=X.Y.Z"`. Where the input is a matrix expression, the Rust
+legs of that job's matrix are read too: a leg may be `stable` or `msrv` (each
+mapped by the expression) or a version, and nothing else, so no leg reaches
+the install as a channel name. Raising a pin is a one-line change per use, and
 this check then holds the uses consistent. The exit code is the verdict: 0 only
 when the check passed (or, for --selftest, when every planted fault was caught
 with a message naming the file). Standard library only.
@@ -30,7 +33,12 @@ FULL = re.compile(r"^\d+\.\d+\.\d+$")
 MINOR = re.compile(r"^\d+\.\d+$")
 CHANNELS = ("stable", "beta", "nightly")
 MAPPING = re.compile(r"==\s*'stable'\s*&&\s*'(\d+\.\d+\.\d+)'")
-AUDIT = re.compile(r"cargo\s+install\s+cargo-audit\b")
+MSRV_MAPPING = re.compile(r"==\s*'msrv'\s*&&")
+AUDIT = re.compile(r"\bcargo\s+\S*install\b.*\bcargo-audit\b")
+JOB = re.compile(r"^  [A-Za-z0-9_-]+:\s*(#.*)?$")
+FLOW = re.compile(r"^\s*- \{([^{}]*)\}\s*(#.*)?$")
+ENTRY = re.compile(r"^(\s*)- ([A-Za-z_][\w-]*):\s*(.*)$")
+KEY = re.compile(r"^\s*([A-Za-z_][\w-]*):\s*(.*)$")
 AUDIT_PIN = re.compile(r"""--version[ =]["']?=\d+\.\d+\.\d+["']?""")
 
 
@@ -51,6 +59,52 @@ def msrv(root):
     return m.group(1) if m else None
 
 
+def rust_legs(lines, step):
+    """The toolchain labels of the Rust legs in the matrix of the job that
+    holds line index `step`, as (label, line number). Both list forms are
+    read: `- {binding: rust, toolchain: X, ...}` and a block entry whose keys
+    sit on their own lines."""
+    start = step
+    while start > 0 and not JOB.match(lines[start]):
+        start -= 1
+    legs = []
+    i = start
+    while i < step:
+        raw = lines[i]
+        if raw.lstrip().startswith("#"):
+            i += 1
+            continue
+        flow = FLOW.match(raw)
+        if flow:
+            pairs = {}
+            for part in flow.group(1).split(","):
+                if ":" in part:
+                    k, v = part.split(":", 1)
+                    pairs[k.strip()] = unquote(v.strip())
+            if pairs.get("binding") == "rust" and "toolchain" in pairs:
+                legs.append((pairs["toolchain"], i + 1))
+            i += 1
+            continue
+        entry = ENTRY.match(raw)
+        if entry:
+            dash = len(entry.group(1))
+            pairs = {entry.group(2): (unquote(entry.group(3)), i + 1)}
+            j = i + 1
+            while j < step:
+                body = lines[j]
+                if body.strip() and not body.lstrip().startswith("#"):
+                    if indent(body) <= dash:
+                        break
+                    k = KEY.match(body)
+                    if k and indent(body) == dash + 2:
+                        pairs.setdefault(k.group(1), (unquote(k.group(2)), j + 1))
+                j += 1
+            if pairs.get("binding", ("", 0))[0] == "rust" and "toolchain" in pairs:
+                legs.append(pairs["toolchain"])
+        i += 1
+    return legs
+
+
 def check(workflows, cargo_root=ROOT):
     """Return (failure messages, the stable-role versions found)."""
     errors = []
@@ -60,7 +114,7 @@ def check(workflows, cargo_root=ROOT):
         errors.append("rust/Cargo.toml: no rust-version line")
     steps = 0
     audits = 0
-    for path in sorted(Path(workflows).glob("*.yml")):
+    for path in sorted(list(Path(workflows).glob("*.yml")) + list(Path(workflows).glob("*.yaml"))):
         lines = path.read_text(encoding="utf-8").splitlines()
         for n, line in enumerate(lines, 1):
             where = f"{path.name}:{n}"
@@ -96,6 +150,23 @@ def check(workflows, cargo_root=ROOT):
                 for word in CHANNELS:
                     if re.search(rf"'{word}'", bare):
                         errors.append(f"{where}: installs '{word}' by name: {value}")
+                legs = rust_legs(lines, n - 1)
+                if not legs:
+                    errors.append(f"{where}: no Rust leg found in the job's matrix, so its labels cannot be checked")
+                for label, at_line in legs:
+                    at = f"{path.name}:{at_line}"
+                    if label == "stable":
+                        continue  # the mapping to a version is required above
+                    if label == "msrv":
+                        if not MSRV_MAPPING.search(value):
+                            errors.append(f"{at}: matrix leg 'msrv' is not mapped to a version by the expression")
+                    elif FULL.match(label):
+                        stable.setdefault(label, []).append(at)
+                    elif MINOR.match(label):
+                        if minimum is not None and label != minimum:
+                            errors.append(f"{at}: matrix leg {label}, not rust-version {minimum} from rust/Cargo.toml")
+                    else:
+                        errors.append(f"{at}: matrix leg {label!r} reaches the install as it is, not as a version")
             elif value in CHANNELS:
                 errors.append(f"{where}: installs {value} by name")
             elif FULL.match(value):
@@ -109,6 +180,8 @@ def check(workflows, cargo_root=ROOT):
         errors.append(f"{workflows}: no dtolnay/rust-toolchain step found, so the check would verify nothing")
     if audits == 0:
         errors.append(f"{workflows}: no cargo-audit install found, so its pin is not checked")
+    if steps and not stable:
+        errors.append(f"{workflows}: no exact version is installed for the stable role anywhere")
     if len(stable) > 1:
         for version, places in sorted(stable.items()):
             errors.append(f"{places[0]}: stable role installs {version} ({len(places)} uses); {len(stable)} versions in all")
@@ -150,6 +223,12 @@ def selftest():
              lambda t: re.sub(r"\$\{\{ matrix\.toolchain == 'stable' && '[\d.]+' \|\| matrix\.toolchain \}\}",
                               "${{ matrix.toolchain }}", t, count=1)),
             ("cargo-audit unpinned", "ci.yml", lambda t: re.sub(r' --version "=[\d.]+"', "", t, count=1)),
+            ("a nightly matrix leg, block form", "v1.yml",
+             lambda t: re.sub(r"(- binding: rust\n\s*toolchain: )stable\b", r"\1nightly", t, count=1)),
+            ("a beta matrix leg, flow form", "v1-abi.yml",
+             lambda t: re.sub(r"(\{binding: rust, toolchain: )stable\b", r"\1beta", t, count=1)),
+            ("a second version as a matrix leg", "v1.yml",
+             lambda t: re.sub(r"(- binding: rust\n\s*toolchain: )stable\b", r'\1"1.99.9"', t, count=1)),
         ]
         bad = 0
         for name, fname, edit in plants:

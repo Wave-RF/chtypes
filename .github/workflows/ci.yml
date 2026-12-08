@@ -245,7 +245,7 @@ jobs:
         run: scripts/signature-v2/check-vectors.py --selftest
       - name: the vendored signature vectors match their SHA256SUMS and nothing else is in the folder
         run: scripts/signature-v2/check-vectors.py
-      - name: selftest — the toolchain pin checker catches a floating channel, a missing input, a second stable version, an unmapped matrix label and an unpinned cargo-audit
+      - name: selftest — the toolchain pin checker catches a floating channel, a missing input, a second stable version, an unmapped matrix label, a floating matrix leg and an unpinned cargo-audit
         run: scripts/check-rust-toolchain-pin.py --selftest
       - name: every Rust toolchain and the cargo-audit install is pinned to an exact version
         run: scripts/check-rust-toolchain-pin.py
