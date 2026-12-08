@@ -45,7 +45,10 @@ schema, this script also asserts a structural invariant no JSON Schema keyword
 expresses: no
 `test_keys` entry's key id may ever appear in `trust.release_keys` — a test
 key must never be part of the default trust list a production build ships
-with. That check runs on every `--write` and `--check`, not only on the
+with. Every key id must also be the first 16 hex of sha256 over its key
+(`trust.keyid_algorithm`, sha256-first16hex), and no key id and no key may
+appear twice, within a list or across both, so a test key cannot reach the
+default trust list under another id. That check runs on every `--write` and `--check`, not only on the
 selftest's own fabricated violation.
 
 So does the signature algorithm table's own arithmetic (`signature_algorithms`,
@@ -79,6 +82,7 @@ import binascii
 import hashlib
 import importlib.util
 import json
+import re
 import shutil
 import sys
 import tempfile
@@ -363,7 +367,43 @@ def validate(data: dict[str, Any], root: Path) -> list[str]:
     for k in test_keys:
         if k.get("trusted_by_default") is not False:
             problems.append(f"test key {k.get('keyid')!r} does not have trusted_by_default: false")
+    problems.extend(validate_key_ids(data, trust))
     problems.extend(validate_signature_algorithms(data, root))
+    return problems
+
+
+KEYID_ALGORITHM = "sha256-first16hex"
+
+
+def validate_key_ids(data: dict[str, Any], trust: dict[str, Any]) -> list[str]:
+    """Every release key and test key is named by the first 16 hex of sha256
+    over its raw key, and no key id and no key appears twice, within one list or
+    across both: a test key must not reach the default trust list under another
+    id, nor a release key be listed again under one."""
+    problems: list[str] = []
+    algorithm = trust.get("keyid_algorithm")
+    if algorithm != KEYID_ALGORITHM:
+        problems.append(f"trust.keyid_algorithm is {_short(algorithm)}; this script derives key ids as {KEYID_ALGORITHM!r}")
+    ids: dict[str, str] = {}
+    keys: dict[str, str] = {}
+    for where, entries in (("trust.release_keys", trust.get("release_keys")), ("test_keys", data.get("test_keys"))):
+        for i, entry in enumerate(entries if isinstance(entries, list) else []):
+            if not isinstance(entry, dict):
+                continue  # the schema refuses it
+            at = f"{where}[{i}]"
+            keyid, key = entry.get("keyid"), entry.get("ed25519_hex")
+            if _is_lower_hex(key) and key:
+                want = hashlib.sha256(bytes.fromhex(key)).hexdigest()[:16]
+                if keyid != want:
+                    problems.append(f"{at}.keyid is {_short(keyid)}, not {want!r}, the first 16 hex of sha256 over its key")
+            if isinstance(keyid, str):
+                if keyid in ids:
+                    problems.append(f"{at}.keyid {keyid!r} is also {ids[keyid]}'s")
+                ids.setdefault(keyid, at)
+            if isinstance(key, str):
+                if key in keys:
+                    problems.append(f"{at}.ed25519_hex is also {keys[key]}'s key")
+                keys.setdefault(key, at)
     return problems
 
 
@@ -1915,6 +1955,7 @@ def _sigalg_plants() -> list[tuple[str, Any, str, str]]:
         ("an unknown pre-hash", comp_set("prehash", "sha256"), f"{c}.prehash is ", ""),
         ("a context that is not hex", comp_set("context_hex", "zz"), f"{c}.context_hex is ", ""),
         ("a context of 256 bytes", comp_set("context_hex", "00" * 256), f"{c}.context_hex is ", ""),
+        ("a context of odd length", comp_set("context_hex", "0"), f"{c}.context_hex is '0', not lowercase hex", ""),
         ("a known answer without its message", _source_plant(drop_answer_member), f"{k} has members ", ""),
         (
             "a known-answer message in upper case",
@@ -1965,10 +2006,35 @@ def _sigalg_plants() -> list[tuple[str, Any, str, str]]:
         ("the vendored vector changed with the known answer", vector_with_answer,
          f"{VECTOR_RELPATH} has sha256 ", "pinned in scripts/signature-v2/vendor-vectors.py"),
         ("a test key in the default trust list", _source_plant(test_key_released), "test key id(s) ", ""),
+        ("a release key id that is not its key's", _source_plant(lambda d: d["trust"]["release_keys"][0].update(keyid="f" * 16)),
+         "trust.release_keys[0].keyid is 'ffffffffffffffff', not ", "the first 16 hex of sha256 over its key"),
+        ("a test key id that is not its key's", _source_plant(lambda d: d["test_keys"][0].update(keyid="0" * 16)),
+         "test_keys[0].keyid is '0000000000000000', not ", ""),
+        ("the test key in the default trust list under another key id",
+         _source_plant(lambda d: d["trust"]["release_keys"].append(
+             {"keyid": "0" * 16, "ed25519_hex": d["test_keys"][0]["ed25519_hex"]})),
+         "test_keys[0].ed25519_hex is also trust.release_keys[1]'s key", ""),
+        ("a test key holding the release key",
+         _source_plant(lambda d: d["test_keys"][0].update(ed25519_hex=d["trust"]["release_keys"][0]["ed25519_hex"])),
+         "test_keys[0].ed25519_hex is also trust.release_keys[0]'s key", ""),
+        ("a release key id listed twice, for another key",
+         _source_plant(lambda d: d["trust"]["release_keys"].append(
+             {"keyid": d["trust"]["release_keys"][0]["keyid"], "ed25519_hex": "11" * 32})),
+         "trust.release_keys[1].keyid ", "is also trust.release_keys[0]'s"),
+        ("a release key listed twice, under another key id",
+         _source_plant(lambda d: d["trust"]["release_keys"].append(
+             {"keyid": "1" * 16, "ed25519_hex": d["trust"]["release_keys"][0]["ed25519_hex"]})),
+         "trust.release_keys[1].ed25519_hex is also trust.release_keys[0]'s key", ""),
+        ("another key id algorithm", _source_plant(lambda d: d["trust"].update(keyid_algorithm="sha512-first16hex")),
+         "trust.keyid_algorithm is 'sha512-first16hex'", ""),
         ("a test key trusted by default", _source_plant(test_key_trusted), "test key ", "does not have trusted_by_default"),
         ("schema true for schema 1", _source_plant(schema_true),
          f"{SOURCE_RELPATH} does not match {SCHEMA_NAME}: expected const 1, got True", ""),
         ("the schema absent", remove_schema, f"{SCHEMA_NAME} cannot be used", ""),
+        ("schema 1.0 for schema 1", _text_plant(SOURCE_RELPATH, lambda s: s.replace('"schema": 1,', '"schema": 1.0,', 1)),
+         f"{SOURCE_RELPATH} does not match {SCHEMA_NAME}: expected const 1, got 1.0", ""),
+        ("an integer no double holds", _text_plant(SOURCE_RELPATH, lambda s: re.sub(r'("attempts": )[0-9]+', r"\g<1>1" + "0" * 400, s, count=1)),
+         f"{SOURCE_RELPATH} is not JSON this script reads", "(401 digits) is outside ±(2^53 - 1)"),
         ("a key twice in the source", _text_plant(SOURCE_RELPATH, lambda s: s.replace('"schema": 1,', '"schema": 1, "schema": 1,', 1)),
          f"{SOURCE_RELPATH} is not JSON this script reads", "the key 'schema' appears twice"),
         ("the guide absent", remove_guide, GUIDE_PROBLEM, ""),
@@ -2062,7 +2128,11 @@ def _run_plants(tmp: Path, plants: list[tuple[str, Any, str, str]], write_too: b
         if snapshot() == before:
             print(f"gen-constants --selftest: FAIL — the plant changed nothing: {name}", file=sys.stderr)
             return False
-        problems = check_tree(tmp)
+        try:
+            problems = check_tree(tmp)
+        except Exception as exc:  # noqa: BLE001 - a crash is this plant's failure, by name
+            print(f"gen-constants --selftest: FAIL — --check crashed on {name}: {type(exc).__name__}: {exc}", file=sys.stderr)
+            return False
         caught = _refused(problems, starts, contains)
         if not caught:
             print(
@@ -2085,6 +2155,10 @@ def _run_plants(tmp: Path, plants: list[tuple[str, Any, str, str]], write_too: b
                 if snapshot() != planted:
                     print(f"gen-constants --selftest: FAIL — --write refused {name} but wrote", file=sys.stderr)
                     return False
+            except Exception as exc:  # noqa: BLE001 - a crash is this plant's failure, by name
+                print(f"gen-constants --selftest: FAIL — --write crashed on {name}: {type(exc).__name__}: {exc}",
+                      file=sys.stderr)
+                return False
             else:
                 print(f"gen-constants --selftest: FAIL — --write did not refuse: {name}", file=sys.stderr)
                 return False
