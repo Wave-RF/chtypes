@@ -51,6 +51,7 @@ func buildAll() *FileSet {
 	cases = append(cases, buildResolveBuildCases(fs)...)
 	cases = append(cases, buildPruneCases(fs)...)
 	cases = append(cases, buildRevocationCases(fs)...)
+	cases = append(cases, buildRevocationRepeatedKeyCases(fs)...)
 
 	checkUniqueIDs(cases)
 	checkOnlineTagsExist(cases)

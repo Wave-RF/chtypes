@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "source": {
-    "generator_commit": "7d24f83414da1ae81d41993e6c55cc964d06a321",
+    "generator_commit": "cbe660346b3e60a1db2c9f910dc78b0201fb0ce7",
     "go_sum_sha256": "e998462ee1660f7d0b42c45fd0e16ddef8c688e81aaa22c466ada3c69565eec9"
   },
   "cases": [
@@ -15015,6 +15015,67 @@
         "resolutions": null,
         "prune": null,
         "warnings_max": null,
+        "stored_revocations": []
+      }
+    },
+    {
+      "id": "install-revocation-repeated-key-ignored",
+      "tree": "revocation-repeated-key",
+      "transports": [
+        "file",
+        "http"
+      ],
+      "http_script": null,
+      "setup": {
+        "cache": "empty",
+        "system_dirs": [],
+        "lock": null,
+        "before_index_rename_hook": null,
+        "held": []
+      },
+      "request": {
+        "spelling": "26.13.20.1",
+        "platform": "linux-arm64",
+        "offline": false,
+        "frozen": false,
+        "lock_write": false,
+        "update": false,
+        "allow_unsigned": false,
+        "trust": "test",
+        "bases": [
+          "{base}"
+        ],
+        "own_fingerprint": null,
+        "prune": null,
+        "allow_revoked": false,
+        "require_revocation_check": false,
+        "opens": null
+      },
+      "env": {},
+      "expect": {
+        "ok": true,
+        "version": "26.13.20.1",
+        "build": "20261013.000020",
+        "manifest": "sha256:bb37244747d41268d788f10796fd0a42894567fe09f46791d45825713a19cfe9",
+        "library_sha256": "8b94e1a678a384bd450faf31af04ac8a9e1d4f4adca2f74c910c96cbf195fab5",
+        "code": null,
+        "sleeps": [],
+        "warnings": [
+          "revocation sha256:4b176001b33933df8a00e5510b3ed3e77d2d78fd1e9a423e775cd437a8426d28 for manifest sha256:bb37244747d41268d788f10796fd0a42894567fe09f46791d45825713a19cfe9 does not verify and is ignored"
+        ],
+        "requests": {
+          "max": null,
+          "none_matching": [],
+          "auth_on_second_origin": false
+        },
+        "lock_after": null,
+        "tags": null,
+        "records_intact": [],
+        "message_contains": null,
+        "message_excludes": [],
+        "resolutions": null,
+        "prune": null,
+        "warnings_max": 1,
         "stored_revocations": []
       }
     }

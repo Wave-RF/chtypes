@@ -661,6 +661,46 @@ func buildRevocationCases(fs *FileSet) []Case {
 	return cases
 }
 
+// buildRevocationRepeatedKeyCases builds the "revocation-repeated-key" tree,
+// generation 2's alone: one build whose listing carries, after its signature,
+// one revocation of it. That revocation's bundle is the one the test key
+// signs over the build's revocation statement, with the bundle document's
+// mediaType member given twice, the first time with another value. An
+// install reads the listing, ignores the revocation with one warning naming
+// it, and installs the build.
+func buildRevocationRepeatedKeyCases(fs *FileSet) []Case {
+	if !revocationCorpus() {
+		return nil
+	}
+	tree := NewTree("revocation-repeated-key")
+	const version = "26.13.20.1"
+	art := buildPlatformArtifact(tree, testKey, "linux-arm64", version, "20261013.000020", "lts",
+		ArtifactOptions{LibraryContentSeed: tree.Name + "-" + version})
+	adv := advisoryN(20, "other", "20261019.000020")
+	statement := buildStatement(libraryNameFor(art.PlatformKey)+"-"+art.PlatformKey+".tar.zst",
+		digestHexPart(art.LayerDesc.Digest), C.PredicateTypes.Revocation, revocationPredicateFor(art, adv))
+	repeated := spliceBefore(signBundle(testKey.KeyID, testKey.Private, statement),
+		`"mediaType": `, `"mediaType":"application/vnd.example.repeated+json",`)
+	ref, _ := attachRevocation(tree, art, adv, revocationVariant{rawBundle: repeated})
+	tree.PutManifest(version, ociIndexMediaType, canonicalJSON(ImageIndex{SchemaVersion: 2, MediaType: ociIndexMediaType,
+		Manifests: []Descriptor{platformDescriptor(art.ManifestDesc, art.PlatformKey)}}))
+
+	c := newCase("install-revocation-repeated-key-ignored", tree.Name, "file", "http")
+	c.Request.Spelling = version
+	c.Expect.OK = true
+	c.Expect.Version = strp(art.Predicate.ClickHouseVersion)
+	c.Expect.Build = strp(art.Predicate.Build)
+	c.Expect.Manifest = strp(art.ManifestDesc.Digest)
+	c.Expect.LibrarySHA256 = strp(art.Predicate.LibrarySHA256)
+	c.Expect.Warnings = []string{ignoredWarning(ref, art.ManifestDesc.Digest)}
+	c.Expect.WarningsMax = intp(1)
+
+	flushTrees(fs, tree)
+	cases := []Case{c}
+	checkRevocationCases(cases)
+	return cases
+}
+
 // checkRevocationCases is this file's own cross-check: every case that drives
 // the registry-open path is an `open-` case and every `open-` case does, and a
 // case that expects REVOKED says what its message must contain.
