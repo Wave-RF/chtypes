@@ -36,9 +36,13 @@ and the fetch layer, which cannot import each other). The error codes
 constants are these (docs/reference/bindings-v1.md §4, the codes; public
 issue #500), so no binding types a code's spelling by hand.
 
-VALIDATION. Beyond spec/fetch-v1/schema/constants.schema.json (which a later
-schema-validation script under scripts/fetch-v1/ checks, once it exists), this
-script also asserts a structural invariant no JSON Schema keyword expresses: no
+VALIDATION. The source is read strictly (NaN, Infinity and a key that appears
+twice in one object are refused, never read as Python's json module reads them)
+and validated against spec/fetch-v1/schema/constants.schema.json with
+scripts/fetch-v1/schema_check.py's validator, on every `--write` and `--check`,
+so a value the schema refuses never reaches a generated file. Beyond the
+schema, this script also asserts a structural invariant no JSON Schema keyword
+expresses: no
 `test_keys` entry's key id may ever appear in `trust.release_keys` — a test
 key must never be part of the default trust list a production build ships
 with. That check runs on every `--write` and `--check`, not only on the
@@ -51,9 +55,20 @@ sums of its parts', its prefix is 32 bytes of ASCII, its label is ASCII, its
 context is hex of at most 255 bytes, and its known answer has the table's sizes
 and equals the vendored RFC 10073 vector
 (tests/fixtures/signature-v2/vectors/rfc10073-mldsa65-ed25519.json) byte for
-byte. A missing vendored file is a failure, never a skip. This script cannot
-verify that signature: Python's standard library has no ML-DSA and no Ed25519.
-Each binding's own tests do.
+byte. Every size, the prefix, the label and the pre-hash must also be the
+values RFC 8032, FIPS 204 and RFC 10073 publish (PUBLISHED below), and the
+context must be empty, because the known answer is RFC 10073's signature under
+the empty context: a table that stays self-consistent but moves a size from one
+part to the other, or names another label, is refused. The vendored vector
+must carry the sha256 scripts/signature-v2/vendor-vectors.py pins for it, so
+the vector and the known answer cannot change together. A missing vendored
+file is a failure, never a skip. This script cannot verify that signature:
+Python's standard library has no ML-DSA and no Ed25519. Each binding's own
+tests do.
+
+`--check` compares bytes, so a line-ending change in a generated file is
+drift, and `--write` refuses, writing nothing, wherever `--check` would refuse
+the source or the guide's markers.
 """
 
 from __future__ import annotations
@@ -62,6 +77,7 @@ import argparse
 import base64
 import binascii
 import hashlib
+import importlib.util
 import json
 import shutil
 import sys
@@ -89,13 +105,53 @@ GUIDE_END = "<!-- END GENERATED: fetch-v1 constants -->"
 # ------------------------------------------------------------------ loading
 
 
+def _load_sibling(relpath: str) -> Any:
+    """A script of this repository's scripts/ folder, loaded as a module."""
+    path = Path(__file__).resolve().parents[1] / relpath
+    try:
+        spec = importlib.util.spec_from_file_location(path.stem.replace("-", "_"), path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    except Exception as exc:  # noqa: BLE001 - without it nothing here can be checked
+        raise SystemExit(f"gen-constants: scripts/{relpath} cannot be loaded: {type(exc).__name__}: {exc}")
+    return module
+
+
+# The strict JSON reader and the schema validator, and the vendored vector's pin.
+SCHEMA_CHECK = _load_sibling("fetch-v1/schema_check.py")
+VENDOR_VECTORS = _load_sibling("signature-v2/vendor-vectors.py")
+SCHEMA_NAME = "constants.schema.json"
+
+
+class SourceRefused(Exception):
+    """The constants source cannot be read as JSON this script accepts."""
+
+
 def load_constants(root: Path) -> tuple[dict[str, Any], str]:
-    """Parse root/spec/fetch-v1/constants.json and return (data, sha256-hex
-    of its exact bytes) — the hash generated files name in their header."""
+    """Parse root/spec/fetch-v1/constants.json strictly and return (data,
+    sha256-hex of its exact bytes) — the hash generated files name in their
+    header."""
     path = root / SOURCE_RELPATH
-    text = path.read_text(encoding="utf-8")
-    sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
-    return json.loads(text), sha
+    try:
+        raw = path.read_bytes()
+        data = SCHEMA_CHECK.load_json(raw.decode("utf-8"))
+    except (OSError, ValueError) as exc:
+        raise SourceRefused(f"{SOURCE_RELPATH} is not JSON this script reads: {type(exc).__name__}: {exc}")
+    return data, hashlib.sha256(raw).hexdigest()
+
+
+def schema_problems(data: Any, root: Path) -> list[str]:
+    """The source against root's constants.schema.json, with schema_check.py's
+    validator: [] or the one refusal."""
+    try:
+        schema = SCHEMA_CHECK.load_schema(SCHEMA_NAME, root)
+    except SystemExit as exc:
+        return [f"{SCHEMA_NAME} cannot be used: {exc}"]
+    try:
+        SCHEMA_CHECK.validate(data, schema, schema)
+    except SCHEMA_CHECK.SchemaError as exc:
+        return [f"{SOURCE_RELPATH} does not match {SCHEMA_NAME}: {exc.message} (at {exc.path})"]
+    return []
 
 
 # The signature algorithm table (docs/guides/fetch-v1.md §4) is closed:
@@ -119,6 +175,29 @@ SIGNATURE_ALGORITHM_MEMBERS: dict[str, tuple[str, ...]] = {
     ),
 }
 PREHASHES = ("sha512",)
+
+# The values the standards publish for these algorithms, with where each comes
+# from. The table must carry exactly these: a self-consistent table can still
+# move a size from one part to the other, or name another prefix or label, and
+# the known answer is only held to the table's sizes. The context must be empty
+# because the known answer is RFC 10073's `s`, its signature under the empty
+# context.
+PUBLISHED: dict[str, dict[str, tuple[Any, str]]] = {
+    ED25519: {
+        "public_key_bytes": (32, "RFC 8032's Ed25519 public key size"),
+        "signature_bytes": (64, "RFC 8032's Ed25519 signature size"),
+    },
+    COMPOSITE: {
+        "public_key_bytes": (1984, "RFC 10073's public key size for this algorithm"),
+        "signature_bytes": (3373, "RFC 10073's signature size for this algorithm"),
+        "prefix": ("CompositeAlgorithmSignatures2025", "RFC 10073's prefix"),
+        "label": ("COMPSIG-MLDSA65-Ed25519-SHA512", "RFC 10073's label for this algorithm"),
+        "prehash": ("sha512", "RFC 10073's pre-hash for this algorithm"),
+        "context_hex": ("", "the empty context, under which the known answer, RFC 10073's `s`, is signed"),
+        "mldsa_public_key_bytes": (1952, "FIPS 204's ML-DSA-65 public key size"),
+        "mldsa_signature_bytes": (3309, "FIPS 204's ML-DSA-65 signature size"),
+    },
+}
 
 # The composite's known answer: RFC 10073's own test vector for the algorithm,
 # under the empty context. Each value must equal the named member of the
@@ -148,28 +227,40 @@ def _short(value: Any) -> str:
     return text if len(text) <= 80 else f"{text[:40]}… ({len(text)} characters)"
 
 
-def load_known_answer_vector(root: Path) -> tuple[dict[str, bytes] | None, str]:
-    """The vendored RFC 10073 vector under root, as {known-answer member: bytes},
-    or (None, why not). Absent, unreadable and malformed are all failures: the
-    known answer is never left unchecked."""
+def load_known_answer_vector(root: Path) -> tuple[dict[str, bytes] | None, list[str]]:
+    """The vendored RFC 10073 vector under root, as ({known-answer member:
+    bytes}, problems) or (None, problems). Absent, unreadable, malformed and a
+    sha256 other than the one vendor-vectors.py pins are all failures: the
+    known answer is never left unchecked, nor held to a vector that changed
+    with it."""
     path = root / VECTOR_RELPATH
     if not path.is_file():
-        return None, (
+        return None, [
             f"{VECTOR_RELPATH} is missing, so signature_algorithms.{COMPOSITE}.known_answer cannot be "
             "checked against it: a failure, never a skip"
-        )
+        ]
+    problems: list[str] = []
     try:
-        doc = json.loads(path.read_text(encoding="utf-8"))
+        raw = path.read_bytes()
+        pinned = VENDOR_VECTORS.REDUCED_SHA256[path.name]
+        if hashlib.sha256(raw).hexdigest() != pinned:
+            problems.append(
+                f"{VECTOR_RELPATH} has sha256 {hashlib.sha256(raw).hexdigest()}, not the {pinned} pinned in "
+                "scripts/signature-v2/vendor-vectors.py"
+            )
+        doc = json.loads(raw.decode("utf-8"))
         tests = [t for t in doc["tests"] if t["tcId"] == VECTOR_TCID]
         if len(tests) != 1:
-            return None, f"{VECTOR_RELPATH} holds {len(tests)} tests whose tcId is {VECTOR_TCID!r}, not one"
+            return None, problems + [f"{VECTOR_RELPATH} holds {len(tests)} tests whose tcId is {VECTOR_TCID!r}, not one"]
         encoded = {"pk": tests[0]["pk"], "m": doc["m"], "s": tests[0]["s"]}
         return {
             member: base64.b64decode(encoded[source], validate=True)
             for member, source in KNOWN_ANSWER_SOURCE.items()
-        }, ""
+        }, problems
     except (OSError, ValueError, KeyError, TypeError, binascii.Error) as exc:
-        return None, f"{VECTOR_RELPATH} cannot be read as the RFC 10073 vector: {type(exc).__name__}: {exc}"
+        return None, problems + [
+            f"{VECTOR_RELPATH} cannot be read as the RFC 10073 vector: {type(exc).__name__}: {exc}"
+        ]
 
 
 def validate_signature_algorithms(data: dict[str, Any], root: Path) -> list[str]:
@@ -194,6 +285,11 @@ def validate_signature_algorithms(data: dict[str, Any], root: Path) -> list[str]
                 problems.append(f"{where}.{name}.{member} is {table[name][member]!r}, not a positive integer")
     if problems:
         return problems
+    for name, published in PUBLISHED.items():
+        for member, (want, source) in published.items():
+            have = table[name][member]
+            if type(have) is not type(want) or have != want:
+                problems.append(f"{where}.{name}.{member} must be {want!r} ({source}), not {_short(have)}")
 
     ed, comp = table[ED25519], table[COMPOSITE]
     c = f"{where}.{COMPOSITE}"
@@ -229,13 +325,14 @@ def validate_signature_algorithms(data: dict[str, Any], root: Path) -> list[str]
         return problems + [f"{k} has members {have}; exactly {sorted(KNOWN_ANSWER_SOURCE)}"]
     malformed = [m for m in KNOWN_ANSWER_SOURCE if not _is_lower_hex(answer[m]) or not answer[m]]
     if malformed:
-        return problems + [f"{k}.{m} is {_short(answer[m])}, not lowercase hex of whole bytes" for m in malformed]
+        return problems + [f"{k}.{m} is {_short(answer[m])}, not lowercase hex of one or more whole bytes" for m in malformed]
     for member, size in (("public_key_hex", "public_key_bytes"), ("signature_hex", "signature_bytes")):
         if len(answer[member]) // 2 != comp[size]:
             problems.append(f"{k}.{member} is {len(answer[member]) // 2} bytes, not {c}.{size} ({comp[size]})")
-    vector, why = load_known_answer_vector(root)
+    vector, vector_problems = load_known_answer_vector(root)
+    problems += vector_problems
     if vector is None:
-        return problems + [why]
+        return problems
     for member, source in KNOWN_ANSWER_SOURCE.items():
         if bytes.fromhex(answer[member]) != vector[member]:
             problems.append(
@@ -247,19 +344,23 @@ def validate_signature_algorithms(data: dict[str, Any], root: Path) -> list[str]
 
 
 def validate(data: dict[str, Any], root: Path) -> list[str]:
-    """Structural invariants beyond the JSON Schema. `root` is the tree the
-    vendored known-answer vector is read from; nothing else is read, so
-    --selftest can drive this with a fabricated violation."""
-    problems: list[str] = []
-    test_keyids = {k["keyid"] for k in data.get("test_keys", [])}
-    release_keyids = {k["keyid"] for k in data.get("trust", {}).get("release_keys", [])}
+    """The JSON Schema and the structural invariants beyond it. `root` is the
+    tree the schema and the vendored known-answer vector are read from; nothing
+    else is read, so --selftest can drive this with a fabricated violation."""
+    problems = schema_problems(data, root)
+    if not isinstance(data, dict):
+        return problems
+    test_keys = [k for k in data.get("test_keys", []) if isinstance(k, dict)]
+    trust = data.get("trust") if isinstance(data.get("trust"), dict) else {}
+    test_keyids = {k.get("keyid") for k in test_keys}
+    release_keyids = {k.get("keyid") for k in trust.get("release_keys", []) if isinstance(k, dict)}
     overlap = sorted(test_keyids & release_keyids)
     if overlap:
         problems.append(
             f"test key id(s) {overlap} appear in trust.release_keys — a test key must never be "
             "in the default trust list"
         )
-    for k in data.get("test_keys", []):
+    for k in test_keys:
         if k.get("trusted_by_default") is not False:
             problems.append(f"test key {k.get('keyid')!r} does not have trusted_by_default: false")
     problems.extend(validate_signature_algorithms(data, root))
@@ -1550,43 +1651,63 @@ def render_all(data: dict[str, Any], sha: str) -> dict[str, str]:
     }
 
 
+GUIDE_PROBLEM = (
+    f"{GUIDE_RELPATH} is missing or does not carry exactly one {GUIDE_BEGIN!r} and one {GUIDE_END!r}, "
+    "in that order"
+)
+
+
 def guide_with_block(root: Path, block: str) -> str | None:
     """root's docs/guides/fetch-v1.md with its generated block replaced by
-    `block`, or None if the guide does not exist or carries no markers."""
+    `block`, or None if the guide does not exist or does not carry exactly one
+    pair of markers. The text is read without newline translation, so the
+    result is the file's bytes but for the block."""
     path = root / GUIDE_RELPATH
-    if not path.exists():
+    if not path.is_file():
         return None
-    text = path.read_text(encoding="utf-8")
+    text = path.read_bytes().decode("utf-8")
+    if text.count(GUIDE_BEGIN) != 1 or text.count(GUIDE_END) != 1:
+        return None
     start = text.find(GUIDE_BEGIN)
     end = text.find(GUIDE_END)
-    if start == -1 or end == -1 or end < start:
+    if end < start:
         return None
     end += len(GUIDE_END)
     return text[:start] + block + text[end:]
 
 
-def check_tree(root: Path) -> list[str]:
-    """Every way root's generated outputs disagree with regenerating from
-    root's own spec/fetch-v1/constants.json. [] means everything agrees."""
-    data, sha = load_constants(root)
+def _refusals(root: Path) -> tuple[list[str], Any, str, str | None]:
+    """(what --check and --write both refuse, data, sha, the guide as it
+    should be). Nothing is rendered when the source is refused."""
+    try:
+        data, sha = load_constants(root)
+    except SourceRefused as exc:
+        return [str(exc)], None, "", None
     problems = validate(data, root)
     if problems:
+        return problems, data, sha, None
+    new_guide = guide_with_block(root, render_guide_block(data, sha))
+    if new_guide is None:
+        problems.append(GUIDE_PROBLEM)
+    return problems, data, sha, new_guide
+
+
+def check_tree(root: Path) -> list[str]:
+    """Every way root's generated outputs disagree with regenerating from
+    root's own spec/fetch-v1/constants.json, byte for byte. [] means
+    everything agrees."""
+    problems, data, sha, new_guide = _refusals(root)
+    if data is None or any(p != GUIDE_PROBLEM for p in problems):
         return problems
     rendered = render_all(data, sha)
     for relpath, text in rendered.items():
         path = root / relpath
         if not path.exists():
             problems.append(f"{relpath} does not exist; run --write")
-        elif path.read_text(encoding="utf-8") != text:
+        elif path.read_bytes() != text.encode("utf-8"):
             problems.append(f"{relpath} disagrees with a fresh regeneration; run --write")
-    guide_block = render_guide_block(data, sha)
-    new_guide = guide_with_block(root, guide_block)
-    if new_guide is None:
-        problems.append(f"{GUIDE_RELPATH} is missing or carries no {GUIDE_BEGIN!r}/{GUIDE_END!r} markers")
-    else:
-        current = (root / GUIDE_RELPATH).read_text(encoding="utf-8")
-        if current != new_guide:
-            problems.append(f"{GUIDE_RELPATH}'s generated block disagrees with a fresh regeneration; run --write")
+    if new_guide is not None and (root / GUIDE_RELPATH).read_bytes() != new_guide.encode("utf-8"):
+        problems.append(f"{GUIDE_RELPATH}'s generated block disagrees with a fresh regeneration; run --write")
     # Also require that no `test_keys` entry ever reaches the generated
     # outputs' DEFAULT trust table under a different name — guards the
     # renderers themselves, not just the source.
@@ -1594,7 +1715,7 @@ def check_tree(root: Path) -> list[str]:
         path = root / relpath
         if not path.exists():
             continue
-        text = path.read_text(encoding="utf-8")
+        text = path.read_bytes().decode("utf-8")
         for k in data["test_keys"]:
             release_block_markers = ("ReleaseKeys", "RELEASE_KEYS")
             # A cheap, language-agnostic check: the test key's hex must not
@@ -1606,40 +1727,43 @@ def check_tree(root: Path) -> list[str]:
 
 
 def write_tree(root: Path) -> None:
-    data, sha = load_constants(root)
-    problems = validate(data, root)
+    """Regenerate every output and the guide's block in place. Refuses, and
+    writes nothing, wherever --check refuses the source or the guide."""
+    problems, data, sha, new_guide = _refusals(root)
     if problems:
         raise SystemExit("\n".join(f"gen-constants: {p}" for p in problems))
     rendered = render_all(data, sha)
     for relpath, text in rendered.items():
         path = root / relpath
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        path.write_bytes(text.encode("utf-8"))
     init_path = root / "python" / "src" / "chtypes" / "_ocifetch" / "__init__.py"
     if not init_path.exists():
-        init_path.write_text(render_python_init(), encoding="utf-8")
-    guide_block = render_guide_block(data, sha)
-    new_guide = guide_with_block(root, guide_block)
-    if new_guide is not None:
-        (root / GUIDE_RELPATH).write_text(new_guide, encoding="utf-8")
+        init_path.write_bytes(render_python_init().encode("utf-8"))
+    (root / GUIDE_RELPATH).write_bytes(new_guide.encode("utf-8"))
 
 
 # ------------------------------------------------------------------ selftest
 
 
+SCHEMA_RELPATH = f"spec/fetch-v1/schema/{SCHEMA_NAME}"
+
+
 def _copy_tree_for_selftest(tmp: Path) -> None:
-    """Populate tmp with the real spec/fetch-v1/constants.json, the real
-    docs/guides/fetch-v1.md (for its markers and surrounding prose), the
+    """Populate tmp with the real spec/fetch-v1/constants.json, its schema, the
+    real docs/guides/fetch-v1.md (for its markers and surrounding prose), the
     vendored known-answer vector, and then a FRESH, consistent regeneration of
     every binding output and the guide's block — exactly what `--write` would
     produce from the real source today. Never touches the real tree;
-    everything happens under tmp."""
-    (tmp / "spec" / "fetch-v1").mkdir(parents=True, exist_ok=True)
-    shutil.copy2(ROOT / SOURCE_RELPATH, tmp / SOURCE_RELPATH)
-    (tmp / VECTOR_RELPATH).parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(ROOT / VECTOR_RELPATH, tmp / VECTOR_RELPATH)
-    (tmp / GUIDE_RELPATH).parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(ROOT / GUIDE_RELPATH, tmp / GUIDE_RELPATH)
+    everything happens under tmp, which is emptied first."""
+    for child in list(tmp.iterdir()):
+        if child.is_dir() and not child.is_symlink():
+            shutil.rmtree(child)
+        else:
+            child.unlink()
+    for relpath in (SOURCE_RELPATH, SCHEMA_RELPATH, VECTOR_RELPATH, GUIDE_RELPATH):
+        (tmp / relpath).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / relpath, tmp / relpath)
     write_tree(tmp)
 
 
@@ -1660,9 +1784,28 @@ def _source_plant(mutate: Any) -> Any:
     return apply
 
 
-def _sigalg_plants() -> list[tuple[str, Any, str]]:
-    """(name, plant, the start of the refusal it must draw). Every refusal
-    validate_signature_algorithms can make has at least one plant here."""
+def _text_plant(relpath: str, edit: Any) -> Any:
+    """A plant that rewrites one file of the copy, as text, through `edit`."""
+
+    def apply(tmp: Path) -> None:
+        path = tmp / relpath
+        path.write_bytes(edit(path.read_bytes().decode("utf-8")).encode("utf-8"))
+
+    return apply
+
+
+def _other(want: Any) -> Any:
+    """A value of the same type as `want` that is not `want`."""
+    if isinstance(want, int):
+        return want + 1
+    return want[:-1] + ("A" if want[-1:] != "A" else "B") if want else "00"
+
+
+def _sigalg_plants() -> list[tuple[str, Any, str, str]]:
+    """(name, plant, the start of the refusal it must draw, a text that refusal
+    must contain). Every refusal validate() and the source and guide reading
+    can make has at least one plant here; each goes through --check and
+    --write."""
     c = f"signature_algorithms.{COMPOSITE}"
 
     def comp_set(member: str, value: Any) -> Any:
@@ -1684,6 +1827,12 @@ def _sigalg_plants() -> list[tuple[str, Any, str]]:
 
         return _source_plant(mutate)
 
+    def published_set(name: str, member: str, value: Any) -> Any:
+        def mutate(data: dict[str, Any]) -> None:
+            data["signature_algorithms"][name][member] = value
+
+        return _source_plant(mutate)
+
     def add_algorithm(data: dict[str, Any]) -> None:
         data["signature_algorithms"]["Ed448"] = {"public_key_bytes": 57, "signature_bytes": 114}
 
@@ -1696,6 +1845,23 @@ def _sigalg_plants() -> list[tuple[str, Any, str]]:
     def drop_answer_member(data: dict[str, Any]) -> None:
         del data["signature_algorithms"][COMPOSITE]["known_answer"]["message_hex"]
 
+    def split_moved(data: dict[str, Any]) -> None:
+        # Both sums still hold: only the published sizes catch it.
+        table = data["signature_algorithms"]
+        table[ED25519]["public_key_bytes"] += 1
+        table[COMPOSITE]["mldsa_public_key_bytes"] -= 1
+
+    def test_key_released(data: dict[str, Any]) -> None:
+        data["trust"]["release_keys"].append(
+            {"keyid": data["test_keys"][0]["keyid"], "ed25519_hex": data["test_keys"][0]["ed25519_hex"]}
+        )
+
+    def test_key_trusted(data: dict[str, Any]) -> None:
+        data["test_keys"][0]["trusted_by_default"] = True
+
+    def schema_true(data: dict[str, Any]) -> None:
+        data["schema"] = True
+
     def remove_vector(tmp: Path) -> None:
         (tmp / VECTOR_RELPATH).unlink()
 
@@ -1705,74 +1871,188 @@ def _sigalg_plants() -> list[tuple[str, Any, str]]:
         doc["tests"] = []
         path.write_text(json.dumps(doc), encoding="utf-8")
 
+    def vector_with_answer(tmp: Path) -> None:
+        # The vendored vector and the known answer changed together, as one
+        # consistent pair: only the vector's pinned sha256 catches it.
+        path = tmp / VECTOR_RELPATH
+        raw = path.read_text(encoding="utf-8")
+        doc = json.loads(raw)
+        pk = bytearray(base64.b64decode(doc["tests"][0]["pk"]))
+        pk[1000] ^= 0x01
+        path.write_text(raw.replace(doc["tests"][0]["pk"], base64.b64encode(bytes(pk)).decode("ascii")), encoding="utf-8")
+        _source_plant(lambda data: data["signature_algorithms"][COMPOSITE]["known_answer"].update(
+            public_key_hex=bytes(pk).hex()))(tmp)
+
+    def remove_guide(tmp: Path) -> None:
+        (tmp / GUIDE_RELPATH).unlink()
+
+    def remove_schema(tmp: Path) -> None:
+        (tmp / SCHEMA_RELPATH).unlink()
+
     k = f"{c}.known_answer"
-    return [
-        ("an unlisted algorithm", _source_plant(add_algorithm), "signature_algorithms names "),
-        ("an unlisted member", _source_plant(add_member), f"signature_algorithms.{ED25519} has members "),
-        ("a size of zero", _source_plant(zero_size), f"signature_algorithms.{ED25519}.signature_bytes is 0"),
+    plants: list[tuple[str, Any, str, str]] = [
+        ("an unlisted algorithm", _source_plant(add_algorithm), "signature_algorithms names ", ""),
+        ("an unlisted member", _source_plant(add_member), f"signature_algorithms.{ED25519} has members ", ""),
+        ("a size of zero", _source_plant(zero_size), f"signature_algorithms.{ED25519}.signature_bytes is 0", ""),
         (
             "the public key sizes do not add up",
             comp_edit("mldsa_public_key_bytes", lambda n: n - 1),
             f"{c}.public_key_bytes is ",
+            f"not {c}.mldsa_public_key_bytes + ",
         ),
         (
             "the signature sizes do not add up",
             comp_edit("mldsa_signature_bytes", lambda n: n + 1),
             f"{c}.signature_bytes is ",
+            f"not {c}.mldsa_signature_bytes + ",
         ),
-        ("a prefix of 31 bytes", comp_edit("prefix", lambda s: s[:-1]), f"{c}.prefix is "),
-        ("a prefix that is not ASCII", comp_edit("prefix", lambda s: "Ç" + s[1:]), f"{c}.prefix is "),
-        ("a label that is not ASCII", comp_edit("label", lambda s: s.replace("COMPSIG", "CÖMPSIG")), f"{c}.label is "),
-        ("a label of 256 bytes", comp_set("label", "A" * 256), f"{c}.label is "),
-        ("an unknown pre-hash", comp_set("prehash", "sha256"), f"{c}.prehash is "),
-        ("a context that is not hex", comp_set("context_hex", "zz"), f"{c}.context_hex is "),
-        ("a context of 256 bytes", comp_set("context_hex", "00" * 256), f"{c}.context_hex is "),
-        ("a known answer without its message", _source_plant(drop_answer_member), f"{k} has members "),
+        ("a size moved from one part to the other", _source_plant(split_moved),
+         f"signature_algorithms.{ED25519}.public_key_bytes must be 32", ""),
+        ("a prefix of 31 bytes", comp_edit("prefix", lambda s: s[:-1]), f"{c}.prefix is ", "not 32 bytes"),
+        ("a prefix that is not ASCII", comp_edit("prefix", lambda s: "Ç" + s[1:]), f"{c}.prefix is ", "not 32 bytes"),
+        ("a label that is not ASCII", comp_edit("label", lambda s: s.replace("COMPSIG", "CÖMPSIG")), f"{c}.label is ", ""),
+        ("a label of 256 bytes", comp_set("label", "A" * 256), f"{c}.label is ", ""),
+        ("an unknown pre-hash", comp_set("prehash", "sha256"), f"{c}.prehash is ", ""),
+        ("a context that is not hex", comp_set("context_hex", "zz"), f"{c}.context_hex is ", ""),
+        ("a context of 256 bytes", comp_set("context_hex", "00" * 256), f"{c}.context_hex is ", ""),
+        ("a known answer without its message", _source_plant(drop_answer_member), f"{k} has members ", ""),
+        (
+            "a known-answer message in upper case",
+            answer_edit("message_hex", str.upper),
+            f"{k}.message_hex is ",
+            "not lowercase hex of one or more whole bytes",
+        ),
+        (
+            "an empty known-answer message",
+            answer_edit("message_hex", lambda s: ""),
+            f"{k}.message_hex is ",
+            "not lowercase hex of one or more whole bytes",
+        ),
         (
             "a known-answer public key one byte short",
             answer_edit("public_key_hex", lambda s: s[:-2]),
             f"{k}.public_key_hex is 1983 bytes",
+            "",
         ),
         (
             "a known-answer signature one byte long",
             answer_edit("signature_hex", lambda s: s + "00"),
             f"{k}.signature_hex is 3374 bytes",
+            "",
         ),
         (
             "one hex digit of the known-answer public key",
             answer_edit("public_key_hex", lambda s: _flip_hex_digit(s, 100)),
             f"{k}.public_key_hex is not `pk` of ",
+            "",
         ),
         (
             "one hex digit of the known-answer message",
             answer_edit("message_hex", lambda s: _flip_hex_digit(s, 10)),
             f"{k}.message_hex is not `m` of ",
+            "",
         ),
         (
             "one hex digit of the known-answer signature",
             answer_edit("signature_hex", lambda s: _flip_hex_digit(s, 6000)),
             f"{k}.signature_hex is not `s` of ",
+            "",
         ),
-        ("the vendored vector file absent", remove_vector, f"{VECTOR_RELPATH} is missing"),
-        ("the vendored vector without its test", empty_vector_tests, f"{VECTOR_RELPATH} holds 0 tests"),
+        ("the vendored vector file absent", remove_vector, f"{VECTOR_RELPATH} is missing", ""),
+        ("the vendored vector without its test", empty_vector_tests, f"{VECTOR_RELPATH} holds 0 tests", ""),
+        ("the vendored vector not JSON", _text_plant(VECTOR_RELPATH, lambda s: "not json"),
+         f"{VECTOR_RELPATH} cannot be read as the RFC 10073 vector", ""),
+        ("the vendored vector changed with the known answer", vector_with_answer,
+         f"{VECTOR_RELPATH} has sha256 ", "pinned in scripts/signature-v2/vendor-vectors.py"),
+        ("a test key in the default trust list", _source_plant(test_key_released), "test key id(s) ", ""),
+        ("a test key trusted by default", _source_plant(test_key_trusted), "test key ", "does not have trusted_by_default"),
+        ("schema true for schema 1", _source_plant(schema_true),
+         f"{SOURCE_RELPATH} does not match {SCHEMA_NAME}: expected const 1, got True", ""),
+        ("the schema absent", remove_schema, f"{SCHEMA_NAME} cannot be used", ""),
+        ("a key twice in the source", _text_plant(SOURCE_RELPATH, lambda s: s.replace('"schema": 1,', '"schema": 1, "schema": 1,', 1)),
+         f"{SOURCE_RELPATH} is not JSON this script reads", "the key 'schema' appears twice"),
+        ("the guide absent", remove_guide, GUIDE_PROBLEM, ""),
+        ("the guide's begin marker changed", _text_plant(GUIDE_RELPATH, lambda s: s.replace(GUIDE_BEGIN, GUIDE_BEGIN.replace(" GENERATED", ""))),
+         GUIDE_PROBLEM, ""),
+        ("the guide's markers twice", _text_plant(GUIDE_RELPATH, lambda s: s + GUIDE_BEGIN + "\n" + GUIDE_END + "\n"),
+         GUIDE_PROBLEM, ""),
+        ("the guide's markers swapped", _text_plant(GUIDE_RELPATH, lambda s: s.replace(GUIDE_BEGIN, "\0").replace(
+            GUIDE_END, GUIDE_BEGIN).replace("\0", GUIDE_END)), GUIDE_PROBLEM, ""),
+    ]
+    # Every scalar member of the closed table has a published value, so each
+    # one is planted here, from the member list and the real source, never
+    # from PUBLISHED itself.
+    source = json.loads((ROOT / SOURCE_RELPATH).read_text(encoding="utf-8"))["signature_algorithms"]
+    for name, members in SIGNATURE_ALGORITHM_MEMBERS.items():
+        for member in members:
+            if member == "known_answer":
+                continue
+            real = source[name][member]
+            plants.append((
+                f"{name}.{member} other than the published {real!r}",
+                published_set(name, member, _other(real)),
+                f"signature_algorithms.{name}.{member} must be {real!r}",
+                "",
+            ))
+    return plants
+
+
+def _check_only_plants() -> list[tuple[str, Any, str, str]]:
+    """Faults only --check can see, because --write overwrites them: the
+    generated files and the guide's block as they are on disk."""
+
+    def release_line(tmp: Path) -> None:
+        data = json.loads((tmp / SOURCE_RELPATH).read_text(encoding="utf-8"))
+        path = tmp / OUTPUT_RELPATHS["go"]
+        path.write_bytes(path.read_bytes() + f"// ReleaseKeys {data['test_keys'][0]['ed25519_hex']}\n".encode("utf-8"))
+
+    def bump_attempts(data: dict[str, Any]) -> None:
+        data["retry"]["attempts"] += 1
+
+    def carriage_return(relpath: str) -> Any:
+        def plant(tmp: Path) -> None:
+            path = tmp / relpath
+            raw = path.read_bytes()
+            path.write_bytes(raw.replace(b"\n", b"\r\n", 1))
+
+        return plant
+
+    def crlf_in_block(tmp: Path) -> None:
+        path = tmp / GUIDE_RELPATH
+        text = path.read_bytes().decode("utf-8")
+        start = text.index(GUIDE_BEGIN)
+        end = text.index(GUIDE_END)
+        path.write_bytes((text[:start] + text[start:end].replace("\n", "\r\n") + text[end:]).encode("utf-8"))
+
+    return [
+        ("a source value changed without --write", _source_plant(bump_attempts),
+         f"{OUTPUT_RELPATHS['go']} disagrees with a fresh regeneration", ""),
+        ("a test key on a release-keys line of a generated file", release_line,
+         f"{OUTPUT_RELPATHS['go']}: a test key hex literal appears on a release-keys line", ""),
+        ("a generated file absent", lambda tmp: (tmp / OUTPUT_RELPATHS["ts"]).unlink(),
+         f"{OUTPUT_RELPATHS['ts']} does not exist", ""),
+        ("a carriage return in a generated file", carriage_return(OUTPUT_RELPATHS["rust"]),
+         f"{OUTPUT_RELPATHS['rust']} disagrees with a fresh regeneration", ""),
+        ("CRLF line ends in the guide's block", crlf_in_block,
+         f"{GUIDE_RELPATH}'s generated block disagrees with a fresh regeneration", ""),
     ]
 
 
-def _run_plants(tmp: Path, plants: list[tuple[str, Any, str]]) -> bool:
-    """Each plant, on a fresh copy: it must CHANGE one of the two inputs, and
-    then the real check (`check_tree`, what --check runs) and the real write
-    (`write_tree`, what --write runs) must both refuse, with a message that
-    starts as the plant says. Prints one line per plant; False on any miss."""
-    inputs = (SOURCE_RELPATH, VECTOR_RELPATH)
+def _refused(problems: list[str], starts: str, contains: str) -> list[str]:
+    return [p for p in problems if p.startswith(starts) and contains in p]
 
-    def snapshot() -> list[Any]:
-        out: list[Any] = []
-        for rel in inputs:
-            path = tmp / rel
-            out.append(json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None)
-        return out
 
-    for name, plant, starts in plants:
+def _run_plants(tmp: Path, plants: list[tuple[str, Any, str, str]], write_too: bool) -> bool:
+    """Each plant, on a fresh copy: it must CHANGE the copy, and then the real
+    check (`check_tree`, what --check runs) must refuse with a message that
+    starts and contains as the plant says; with write_too, the real write
+    (`write_tree`, what --write runs) must refuse with that message as well.
+    Prints one line per plant; False on any miss."""
+
+    def snapshot() -> dict[str, bytes]:
+        return {p.relative_to(tmp).as_posix(): p.read_bytes() for p in sorted(tmp.rglob("*")) if p.is_file()}
+
+    for name, plant, starts, contains in plants:
         _copy_tree_for_selftest(tmp)
         if check_tree(tmp):
             print(f"gen-constants --selftest: FAIL — no clean baseline before the plant: {name}", file=sys.stderr)
@@ -1783,26 +2063,33 @@ def _run_plants(tmp: Path, plants: list[tuple[str, Any, str]]) -> bool:
             print(f"gen-constants --selftest: FAIL — the plant changed nothing: {name}", file=sys.stderr)
             return False
         problems = check_tree(tmp)
-        caught = [p for p in problems if p.startswith(starts)]
+        caught = _refused(problems, starts, contains)
         if not caught:
             print(
                 f"gen-constants --selftest: FAIL — not caught by --check: {name}; it said {problems}",
                 file=sys.stderr,
             )
             return False
-        try:
-            write_tree(tmp)
-        except SystemExit as refusal:
-            if f"gen-constants: {starts}" not in str(refusal):
-                print(
-                    f"gen-constants --selftest: FAIL — --write refused {name} for another reason: {refusal}",
-                    file=sys.stderr,
-                )
+        if write_too:
+            planted = snapshot()
+            try:
+                write_tree(tmp)
+            except SystemExit as refusal:
+                lines = [line.removeprefix("gen-constants: ") for line in str(refusal).splitlines()]
+                if not _refused(lines, starts, contains):
+                    print(
+                        f"gen-constants --selftest: FAIL — --write refused {name} for another reason: {refusal}",
+                        file=sys.stderr,
+                    )
+                    return False
+                if snapshot() != planted:
+                    print(f"gen-constants --selftest: FAIL — --write refused {name} but wrote", file=sys.stderr)
+                    return False
+            else:
+                print(f"gen-constants --selftest: FAIL — --write did not refuse: {name}", file=sys.stderr)
                 return False
-        else:
-            print(f"gen-constants --selftest: FAIL — --write did not refuse: {name}", file=sys.stderr)
-            return False
-        print(f"gen-constants --selftest: plant caught — {name}: {caught[0]}")
+        print(f"gen-constants --selftest: plant caught{' by --check and --write' if write_too else ' by --check'} — "
+              f"{name}: {caught[0][:200]}")
     # Leave a clean copy behind, with the vendored file back in place.
     _copy_tree_for_selftest(tmp)
     return True
@@ -1820,58 +2107,19 @@ def cmd_selftest() -> int:
             for p in baseline:
                 print(f"  {p}", file=sys.stderr)
             return 1
-
-        # 1. Flip a scalar value in the source without regenerating outputs:
-        # --check must now fail, because the outputs no longer match a fresh
-        # regeneration of the (now-different) source.
-        data = json.loads((tmp / SOURCE_RELPATH).read_text(encoding="utf-8"))
-        data["retry"]["attempts"] = data["retry"]["attempts"] + 1
-        (tmp / SOURCE_RELPATH).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-        drifted = check_tree(tmp)
-        if not drifted:
-            print("gen-constants --selftest: FAIL — flipping retry.attempts in the source was not caught",
+        real = check_tree(ROOT)
+        if real:
+            print(f"gen-constants --selftest: FAIL — the real tree does not pass --check, so plants prove nothing: {real}",
                   file=sys.stderr)
             return 1
 
-        # Restore and re-confirm the baseline, so the next case starts clean.
-        _copy_tree_for_selftest(tmp)
-        if check_tree(tmp):
-            print("gen-constants --selftest: FAIL — could not restore a clean baseline", file=sys.stderr)
+        both = _sigalg_plants()
+        check_only = _check_only_plants()
+        if not _run_plants(tmp, both, write_too=True) or not _run_plants(tmp, check_only, write_too=False):
             return 1
 
-        # 2. A test key id smuggled into trust.release_keys must be refused
-        # by validate(), independent of the schema.
-        data = json.loads((tmp / SOURCE_RELPATH).read_text(encoding="utf-8"))
-        data["trust"]["release_keys"].append(
-            {"keyid": data["test_keys"][0]["keyid"], "ed25519_hex": data["test_keys"][0]["ed25519_hex"]}
-        )
-        bad_problems = validate(data, tmp)
-        if not bad_problems:
-            print(
-                "gen-constants --selftest: FAIL — a test key id in trust.release_keys was not caught",
-                file=sys.stderr,
-            )
-            return 1
-
-        # 3. A test key whose trusted_by_default is not false must be refused.
-        data2 = json.loads((tmp / SOURCE_RELPATH).read_text(encoding="utf-8"))
-        data2["test_keys"][0]["trusted_by_default"] = True
-        bad_problems2 = validate(data2, tmp)
-        if not bad_problems2:
-            print(
-                "gen-constants --selftest: FAIL — trusted_by_default: true on a test key was not caught",
-                file=sys.stderr,
-            )
-            return 1
-
-        # 4. The signature algorithm table: every refusal, each on its own copy.
-        plants = _sigalg_plants()
-        if not _run_plants(tmp, plants):
-            return 1
-
-    print("gen-constants --selftest: ok — a clean tree passes, drift in the source is caught, a "
-          f"test key cannot reach the default trust list, and all {len(plants)} plants were refused "
-          "by --check and by --write")
+    print(f"gen-constants --selftest: ok — a clean tree passes, {len(both)} plants were refused by --check and by "
+          f"--write (writing nothing) with their own messages, and {len(check_only)} drift plants by --check")
     return 0
 
 
@@ -1899,8 +2147,7 @@ def main(argv: list[str]) -> int:
     if problems:
         for p in problems:
             print(f"  {p}", file=sys.stderr)
-        print(f"gen-constants: the tree disagrees with a fresh regeneration ({len(problems)}); run --write",
-              file=sys.stderr)
+        print(f"gen-constants: --check refused the tree, {len(problems)} problem(s) above", file=sys.stderr)
         return 1
     print("gen-constants: ok, every generated output and the guide's block match spec/fetch-v1/constants.json")
     return 0
