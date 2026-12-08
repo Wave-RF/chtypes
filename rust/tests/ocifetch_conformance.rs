@@ -205,15 +205,12 @@ struct PruneExpect {
 struct Expect {
     ok: bool,
     version: Option<String>,
-    #[allow(dead_code)]
     build: Option<String>,
     manifest: Option<String>,
     library_sha256: Option<String>,
     code: Option<String>,
-    #[allow(dead_code)]
     sleeps: Vec<f64>,
     warnings: Vec<String>,
-    #[allow(dead_code)]
     requests: RequestsExpect,
     lock_after: Option<String>,
     /// A `list-tags-` case's listing, in order.
@@ -264,11 +261,10 @@ fn check_failure(expect: &Expect, e: &ocifetch::error::Error) -> Result<(), Stri
 
 #[derive(Deserialize, Clone)]
 struct RequestsExpect {
-    #[allow(dead_code)]
     max: Option<u64>,
-    #[allow(dead_code)]
     none_matching: Vec<String>,
-    #[allow(dead_code)]
+    /// Whether any request the registry logged on its second origin carried an
+    /// `Authorization` header (the header name compared case-insensitively).
     auth_on_second_origin: bool,
 }
 
@@ -1177,8 +1173,9 @@ fn execute_case(
         }
     }
 
-    // `requests.max`/`none_matching` (http transport only — there is no
-    // request log for `file://`; see `fetch_request_log`'s doc).
+    // `requests.max`/`none_matching`/`auth_on_second_origin` (http transport
+    // only — there is no request log for `file://`; see `fetch_request_log`'s
+    // doc).
     if transport == "http" {
         if let Some(server) = server {
             match fetch_request_log(server.port, &case.id) {
@@ -1570,6 +1567,11 @@ fn check_expectation(
                     return Err(format!("version = {:?}, want {want:?}", resolved.version));
                 }
             }
+            if let Some(want) = &expect.build {
+                if &resolved.build != want {
+                    return Err(format!("build = {:?}, want {want:?}", resolved.build));
+                }
+            }
             if let Some(want) = &expect.manifest {
                 if &resolved.digests.manifest != want {
                     return Err(format!(
@@ -1688,9 +1690,9 @@ fn check_generic_expectation(
 struct RequestLogEntry {
     method: String,
     path: String,
-    #[allow(dead_code)]
+    /// `primary` or `second`: which of the server's two origins was asked.
     origin: String,
-    #[allow(dead_code)]
+    /// The request's headers, by the name the client sent.
     headers: HashMap<String, String>,
 }
 
@@ -1719,6 +1721,8 @@ fn fetch_request_log(primary_port: u16, case_id: &str) -> Result<Vec<RequestLogE
 /// (a `GET .*<suffix>` wildcard, a bare substring, or the one negative-
 /// lookahead pattern `fixtures-digest-pin-no-tag-fallback` needs) — never a
 /// general regex engine, which this crate has no dependency on.
+/// `auth_on_second_origin` is whether any request logged on the second origin
+/// carried an `Authorization` header, by a case-insensitive name.
 fn check_request_log(expect: &RequestsExpect, log: &[RequestLogEntry]) -> Result<(), String> {
     if let Some(max) = expect.max {
         if log.len() as u64 > max {
@@ -1742,6 +1746,18 @@ fn check_request_log(expect: &RequestsExpect, log: &[RequestLogEntry]) -> Result
                     .join(", ")
             ));
         }
+    }
+    let auth_on_second = log.iter().any(|e| {
+        e.origin == "second"
+            && e.headers
+                .keys()
+                .any(|name| name.eq_ignore_ascii_case("authorization"))
+    });
+    if auth_on_second != expect.auth_on_second_origin {
+        return Err(format!(
+            "auth_on_second_origin = {auth_on_second}, want {}",
+            expect.auth_on_second_origin
+        ));
     }
     Ok(())
 }
@@ -2022,6 +2038,16 @@ fn planted_run(
     execute: &Execute,
     keep_row: &dyn Fn(&ReportResult) -> bool,
 ) -> Planted {
+    planted_run_on(&["http", "registry"], fixtures_root, execute, keep_row)
+}
+
+/// `planted_run`, leaving out the transports `left_out` names instead.
+fn planted_run_on(
+    left_out: &[&'static str],
+    fixtures_root: PathBuf,
+    execute: &Execute,
+    keep_row: &dyn Fn(&ReportResult) -> bool,
+) -> Planted {
     let _v1 = ocifetch::channel::use_fetch_v1_for_tests();
     let scratch = tempdir::TempDir::new("ocifetch-conformance-plant").expect("a scratch directory");
     let report_path = scratch.path().join("report.json");
@@ -2029,10 +2055,10 @@ fn planted_run(
         fixtures_root: fixtures_root.clone(),
         report_path: Some(report_path.clone()),
         registry_base: None,
-        not_run: vec![
-            ("http", NOT_SELECTED.to_string()),
-            ("registry", NOT_SELECTED.to_string()),
-        ],
+        not_run: left_out
+            .iter()
+            .map(|transport| (*transport, NOT_SELECTED.to_string()))
+            .collect(),
         execute,
         keep_row,
     };
@@ -2388,6 +2414,113 @@ fn plant_case_environment() {
         .map(|(id, transport)| (id.clone(), transport.clone(), "pass".to_string()))
         .collect();
     assert_eq!(verdicts, all_pass, "the rows of the run");
+}
+
+/// A binding that keeps its token across the cross-origin redirect of
+/// `redirect-cross-origin-drops-auth` fails that case: with a request to the
+/// redirect's target on the second origin, carrying the case's token, planted
+/// in the registry's log, the case's `http` row fails and names
+/// `auth_on_second_origin`. (Unix only: it links the corpus's entries.)
+#[cfg(unix)]
+#[test]
+fn plant_auth_on_second_origin() {
+    const CASE: &str = "redirect-cross-origin-drops-auth";
+    const WANT: &str = "auth_on_second_origin = true, want false";
+    if !alone("plant_auth_on_second_origin") {
+        return;
+    }
+    let Some(real) = repo_corpus("plant_auth_on_second_origin") else {
+        return;
+    };
+
+    // The one case as a corpus of its own; every other entry of the corpus is
+    // linked beside it.
+    let scratch = tempdir::TempDir::new("ocifetch-conformance-plant").expect("a scratch directory");
+    let short = scratch.path().join("fixtures").join("fetch-v1");
+    std::fs::create_dir_all(&short).expect("the plant's corpus directory");
+    let mut doc: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(real.join("cases.json")).expect("reading the corpus"),
+    )
+    .expect("parsing the corpus");
+    let cases = doc["cases"].as_array_mut().expect("the corpus's cases");
+    cases.retain(|c| c["id"] == CASE);
+    assert_eq!(cases.len(), 1, "the corpus's cases named {CASE}");
+    std::fs::write(
+        short.join("cases.json"),
+        serde_json::to_vec(&doc).expect("the plant's corpus"),
+    )
+    .expect("writing the plant's corpus");
+    for entry in std::fs::read_dir(&real).expect("reading the corpus") {
+        let entry = entry.expect("a corpus entry");
+        if entry.file_name() != "cases.json" {
+            std::os::unix::fs::symlink(entry.path(), short.join(entry.file_name()))
+                .expect("linking the corpus");
+        }
+    }
+
+    // What a binding that kept its token across the redirect sends: the
+    // redirect's target, on the second origin, with the case's token.
+    let planted: std::cell::RefCell<Vec<Result<u16, String>>> = std::cell::RefCell::new(Vec::new());
+    let run = planted_run_on(
+        &["registry"],
+        short,
+        &|case, transport, root, server, registry, subroot| {
+            if case.id == CASE && transport == "http" {
+                if let Some(server) = server {
+                    let token = case
+                        .env
+                        .get(ocifetch::constants::ENV_TOKEN_NAME)
+                        .cloned()
+                        .unwrap_or_default();
+                    let url = format!(
+                        "http://127.0.0.1:{}/v2/s-{CASE}/chtypes/v1/manifests/{}",
+                        server.second_port, case.request.spelling
+                    );
+                    let sent = ureq::Agent::new_with_defaults()
+                        .get(&url)
+                        .header("User-Agent", ocifetch::http::user_agent())
+                        .header("Authorization", format!("Bearer {token}"))
+                        .call()
+                        .map(|resp| resp.status().as_u16())
+                        .map_err(|e| format!("GET {url}: {e}"));
+                    planted.borrow_mut().push(sent);
+                }
+            }
+            execute_case(case, transport, root, server, registry, subroot)
+        },
+        &|_| true,
+    );
+    let planted = planted.into_inner();
+
+    assert_eq!(
+        planted,
+        vec![Ok::<u16, String>(200)],
+        "the plant did not happen: the planted request(s) and their answers"
+    );
+    assert!(
+        run.aborted.is_none(),
+        "the run aborted, so the plant cannot be judged: {:?}",
+        run.aborted
+    );
+    assert_eq!(
+        run.expected,
+        vec![(CASE.to_string(), "http".to_string())],
+        "the plant's pairs"
+    );
+    assert_eq!(run.pairs(), run.expected, "the rows of the run");
+    let failure = run
+        .failure
+        .as_deref()
+        .expect("NOT CAUGHT: the run passed with Authorization sent to the second origin");
+    let (_, _, verdict, detail) = &run.rows[0];
+    assert!(
+        verdict == "fail" && detail.contains(WANT),
+        "NOT CAUGHT: the row of {CASE} [http] does not fail on {WANT:?}: {verdict} {detail:?}"
+    );
+    assert!(
+        failure.contains(WANT),
+        "NOT CAUGHT: the run failed without naming {WANT:?}: {failure}"
+    );
 }
 
 /// The row check on its own: a missing pair, a row for no pair and a pair with
