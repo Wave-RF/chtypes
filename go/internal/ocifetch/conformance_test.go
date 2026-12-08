@@ -6,6 +6,13 @@ package ocifetch
 // CHTYPES_V1_CONFORMANCE and skips loudly when unset, so a bare-copy
 // `go test ./...` (scripts/check-standalone.sh) still passes with nothing to
 // fetch.
+//
+// A run produces one row for every (case, transport) pair it has to execute:
+// file and http always, registry only where CHTYPES_V1_REGISTRY_BASE names a
+// registry. A pair that panics is that pair's FAIL row and the run goes on;
+// rows that are not exactly the expected pairs, each once, fail the run. The
+// plant subtests at the end of this file plant each of those and require the
+// run's own named failure.
 
 import (
 	"bufio"
@@ -22,6 +29,7 @@ import (
 	"reflect"
 	"regexp"
 	"runtime"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -163,6 +171,9 @@ func TestConformanceV1(t *testing.T) {
 	// the cases are its specification. The ABI v2 dev channel narrows it, and
 	// its own rules (r5, r6) are TestDevChannel* in this package.
 	runConformance(t, confRun{envFixtures: "CHTYPES_V1_CONFORMANCE", envReport: "CHTYPES_V1_REPORT", channel: "v1"})
+	// The runner's own guards, planted, as subtests: they run wherever this
+	// test runs its corpus, and never where it skipped.
+	runConformancePlants(t)
 }
 
 // TestConformanceProdV2 runs the same cases, regenerated for generation 2
@@ -186,11 +197,59 @@ type confRun struct {
 	subroot     string // where an explicit cache directory's layout lives
 }
 
-func runConformance(t *testing.T, run confRun) {
+// confT is the part of *testing.T the runner uses. The plant subtests hand the
+// runner a recorder instead, so that a run's own verdict (whether it failed,
+// and with which message) is something a test can read.
+type confT interface {
+	Helper()
+	Logf(format string, args ...any)
+	Errorf(format string, args ...any)
+	Fatalf(format string, args ...any)
+	Skipf(format string, args ...any)
+	TempDir() string
+}
+
+// confCaseFunc runs one (case, transport) pair and returns its row.
+type confCaseFunc func(t confT, fixturesDir, subroot string, port, port2 int, registryBase string, c confCase, transport string) reportResult
+
+// confInputs is what one run is given, beside which corpus it is (confRun).
+type confInputs struct {
+	fixturesDir  string // the corpus
+	reportPath   string // where the report goes; empty writes none
+	registryBase string // what {base} expands to on the registry transport
+	// notRun names the transports this run leaves out, each with its reason.
+	notRun map[string]string
+	// The two points a plant subtest replaces; nil is the runner's own.
+	runCase confCaseFunc
+	keepRow func(reportResult) bool
+}
+
+// envRegistryBase is set only by the v1-network and staging jobs: the
+// registry transport is opt-in, and runs only where this names a registry.
+const envRegistryBase = "CHTYPES_V1_REGISTRY_BASE"
+
+func runConformance(t confT, run confRun) {
 	fixturesDir := os.Getenv(run.envFixtures)
 	if fixturesDir == "" {
 		t.Skipf("%s is not set; skipping the conformance suite (docs/guides/fetch-v1.md §10)", run.envFixtures)
 	}
+	in := confInputs{
+		fixturesDir:  fixturesDir,
+		reportPath:   os.Getenv(run.envReport),
+		registryBase: os.Getenv(envRegistryBase),
+		notRun:       map[string]string{},
+	}
+	if in.registryBase == "" {
+		// the v1-network job produces registry-transport results separately
+		in.notRun["registry"] = envRegistryBase + " is not set"
+	}
+	runCorpus(t, run, in)
+}
+
+// runCorpus runs every pair of one corpus that in selects, writes the report
+// and gives the run's verdict.
+func runCorpus(t confT, run confRun, in confInputs) {
+	fixturesDir := in.fixturesDir
 	t.Logf("fetch contract: %s (corpus %s)", ChannelName(), fixturesDir)
 	if ChannelName() != run.channel {
 		t.Fatalf("these conformance cases must run under the %q contract, not %q", run.channel, ChannelName())
@@ -215,29 +274,84 @@ func runConformance(t *testing.T, run confRun) {
 		t.Fatalf("cases.json names zero cases")
 	}
 
-	port, port2, stop := startFixtureServer(t, fixturesDir)
-	defer stop()
+	// Which pairs this run must produce a row for is settled before any runs:
+	// the corpus, less the transports left out, each named here with its reason.
+	expected, err := expectedPairs(cf.Cases, in.notRun)
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	perTransport := map[string]int{}
+	for _, p := range expected {
+		perTransport[p.transport]++
+	}
+	t.Logf("%s conformance selection: %d pair(s) to run (%s)", run.channel, len(expected), countsByName(perTransport))
+	for _, transport := range sortedKeys(in.notRun) {
+		var leftOut []string
+		for _, c := range cf.Cases {
+			for _, tr := range c.Transports {
+				if tr == transport {
+					leftOut = append(leftOut, c.ID)
+				}
+			}
+		}
+		t.Logf("%s conformance selection: %s not run (%s): %d pair(s): %s", run.channel, transport, in.notRun[transport], len(leftOut), strings.Join(leftOut, ", "))
+	}
 
-	registryBase := os.Getenv("CHTYPES_V1_REGISTRY_BASE") // set only by the v1-network job
+	// The fixture server is needed exactly when an http pair is expected. One
+	// that is not found, or does not start, fails the run there.
+	var port, port2 int
+	if perTransport["http"] > 0 {
+		var stop func()
+		port, port2, stop = startFixtureServer(t, fixturesDir)
+		defer stop()
+	}
 
 	report := confReport{Schema: 1, Binding: "go", Toolchain: goToolchainID(), CasesSHA256: casesSHA256}
 
+	runCase := in.runCase
+	if runCase == nil {
+		runCase = runOneCase
+	}
 	for _, c := range cf.Cases {
 		for _, transport := range c.Transports {
-			if transport == "registry" && registryBase == "" {
-				continue // the v1-network job produces registry-transport results separately
+			if _, leftOut := in.notRun[transport]; leftOut {
+				continue // named in the selection above, and not an expected pair
 			}
-			result := runOneCase(t, fixturesDir, run.subroot, port, port2, registryBase, c, transport)
-			report.Results = append(report.Results, result)
+			result := runCaseRecovered(runCase, t, fixturesDir, run.subroot, port, port2, in.registryBase, c, transport)
+			if in.keepRow == nil || in.keepRow(result) {
+				report.Results = append(report.Results, result)
+			}
+		}
+	}
+
+	// The rows against the pairs: a run that lost a row, or grew one, fails.
+	produced := report.Results
+	missing, extra, duplicated := checkRows(expected, produced)
+	failed := 0
+	for _, r := range produced {
+		if r.Verdict != "pass" {
+			failed++
 		}
 	}
 	// A census that cannot be empty: a run that executed nothing is a failure.
-	t.Logf("%s conformance: %d result(s) over %d case(s)", run.channel, len(report.Results), len(cf.Cases))
-	if len(report.Results) == 0 {
+	t.Logf("%s conformance: %d result(s) over %d case(s)", run.channel, len(produced), len(cf.Cases))
+	// The run's verdict, in one line that says what the exit code says.
+	counts := fmt.Sprintf("%d expected pair(s), %d row(s)", len(expected), len(produced))
+	if failed+len(missing)+len(extra)+len(duplicated) > 0 || len(produced) == 0 {
+		t.Logf("%s conformance verdict: FAIL (%s: %d failed, %d missing, %d extra, %d duplicated)", run.channel, counts, failed, len(missing), len(extra), len(duplicated))
+	} else {
+		t.Logf("%s conformance verdict: pass (%s)", run.channel, counts)
+	}
+	if len(produced) == 0 {
 		t.Fatalf("the %s conformance run executed zero cases", run.channel)
 	}
 
-	if path := os.Getenv(run.envReport); path != "" {
+	if path := in.reportPath; path != "" {
+		// A pair with no row is written as a FAIL row, so a report can never be
+		// shorter than the run it stands for and read as a pass.
+		for _, p := range missing {
+			report.Results = append(report.Results, reportResult{ID: p.id, Transport: p.transport, Verdict: "fail", Detail: "no result: the run produced no row for this pair"})
+		}
 		out, err := json.MarshalIndent(&report, "", "  ")
 		if err != nil {
 			t.Fatalf("marshaling the report: %v", err)
@@ -247,11 +361,136 @@ func runConformance(t *testing.T, run confRun) {
 		}
 	}
 
-	for _, r := range report.Results {
+	for _, r := range produced {
 		if r.Verdict != "pass" {
 			t.Errorf("%s [%s]: %s", r.ID, r.Transport, r.Detail)
 		}
 	}
+	if len(missing)+len(extra)+len(duplicated) > 0 {
+		msg := fmt.Sprintf("the rows are not the %d expected pair(s), each once:", len(expected))
+		if len(missing) > 0 {
+			msg += "\n  missing: " + namePairs(missing)
+		}
+		if len(extra) > 0 {
+			msg += "\n  extra: " + namePairs(extra)
+		}
+		if len(duplicated) > 0 {
+			msg += "\n  duplicated: " + namePairs(duplicated)
+		}
+		t.Errorf("%s", msg)
+	}
+}
+
+// confPair is one (case id, transport) pair.
+type confPair struct{ id, transport string }
+
+// expectedPairs is every pair a run must produce one row for, in corpus order:
+// each transport each case lists, less the transports left out. A corpus that
+// names a pair twice is refused.
+func expectedPairs(cases []confCase, notRun map[string]string) ([]confPair, error) {
+	var pairs []confPair
+	seen := map[confPair]bool{}
+	for _, c := range cases {
+		for _, transport := range c.Transports {
+			p := confPair{c.ID, transport}
+			if seen[p] {
+				return nil, fmt.Errorf("cases.json names %s [%s] more than once", c.ID, transport)
+			}
+			seen[p] = true
+			if _, leftOut := notRun[transport]; !leftOut {
+				pairs = append(pairs, p)
+			}
+		}
+	}
+	return pairs, nil
+}
+
+// checkRows compares the rows a run produced with the pairs it had to
+// produce: the pairs with no row, the rows for no expected pair, and the pairs
+// with more than one row. All three are empty when the rows are exactly the
+// expected pairs, each once.
+func checkRows(expected []confPair, rows []reportResult) (missing, extra, duplicated []confPair) {
+	counts := map[confPair]int{}
+	var order []confPair
+	for _, r := range rows {
+		p := confPair{r.ID, r.Transport}
+		if counts[p] == 0 {
+			order = append(order, p)
+		}
+		counts[p]++
+	}
+	wanted := map[confPair]bool{}
+	for _, p := range expected {
+		wanted[p] = true
+		if counts[p] == 0 {
+			missing = append(missing, p)
+		}
+	}
+	for _, p := range order {
+		if !wanted[p] {
+			extra = append(extra, p)
+		}
+		if counts[p] > 1 {
+			duplicated = append(duplicated, p)
+		}
+	}
+	return missing, extra, duplicated
+}
+
+func namePairs(pairs []confPair) string {
+	names := make([]string, 0, len(pairs))
+	for _, p := range pairs {
+		names = append(names, p.id+" ["+p.transport+"]")
+	}
+	return strings.Join(names, ", ")
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func countsByName(counts map[string]int) string {
+	if len(counts) == 0 {
+		return "none"
+	}
+	parts := make([]string, 0, len(counts))
+	for _, name := range sortedKeys(counts) {
+		parts = append(parts, fmt.Sprintf("%s %d", name, counts[name]))
+	}
+	return strings.Join(parts, ", ")
+}
+
+// runCaseRecovered runs one pair and never leaves it without a row: a panic
+// from inside the pair is that pair's FAIL, naming what was raised and where,
+// and the run goes on to the next pair.
+func runCaseRecovered(runCase confCaseFunc, t confT, fixturesDir, subroot string, port, port2 int, registryBase string, c confCase, transport string) (row reportResult) {
+	defer func() {
+		if r := recover(); r != nil {
+			row = reportResult{ID: c.ID, Transport: transport, Verdict: "fail", Detail: fmt.Sprintf("the runner panicked: %v\n%s", r, panicSite(debug.Stack()))}
+		}
+	}()
+	return runCase(t, fixturesDir, subroot, port, port2, registryBase, c, transport)
+}
+
+// panicSite is the part of a recovered panic's stack that says where it was
+// raised: the frames after the runtime's own panic frame, a few of them.
+func panicSite(stack []byte) string {
+	lines := strings.Split(strings.TrimRight(string(stack), "\n"), "\n")
+	for i, line := range lines {
+		if strings.HasPrefix(line, "panic(") && i+2 < len(lines) {
+			lines = lines[i+2:]
+			break
+		}
+	}
+	if len(lines) > 8 {
+		lines = lines[:8]
+	}
+	return strings.Join(lines, "\n")
 }
 
 func goToolchainID() string {
@@ -274,7 +513,7 @@ var goMinorRE = regexp.MustCompile(`^(go\d+\.\d+)(?:\.\d+|rc\d+|beta\d+)?`)
 
 // startFixtureServer starts the fixtures lane's scripted server (under
 // scripts/fetch-v1/) and parses its "LISTENING <port> <port2>" line.
-func startFixtureServer(t *testing.T, fixturesDir string) (port, port2 int, stop func()) {
+func startFixtureServer(t confT, fixturesDir string) (port, port2 int, stop func()) {
 	t.Helper()
 	scriptPath := findServerScript(t)
 	cmd := exec.CommandContext(context.Background(), "python3", scriptPath, "--fixtures", fixturesDir, "--port", "0")
@@ -315,7 +554,7 @@ func startFixtureServer(t *testing.T, fixturesDir string) (port, port2 int, stop
 	return p1, p2, func() { _ = cmd.Process.Kill() }
 }
 
-func findServerScript(t *testing.T) string {
+func findServerScript(t confT) string {
 	t.Helper()
 	// go/internal/ocifetch -> repository root -> scripts/fetch-v1/ -> server.py
 	candidate := filepath.Join("..", "..", "..", "scripts", "fetch-v1", "server.py")
@@ -357,7 +596,7 @@ func expandBase(template, transport, fixturesDir, tree, caseID, registryBase str
 }
 
 // runOneCase executes c against one transport and returns its report row.
-func runOneCase(t *testing.T, fixturesDir, subroot string, port, port2 int, registryBase string, c confCase, transport string) reportResult {
+func runOneCase(t confT, fixturesDir, subroot string, port, port2 int, registryBase string, c confCase, transport string) reportResult {
 	t.Helper()
 	row := reportResult{ID: c.ID, Transport: transport}
 	// Every case starts as a new process would: no kept revocation outcome
@@ -796,7 +1035,7 @@ func copyDir(src, dst string) error {
 	})
 }
 
-func testKeyHexForConformance(t *testing.T, fixturesDir string) string {
+func testKeyHexForConformance(t confT, fixturesDir string) string {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join(fixturesDir, "test-key", "public.hex"))
 	if err != nil {
@@ -1121,4 +1360,299 @@ func fetchErrorAs(err error, target **FetchError) bool {
 		err = u.Unwrap()
 	}
 	return false
+}
+
+// ---------------------------------------------------------------------------
+// The runner's own guards, planted. Each plant subtest below runs the runner
+// itself (runCorpus, the function both conformance tests run) over the
+// repository's own fetch-v1 corpus with one thing planted, and passes only when
+// the run fails by its own named verdict. A plant that did not happen fails the
+// subtest, and so does a run that merely aborted: neither is a caught plant.
+// They need no variable set and no network: the corpus is found by path, and
+// only a transport that needs no server is run.
+// ---------------------------------------------------------------------------
+
+const confNotSelected = "not selected by this test"
+
+func runConformancePlants(t *testing.T) {
+	t.Run("plant-panic-is-a-fail-row", plantPanicIsAFailRow)
+	t.Run("plant-dropped-row-fails-the-run", plantDroppedRowFailsTheRun)
+}
+
+// confRecorder stands in for *testing.T in a planted run: it keeps what the
+// run logged and how it failed, and fails nothing itself. Helper and TempDir
+// are the real test's.
+type confRecorder struct {
+	*testing.T
+	mu      sync.Mutex
+	logs    []string
+	errors  []string
+	fatal   string
+	skipped string
+}
+
+func (r *confRecorder) Logf(format string, args ...any) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.logs = append(r.logs, fmt.Sprintf(format, args...))
+}
+
+func (r *confRecorder) Errorf(format string, args ...any) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.errors = append(r.errors, fmt.Sprintf(format, args...))
+}
+
+// Fatalf and Skipf end the run as the real ones do: the calling goroutine
+// exits, and its deferred calls run.
+func (r *confRecorder) Fatalf(format string, args ...any) {
+	r.mu.Lock()
+	r.fatal = fmt.Sprintf(format, args...)
+	r.mu.Unlock()
+	runtime.Goexit()
+}
+
+func (r *confRecorder) Skipf(format string, args ...any) {
+	r.mu.Lock()
+	r.skipped = fmt.Sprintf(format, args...)
+	r.mu.Unlock()
+	runtime.Goexit()
+}
+
+// failed is whether the run failed by its own verdict, as a test would have.
+func (r *confRecorder) failed() bool { return len(r.errors) > 0 || r.fatal != "" }
+
+func (r *confRecorder) logged(text string) bool {
+	for _, line := range r.logs {
+		if strings.Contains(line, text) {
+			return true
+		}
+	}
+	return false
+}
+
+// confPlanted is what one planted run did.
+type confPlanted struct {
+	rec      *confRecorder
+	aborted  any // non-nil: the run itself panicked
+	rows     []reportResult
+	expected []confPair
+	produced int // the row count on the run's summary line
+}
+
+// repoCorpus is the repository's own fetch-v1 corpus. A bare copy of go/ has
+// none: the plants then skip by name, and fail instead where
+// CHTYPES_REQUIRE_FIXTURES is "1" (the repository's main CI).
+func repoCorpus(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.Abs(filepath.Join("..", "..", "..", "tests", "fixtures", "fetch-v1"))
+	if err == nil {
+		_, err = os.Stat(filepath.Join(dir, "cases.json"))
+	}
+	if err != nil {
+		if os.Getenv("CHTYPES_REQUIRE_FIXTURES") == "1" {
+			t.Fatalf("CHTYPES_REQUIRE_FIXTURES=1 and the fetch-v1 corpus is absent: %v", err)
+		}
+		t.Skipf("the fetch-v1 corpus is absent (%v); this plant did not run", err)
+	}
+	return dir
+}
+
+// runPlanted runs runCorpus over the repository's v1 corpus on the file
+// transport alone, with in's plant, and reads back what the run did.
+func runPlanted(t *testing.T, in confInputs) confPlanted {
+	t.Helper()
+	in.fixturesDir = repoCorpus(t)
+	in.reportPath = filepath.Join(t.TempDir(), "report.json")
+	in.notRun = map[string]string{"http": confNotSelected, "registry": confNotSelected}
+	out := confPlanted{rec: &confRecorder{T: t}, produced: -1}
+
+	raw, err := os.ReadFile(filepath.Join(in.fixturesDir, "cases.json"))
+	if err != nil {
+		t.Fatalf("reading the corpus: %v", err)
+	}
+	var cf casesFile
+	if err := strictUnmarshal(raw, &cf); err != nil {
+		t.Fatalf("parsing the corpus: %v", err)
+	}
+	if out.expected, err = expectedPairs(cf.Cases, in.notRun); err != nil {
+		t.Fatalf("%v", err)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer func() { out.aborted = recover() }()
+		runCorpus(out.rec, confRun{channel: "v1"}, in)
+	}()
+	<-done
+
+	if data, err := os.ReadFile(in.reportPath); err == nil {
+		var report confReport
+		if err := json.Unmarshal(data, &report); err != nil {
+			t.Fatalf("the run's report is not JSON: %v", err)
+		}
+		out.rows = report.Results
+	}
+	for _, line := range out.rec.logs {
+		var cases int
+		if _, err := fmt.Sscanf(line, "v1 conformance: %d result(s) over %d case(s)", &out.produced, &cases); err == nil {
+			break
+		}
+	}
+	return out
+}
+
+// A pair that panics reads FAIL: the run fails, the pair's row names what was
+// raised, and the pairs after it still run and have their rows.
+func plantPanicIsAFailRow(t *testing.T) {
+	const message = "planted by plant-panic-is-a-fail-row"
+	calls, raised := 0, false
+	run := runPlanted(t, confInputs{
+		runCase: func(ct confT, fixturesDir, subroot string, port, port2 int, registryBase string, c confCase, transport string) reportResult {
+			calls++
+			if calls == 2 { // not the first pair: one before it has passed
+				raised = true
+				panic(message)
+			}
+			return runOneCase(ct, fixturesDir, subroot, port, port2, registryBase, c, transport)
+		},
+	})
+
+	if !raised {
+		t.Fatalf("the plant did not happen: %d pair(s) ran, never a second", calls)
+	}
+	if run.aborted != nil {
+		t.Fatalf("NOT CAUGHT: the run aborted on the planted panic and recorded no row: %v", run.aborted)
+	}
+	if !run.rec.failed() {
+		t.Fatalf("NOT CAUGHT: the run passed with the planted panic in it")
+	}
+	at := -1
+	for i, r := range run.rows {
+		if strings.Contains(r.Detail, message) {
+			if at >= 0 {
+				t.Fatalf("more than one row names the planted panic")
+			}
+			at = i
+		}
+	}
+	if at < 0 {
+		t.Fatalf("NOT CAUGHT: no row names the planted panic (the run failed with %q, %q)", run.rec.fatal, run.rec.errors)
+	}
+	row := run.rows[at]
+	if row.Verdict != "fail" || !strings.Contains(row.Detail, "panicked") {
+		t.Fatalf("the planted pair's row is %q %q, want a fail that says it panicked", row.Verdict, row.Detail)
+	}
+	// The run went on: every expected pair has its row, and each pair after the
+	// planted one passed, as it does with nothing planted.
+	if len(run.rows) != len(run.expected) || run.produced != len(run.expected) {
+		t.Fatalf("the run has %d row(s) and reported %d, want %d", len(run.rows), run.produced, len(run.expected))
+	}
+	for i, r := range run.rows {
+		if (confPair{r.ID, r.Transport}) != run.expected[i] {
+			t.Fatalf("row %d is %s [%s], want %s [%s]", i, r.ID, r.Transport, run.expected[i].id, run.expected[i].transport)
+		}
+		if i > at && r.Verdict != "pass" {
+			t.Fatalf("%s [%s], after the planted pair, did not pass: %s", r.ID, r.Transport, r.Detail)
+		}
+	}
+	if after := len(run.rows) - at - 1; after <= 100 {
+		t.Fatalf("only %d pair(s) ran after the planted one", after)
+	}
+	want := fmt.Sprintf("%s [%s]: %s", row.ID, row.Transport, row.Detail)
+	if len(run.rec.errors) != 1 || run.rec.errors[0] != want {
+		t.Fatalf("the run failed with %q, want exactly %q", run.rec.errors, want)
+	}
+	if !run.rec.logged("v1 conformance verdict: FAIL") {
+		t.Fatalf("the run failed and its verdict line does not say so: %q", run.rec.logs)
+	}
+}
+
+// A run that loses a row fails, names the pair with no row, and cannot leave a
+// shorter report that reads as a pass.
+func plantDroppedRowFailsTheRun(t *testing.T) {
+	kept := 0
+	var dropped []confPair
+	run := runPlanted(t, confInputs{
+		keepRow: func(r reportResult) bool {
+			if kept == 1 && len(dropped) == 0 { // the second row the run produces
+				dropped = append(dropped, confPair{r.ID, r.Transport})
+				return false
+			}
+			kept++
+			return true
+		},
+	})
+
+	if len(dropped) != 1 {
+		t.Fatalf("the plant did not happen: no row was dropped")
+	}
+	if run.aborted != nil {
+		t.Fatalf("the run aborted, so the plant cannot be judged: %v", run.aborted)
+	}
+	if run.produced != len(run.expected)-1 {
+		t.Fatalf("the plant did not happen: the run produced %d row(s) of %d", run.produced, len(run.expected))
+	}
+	if !run.rec.failed() {
+		t.Fatalf("NOT CAUGHT: a run that lost a row passed")
+	}
+	named := false
+	for _, e := range run.rec.errors {
+		if strings.Contains(e, "missing: "+namePairs(dropped)) {
+			named = true
+		}
+	}
+	if !named {
+		t.Fatalf("NOT CAUGHT: the run failed without naming the missing pair: %q %q", run.rec.fatal, run.rec.errors)
+	}
+	// The report holds the pair as a FAIL row, so it is no shorter than the run.
+	var ofPair []reportResult
+	for _, r := range run.rows {
+		if (confPair{r.ID, r.Transport}) == dropped[0] {
+			ofPair = append(ofPair, r)
+		}
+	}
+	if len(ofPair) != 1 || ofPair[0].Verdict != "fail" || !strings.HasPrefix(ofPair[0].Detail, "no result") {
+		t.Fatalf("the report's row(s) for the dropped pair: %+v, want one fail that says no result", ofPair)
+	}
+	if len(run.rows) != len(run.expected) {
+		t.Fatalf("the report has %d row(s), want %d", len(run.rows), len(run.expected))
+	}
+	if !run.rec.logged("v1 conformance verdict: FAIL") || !run.rec.logged(" 1 missing,") {
+		t.Fatalf("the run failed and its verdict line does not say so: %q", run.rec.logs)
+	}
+}
+
+// TestConformanceRowCheck is the row check on its own: a missing pair, a row
+// for no pair and a pair with two rows are each named, and rows that are
+// exactly the pairs are not.
+func TestConformanceRowCheck(t *testing.T) {
+	expected := []confPair{{"a", "file"}, {"a", "http"}, {"b", "file"}}
+	rows := func(pairs ...confPair) []reportResult {
+		out := make([]reportResult, 0, len(pairs))
+		for _, p := range pairs {
+			out = append(out, reportResult{ID: p.id, Transport: p.transport, Verdict: "pass"})
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name                       string
+		rows                       []reportResult
+		missing, extra, duplicated []confPair
+	}{
+		{name: "exactly the pairs", rows: rows(expected...)},
+		{name: "a missing pair", rows: rows(expected[0], expected[2]), missing: []confPair{{"a", "http"}}},
+		{name: "a row for no pair", rows: rows(append(expected[:3:3], confPair{"c", "file"})...), extra: []confPair{{"c", "file"}}},
+		{name: "a pair with two rows", rows: rows(append(expected[:3:3], confPair{"b", "file"})...), duplicated: []confPair{{"b", "file"}}},
+		{name: "no rows", missing: expected},
+	} {
+		missing, extra, duplicated := checkRows(expected, tc.rows)
+		if !reflect.DeepEqual(missing, tc.missing) || !reflect.DeepEqual(extra, tc.extra) || !reflect.DeepEqual(duplicated, tc.duplicated) {
+			t.Errorf("%s: missing %v, extra %v, duplicated %v; want %v, %v, %v", tc.name, missing, extra, duplicated, tc.missing, tc.extra, tc.duplicated)
+		}
+	}
+	if _, err := expectedPairs([]confCase{{ID: "a", Transports: []string{"file", "file"}}}, nil); err == nil {
+		t.Errorf("a corpus that names a pair twice was not refused")
+	}
 }
