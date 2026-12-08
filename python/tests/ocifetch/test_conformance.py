@@ -691,14 +691,25 @@ def _run_case(
             # registry makes before it loads a build, resolve_installed then
             # check_installed, N times in one process; the last open is judged and
             # every open's warnings are counted. A miss is CHTYPES_ARTIFACT_MISSING.
+            # An open that fails ends that open, not the loop: the last one's
+            # failure is raised to be judged, and an earlier one's is not.
+            failed: FetchError | TransportError | ValueError | None = None
             for _ in range(opens):
                 resolved = None  # each open is judged on its own
-                opened = resolve_installed(Request(req["spelling"]), req["platform"], options)
-                if opened is None:
-                    raise ArtifactMissingError(f"no installed artifact satisfies {req['spelling']}")
-                open_warnings.extend(opened.warnings)
-                open_warnings.extend(check_installed(opened, options))
-                resolved = opened
+                failed = None
+                try:
+                    opened = resolve_installed(Request(req["spelling"]), req["platform"], options)
+                    if opened is None:
+                        raise ArtifactMissingError(
+                            f"no installed artifact satisfies {req['spelling']}"
+                        )
+                    open_warnings.extend(opened.warnings)
+                    open_warnings.extend(check_installed(opened, options))
+                    resolved = opened
+                except (FetchError, TransportError, ValueError) as e:
+                    failed = e
+            if failed is not None:
+                raise failed
         elif case["id"].startswith("resolve-build-"):
             # What a request resolves to on every platform, never a layer
             # (docs/guides/fetch-v1.md §10).
@@ -1135,15 +1146,15 @@ _NOT_SELECTED = "not selected by this test"
 _PLANT_MESSAGE = "planted by test_plant_unexpected_exception_is_a_fail_row"
 
 
-def _repo_corpus() -> Path:
-    """The repository's own fetch-v1 corpus. A copy of this package without the
-    repository around it has none: the plants then skip by name, and fail
+def _repo_corpus(name: str = "fetch-v1") -> Path:
+    """The repository's own corpus of that name. A copy of this package without
+    the repository around it has none: the plants then skip by name, and fail
     instead where CHTYPES_REQUIRE_FIXTURES is "1" (the repository's main CI)."""
-    root = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "fetch-v1"
+    root = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / name
     if not (root / "cases.json").is_file():
         if os.environ.get("CHTYPES_REQUIRE_FIXTURES") == "1":
-            pytest.fail(f"CHTYPES_REQUIRE_FIXTURES=1 and the fetch-v1 corpus is absent: {root}")
-        pytest.skip(f"the fetch-v1 corpus is absent ({root}); this plant did not run")
+            pytest.fail(f"CHTYPES_REQUIRE_FIXTURES=1 and the {name} corpus is absent: {root}")
+        pytest.skip(f"the {name} corpus is absent ({root}); this plant did not run")
     return root
 
 
@@ -1180,8 +1191,8 @@ def _planted_run(
     request_log: _RequestLog,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
+    corpus: _Corpus = CORPORA["v1"],
 ) -> _PlantedRun:
-    corpus = CORPORA["v1"]
     raw = (fixtures_root / "cases.json").read_bytes()
     cases_doc = json.loads(raw)
     report_path = tmp_path / "report.json"
@@ -1512,6 +1523,86 @@ def test_plant_failure_not_raised(
         named = f"{case_id}: expected failure {code!r}, got 0 resolution(s)"
         assert named in row["detail"], f"NOT CAUGHT: {case_id} [{transport}]: {row['detail']!r}"
     assert "v1 conformance verdict: FAIL" in run.output
+
+
+def test_plant_last_open_is_judged(
+    tmp_path: Path,
+    tmp_path_factory,
+    request_log: _RequestLog,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A case that opens a build more than once is judged on its last open.
+    Generation 2's open-warm-revoked opens a revoked build twice and expects
+    the refusal. With `check_installed` planted to answer OK on the second open
+    only, the case's pair fails: the first open's refusal does not stand in for
+    the last open's answer."""
+    case_id = "open-warm-revoked"
+    real = _repo_corpus("fetch-v2")
+    doc = json.loads((real / "cases.json").read_bytes())
+    doc["cases"] = [c for c in doc["cases"] if c["id"] == case_id]
+    assert len(doc["cases"]) == 1, f"the fetch-v2 corpus's cases named {case_id}"
+    case = doc["cases"][0]
+    opens = case["request"]["opens"]
+    code = case["expect"]["code"]
+    assert opens == 2 and not case["expect"]["ok"] and "file" in case["transports"], case
+    # The one case as a corpus of its own; every other entry of the corpus is
+    # linked beside it.
+    short = tmp_path / "short" / "fixtures" / "fetch-v2"
+    short.mkdir(parents=True)
+    (short / "cases.json").write_text(json.dumps(doc), encoding="utf-8")
+    for entry in real.iterdir():
+        if entry.name != "cases.json":
+            (short / entry.name).symlink_to(entry, target_is_directory=entry.is_dir())
+
+    real_check = check_installed
+    checks: list[str] = []  # each open's check: what it answered
+
+    def last_check_answers_ok(opened, options):
+        if len(checks) == opens - 1:
+            checks.append("planted ok")
+            return []
+        try:
+            warnings = real_check(opened, options)
+        except (FetchError, TransportError) as e:
+            checks.append(f"raised {getattr(e, 'code', None)}")
+            raise
+        checks.append("ok")
+        return warnings
+
+    monkeypatch.setattr(sys.modules[__name__], "check_installed", last_check_answers_ok)
+    restore = _channel.use_prod_v2_for_tests()
+    try:
+        run = _planted_run(
+            short,
+            _FixtureServer(down=_NOT_SELECTED),
+            {"http": _NOT_SELECTED, "registry": _NOT_SELECTED},
+            tmp_path,
+            tmp_path_factory,
+            request_log,
+            monkeypatch,
+            capsys,
+            corpus=CORPORA["prod-v2"],
+        )
+    finally:
+        restore()
+
+    assert checks[:1] == [f"raised {code}"], (
+        f"the plant did not happen: the first open's check answered {checks}, want a {code}"
+    )
+    assert checks == [f"raised {code}", "planted ok"], (
+        f"NOT CAUGHT: the run checked {len(checks)} of {case_id}'s {opens} opens ({checks}):"
+        " a failed open ended the opens"
+    )
+    assert run.aborted is None, f"the run aborted, so the plant cannot be judged: {run.aborted!r}"
+    assert run.failure is not None, "NOT CAUGHT: the run passed with the last open answering OK"
+    rows = run.rows()
+    assert [(r["id"], r["transport"]) for r in rows] == [(case_id, "file")], rows
+    named = f"{case_id}: expected failure {code!r}, got a resolved artifact"
+    assert rows[0]["verdict"] == "fail" and named in rows[0]["detail"], (
+        f"NOT CAUGHT: the row of {case_id} [file] does not fail on its last open: {rows[0]}"
+    )
+    assert "prod-v2 conformance verdict: FAIL" in run.output
 
 
 def test_check_rows_names_each_kind() -> None:
