@@ -97,6 +97,15 @@ function entryPolicy(options: FetchV1Options): EntryPolicy {
   return new EntryPolicy(defaultTrustedKeys(options), allowUnsigned(options));
 }
 
+/**
+ * `entryPolicy` for a frozen or locked install. A lock pins a signed bundle, so the unsigned allowance never applies
+ * to one: a pinned bundle that does not verify under the call's trust list is refused, and so is an installed entry of
+ * the pin whose recorded signer the call does not trust.
+ */
+function pinnedEntryPolicy(options: FetchV1Options): EntryPolicy {
+  return new EntryPolicy(defaultTrustedKeys(options), false);
+}
+
 /** The bases: the caller's or `CHTYPES_ARTIFACTS_URL` when the active contract honors them, else the contract's own (the staging dev channel alone, rule r6). */
 export function resolveBases(options: FetchV1Options): readonly string[] {
   const channel = activeChannel();
@@ -942,7 +951,7 @@ async function lookupByPin(
   pin: LockPin,
 ): Promise<{ readonly hit: Resolved | undefined; readonly mismatch: boolean; readonly over: PassedOver }> {
   let mismatch = false;
-  const policy = entryPolicy(options);
+  const policy = pinnedEntryPolicy(options);
   const over = new PassedOver();
   const warnings = await probeRoots(
     searchRoots(options).map((r) => r.root),
@@ -1013,7 +1022,7 @@ async function ensureFrozen(request: string, platform: PlatformKey, options: Fet
   }
   const manifestHex = hexOfDigest(manifest.digest);
   const finalDir = unpackedDir(root, manifestHex);
-  const policy = entryPolicy(options);
+  const policy = pinnedEntryPolicy(options);
   const existing = await readVerifiedRecord(finalDir);
   if (existing !== undefined) {
     // Used as it is only when the call's trust policy serves it; otherwise
@@ -1026,31 +1035,23 @@ async function ensureFrozen(request: string, platform: PlatformKey, options: Fet
   // layer, so a revoked pin is never downloaded.
   const bundleBytes = await fetchBlobBytesByDigest(bases, { mediaType: MEDIA_TYPE_BUNDLE, digest: pin.bundle }, { ...baseReqOptions, maxBytes: 0 });
   const verified = verifyBundleSignature(bundleBytes, trustedKeys);
-  let predicate: ArtifactPredicate;
-  let signedBy: string;
-  let warnings: string[] = [];
+  const warnings: string[] = [];
   let pending: FoundRevocation | undefined;
   if (verified === undefined) {
-    if (!allowUnsigned(options)) {
-      throw new ArtifactUntrustedError(`chtypes: the locked bundle ${pin.bundle} does not verify under a trusted key`);
-    }
-    predicate = await unsignedPredicateFallback(bases[0]!, manifest, request, info, baseReqOptions);
-    signedBy = '';
-    warnings = [WARNING_UNSIGNED];
-  } else {
-    const statement = parseStatement(verified.payload);
-    predicate = checkArtifactStatement(statement, PREDICATE_TYPE_ARTIFACT, manifest.layer.digest, {
-      os: info.os,
-      arch: info.architecture,
-      requestedSpelling: request,
-    });
-    signedBy = verified.signedBy;
-    if (revocationOn()) {
-      const sub = subjectOfStatement(statement, pin.manifest, manifest.layer.digest, platform, request);
-      const out = await checkListing(rctx, sub, false);
-      await settle(rctx, sub, out, false, warnings);
-      pending = out.verified;
-    }
+    throw new ArtifactUntrustedError(`chtypes: the locked bundle ${pin.bundle} does not verify under a trusted key`);
+  }
+  const statement = parseStatement(verified.payload);
+  const predicate = checkArtifactStatement(statement, PREDICATE_TYPE_ARTIFACT, manifest.layer.digest, {
+    os: info.os,
+    arch: info.architecture,
+    requestedSpelling: request,
+  });
+  const signedBy = verified.signedBy;
+  if (revocationOn()) {
+    const sub = subjectOfStatement(statement, pin.manifest, manifest.layer.digest, platform, request);
+    const out = await checkListing(rctx, sub, false);
+    await settle(rctx, sub, out, false, warnings);
+    pending = out.verified;
   }
 
   const staging = await freshStagingDir(root);
@@ -1060,9 +1061,7 @@ async function ensureFrozen(request: string, platform: PlatformKey, options: Fet
     if (!entries.some((e) => e.name === predicate.library)) {
       throw new ArtifactUnpublishedError(`chtypes: the layer does not contain its own predicate's library ${JSON.stringify(predicate.library)}`);
     }
-    if (verified !== undefined) {
-      await verifyInstalledLibrary(path.join(staging, predicate.library), predicate.library_sha256, predicate.library_bytes);
-    }
+    await verifyInstalledLibrary(path.join(staging, predicate.library), predicate.library_sha256, predicate.library_bytes);
     const record = buildRecord({
       platform,
       predicate,
@@ -1070,12 +1069,12 @@ async function ensureFrozen(request: string, platform: PlatformKey, options: Fet
       indexDigest: null,
       manifestDigest: manifest.digest,
       layerDigest: manifest.layer.digest,
-      bundleDigest: verified === undefined ? null : pin.bundle,
+      bundleDigest: pin.bundle,
       bundleManifestDigest: null,
-      signedBy: verified === undefined ? null : signedBy,
+      signedBy,
     });
     await writeVerifiedRecord(staging, record);
-    const lostRace = await commitStaging(staging, finalDir, (kept) => verified === undefined || policy.standing(kept.signedBy) === 'trusted');
+    const lostRace = await commitStaging(staging, finalDir, (kept) => policy.standing(kept.signedBy) === 'trusted');
     await storePending(rctx, finalDir, pending);
     const installed = lostRace ? ((await readVerifiedRecord(finalDir)) ?? record) : record;
     return policy.admitted(resolvedFromRecord(installed, platform, request, finalDir, bases[0]!, lostRace, warnings));

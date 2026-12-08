@@ -516,6 +516,7 @@ func lookupByPin(ro resolvedOptions, req Request, platform Platform, pin LockPin
 // request, or an installed record that does not match the pin, is
 // CHTYPES_ARTIFACT_PINNED; a pinned build that is not installed is CHTYPES_ARTIFACT_MISSING.
 func resolveFrozenOffline(ro resolvedOptions, req Request, platform Platform) (*Resolved, error) {
+	ro = ro.pinned()
 	lock, err := readLock(ro.lockPath)
 	if err != nil {
 		return nil, err
@@ -1597,6 +1598,7 @@ func FetchSigned(ctx context.Context, repositorySuffix, ref, predicateType strin
 // platform manifest, bundle and layer by digest from the lock, verify them
 // exactly as a normal fetch would, and never touch the index (§6, §7.4).
 func (s *session) ensureFrozen(ctx context.Context, ro resolvedOptions, l *layout, req Request, platform Platform) (*Resolved, error) {
+	ro = ro.pinned()
 	lock, err := readLock(ro.lockPath)
 	if err != nil {
 		return nil, err
@@ -1651,22 +1653,16 @@ func (s *session) ensureFrozen(ctx context.Context, ro resolvedOptions, l *layou
 		return nil, newError(CodeArtifactCorrupt, req.Spelling, platform.Key, bundleResult.url, verr, "signed statement is corrupt: %v", verr)
 	}
 	if !vr.verified {
-		if !ro.allowUnsigned {
-			return nil, newError(CodeArtifactUntrusted, req.Spelling, platform.Key, bundleResult.url, nil, "the locked bundle does not verify under a trusted key")
-		}
-	} else if cerr := validateStatement(vr.statement, PredicateTypeArtifact, pin.Layer, &platform, req.Spelling); cerr != nil {
+		return nil, newError(CodeArtifactUntrusted, req.Spelling, platform.Key, bundleResult.url, nil, "the locked bundle does not verify under a trusted key")
+	}
+	if cerr := validateStatement(vr.statement, PredicateTypeArtifact, pin.Layer, &platform, req.Spelling); cerr != nil {
 		return nil, newError(CodeArtifactCorrupt, req.Spelling, platform.Key, bundleResult.url, cerr, "%v", cerr)
 	}
 
-	var stmt *verifiedStatement
+	stmt := &verifiedStatement{KeyID: vr.keyID, Statement: *vr.statement, BundleDigest: pin.Bundle}
 	var warnings []string
-	if vr.verified {
-		stmt = &verifiedStatement{KeyID: vr.keyID, Statement: *vr.statement, BundleDigest: pin.Bundle}
-	} else {
-		warnings = []string{WarningUnsigned}
-	}
 	var pending *found
-	if ro.ch.revocation && stmt != nil {
+	if ro.ch.revocation {
 		sub := subjectOfStatement(stmt, pin.Manifest, pin.Layer, platform.Key, req.Spelling)
 		out, err := s.checkListing(ctx, ro, sub, false)
 		if err != nil {

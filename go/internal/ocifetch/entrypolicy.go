@@ -27,6 +27,15 @@ const (
 )
 
 // standing judges an entry whose record names signedBy ("" for no signer).
+// pinned is ro for a frozen or locked install. A lock pins a signed bundle,
+// so the unsigned allowance never applies to one: a pinned bundle that does
+// not verify under the call's trust list is refused, and so is an installed
+// entry of the pin whose recorded signer the call does not trust.
+func (ro resolvedOptions) pinned() resolvedOptions {
+	ro.allowUnsigned = false
+	return ro
+}
+
 func (ro resolvedOptions) standing(signedBy string) entryStanding {
 	if signedBy != "" {
 		for _, k := range ro.trustedKeys {

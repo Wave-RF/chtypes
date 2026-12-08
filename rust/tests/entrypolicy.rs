@@ -626,7 +626,10 @@ fn a_newer_installed_entry_counts_only_when_served() {
 
 /// An entry the lock pins is served to a frozen call only under that call's
 /// policy. Offline it is refused; online the pinned bundle is verified and
-/// the build installed again.
+/// the build installed again. A lock pins a signed bundle, so the unsigned
+/// allowance never applies: offline the entry is still refused, and online a
+/// pinned bundle that does not verify under the call's trust list is
+/// CHTYPES_ARTIFACT_UNTRUSTED.
 #[test]
 fn a_frozen_install_under_policy() {
     each_run("a_frozen_install_under_policy", |rig| {
@@ -647,15 +650,43 @@ fn a_frozen_install_under_policy() {
         )
         .expect("the install that writes the lock");
         let signed_sha = sha(&first.library_path);
+        let frozen = Ask {
+            frozen: true,
+            ..pinned
+        };
+
+        // Online, a call that trusts only the other key: the pinned bundle
+        // does not verify, and allowing unsigned artifacts does not help,
+        // whether the pinned entry is installed or the cache is empty.
+        let signed = entry_files(&first.dir);
+        let other_allowing = Ask {
+            other_key: true,
+            allow_unsigned: true,
+            ..frozen.clone()
+        };
+        want_untrusted(
+            "frozen online, the pinned bundle not verifying, unsigned allowed",
+            fetch(SPELLING_SIGNED, o(&other_allowing)),
+            "",
+        );
+        assert_eq!(
+            entry_files(&first.dir),
+            signed,
+            "the pinned entry changed on disk"
+        );
+        want_untrusted(
+            "frozen online into an empty cache, the pinned bundle not verifying, unsigned allowed",
+            fetch(
+                SPELLING_SIGNED,
+                rig.options(&rig.cache(), CASE_SIGNED, &other_allowing),
+            ),
+            "",
+        );
 
         // The pinned entry, as a call that trusted another key left it.
         let other_id = rig.other_id.clone();
         rewrite_record(&first.dir, |doc| doc["signed_by"] = Value::from(other_id));
         let before = entry_files(&first.dir);
-        let frozen = Ask {
-            frozen: true,
-            ..pinned
-        };
 
         want_untrusted(
             "frozen and offline, signer not trusted",
@@ -673,7 +704,7 @@ fn a_frozen_install_under_policy() {
             before,
             "the refused entry changed on disk"
         );
-        want_unsigned_serve(
+        want_untrusted(
             "frozen and offline, unsigned allowed",
             fetch(
                 SPELLING_SIGNED,
@@ -683,6 +714,12 @@ fn a_frozen_install_under_policy() {
                     ..frozen.clone()
                 }),
             ),
+            NOT_TRUSTED,
+        );
+        assert_eq!(
+            entry_files(&first.dir),
+            before,
+            "the refused entry changed on disk"
         );
 
         let resolved = fetch(SPELLING_SIGNED, o(&frozen)).expect("the frozen call");

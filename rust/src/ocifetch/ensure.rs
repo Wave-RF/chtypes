@@ -186,6 +186,18 @@ impl Resources {
             allow_unsigned: self.allow_unsigned,
         }
     }
+
+    /// [`Resources::entry_policy`] for a frozen or locked install. A lock
+    /// pins a signed bundle, so the unsigned allowance never applies to one:
+    /// a pinned bundle that does not verify under the call's trust list is
+    /// refused, and so is an installed entry of the pin whose recorded signer
+    /// the call does not trust.
+    pub(super) fn pinned_entry_policy(&self) -> EntryPolicy<'_> {
+        EntryPolicy {
+            trust: &self.trust,
+            allow_unsigned: false,
+        }
+    }
 }
 
 /// The ordered base list one call uses: the options' own, else
@@ -313,13 +325,13 @@ pub fn ensure(request: &str, mut options: Options) -> Result<Resolved> {
                 res.platform
             ))
         })?;
-        return ensure_frozen(&res, request, &res.platform, entry, &options);
+        return ensure_frozen(&res, request, &res.platform, entry);
     }
 
     if !options.update {
         if let Some(lock) = &lock {
             if let Some(entry) = lock.entry(request, &res.platform) {
-                return ensure_frozen(&res, request, &res.platform, entry, &options);
+                return ensure_frozen(&res, request, &res.platform, entry);
             }
         }
     }
@@ -781,7 +793,6 @@ fn ensure_frozen(
     request: &str,
     platform: &str,
     entry: &LockEntry,
-    options: &Options,
 ) -> Result<Resolved> {
     let source = Source {
         bases: &res.bases,
@@ -815,24 +826,19 @@ fn ensure_frozen(
     // signature bundle is fetched by the digest the lock pins, never found
     // through the referrers API or the fallback tag.
     let bundle = oci::fetch_blob_by_digest(&source, &entry.bundle, constants::BUNDLE_MAX_BYTES)?;
-    let verified = dsse::verify_bundle(&bundle.bytes, &res.trust, constants::STATEMENT_TYPE);
+    // A lock pins a signed bundle: one that does not verify under the call's
+    // trust list is refused, whether or not the call allows unsigned
+    // artifacts.
+    let stmt = dsse::verify_bundle(&bundle.bytes, &res.trust, constants::STATEMENT_TYPE)?;
+    check_artifact_statement(&stmt, &layer.digest)?;
+    validate_predicate(
+        &stmt.predicate,
+        platform,
+        Some(&VersionRequest::parse(request)?),
+    )?;
     let mut warnings: Vec<String> = Vec::new();
-    let (predicate, signed_by, bundle_manifest_digest) = match verified {
-        Ok(stmt) => {
-            check_artifact_statement(&stmt, &layer.digest)?;
-            validate_predicate(
-                &stmt.predicate,
-                platform,
-                Some(&VersionRequest::parse(request)?),
-            )?;
-            (stmt.predicate, stmt.signed_by.clone(), None)
-        }
-        Err(Error::ArtifactUntrusted(_)) if options.allow_unsigned => {
-            warnings.push(constants::WARNING_UNSIGNED.to_string());
-            (unsigned_config(&source, &manifest)?, String::new(), None)
-        }
-        Err(e) => return Err(e),
-    };
+    let (predicate, signed_by, bundle_manifest_digest): (_, _, Option<String>) =
+        (stmt.predicate, stmt.signed_by.clone(), None);
 
     // The bundle, then (generation 2) the one revocation listing, and only then
     // the layer, so a revoked pin is never downloaded.
@@ -874,10 +880,8 @@ fn ensure_frozen(
     // is (`entrypolicy`): under a verified statement, one whose recorded signer
     // the call trusts. Any other is replaced by what was just checked against
     // the signed subject.
-    let policy = res.entry_policy();
-    let signed = !signed_by.is_empty();
-    let keep =
-        |kept: &VerifiedRecord| !signed || policy.standing(&kept.signed_by) == Standing::Trusted;
+    let policy = res.pinned_entry_policy();
+    let keep = |kept: &VerifiedRecord| policy.standing(&kept.signed_by) == Standing::Trusted;
     let dir = layout::install_unpacked_keeping(&res.root, &entry.manifest, &keep, |tmp| {
         unpack::unpack_tar(&decompressed, tmp)?;
         verify_unpacked_library(tmp, &library_name, &library_sha256, library_bytes)?;
@@ -931,7 +935,7 @@ fn lookup_by_pin(
     request: &str,
     entry: &LockEntry,
 ) -> Result<(Option<Resolved>, bool, PassedOver)> {
-    let policy = res.entry_policy();
+    let policy = res.pinned_entry_policy();
     let mut over = PassedOver::default();
     let mut mismatch = false;
     for (i, root) in layout::search_roots(&res.root, &res.system_dirs)
@@ -1032,11 +1036,13 @@ fn resolve_offline(
             let dir = layout::unpacked_dir(&res.root, &entry.manifest)?;
             if let Some(record) = layout::read_verified(&dir)? {
                 // The build the lock names is the only one that answers, so an
-                // entry the call's policy refuses fails the call.
+                // entry the call's policy refuses fails the call. A lock pins
+                // a signed bundle, so the unsigned allowance does not apply.
+                let pinned = res.pinned_entry_policy();
                 let over = PassedOver::of(&record.signed_by);
                 let resolved =
                     record_to_resolved(request, &res.platform, &dir, record, "cache", true);
-                return policy
+                return pinned
                     .admit(resolved)
                     .ok_or_else(|| over.error(request, &res.platform));
             }

@@ -210,6 +210,14 @@ class Options:
             allow_unsigned=self.resolved_allow_unsigned(),
         )
 
+    def pinned_entry_policy(self) -> _entry.EntryPolicy:
+        """`entry_policy` for a frozen or locked install. A lock pins a signed
+        bundle, so the unsigned allowance never applies to one: a pinned bundle
+        that does not verify under the call's trust list is refused, and so is
+        an installed entry of the pin whose recorded signer the call does not
+        trust."""
+        return replace(self.entry_policy(), allow_unsigned=False)
+
     def resolved_platform(self) -> str:
         return self.platform or detect_host_platform()
 
@@ -1123,7 +1131,7 @@ def _lookup_by_pin(
     entries matching the pin that the policy refused."""
     roots = search_roots(options.cache_dir, options.system_dirs)
     manifest_hex = parse_digest(pin.manifest)
-    entry_policy = options.entry_policy()
+    entry_policy = options.pinned_entry_policy()
     mismatch = False
     over = _entry.PassedOver()
     for root in roots:
@@ -1278,12 +1286,12 @@ def _ensure_frozen(
         signed_by=verified.signed_by,
         policy=policy,
         retry=retry,
-        entry_policy=options.entry_policy(),
+        entry_policy=options.pinned_entry_policy(),
     )
     record = read_verified_record(dest_dir)
     assert record is not None
     resolved = _admitted(
-        options.entry_policy(),
+        options.pinned_entry_policy(),
         _record_to_resolved(
             dest_dir,
             record,

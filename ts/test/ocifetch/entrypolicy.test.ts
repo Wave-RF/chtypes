@@ -333,6 +333,8 @@ for (const run of RUNS) {
       oneUnsignedWarning('the newer build kept under the allowance', allowed.warnings);
     });
 
+    // A lock pins a signed bundle, so the unsigned allowance never applies: offline the entry is still refused, and
+    // online a pinned bundle that does not verify under the call's trust list is CHTYPES_ARTIFACT_UNTRUSTED.
     it('a frozen install is served under the policy: refused offline, installed again online', async () => {
       const cache = await newCache();
       const lockPath = path.join(await newCache(), 'chtypes.lock');
@@ -342,16 +344,29 @@ for (const run of RUNS) {
 
       const first = await doEnsure(SIGNED.spelling, { ...o, lockWrite: true });
       const signedSha = await fileSha(first.libraryPath);
+      const frozen = { ...o, frozen: true };
+
+      // Online, a call that trusts only the other key: the pinned bundle does not verify, and allowing unsigned
+      // artifacts does not help, whether the pinned entry is installed or the cache is empty.
+      const signed = await entryFiles(first.dir);
+      const otherAllowing = { ...frozen, trustedKeys: otherKeys, allowUnsigned: true };
+      await wantUntrusted('frozen online, the pinned bundle not verifying, unsigned allowed', () => doEnsure(SIGNED.spelling, otherAllowing));
+      expect(await entryFiles(first.dir), 'the pinned entry changed on disk').toEqual(signed);
+      const empty = await newCache();
+      await wantUntrusted('frozen online into an empty cache, the pinned bundle not verifying, unsigned allowed', () =>
+        doEnsure(SIGNED.spelling, { ...otherAllowing, cacheDir: empty }),
+      );
+
       // The pinned entry, as a call that trusted another key left it.
       await rewriteRecord(first.dir, (doc) => {
         doc.signed_by = otherId;
       });
       const before = await entryFiles(first.dir);
-      const frozen = { ...o, frozen: true };
 
       await wantUntrusted('frozen and offline, signer not trusted', () => doEnsure(SIGNED.spelling, { ...frozen, offline: true }), NOT_TRUSTED);
       expect(await entryFiles(first.dir), 'the refused entry changed on disk').toEqual(before);
-      wantUnsignedServe('frozen and offline, unsigned allowed', await doEnsure(SIGNED.spelling, { ...frozen, offline: true, allowUnsigned: true }));
+      await wantUntrusted('frozen and offline, unsigned allowed', () => doEnsure(SIGNED.spelling, { ...frozen, offline: true, allowUnsigned: true }), NOT_TRUSTED);
+      expect(await entryFiles(first.dir), 'the refused entry changed on disk').toEqual(before);
 
       const res = await doEnsure(SIGNED.spelling, frozen);
       expect({ signedBy: res.signedBy, alreadyInstalled: res.alreadyInstalled }).toEqual({ signedBy: testId, alreadyInstalled: false });

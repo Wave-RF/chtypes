@@ -454,7 +454,10 @@ func cloneWith(m map[string]any, key string, value any) map[string]any {
 
 // TestAFrozenInstallUnderPolicy: an entry the lock pins is served to a frozen
 // call only under that call's policy. Offline it is refused; online the
-// pinned bundle is verified and the build installed again.
+// pinned bundle is verified and the build installed again. A lock pins a
+// signed bundle, so the unsigned allowance never applies: offline the entry
+// is still refused, and online a pinned bundle that does not verify under
+// the call's trust list is CHTYPES_ARTIFACT_UNTRUSTED.
 func TestAFrozenInstallUnderPolicy(t *testing.T) {
 	forEachEntryChannel(t, func(t *testing.T, r *entryRig) {
 		cache := t.TempDir()
@@ -467,20 +470,35 @@ func TestAFrozenInstallUnderPolicy(t *testing.T) {
 			t.Fatalf("writing the lock: %v", err)
 		}
 		signedSHA := sha256FileHex(first.LibraryPath)
+		frozen := with(opts, func(o *Options) { o.Frozen = true })
+
+		// Online, a call that trusts only the other key: the pinned bundle
+		// does not verify, and allowing unsigned artifacts does not help.
+		signed := entryFiles(t, first.Dir)
+		_, err = r.ensure(entrySpellingSigned, with(frozen, func(o *Options) { o.AllowUnsigned = true; o.TrustedKeys = []string{r.otherKey} }))
+		wantUntrusted(t, "frozen online, the pinned bundle not verifying, unsigned allowed", err, "")
+		if after := entryFiles(t, first.Dir); !reflect.DeepEqual(after, signed) {
+			t.Fatalf("the pinned entry changed on disk:\nbefore %v\nafter  %v", signed, after)
+		}
+		// The same call into an empty cache, which fetches the pinned bundle.
+		_, err = r.ensure(entrySpellingSigned, with(frozen, func(o *Options) {
+			o.CacheDir, o.AllowUnsigned, o.TrustedKeys = t.TempDir(), true, []string{r.otherKey}
+		}))
+		wantUntrusted(t, "frozen online into an empty cache, the pinned bundle not verifying, unsigned allowed", err, "")
+
 		// The pinned entry, as a call that trusted another key left it.
 		rewriteRecord(t, first.Dir, func(rec *verifiedRecord) { rec.SignedBy = otherID })
 		before := entryFiles(t, first.Dir)
-		frozen := with(opts, func(o *Options) { o.Frozen = true })
 
 		_, err = r.ensure(entrySpellingSigned, with(frozen, func(o *Options) { o.Offline = true }))
 		wantUntrusted(t, "frozen and offline, signer not trusted", err, "an entry whose signer this call does not trust was not used")
 		if after := entryFiles(t, first.Dir); !reflect.DeepEqual(after, before) {
 			t.Fatalf("the refused entry changed on disk:\nbefore %v\nafter  %v", before, after)
 		}
-		res, err := r.ensure(entrySpellingSigned, with(frozen, func(o *Options) { o.AllowUnsigned = true; o.Offline = true }))
-		wantUnsignedServe(t, "frozen and offline, unsigned allowed", res, err)
+		_, err = r.ensure(entrySpellingSigned, with(frozen, func(o *Options) { o.AllowUnsigned = true; o.Offline = true }))
+		wantUntrusted(t, "frozen and offline, unsigned allowed", err, "an entry whose signer this call does not trust was not used")
 
-		res, err = r.ensure(entrySpellingSigned, frozen)
+		res, err := r.ensure(entrySpellingSigned, frozen)
 		if err != nil || res.SignedBy != testID || res.AlreadyInstalled || recordSigner(t, res.Dir) != testID || sha256FileHex(res.LibraryPath) != signedSHA {
 			t.Fatalf("frozen online = %+v, %v; want the build installed again under the test key", res, err)
 		}

@@ -404,7 +404,10 @@ def test_a_newer_installed_entry_counts_only_when_served(rig: Rig) -> None:
 def test_a_frozen_install_under_policy(rig: Rig) -> None:
     """An entry the lock pins is served to a frozen call only under that
     call's policy. Offline it is refused; online the pinned bundle is verified
-    and the build installed again."""
+    and the build installed again. A lock pins a signed bundle, so the unsigned
+    allowance never applies: offline the entry is still refused, and online a
+    pinned bundle that does not verify under the call's trust list is
+    CHTYPES_ARTIFACT_UNTRUSTED."""
     cache = rig.cache()
     lock = rig.tmp / "chtypes.lock"
     options = rig.options(cache, CASE_SIGNED, lock_path=lock)
@@ -412,6 +415,22 @@ def test_a_frozen_install_under_policy(rig: Rig) -> None:
 
     first = _ensure(SPELLING_SIGNED, replace(options, lock_write=True))
     signed_sha = _sha(first.library_path)
+    frozen = replace(options, frozen=True)
+
+    # Online, a call that trusts only the other key: the pinned bundle does
+    # not verify, and allowing unsigned artifacts does not help, whether the
+    # pinned entry is installed or the cache is empty.
+    signed = _entry_files(first.dir)
+    other_allowing = replace(frozen, trusted_keys=rig.other_keys, allow_unsigned=True)
+    _want_untrusted(
+        "frozen online, the pinned bundle not verifying, unsigned allowed",
+        lambda: _ensure(SPELLING_SIGNED, other_allowing),
+    )
+    assert _entry_files(first.dir) == signed, "the pinned entry changed on disk"
+    _want_untrusted(
+        "frozen online into an empty cache, the pinned bundle not verifying, unsigned allowed",
+        lambda: _ensure(SPELLING_SIGNED, replace(other_allowing, cache_dir=rig.cache())),
+    )
 
     # The pinned entry, as a call that trusted another key left it.
     def other_signer(doc: dict) -> None:
@@ -419,7 +438,6 @@ def test_a_frozen_install_under_policy(rig: Rig) -> None:
 
     _rewrite_record(first.dir, other_signer)
     before = _entry_files(first.dir)
-    frozen = replace(options, frozen=True)
 
     _want_untrusted(
         "frozen and offline, signer not trusted",
@@ -427,10 +445,12 @@ def test_a_frozen_install_under_policy(rig: Rig) -> None:
         NOT_TRUSTED,
     )
     assert _entry_files(first.dir) == before, "the refused entry changed on disk"
-    _want_unsigned_serve(
+    _want_untrusted(
         "frozen and offline, unsigned allowed",
-        _ensure(SPELLING_SIGNED, replace(frozen, offline=True, allow_unsigned=True)),
+        lambda: _ensure(SPELLING_SIGNED, replace(frozen, offline=True, allow_unsigned=True)),
+        NOT_TRUSTED,
     )
+    assert _entry_files(first.dir) == before, "the refused entry changed on disk"
 
     resolved = _ensure(SPELLING_SIGNED, frozen)
     assert (resolved.signed_by, resolved.already_installed) == (test_id, False)
