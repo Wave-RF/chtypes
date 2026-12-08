@@ -12,6 +12,7 @@ discipline scripts/fetch-v1/gen-constants.py follows.
 
 WHAT IT VALIDATES, and the one deliberate exclusion:
 
+  - spec/fetch-v1/constants.json                  against constants.schema.json
   - tests/fixtures/fetch-v1/cases.json            against cases.schema.json
   - tests/fixtures/fetch-v1/http/*.json           against http-script.schema.json
   - tests/fixtures/fetch-v1/locks/expected/*.json against lock3.schema.json
@@ -44,7 +45,9 @@ minLength, maxLength, minimum, maximum, exclusiveMinimum, $ref (to a
 sibling #/$defs/<name> only), oneOf. `format` is accepted and ignored
 (every use in these schemas is "uri", which this script does not verify
 beyond "is a string" — the content of a predicateType or media type URL is
-not this gate's job).
+not this gate's job). Every schema it loads is first checked for a keyword
+outside that subset: an unknown keyword would otherwise be ignored, and the
+rule it states would pass unchecked.
 """
 
 from __future__ import annotations
@@ -182,8 +185,44 @@ def _hashable(v: Any) -> Any:
     return v
 
 
+# The keywords validate() implements, the annotations it may ignore, and the
+# keys whose value is a map of NAMES to subschemas (not keywords).
+SUPPORTED_KEYWORDS = {
+    "type", "const", "enum", "pattern", "required", "properties", "additionalProperties",
+    "items", "minItems", "maxItems", "uniqueItems", "minLength", "maxLength",
+    "minimum", "maximum", "exclusiveMinimum", "$ref", "oneOf", "$defs",
+}
+ANNOTATIONS = {"$schema", "$id", "title", "description", "format", "$comment", "examples", "default"}
+
+
+def unsupported_keywords(schema: Any, where: str = "#") -> list[str]:
+    """Every keyword in `schema` that validate() would silently ignore, as
+    '<json pointer>: <keyword>'. A boolean additionalProperties is a value,
+    not a subschema."""
+    found: list[str] = []
+    if not isinstance(schema, dict):
+        return found
+    for key, value in schema.items():
+        if key not in SUPPORTED_KEYWORDS and key not in ANNOTATIONS:
+            found.append(f"{where}: {key}")
+            continue
+        if key in ("properties", "$defs"):
+            for name, sub in value.items():
+                found += unsupported_keywords(sub, f"{where}/{key}/{name}")
+        elif key in ("items", "additionalProperties") and isinstance(value, dict):
+            found += unsupported_keywords(value, f"{where}/{key}")
+        elif key == "oneOf":
+            for i, sub in enumerate(value):
+                found += unsupported_keywords(sub, f"{where}/oneOf/{i}")
+    return found
+
+
 def load_schema(name: str) -> dict[str, Any]:
-    return json.loads((SCHEMA_DIR / name).read_text(encoding="utf-8"))
+    schema = json.loads((SCHEMA_DIR / name).read_text(encoding="utf-8"))
+    bad = unsupported_keywords(schema)
+    if bad:
+        raise SystemExit(f"schema_check.py: {name} uses keywords this validator does not implement: {bad}")
+    return schema
 
 
 def validate_file(path: Path, schema: dict[str, Any]) -> list[str]:
@@ -200,6 +239,12 @@ def validate_file(path: Path, schema: dict[str, Any]) -> list[str]:
 
 def run_checks() -> list[str]:
     problems: list[str] = []
+
+    constants_path = ROOT / "spec" / "fetch-v1" / "constants.json"
+    if constants_path.exists():
+        problems += validate_file(constants_path, load_schema("constants.schema.json"))
+    else:
+        problems.append(f"{constants_path}: does not exist")
 
     cases_schema = load_schema("cases.schema.json")
     http_schema = load_schema("http-script.schema.json")
@@ -354,6 +399,46 @@ def selftest() -> None:
         except SchemaError:
             continue
         print(f"schema_check --selftest: a record broken by [{why}] was NOT refused", file=sys.stderr)
+        sys.exit(1)
+
+    # The constants: the real file passes, and a broken copy of it, held in
+    # memory, is refused for each rule below.
+    constants_schema = load_schema("constants.schema.json")
+    constants = json.loads((ROOT / "spec" / "fetch-v1" / "constants.json").read_text(encoding="utf-8"))
+    try:
+        validate(constants, constants_schema, constants_schema)
+    except SchemaError as e:
+        print(f"schema_check --selftest: the real constants.json was refused: {e}", file=sys.stderr)
+        sys.exit(1)
+
+    def broken_constants(fn: Any) -> dict[str, Any]:
+        doc = json.loads(json.dumps(constants))
+        fn(doc)
+        if doc == constants:
+            print("schema_check --selftest: a constants plant changed nothing", file=sys.stderr)
+            sys.exit(1)
+        return doc
+
+    for why, doc in [
+        ("an unknown top-level member", broken_constants(lambda d: d.update(planted=1))),
+        ("a third signature algorithm", broken_constants(lambda d: d["signature_algorithms"].update(Ed448={}))),
+        ("a string where a size is", broken_constants(
+            lambda d: d["signature_algorithms"]["Ed25519"].update(signature_bytes="64"))),
+        ("max_redirects removed", broken_constants(lambda d: d["limits"].pop("max_redirects"))),
+    ]:
+        try:
+            validate(doc, constants_schema, constants_schema)
+        except SchemaError:
+            continue
+        print(f"schema_check --selftest: constants broken by [{why}] were NOT refused", file=sys.stderr)
+        sys.exit(1)
+
+    # A keyword this validator does not implement is found, not ignored.
+    if not unsupported_keywords({"properties": {"x": {"type": "string", "multipleOf": 2}}}):
+        print("schema_check --selftest: an unsupported keyword was not found", file=sys.stderr)
+        sys.exit(1)
+    if unsupported_keywords({"properties": {"multipleOf": {"type": "string"}}, "additionalProperties": False}):
+        print("schema_check --selftest: a property NAMED like a keyword was taken for one", file=sys.stderr)
         sys.exit(1)
 
     print("schema_check --selftest: OK")
