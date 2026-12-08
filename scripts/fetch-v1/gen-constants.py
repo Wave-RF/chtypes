@@ -43,11 +43,24 @@ script also asserts a structural invariant no JSON Schema keyword expresses: no
 key must never be part of the default trust list a production build ships
 with. That check runs on every `--write` and `--check`, not only on the
 selftest's own fabricated violation.
+
+So does the signature algorithm table's own arithmetic (`signature_algorithms`,
+docs/guides/fetch-v1.md §4): the table is closed (an algorithm or a
+member this script does not render is refused), the composite's sizes are the
+sums of its parts', its prefix is 32 bytes of ASCII, its label is ASCII, its
+context is hex of at most 255 bytes, and its known answer has the table's sizes
+and equals the vendored RFC 10073 vector
+(tests/fixtures/signature-v2/vectors/rfc10073-mldsa65-ed25519.json) byte for
+byte. A missing vendored file is a failure, never a skip. This script cannot
+verify that signature: Python's standard library has no ML-DSA and no Ed25519.
+Each binding's own tests do.
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import hashlib
 import json
 import shutil
@@ -85,9 +98,158 @@ def load_constants(root: Path) -> tuple[dict[str, Any], str]:
     return json.loads(text), sha
 
 
-def validate(data: dict[str, Any]) -> list[str]:
-    """Structural invariants beyond the JSON Schema. Pure, so --selftest can
-    drive it with a fabricated violation."""
+# The signature algorithm table (docs/guides/fetch-v1.md §4) is closed:
+# these are the algorithms this script renders, each with exactly these
+# members. Rendering follows the source's order; an algorithm or a member that
+# is not here is refused, as the schema refuses it.
+ED25519 = "Ed25519"
+COMPOSITE = "MLDSA65-Ed25519-SHA512"
+SIGNATURE_ALGORITHM_MEMBERS: dict[str, tuple[str, ...]] = {
+    ED25519: ("public_key_bytes", "signature_bytes"),
+    COMPOSITE: (
+        "public_key_bytes",
+        "signature_bytes",
+        "prefix",
+        "label",
+        "prehash",
+        "context_hex",
+        "mldsa_public_key_bytes",
+        "mldsa_signature_bytes",
+        "known_answer",
+    ),
+}
+PREHASHES = ("sha512",)
+
+# The composite's known answer: RFC 10073's own test vector for the algorithm,
+# under the empty context. Each value must equal the named member of the
+# vendored file, decoded from base64 (`m` is the file's own; `pk` and `s` are
+# the test's whose tcId is VECTOR_TCID).
+VECTOR_RELPATH = "tests/fixtures/signature-v2/vectors/rfc10073-mldsa65-ed25519.json"
+VECTOR_TCID = "id-MLDSA65-Ed25519-SHA512"
+KNOWN_ANSWER_SOURCE: dict[str, str] = {"public_key_hex": "pk", "message_hex": "m", "signature_hex": "s"}
+
+
+def _is_size(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _is_printable_ascii(value: Any) -> bool:
+    return isinstance(value, str) and all(0x20 <= ord(c) <= 0x7E for c in value)
+
+
+def _is_lower_hex(value: Any) -> bool:
+    """Lowercase hex of whole bytes; the empty string is zero bytes."""
+    return isinstance(value, str) and len(value) % 2 == 0 and all(c in "0123456789abcdef" for c in value)
+
+
+def _short(value: Any) -> str:
+    """repr(value), shortened so that a refusal never prints a whole key."""
+    text = repr(value)
+    return text if len(text) <= 80 else f"{text[:40]}… ({len(text)} characters)"
+
+
+def load_known_answer_vector(root: Path) -> tuple[dict[str, bytes] | None, str]:
+    """The vendored RFC 10073 vector under root, as {known-answer member: bytes},
+    or (None, why not). Absent, unreadable and malformed are all failures: the
+    known answer is never left unchecked."""
+    path = root / VECTOR_RELPATH
+    if not path.is_file():
+        return None, (
+            f"{VECTOR_RELPATH} is missing, so signature_algorithms.{COMPOSITE}.known_answer cannot be "
+            "checked against it: a failure, never a skip"
+        )
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        tests = [t for t in doc["tests"] if t["tcId"] == VECTOR_TCID]
+        if len(tests) != 1:
+            return None, f"{VECTOR_RELPATH} holds {len(tests)} tests whose tcId is {VECTOR_TCID!r}, not one"
+        encoded = {"pk": tests[0]["pk"], "m": doc["m"], "s": tests[0]["s"]}
+        return {
+            member: base64.b64decode(encoded[source], validate=True)
+            for member, source in KNOWN_ANSWER_SOURCE.items()
+        }, ""
+    except (OSError, ValueError, KeyError, TypeError, binascii.Error) as exc:
+        return None, f"{VECTOR_RELPATH} cannot be read as the RFC 10073 vector: {type(exc).__name__}: {exc}"
+
+
+def validate_signature_algorithms(data: dict[str, Any], root: Path) -> list[str]:
+    """Every way `signature_algorithms` is internally wrong. A message names the
+    member it refuses by its path in the source."""
+    where = "signature_algorithms"
+    table = data.get(where)
+    if not isinstance(table, dict) or set(table) != set(SIGNATURE_ALGORITHM_MEMBERS):
+        names = sorted(table) if isinstance(table, dict) else table
+        return [f"{where} names {names}; the closed table is exactly {sorted(SIGNATURE_ALGORITHM_MEMBERS)}"]
+    problems: list[str] = []
+    for name, members in SIGNATURE_ALGORITHM_MEMBERS.items():
+        entry = table[name]
+        if not isinstance(entry, dict) or set(entry) != set(members):
+            have = sorted(entry) if isinstance(entry, dict) else entry
+            problems.append(f"{where}.{name} has members {have}; this script renders exactly {sorted(members)}")
+    if problems:
+        return problems
+    for name, members in SIGNATURE_ALGORITHM_MEMBERS.items():
+        for member in members:
+            if member.endswith("_bytes") and not _is_size(table[name][member]):
+                problems.append(f"{where}.{name}.{member} is {table[name][member]!r}, not a positive integer")
+    if problems:
+        return problems
+
+    ed, comp = table[ED25519], table[COMPOSITE]
+    c = f"{where}.{COMPOSITE}"
+    # A composite key is the ML-DSA key then the Ed25519 key, and a composite
+    # signature the ML-DSA signature then the Ed25519 one: each size is a sum.
+    for whole, part in (("public_key_bytes", "mldsa_public_key_bytes"), ("signature_bytes", "mldsa_signature_bytes")):
+        want = comp[part] + ed[whole]
+        if comp[whole] != want:
+            problems.append(
+                f"{c}.{whole} is {comp[whole]}, not {c}.{part} + {where}.{ED25519}.{whole} "
+                f"({comp[part]} + {ed[whole]} = {want})"
+            )
+    if not _is_printable_ascii(comp["prefix"]) or len(comp["prefix"]) != 32:
+        problems.append(f"{c}.prefix is {_short(comp['prefix'])}, not 32 bytes of printable ASCII")
+    if not _is_printable_ascii(comp["label"]) or not 1 <= len(comp["label"]) <= 255:
+        problems.append(
+            f"{c}.label is {_short(comp['label'])}, not 1 to 255 bytes of printable ASCII (it is also the "
+            "ML-DSA part's context, which holds at most 255 bytes)"
+        )
+    if comp["prehash"] not in PREHASHES:
+        problems.append(f"{c}.prehash is {_short(comp['prehash'])}; this script knows {list(PREHASHES)}")
+    if not _is_lower_hex(comp["context_hex"]) or len(comp["context_hex"]) > 2 * 255:
+        problems.append(f"{c}.context_hex is {_short(comp['context_hex'])}, not lowercase hex of at most 255 bytes")
+
+    # The known answer. This script CANNOT verify the signature (the standard
+    # library has no ML-DSA and no Ed25519), so it holds the three values to
+    # the table's sizes and to the vendored vector, byte for byte. That the
+    # signature verifies under these constants is each binding's own test.
+    k = f"{c}.known_answer"
+    answer = comp["known_answer"]
+    if not isinstance(answer, dict) or set(answer) != set(KNOWN_ANSWER_SOURCE):
+        have = sorted(answer) if isinstance(answer, dict) else answer
+        return problems + [f"{k} has members {have}; exactly {sorted(KNOWN_ANSWER_SOURCE)}"]
+    malformed = [m for m in KNOWN_ANSWER_SOURCE if not _is_lower_hex(answer[m]) or not answer[m]]
+    if malformed:
+        return problems + [f"{k}.{m} is {_short(answer[m])}, not lowercase hex of whole bytes" for m in malformed]
+    for member, size in (("public_key_hex", "public_key_bytes"), ("signature_hex", "signature_bytes")):
+        if len(answer[member]) // 2 != comp[size]:
+            problems.append(f"{k}.{member} is {len(answer[member]) // 2} bytes, not {c}.{size} ({comp[size]})")
+    vector, why = load_known_answer_vector(root)
+    if vector is None:
+        return problems + [why]
+    for member, source in KNOWN_ANSWER_SOURCE.items():
+        if bytes.fromhex(answer[member]) != vector[member]:
+            problems.append(
+                f"{k}.{member} is not `{source}` of {VECTOR_RELPATH} (sha256 "
+                f"{hashlib.sha256(bytes.fromhex(answer[member])).hexdigest()[:16]}…, the file's is "
+                f"{hashlib.sha256(vector[member]).hexdigest()[:16]}…)"
+            )
+    return problems
+
+
+def validate(data: dict[str, Any], root: Path) -> list[str]:
+    """Structural invariants beyond the JSON Schema. `root` is the tree the
+    vendored known-answer vector is read from; nothing else is read, so
+    --selftest can drive this with a fabricated violation."""
     problems: list[str] = []
     test_keyids = {k["keyid"] for k in data.get("test_keys", [])}
     release_keyids = {k["keyid"] for k in data.get("trust", {}).get("release_keys", [])}
@@ -100,6 +262,7 @@ def validate(data: dict[str, Any]) -> list[str]:
     for k in data.get("test_keys", []):
         if k.get("trusted_by_default") is not False:
             problems.append(f"test key {k.get('keyid')!r} does not have trusted_by_default: false")
+    problems.extend(validate_signature_algorithms(data, root))
     return problems
 
 
@@ -134,6 +297,97 @@ def code_pascal(code: str) -> str:
     """`CHTYPES_ARTIFACT_MISSING` -> `ArtifactMissing`: a Go code constant is
     `Code` followed by this."""
     return "".join(p.capitalize() for p in code_suffix(code).split("_"))
+
+
+def sigalg_go(name: str) -> str:
+    """`MLDSA65-Ed25519-SHA512` -> `MLDSA65Ed25519SHA512`: an algorithm's part of
+    a Go identifier."""
+    return name.replace("-", "")
+
+
+def sigalg_upper(name: str) -> str:
+    """`MLDSA65-Ed25519-SHA512` -> `MLDSA65_ED25519_SHA512`: an algorithm's part
+    of a Python, TypeScript or Rust constant's name."""
+    return name.replace("-", "_").upper()
+
+
+# A member's part of a Go identifier; every other binding uses the member's own
+# name in upper case, after the algorithm's.
+_GO_SIGALG_MEMBER: dict[str, str] = {
+    "public_key_bytes": "PublicKeyBytes",
+    "signature_bytes": "SignatureBytes",
+    "prefix": "Prefix",
+    "label": "Label",
+    "prehash": "Prehash",
+    "context_hex": "ContextHex",
+    "mldsa_public_key_bytes": "MLDSAPublicKeyBytes",
+    "mldsa_signature_bytes": "MLDSASignatureBytes",
+}
+_GO_KNOWN_ANSWER_MEMBER: dict[str, str] = {
+    "public_key_hex": "KnownAnswerPublicKeyHex",
+    "message_hex": "KnownAnswerMessageHex",
+    "signature_hex": "KnownAnswerSignatureHex",
+}
+
+
+def known_answer_comment(name: str) -> list[str]:
+    """The comment above an algorithm's known answer, without a comment marker."""
+    return [
+        f"The known answer of {name}: a public key, a message and a",
+        "signature that verify under the constants above (RFC 10073's own vector,",
+        "empty context).",
+    ]
+
+
+def sigalg_scalars(entry: dict[str, Any]) -> list[tuple[str, Any]]:
+    """An algorithm's scalar members, in the source's order (everything but
+    its known answer)."""
+    return [(member, value) for member, value in entry.items() if member != "known_answer"]
+
+
+def _go_aligned(pairs: list[tuple[str, str]]) -> list[str]:
+    """One gofmt alignment group of a const block: `\tName = value`, the `=`
+    in one column."""
+    width = max(len(name) for name, _ in pairs)
+    return [f"\t{name.ljust(width)} = {value}" for name, value in pairs]
+
+
+def _go_signature_algorithm_consts(data: dict[str, Any]) -> list[str]:
+    """The signature algorithms' part of the Go const block: the names, each
+    algorithm's scalar members, then each known answer, one alignment group
+    apiece and a blank line after each."""
+    table = data["signature_algorithms"]
+    lines: list[str] = []
+    lines.append("\t// The signature algorithms (docs/guides/fetch-v1.md §4): each one's name,")
+    lines.append("\t// wherever an algorithm is spelled.")
+    lines.extend(_go_aligned([(f"SignatureAlgorithm{sigalg_go(name)}", _go_string(name)) for name in table]))
+    lines.append("")
+    for name, entry in table.items():
+        if len(entry) > 2:
+            lines.append(f"\t// {name}: the raw sizes of a whole public key and a whole")
+            lines.append("\t// signature, and what the message both parts sign is built from.")
+        else:
+            lines.append(f"\t// {name}: the raw sizes of a whole public key and a whole signature.")
+        pairs = []
+        for member, value in sigalg_scalars(entry):
+            rendered = _go_string(value) if isinstance(value, str) else str(value)
+            pairs.append((f"{sigalg_go(name)}{_GO_SIGALG_MEMBER[member]}", rendered))
+        lines.extend(_go_aligned(pairs))
+        lines.append("")
+    for name, entry in table.items():
+        if "known_answer" not in entry:
+            continue
+        lines.extend(f"\t// {line}" for line in known_answer_comment(name))
+        lines.extend(
+            _go_aligned(
+                [
+                    (f"{sigalg_go(name)}{_GO_KNOWN_ANSWER_MEMBER[member]}", _go_string(value))
+                    for member, value in entry["known_answer"].items()
+                ]
+            )
+        )
+        lines.append("")
+    return lines
 
 
 def _go_code_consts(data: dict[str, Any]) -> list[str]:
@@ -240,6 +494,7 @@ def render_go(data: dict[str, Any], sha: str) -> str:
     for n, v in rev_consts:
         lines.append(f"\t{n.ljust(rev_w)} = {v}")
     lines.append("")
+    lines.extend(_go_signature_algorithm_consts(data))
     lines.append(f"\tKeyIDAlgorithm = {_go_string(trust['keyid_algorithm'])}")
     lines.append("")
     lines.append(f"\tRetryAttempts         = {retry['attempts']}")
@@ -303,6 +558,24 @@ def render_go(data: dict[str, Any], sha: str) -> str:
         lines.append(
             f"\t{{Key: {_go_string(p['key'])}, OS: {_go_string(p['os'])}, "
             f"Architecture: {_go_string(p['architecture'])}}},"
+        )
+    lines.append("}")
+    lines.append("")
+    lines.append("// SignatureAlgorithm is one entry of SignatureAlgorithms: an algorithm's name and")
+    lines.append("// the raw sizes of a whole public key and a whole signature.")
+    lines.append("type SignatureAlgorithm struct {")
+    lines.append("\tName           string")
+    lines.append("\tPublicKeyBytes int")
+    lines.append("\tSignatureBytes int")
+    lines.append("}")
+    lines.append("")
+    lines.append("// SignatureAlgorithms is the closed table of signature algorithms")
+    lines.append("// (docs/guides/fetch-v1.md §4), in the source's order.")
+    lines.append("var SignatureAlgorithms = []SignatureAlgorithm{")
+    for name, entry in data["signature_algorithms"].items():
+        lines.append(
+            f"\t{{Name: {_go_string(name)}, PublicKeyBytes: {entry['public_key_bytes']}, "
+            f"SignatureBytes: {entry['signature_bytes']}}},"
         )
     lines.append("}")
     lines.append("")
@@ -413,6 +686,56 @@ def _py_tuple(reprs: list[str]) -> str:
     return f"({', '.join(reprs)})"
 
 
+PY_LINE_LENGTH = 100  # python/pyproject.toml [tool.ruff] line-length
+PY_HEX_CHUNK = 64
+
+
+def _py_str_assign(name: str, value: str) -> list[str]:
+    """`NAME: Final[str] = "value"`, laid out as `ruff format` leaves it: on one
+    line when that fits, else alone inside parentheses when that fits, else as
+    adjacent literals of PY_HEX_CHUNK characters, one per line (a key or a
+    signature in hex is far past any line length, and E501 is on)."""
+    head = f"{name}: Final[str] ="
+    if len(f"{head} {_py_str(value)}") <= PY_LINE_LENGTH:
+        return [f"{head} {_py_str(value)}"]
+    if len(f"    {_py_str(value)}") <= PY_LINE_LENGTH:
+        return [f"{head} (", f"    {_py_str(value)}", ")"]
+    chunks = [value[i : i + PY_HEX_CHUNK] for i in range(0, len(value), PY_HEX_CHUNK)]
+    return [f"{head} (", *(f"    {_py_str(chunk)}" for chunk in chunks), ")"]
+
+
+def _py_signature_algorithms(data: dict[str, Any]) -> list[str]:
+    table = data["signature_algorithms"]
+    lines: list[str] = []
+    lines.append("# The signature algorithms (docs/guides/fetch-v1.md §4): each one's name, the")
+    lines.append("# raw sizes of a whole public key and a whole signature, and for the composite")
+    lines.append("# what the message both parts sign is built from.")
+    for name in table:
+        lines.append(f"SIGNATURE_ALGORITHM_{sigalg_upper(name)}: Final[str] = {_py_str(name)}")
+    for name, entry in table.items():
+        for member, value in sigalg_scalars(entry):
+            const = f"{sigalg_upper(name)}_{member.upper()}"
+            if isinstance(value, str):
+                lines.extend(_py_str_assign(const, value))
+            else:
+                lines.append(f"{const}: Final[int] = {value}")
+    lines.append("SIGNATURE_ALGORITHMS: Final[tuple[dict[str, object], ...]] = (")
+    for name, entry in table.items():
+        lines.append(
+            f'    {{"name": {_py_str(name)}, "public_key_bytes": {entry["public_key_bytes"]}, '
+            f'"signature_bytes": {entry["signature_bytes"]}}},'
+        )
+    lines.append(")")
+    for name, entry in table.items():
+        if "known_answer" not in entry:
+            continue
+        lines.extend(f"# {line}" for line in known_answer_comment(name))
+        for member, value in entry["known_answer"].items():
+            lines.extend(_py_str_assign(f"{sigalg_upper(name)}_KNOWN_ANSWER_{member.upper()}", value))
+    lines.append("")
+    return lines
+
+
 def render_python(data: dict[str, Any], sha: str) -> str:
     reg = data["registry"]
     env = data["env"]
@@ -493,6 +816,7 @@ def render_python(data: dict[str, Any], sha: str) -> str:
     lines.append(f"PREDICATE_TYPE_CHANNEL: Final[str] = {_py_str(pt['channel'])}")
     lines.append(f"PREDICATE_TYPE_REVOCATION: Final[str] = {_py_str(pt['revocation'])}")
     lines.append("")
+    lines.extend(_py_signature_algorithms(data))
     lines.append(f"KEYID_ALGORITHM: Final[str] = {_py_str(trust['keyid_algorithm'])}")
     lines.append("RELEASE_KEYS: Final[tuple[dict[str, str], ...]] = (")
     for k in trust["release_keys"]:
@@ -678,6 +1002,35 @@ def render_ts(data: dict[str, Any], sha: str) -> str:
     lines.append(f"export const PREDICATE_TYPE_CHANNEL = {json.dumps(pt['channel'])} as const;")
     lines.append(f"export const PREDICATE_TYPE_REVOCATION = {json.dumps(pt['revocation'])} as const;")
     lines.append("")
+    sigalgs = data["signature_algorithms"]
+    lines.append("// The signature algorithms (docs/guides/fetch-v1.md §4): each one's name, the")
+    lines.append("// raw sizes of a whole public key and a whole signature, and for the composite")
+    lines.append("// what the message both parts sign is built from.")
+    for name in sigalgs:
+        lines.append(f"export const SIGNATURE_ALGORITHM_{sigalg_upper(name)} = {json.dumps(name)} as const;")
+    for name, entry in sigalgs.items():
+        for member, value in sigalg_scalars(entry):
+            lines.append(f"export const {sigalg_upper(name)}_{member.upper()} = {json.dumps(value)} as const;")
+    lines.append("export const SIGNATURE_ALGORITHMS = [")
+    for name, entry in sigalgs.items():
+        lines.append(
+            f"  {{ name: {json.dumps(name)}, publicKeyBytes: {entry['public_key_bytes']}, "
+            f"signatureBytes: {entry['signature_bytes']} }},"
+        )
+    lines.append("] as const;")
+    lines.append("/** A signature algorithm's name: one of `SIGNATURE_ALGORITHMS`. */")
+    lines.append("export type SignatureAlgorithmName =")
+    for i, name in enumerate(sigalgs):
+        lines.append(f"  | {json.dumps(name)}{';' if i == len(sigalgs) - 1 else ''}")
+    for name, entry in sigalgs.items():
+        if "known_answer" not in entry:
+            continue
+        lines.extend(f"// {line}" for line in known_answer_comment(name))
+        for member, value in entry["known_answer"].items():
+            lines.append(
+                f"export const {sigalg_upper(name)}_KNOWN_ANSWER_{member.upper()} = {json.dumps(value)} as const;"
+            )
+    lines.append("")
     lines.append(f"export const KEYID_ALGORITHM = {json.dumps(trust['keyid_algorithm'])} as const;")
     lines.append("export const RELEASE_KEYS = [")
     for k in trust["release_keys"]:
@@ -856,6 +1209,45 @@ def render_rust(data: dict[str, Any], sha: str) -> str:
     lines.append(f"pub const PREDICATE_TYPE_CHANNEL: &str = {rs_str(pt['channel'])};")
     lines.append(f"pub const PREDICATE_TYPE_REVOCATION: &str = {rs_str(pt['revocation'])};")
     lines.append("")
+    sigalgs = data["signature_algorithms"]
+    lines.append("// The signature algorithms (docs/guides/fetch-v1.md §4): each one's name, the")
+    lines.append("// raw sizes of a whole public key and a whole signature, and for the composite")
+    lines.append("// what the message both parts sign is built from.")
+    for name in sigalgs:
+        lines.append(f"pub const SIGNATURE_ALGORITHM_{sigalg_upper(name)}: &str = {rs_str(name)};")
+    for name, entry in sigalgs.items():
+        for member, value in sigalg_scalars(entry):
+            const = f"{sigalg_upper(name)}_{member.upper()}"
+            if isinstance(value, str):
+                lines.append(f"pub const {const}: &str = {rs_str(value)};")
+            else:
+                lines.append(f"pub const {const}: usize = {value};")
+    lines.append("")
+    lines.append("/// One entry of SIGNATURE_ALGORITHMS: an algorithm's name and the raw sizes of")
+    lines.append("/// a whole public key and a whole signature.")
+    lines.append("pub struct SignatureAlgorithm {")
+    lines.append("    pub name: &'static str,")
+    lines.append("    pub public_key_bytes: usize,")
+    lines.append("    pub signature_bytes: usize,")
+    lines.append("}")
+    lines.append("")
+    lines.append("/// The closed table of signature algorithms (docs/guides/fetch-v1.md §4), in")
+    lines.append("/// the source's order.")
+    lines.append("pub const SIGNATURE_ALGORITHMS: &[SignatureAlgorithm] = &[")
+    for name, entry in sigalgs.items():
+        lines.append(
+            f"    SignatureAlgorithm {{ name: {rs_str(name)}, public_key_bytes: {entry['public_key_bytes']}, "
+            f"signature_bytes: {entry['signature_bytes']} }},"
+        )
+    lines.append("];")
+    for name, entry in sigalgs.items():
+        if "known_answer" not in entry:
+            continue
+        lines.append("")
+        lines.extend(f"// {line}" for line in known_answer_comment(name))
+        for member, value in entry["known_answer"].items():
+            lines.append(f"pub const {sigalg_upper(name)}_KNOWN_ANSWER_{member.upper()}: &str = {rs_str(value)};")
+    lines.append("")
     lines.append(f"pub const KEYID_ALGORITHM: &str = {rs_str(trust['keyid_algorithm'])};")
     lines.append("")
     lines.append("/// One trusted ed25519 public key, raw 32 bytes as lowercase hex.")
@@ -1017,6 +1409,26 @@ def render_guide_block(data: dict[str, Any], sha: str) -> str:
         )
     )
     lines.append("")
+    sigalgs = data["signature_algorithms"]
+    lines.extend(
+        _md_table(
+            ["signature algorithm", "public key bytes", "signature bytes"],
+            [[f"`{name}`", str(e["public_key_bytes"]), str(e["signature_bytes"])] for name, e in sigalgs.items()],
+        )
+    )
+    lines.append("")
+    comp = sigalgs[COMPOSITE]
+    answer = comp["known_answer"]
+    context = f"`{comp['context_hex']}` (hex)" if comp["context_hex"] else "empty"
+    lines.append(
+        f"`{COMPOSITE}` is built from the prefix `{comp['prefix']}`, the label `{comp['label']}`, the pre-hash "
+        f"`{comp['prehash']}` and the context, which is {context}. Its ML-DSA-65 part comes first: "
+        f"{comp['mldsa_public_key_bytes']} bytes of the public key and {comp['mldsa_signature_bytes']} of the "
+        f"signature. Its known answer (`known_answer`) is a public key of {len(answer['public_key_hex']) // 2} "
+        f"bytes, a message of {len(answer['message_hex']) // 2} and a signature of "
+        f"{len(answer['signature_hex']) // 2}, each equal to RFC 10073's own vector in `{VECTOR_RELPATH}`."
+    )
+    lines.append("")
     lines.extend(
         _md_table(
             ["default trust (release key)", "key id"],
@@ -1157,7 +1569,7 @@ def check_tree(root: Path) -> list[str]:
     """Every way root's generated outputs disagree with regenerating from
     root's own spec/fetch-v1/constants.json. [] means everything agrees."""
     data, sha = load_constants(root)
-    problems = validate(data)
+    problems = validate(data, root)
     if problems:
         return problems
     rendered = render_all(data, sha)
@@ -1195,7 +1607,7 @@ def check_tree(root: Path) -> list[str]:
 
 def write_tree(root: Path) -> None:
     data, sha = load_constants(root)
-    problems = validate(data)
+    problems = validate(data, root)
     if problems:
         raise SystemExit("\n".join(f"gen-constants: {p}" for p in problems))
     rendered = render_all(data, sha)
@@ -1217,15 +1629,183 @@ def write_tree(root: Path) -> None:
 
 def _copy_tree_for_selftest(tmp: Path) -> None:
     """Populate tmp with the real spec/fetch-v1/constants.json, the real
-    docs/guides/fetch-v1.md (for its markers and surrounding prose), and then
-    a FRESH, consistent regeneration of every binding output and the guide's
-    block — exactly what `--write` would produce from the real source today.
-    Never touches the real tree; everything happens under tmp."""
+    docs/guides/fetch-v1.md (for its markers and surrounding prose), the
+    vendored known-answer vector, and then a FRESH, consistent regeneration of
+    every binding output and the guide's block — exactly what `--write` would
+    produce from the real source today. Never touches the real tree;
+    everything happens under tmp."""
     (tmp / "spec" / "fetch-v1").mkdir(parents=True, exist_ok=True)
     shutil.copy2(ROOT / SOURCE_RELPATH, tmp / SOURCE_RELPATH)
+    (tmp / VECTOR_RELPATH).parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(ROOT / VECTOR_RELPATH, tmp / VECTOR_RELPATH)
     (tmp / GUIDE_RELPATH).parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(ROOT / GUIDE_RELPATH, tmp / GUIDE_RELPATH)
     write_tree(tmp)
+
+
+def _flip_hex_digit(text: str, index: int) -> str:
+    """`text` with the hex digit at `index` replaced by another one."""
+    return text[:index] + ("1" if text[index] == "0" else "0") + text[index + 1 :]
+
+
+def _source_plant(mutate: Any) -> Any:
+    """A plant that rewrites the copy's constants source through `mutate`."""
+
+    def apply(tmp: Path) -> None:
+        path = tmp / SOURCE_RELPATH
+        data = json.loads(path.read_text(encoding="utf-8"))
+        mutate(data)
+        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    return apply
+
+
+def _sigalg_plants() -> list[tuple[str, Any, str]]:
+    """(name, plant, the start of the refusal it must draw). Every refusal
+    validate_signature_algorithms can make has at least one plant here."""
+    c = f"signature_algorithms.{COMPOSITE}"
+
+    def comp_set(member: str, value: Any) -> Any:
+        def mutate(data: dict[str, Any]) -> None:
+            data["signature_algorithms"][COMPOSITE][member] = value
+
+        return _source_plant(mutate)
+
+    def comp_edit(member: str, edit: Any) -> Any:
+        def mutate(data: dict[str, Any]) -> None:
+            data["signature_algorithms"][COMPOSITE][member] = edit(data["signature_algorithms"][COMPOSITE][member])
+
+        return _source_plant(mutate)
+
+    def answer_edit(member: str, edit: Any) -> Any:
+        def mutate(data: dict[str, Any]) -> None:
+            answer = data["signature_algorithms"][COMPOSITE]["known_answer"]
+            answer[member] = edit(answer[member])
+
+        return _source_plant(mutate)
+
+    def add_algorithm(data: dict[str, Any]) -> None:
+        data["signature_algorithms"]["Ed448"] = {"public_key_bytes": 57, "signature_bytes": 114}
+
+    def add_member(data: dict[str, Any]) -> None:
+        data["signature_algorithms"][ED25519]["hash"] = "sha512"
+
+    def zero_size(data: dict[str, Any]) -> None:
+        data["signature_algorithms"][ED25519]["signature_bytes"] = 0
+
+    def drop_answer_member(data: dict[str, Any]) -> None:
+        del data["signature_algorithms"][COMPOSITE]["known_answer"]["message_hex"]
+
+    def remove_vector(tmp: Path) -> None:
+        (tmp / VECTOR_RELPATH).unlink()
+
+    def empty_vector_tests(tmp: Path) -> None:
+        path = tmp / VECTOR_RELPATH
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        doc["tests"] = []
+        path.write_text(json.dumps(doc), encoding="utf-8")
+
+    k = f"{c}.known_answer"
+    return [
+        ("an unlisted algorithm", _source_plant(add_algorithm), "signature_algorithms names "),
+        ("an unlisted member", _source_plant(add_member), f"signature_algorithms.{ED25519} has members "),
+        ("a size of zero", _source_plant(zero_size), f"signature_algorithms.{ED25519}.signature_bytes is 0"),
+        (
+            "the public key sizes do not add up",
+            comp_edit("mldsa_public_key_bytes", lambda n: n - 1),
+            f"{c}.public_key_bytes is ",
+        ),
+        (
+            "the signature sizes do not add up",
+            comp_edit("mldsa_signature_bytes", lambda n: n + 1),
+            f"{c}.signature_bytes is ",
+        ),
+        ("a prefix of 31 bytes", comp_edit("prefix", lambda s: s[:-1]), f"{c}.prefix is "),
+        ("a prefix that is not ASCII", comp_edit("prefix", lambda s: "Ç" + s[1:]), f"{c}.prefix is "),
+        ("a label that is not ASCII", comp_edit("label", lambda s: s.replace("COMPSIG", "CÖMPSIG")), f"{c}.label is "),
+        ("a label of 256 bytes", comp_set("label", "A" * 256), f"{c}.label is "),
+        ("an unknown pre-hash", comp_set("prehash", "sha256"), f"{c}.prehash is "),
+        ("a context that is not hex", comp_set("context_hex", "zz"), f"{c}.context_hex is "),
+        ("a context of 256 bytes", comp_set("context_hex", "00" * 256), f"{c}.context_hex is "),
+        ("a known answer without its message", _source_plant(drop_answer_member), f"{k} has members "),
+        (
+            "a known-answer public key one byte short",
+            answer_edit("public_key_hex", lambda s: s[:-2]),
+            f"{k}.public_key_hex is 1983 bytes",
+        ),
+        (
+            "a known-answer signature one byte long",
+            answer_edit("signature_hex", lambda s: s + "00"),
+            f"{k}.signature_hex is 3374 bytes",
+        ),
+        (
+            "one hex digit of the known-answer public key",
+            answer_edit("public_key_hex", lambda s: _flip_hex_digit(s, 100)),
+            f"{k}.public_key_hex is not `pk` of ",
+        ),
+        (
+            "one hex digit of the known-answer message",
+            answer_edit("message_hex", lambda s: _flip_hex_digit(s, 10)),
+            f"{k}.message_hex is not `m` of ",
+        ),
+        (
+            "one hex digit of the known-answer signature",
+            answer_edit("signature_hex", lambda s: _flip_hex_digit(s, 6000)),
+            f"{k}.signature_hex is not `s` of ",
+        ),
+        ("the vendored vector file absent", remove_vector, f"{VECTOR_RELPATH} is missing"),
+        ("the vendored vector without its test", empty_vector_tests, f"{VECTOR_RELPATH} holds 0 tests"),
+    ]
+
+
+def _run_plants(tmp: Path, plants: list[tuple[str, Any, str]]) -> bool:
+    """Each plant, on a fresh copy: it must CHANGE one of the two inputs, and
+    then the real check (`check_tree`, what --check runs) and the real write
+    (`write_tree`, what --write runs) must both refuse, with a message that
+    starts as the plant says. Prints one line per plant; False on any miss."""
+    inputs = (SOURCE_RELPATH, VECTOR_RELPATH)
+
+    def snapshot() -> list[Any]:
+        out: list[Any] = []
+        for rel in inputs:
+            path = tmp / rel
+            out.append(json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None)
+        return out
+
+    for name, plant, starts in plants:
+        _copy_tree_for_selftest(tmp)
+        if check_tree(tmp):
+            print(f"gen-constants --selftest: FAIL — no clean baseline before the plant: {name}", file=sys.stderr)
+            return False
+        before = snapshot()
+        plant(tmp)
+        if snapshot() == before:
+            print(f"gen-constants --selftest: FAIL — the plant changed nothing: {name}", file=sys.stderr)
+            return False
+        problems = check_tree(tmp)
+        caught = [p for p in problems if p.startswith(starts)]
+        if not caught:
+            print(
+                f"gen-constants --selftest: FAIL — not caught by --check: {name}; it said {problems}",
+                file=sys.stderr,
+            )
+            return False
+        try:
+            write_tree(tmp)
+        except SystemExit as refusal:
+            if f"gen-constants: {starts}" not in str(refusal):
+                print(
+                    f"gen-constants --selftest: FAIL — --write refused {name} for another reason: {refusal}",
+                    file=sys.stderr,
+                )
+                return False
+        else:
+            print(f"gen-constants --selftest: FAIL — --write did not refuse: {name}", file=sys.stderr)
+            return False
+        print(f"gen-constants --selftest: plant caught — {name}: {caught[0]}")
+    # Leave a clean copy behind, with the vendored file back in place.
+    _copy_tree_for_selftest(tmp)
+    return True
 
 
 def cmd_selftest() -> int:
@@ -1265,7 +1845,7 @@ def cmd_selftest() -> int:
         data["trust"]["release_keys"].append(
             {"keyid": data["test_keys"][0]["keyid"], "ed25519_hex": data["test_keys"][0]["ed25519_hex"]}
         )
-        bad_problems = validate(data)
+        bad_problems = validate(data, tmp)
         if not bad_problems:
             print(
                 "gen-constants --selftest: FAIL — a test key id in trust.release_keys was not caught",
@@ -1276,7 +1856,7 @@ def cmd_selftest() -> int:
         # 3. A test key whose trusted_by_default is not false must be refused.
         data2 = json.loads((tmp / SOURCE_RELPATH).read_text(encoding="utf-8"))
         data2["test_keys"][0]["trusted_by_default"] = True
-        bad_problems2 = validate(data2)
+        bad_problems2 = validate(data2, tmp)
         if not bad_problems2:
             print(
                 "gen-constants --selftest: FAIL — trusted_by_default: true on a test key was not caught",
@@ -1284,8 +1864,14 @@ def cmd_selftest() -> int:
             )
             return 1
 
-    print("gen-constants --selftest: ok — a clean tree passes, drift in the source is caught, and a "
-          "test key cannot reach the default trust list")
+        # 4. The signature algorithm table: every refusal, each on its own copy.
+        plants = _sigalg_plants()
+        if not _run_plants(tmp, plants):
+            return 1
+
+    print("gen-constants --selftest: ok — a clean tree passes, drift in the source is caught, a "
+          f"test key cannot reach the default trust list, and all {len(plants)} plants were refused "
+          "by --check and by --write")
     return 0
 
 

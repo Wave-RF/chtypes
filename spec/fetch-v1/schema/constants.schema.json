@@ -7,7 +7,7 @@
   "additionalProperties": false,
   "required": [
     "schema", "abi_generation", "registry", "env", "spelling", "platforms",
-    "media_types", "dsse", "statement_type", "predicate_types", "trust",
+    "media_types", "dsse", "statement_type", "predicate_types", "signature_algorithms", "trust",
     "test_keys", "retry", "timeouts", "limits", "cache", "prod_v2", "lock", "autofetch", "errors"
   ],
   "properties": {
@@ -107,6 +107,68 @@
         "fixtures": {"type": "string", "format": "uri"},
         "channel": {"type": "string", "format": "uri"},
         "revocation": {"type": "string", "format": "uri"}
+      }
+    },
+    "signature_algorithms": {
+      "type": "object",
+      "description": "The closed table of signature algorithms (docs/guides/fetch-v1.md §4). Each name is the algorithm's spelling wherever one is written, and public_key_bytes and signature_bytes are the raw sizes of a whole public key and a whole signature. scripts/fetch-v1/gen-constants.py checks what a schema cannot: that the composite's sizes are the sums of its parts', and its known answer.",
+      "additionalProperties": false,
+      "required": ["Ed25519", "MLDSA65-Ed25519-SHA512"],
+      "properties": {
+        "Ed25519": {
+          "type": "object",
+          "description": "Ed25519 (RFC 8032) over the DSSE pre-authentication encoding.",
+          "additionalProperties": false,
+          "required": ["public_key_bytes", "signature_bytes"],
+          "properties": {
+            "public_key_bytes": {"type": "integer", "minimum": 1},
+            "signature_bytes": {"type": "integer", "minimum": 1}
+          }
+        },
+        "MLDSA65-Ed25519-SHA512": {
+          "type": "object",
+          "description": "The composite of ML-DSA-65 (FIPS 204) and Ed25519 that RFC 10073 names id-MLDSA65-Ed25519-SHA512. A public key is the ML-DSA-65 public key followed by the Ed25519 public key, and a signature is the ML-DSA-65 signature followed by the Ed25519 signature.",
+          "additionalProperties": false,
+          "required": ["public_key_bytes", "signature_bytes", "prefix", "label", "prehash", "context_hex",
+                       "mldsa_public_key_bytes", "mldsa_signature_bytes", "known_answer"],
+          "properties": {
+            "public_key_bytes": {"type": "integer", "minimum": 1},
+            "signature_bytes": {"type": "integer", "minimum": 1},
+            "prefix": {
+              "type": "string",
+              "pattern": "^[ -~]{32}$",
+              "description": "The first 32 bytes of the message both parts sign, ASCII."
+            },
+            "label": {
+              "type": "string",
+              "pattern": "^[ -~]{1,255}$",
+              "description": "The algorithm's label, ASCII: it follows the prefix in the signed message, and it is the ML-DSA-65 part's context."
+            },
+            "prehash": {
+              "type": "string",
+              "const": "sha512",
+              "description": "The hash of the message that ends the signed message."
+            },
+            "context_hex": {
+              "type": "string",
+              "pattern": "^([0-9a-f]{2}){0,255}$",
+              "description": "The application context as lowercase hex, at most 255 bytes. Its length, as one byte, and then its bytes follow the label in the signed message."
+            },
+            "mldsa_public_key_bytes": {"type": "integer", "minimum": 1},
+            "mldsa_signature_bytes": {"type": "integer", "minimum": 1},
+            "known_answer": {
+              "type": "object",
+              "description": "One public key, message and signature that verify under this algorithm with these constants: RFC 10073's own test vector for it, under the empty context. The message stands where the DSSE pre-authentication encoding stands for an artifact. scripts/fetch-v1/gen-constants.py holds the three values to tests/fixtures/signature-v2/vectors/rfc10073-mldsa65-ed25519.json.",
+              "additionalProperties": false,
+              "required": ["public_key_hex", "message_hex", "signature_hex"],
+              "properties": {
+                "public_key_hex": {"type": "string", "pattern": "^([0-9a-f]{2})+$"},
+                "message_hex": {"type": "string", "pattern": "^([0-9a-f]{2})+$"},
+                "signature_hex": {"type": "string", "pattern": "^([0-9a-f]{2})+$"}
+              }
+            }
+          }
+        }
       }
     },
     "trust": {
