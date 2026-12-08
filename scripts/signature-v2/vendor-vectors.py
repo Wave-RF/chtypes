@@ -12,8 +12,9 @@ upstream files, deterministically.
     mldsa_65_verify_test.json   C2SP/wycheproof testvectors_v1/
     testvectors.json            lamps-wg/draft-composite-sigs src/
 
-Each input is checked against the sha256 recorded in SOURCES.md first; a
-different file is refused. Two files are written to <out-dir>:
+Each input is checked first against the sha256 pinned here (UPSTREAM_SHA256),
+which check-vectors.py holds equal to the sums SOURCES.md lists; a different
+file is refused. Two files are written to <out-dir>:
 
     wycheproof-mldsa-65-verify.json   a byte-identical copy of the upstream file
     rfc10073-mldsa65-ed25519.json     m, ctx and one test's pk, s, sWithContext
@@ -53,6 +54,10 @@ BYTE_IDENTICAL = {
 REDUCED_SHA256 = {
     "rfc10073-mldsa65-ed25519.json": "4e28735237f7e057c2fe1508918b543d6812e0c8358a12918566d7f3b3acee65",
 }
+# The upstream file each reduced file is cut from, by vendored name.
+REDUCED_FROM = {
+    "rfc10073-mldsa65-ed25519.json": "testvectors.json",
+}
 
 COMPOSITE_TCID = "id-MLDSA65-Ed25519-SHA512"
 
@@ -74,7 +79,7 @@ def dump(obj):
 
 
 def composite(folder):
-    doc = json.loads(load(folder, "testvectors.json"))
+    doc = json.loads(load(folder, REDUCED_FROM["rfc10073-mldsa65-ed25519.json"]))
     hits = [t for t in doc["tests"] if t["tcId"] == COMPOSITE_TCID]
     if len(hits) != 1:
         raise Refused(f"{COMPOSITE_TCID}: expected one test, found {len(hits)}")
@@ -95,7 +100,7 @@ def write_all(dst, files):
     if set(files) != want:
         raise Refused(f"the files to write are {sorted(files)}, not the pinned {sorted(want)}")
     for name, pinned in sorted(REDUCED_SHA256.items()):
-        got = hashlib.sha256(files[name]).hexdigest()
+        got = hashlib.sha256(files.get(name, b"")).hexdigest()
         if got != pinned:
             raise Refused(f"{name}: the reduction's sha256 {got} is not the pinned {pinned}; nothing was written")
     dst.mkdir(parents=True, exist_ok=True)
@@ -139,7 +144,9 @@ def selftest():
             ("a reduced file that differs from its pin",
              lambda: write_all(out, {**real, reduced: flipped(real[reduced])}), "the reduction's sha256"),
             ("a reduced file missing from the files to write",
-             lambda: write_all(out, {k: v for k, v in real.items() if k != reduced}), "not the pinned"),
+             lambda: write_all(out, {k: v for k, v in real.items() if k != reduced}), "the files to write are ["),
+            ("an extra file among the files to write",
+             lambda: write_all(out, {**real, "extra.json": b"{}\n"}), "the files to write are ["),
         ]
         for label, plant, needle in plants:
             try:
@@ -149,6 +156,8 @@ def selftest():
                     print(f"vendor-vectors --selftest: refused {label}: {e}")
                 else:
                     failures.append(f"{label} was refused for another reason: {e}")
+            except Exception as e:  # noqa: BLE001 - a crash is this plant's failure, by name
+                failures.append(f"{label} crashed: {type(e).__name__}: {e}")
             else:
                 failures.append(f"{label} was not refused")
             if out.exists():
