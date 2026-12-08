@@ -682,6 +682,9 @@ def _run_case(
             return (resolve_cache_root(cache_dir), *_system_dirs)
 
         _ensure_module.search_roots = _fake_search_roots
+    # Whether the call raised: a case that expects a failure fails when nothing
+    # did, whatever the call returned.
+    raised = False
     try:
         if opens is not None:
             # The registry-open driver (docs/guides/fetch-v1.md §10): the two calls a
@@ -729,6 +732,7 @@ def _run_case(
         else:
             resolved = ensure(Request(req["spelling"]), options)
     except (FetchError, TransportError) as e:
+        raised = True
         code = getattr(e, "code", None)
         if expect["ok"] or code != expect["code"]:
             mismatches.append(
@@ -743,6 +747,7 @@ def _run_case(
             if bad in text:
                 mismatches.append(f"the error {text!r} contains {bad!r}")
     except ValueError as e:
+        raised = True
         # A client-side refusal (e.g. a bad spelling) has no `code`.
         if expect["ok"] or expect["code"] is not None:
             mismatches.append(f"unexpected ValueError: {e}")
@@ -753,44 +758,49 @@ def _run_case(
         for d in system_dirs:
             _chmod_tree(d, dir_mode=0o755, file_mode=0o644)
 
-    if generic_result is not None:
-        if not expect["ok"]:
-            mismatches.append(f"expected failure {expect['code']!r}, got a resolved artifact")
+    if not expect["ok"] and not raised:
+        if resolved is not None or generic_result is not None:
+            got = "a resolved artifact"
+        elif listed is not None:
+            got = f"the listing {listed!r}"
+        elif resolutions is not None:
+            got = f"{len(resolutions)} resolution(s)"
+        elif pruned is not None:
+            got = f"a prune reporting {len(pruned)} build(s)"
         else:
-            actual_manifest = generic_result["digests"].get("manifest")
-            if expect["manifest"] is not None and actual_manifest != expect["manifest"]:
-                mismatches.append(f"manifest {actual_manifest!r} != {expect['manifest']!r}")
-            if expect["library_sha256"] is not None:
-                actual_sha = hashlib.sha256(Path(generic_result["path"]).read_bytes()).hexdigest()
-                if actual_sha != expect["library_sha256"]:
-                    mismatches.append(
-                        f"library_sha256 {actual_sha!r} != {expect['library_sha256']!r}"
-                    )
+            got = "no error"
+        mismatches.append(f"{case['id']}: expected failure {expect['code']!r}, got {got}")
 
-    if resolved is not None:
-        if not expect["ok"]:
-            mismatches.append(f"expected failure {expect['code']!r}, got a resolved artifact")
-        else:
-            if expect["version"] is not None and resolved.version != expect["version"]:
-                mismatches.append(f"version {resolved.version!r} != {expect['version']!r}")
-            if expect["build"] is not None and resolved.build != expect["build"]:
-                mismatches.append(f"build {resolved.build!r} != {expect['build']!r}")
-            actual_manifest = resolved.digests.get("manifest")
-            if expect["manifest"] is not None and actual_manifest != expect["manifest"]:
-                mismatches.append(f"manifest {actual_manifest!r} != {expect['manifest']!r}")
-            if expect["library_sha256"] is not None:
-                actual = resolved.predicate.get("library_sha256")
-                if actual != expect["library_sha256"]:
-                    mismatches.append(f"library_sha256 {actual!r} != {expect['library_sha256']!r}")
-            all_warnings = open_warnings if opens is not None else list(resolved.warnings)
-            for keyword in expect["warnings"]:
-                if not any(keyword in w for w in all_warnings):
-                    mismatches.append(f"warnings: no warning contains {keyword!r}: {all_warnings}")
-            warnings_max = expect.get("warnings_max")
-            if warnings_max is not None and len(all_warnings) > warnings_max:
-                mismatches.append(
-                    f"{len(all_warnings)} warnings, want at most {warnings_max}: {all_warnings}"
-                )
+    if generic_result is not None and expect["ok"]:
+        actual_manifest = generic_result["digests"].get("manifest")
+        if expect["manifest"] is not None and actual_manifest != expect["manifest"]:
+            mismatches.append(f"manifest {actual_manifest!r} != {expect['manifest']!r}")
+        if expect["library_sha256"] is not None:
+            actual_sha = hashlib.sha256(Path(generic_result["path"]).read_bytes()).hexdigest()
+            if actual_sha != expect["library_sha256"]:
+                mismatches.append(f"library_sha256 {actual_sha!r} != {expect['library_sha256']!r}")
+
+    if resolved is not None and expect["ok"]:
+        if expect["version"] is not None and resolved.version != expect["version"]:
+            mismatches.append(f"version {resolved.version!r} != {expect['version']!r}")
+        if expect["build"] is not None and resolved.build != expect["build"]:
+            mismatches.append(f"build {resolved.build!r} != {expect['build']!r}")
+        actual_manifest = resolved.digests.get("manifest")
+        if expect["manifest"] is not None and actual_manifest != expect["manifest"]:
+            mismatches.append(f"manifest {actual_manifest!r} != {expect['manifest']!r}")
+        if expect["library_sha256"] is not None:
+            actual = resolved.predicate.get("library_sha256")
+            if actual != expect["library_sha256"]:
+                mismatches.append(f"library_sha256 {actual!r} != {expect['library_sha256']!r}")
+        all_warnings = open_warnings if opens is not None else list(resolved.warnings)
+        for keyword in expect["warnings"]:
+            if not any(keyword in w for w in all_warnings):
+                mismatches.append(f"warnings: no warning contains {keyword!r}: {all_warnings}")
+        warnings_max = expect.get("warnings_max")
+        if warnings_max is not None and len(all_warnings) > warnings_max:
+            mismatches.append(
+                f"{len(all_warnings)} warnings, want at most {warnings_max}: {all_warnings}"
+            )
 
     for stored in expect.get("stored_revocations") or []:
         path = (
@@ -1441,6 +1451,67 @@ def test_plant_case_environment(
     assert [(r["id"], r["transport"], r["verdict"]) for r in run.rows()] == [
         (i, t, "pass") for i, t in run.expected
     ]
+
+
+def test_plant_failure_not_raised(
+    tmp_path: Path,
+    tmp_path_factory,
+    request_log: _RequestLog,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A call that a case expects to fail and that returns instead reads FAIL,
+    naming the case. With `resolve` planted to return no resolution where it
+    would have refused, each `resolve-build-` pair that expects a failure fails
+    by name, and no other verdict moves."""
+    fixtures_root = _repo_corpus()
+    real_resolve = resolve
+    swallowed: list[str] = []
+
+    def swallowing_resolve(request, options):
+        try:
+            return real_resolve(request, options)
+        except (FetchError, TransportError) as e:
+            swallowed.append(str(getattr(e, "code", None)))
+            return [], []
+
+    monkeypatch.setattr(sys.modules[__name__], "resolve", swallowing_resolve)
+    run = _planted_run(
+        fixtures_root,
+        _FixtureServer(down=_NOT_SELECTED),
+        {"http": _NOT_SELECTED, "registry": _NOT_SELECTED},
+        tmp_path,
+        tmp_path_factory,
+        request_log,
+        monkeypatch,
+        capsys,
+    )
+
+    cases = json.loads((fixtures_root / "cases.json").read_bytes())["cases"]
+    want = [
+        (c["id"], "file", c["expect"]["code"])
+        for c in cases
+        if c["id"].startswith("resolve-build-")
+        and not c["expect"]["ok"]
+        and "file" in c["transports"]
+    ]
+    assert want, "the plant did not happen: no resolve-build- case expects a failure"
+    assert swallowed == [code for _, _, code in want], (
+        f"the plant did not happen: resolve refused {swallowed}, want {want}"
+    )
+    assert run.aborted is None, f"the run aborted, so the plant cannot be judged: {run.aborted!r}"
+    assert run.failure is not None, "NOT CAUGHT: a run whose resolve did not refuse passed"
+    rows = run.rows()
+    assert [(r["id"], r["transport"]) for r in rows] == run.expected
+    failed = [(r["id"], r["transport"]) for r in rows if r["verdict"] != "pass"]
+    assert failed == [(i, t) for i, t, _ in want], (
+        f"NOT CAUGHT: the rows that fail are {failed}, want {want}"
+    )
+    for case_id, transport, code in want:
+        (row,) = [r for r in rows if (r["id"], r["transport"]) == (case_id, transport)]
+        named = f"{case_id}: expected failure {code!r}, got 0 resolution(s)"
+        assert named in row["detail"], f"NOT CAUGHT: {case_id} [{transport}]: {row['detail']!r}"
+    assert "v1 conformance verdict: FAIL" in run.output
 
 
 def test_check_rows_names_each_kind() -> None:
