@@ -77,9 +77,9 @@ case id's own log, readable at `GET /_log/s-<case-id>` as a JSON array —
 never reset except by restarting the server, so a whole conformance run's
 request counts are inspectable after the fact.
 
-TWO SPECIAL-CASED SCRIPTS. The http-script schema (spec/fetch-v1/schema/
+SPECIAL-CASED SCRIPTS. The http-script schema (spec/fetch-v1/schema/
 http-script.schema.json, frozen by lane 0A) has no way to make a response
-conditional on a REQUEST header, so two cases need bespoke server logic
+conditional on a REQUEST header, so these cases need bespoke server logic
 rather than a purely declarative response sequence:
 
   - "anon-token-flow": the manifest route's first response is always the
@@ -90,6 +90,11 @@ rather than a purely declarative response sequence:
     scripted from_tree, so the retry loop never terminates and the case
     genuinely fails if the token dance is wrong. `GET .../token` returns
     `{"token": "<opaque>"}`.
+  - "download-token-sent" and "redirect-cross-origin-drops-auth": a manifest
+    request to the first origin gets a 401 unless it carries
+    `Authorization: Bearer <the CHTYPES_DOWNLOAD_TOKEN value of the case's
+    own env map in cases.json>`. The second origin asks for none: whether a
+    request carried one there is in the log.
   - "retry-after-date": a `Retry-After` header value of the literal string
     "@date+N" is replaced with an HTTP-date N seconds after this
     response's own `Date` header — computed fresh per response, which a
@@ -231,6 +236,13 @@ class ScriptState:
             self.request_log[case_id].append(entry)
 
 
+# The cases about sending the download token, and the variable of a case's env
+# map that holds it. The handler refuses their first-origin manifest requests
+# without it.
+TOKEN_SENT_CASES = ("download-token-sent", "redirect-cross-origin-drops-auth")
+TOKEN_ENV = "CHTYPES_DOWNLOAD_TOKEN"
+
+
 def load_cases(fixtures: Path) -> dict[str, dict]:
     cases_path = fixtures / "cases.json"
     data = json.loads(cases_path.read_text(encoding="utf-8"))
@@ -341,9 +353,20 @@ class Handler(BaseHTTPRequestHandler):
                 # the case genuinely fails for a client that does not send
                 # it — the declarative schema has no "assert this header
                 # was present" field, so this is enforced the same way
-                # anon-token-flow enforces its own header, by making the
-                # WRONG behavior visibly fail rather than merely logging it.
+                # anon-token-flow and the two token cases below enforce
+                # their own header, by making the WRONG behavior visibly
+                # fail rather than merely logging it.
                 self._send_status(400)
+                return
+
+        if case_id in TOKEN_SENT_CASES and self.origin_label == "primary" and "/manifests/" in repo_relative:
+            # The case is about sending the download token: the first origin
+            # serves a manifest only to a request that carries exactly the
+            # token the case's own env map names (and to none, if it names
+            # no token).
+            token = (case.get("env") or {}).get(TOKEN_ENV)
+            if not token or self.headers.get("Authorization") != f"Bearer {token}":
+                self._send_status(401)
                 return
 
         script = load_script(FIXTURES, case_id)
@@ -825,7 +848,7 @@ def _run_selftest(tmp: Path) -> None:
                             "trust": "test",
                             "bases": ["{base}"],
                         },
-                        "env": {},
+                        "env": {TOKEN_ENV: "a-token"} if cid in TOKEN_SENT_CASES else {},
                         "expect": {
                             "ok": True,
                             "version": None,
@@ -839,7 +862,7 @@ def _run_selftest(tmp: Path) -> None:
                             "lock_after": None,
                         },
                     }
-                    for cid in ("retry-then-ok", "redirect-case", "closer", "no-script", "gone", "gated", "truncated", "truncated-chunked")
+                    for cid in ("retry-then-ok", "redirect-case", "closer", "no-script", "gone", "gated", "truncated", "truncated-chunked", "download-token-sent")
                 ],
             }
         )
@@ -1034,6 +1057,24 @@ def _run_selftest(tmp: Path) -> None:
                 raise AssertionError(f"expected 404 for {bad}")
             except urllib.error.HTTPError as e:
                 assert e.code == 404, f"expected 404 for {bad}, got {e.code}"
+
+        # 10. A case about sending the download token: the first origin serves
+        # its manifest to a request carrying exactly the token of the case's
+        # env map, and refuses one with no token, another token or the bare
+        # value with 401; the second origin asks for none.
+        token_path = "/v2/s-download-token-sent/chtypes/v1/manifests/26.8"
+        sent = urllib.request.Request(origin + token_path, headers={**ua, "Authorization": "Bearer a-token"})
+        with urllib.request.urlopen(sent, timeout=5) as r:
+            assert r.status == 200 and json.loads(r.read()) == {"ok": True}
+        for wrong in (None, "Bearer another-token", "a-token"):
+            headers = ua if wrong is None else {**ua, "Authorization": wrong}
+            try:
+                urllib.request.urlopen(urllib.request.Request(origin + token_path, headers=headers), timeout=5)
+                raise AssertionError(f"expected 401 for Authorization {wrong!r}")
+            except urllib.error.HTTPError as e:
+                assert e.code == 401, f"expected 401 for Authorization {wrong!r}, got {e.code}"
+        with get(f"http://127.0.0.1:{srv2.server_address[1]}{token_path}") as r:
+            assert r.status == 200, "the second origin asked for the token"
     finally:
         srv1.shutdown()
         srv2.shutdown()
