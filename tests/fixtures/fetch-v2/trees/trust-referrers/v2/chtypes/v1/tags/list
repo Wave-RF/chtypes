@@ -1,0 +1,12 @@
+{
+  "name": "chtypes/v1",
+  "tags": [
+    "t-unknown-artifact-type",
+    "t-unknown-artifact-type-fallback",
+    "t-not-json-last",
+    "t-other-shape-last",
+    "t-other-payload-type-last",
+    "t-other-layer-type-last",
+    "t-second-signature-other-size"
+  ]
+}

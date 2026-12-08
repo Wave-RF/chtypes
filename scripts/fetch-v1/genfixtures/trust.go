@@ -1,10 +1,18 @@
 package main
 
-import "fmt"
+import (
+	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/hex"
+	"fmt"
+	"strconv"
+)
 
 // trust.go — §4's trust case group: one tree, "trust", with one tag per
 // scenario (docs/guides/fetch-v1.md §4). Each scenario builds its own
-// platform manifest so referrer sets never collide between cases.
+// platform manifest so referrer sets never collide between cases. A second
+// tree, "trust-referrers", holds the cases about referrers beside the valid
+// signature bundle (buildTrustReferrerCases).
 
 func buildTrustCases(fs *FileSet) []Case {
 	var cases []Case
@@ -237,6 +245,142 @@ func buildTrustCases(fs *FileSet) []Case {
 
 	flushTrees(fs, tree)
 	return cases
+}
+
+// The media types the trust-referrers tree uses for a referrer that is not
+// the valid signature bundle. None of them is in
+// spec/fetch-v1/constants.json.
+const (
+	unknownArtifactType  = "application/vnd.example.unknown+json"
+	otherLayerMediaType  = "application/vnd.example.layer+json"
+	otherPayloadType     = "application/vnd.example.payload+json"
+	otherBundleMediaType = "application/vnd.example.bundle+json"
+)
+
+// buildTrustReferrerCases builds the "trust-referrers" tree: one tag per
+// scenario, each over its own platform manifest, each expecting ok. A
+// subject's referrers are listed in the order they are attached: tree.go's
+// Flush writes the referrers API response and the fallback tag's index from
+// the same slice, in AddReferrer order.
+func buildTrustReferrerCases(fs *FileSet) []Case {
+	var cases []Case
+	tree := NewTree("trust-referrers")
+
+	// mk builds scenario n's platform manifest with no referrer, and the
+	// statement a valid bundle for it signs. n names the scenario's version,
+	// build and library content; each scenario's n is written where the
+	// scenario is built.
+	mk := func(n int) (PlatformArtifact, []byte) {
+		seed := strconv.Itoa(n)
+		art := buildPlatformArtifact(tree, testKey, "linux-arm64", "26.8.2."+seed, fmt.Sprintf("20260802.%06d", n), "lts",
+			ArtifactOptions{SkipSigning: true, LibraryContentSeed: "trust-referrers-" + seed})
+		subjectName := libraryNameFor(art.PlatformKey) + "-" + art.PlatformKey + ".tar.zst"
+		return art, buildStatement(subjectName, digestHexPart(art.LayerDesc.Digest), C.PredicateTypes.Artifact, art.Predicate)
+	}
+	// attach adds a one-layer referrer manifest of artifactType over content,
+	// stored as a blob of layerMediaType.
+	attach := func(subject Descriptor, artifactType, layerMediaType string, content []byte) {
+		layerDesc := tree.PutBlob(layerMediaType, content)
+		tree.AddReferrer(subject.Digest, buildReferrerManifest(tree, subject, artifactType, layerDesc))
+	}
+	addCase := func(id, tag string, art PlatformArtifact) {
+		tree.PutManifest(tag, ociManifestMediaType, artifactIndexBytes(tree, art))
+		c := newCase(id, tree.Name, "file", "http")
+		c.Request.Spelling = tag
+		c.Expect.Version = strp(art.Predicate.ClickHouseVersion)
+		c.Expect.Build = strp(art.Predicate.Build)
+		c.Expect.Manifest = strp(art.ManifestDesc.Digest)
+		c.Expect.LibrarySHA256 = strp(art.Predicate.LibrarySHA256)
+		cases = append(cases, c)
+	}
+
+	// referrers-unknown-artifact-type-ignored: two referrers, in this order:
+	// a one-layer manifest of artifactType unknownArtifactType over a blob of
+	// bytes, then the valid signature bundle. The referrers API and the
+	// fallback tag both list them.
+	//
+	// referrers-unknown-artifact-type-fallback-tag: the same two referrers in
+	// the same order, with no referrers/<digest> route: only the fallback tag
+	// lists them.
+	unknownContent := []byte("bytes of an artifact type no constant names\n")
+	for n, v := range []struct {
+		id, tag      string
+		fallbackOnly bool
+	}{
+		{"referrers-unknown-artifact-type-ignored", "t-unknown-artifact-type", false},
+		{"referrers-unknown-artifact-type-fallback-tag", "t-unknown-artifact-type-fallback", true},
+	} {
+		art, statement := mk(n + 1)
+		attach(art.ManifestDesc, unknownArtifactType, "application/octet-stream", unknownContent)
+		attachSignatureReferrer(tree, art.ManifestDesc, signBundle(testKey.KeyID, testKey.Private, statement))
+		if v.fallbackOnly {
+			tree.SetReferrerServing(art.ManifestDesc.Digest, referrersAbsent, fallbackNormal)
+		}
+		addCase(v.id, v.tag, art)
+	}
+
+	// multiple-referrers-one-<kind>-last: two referrers of the signature
+	// artifactType, in this order: the valid bundle, then one that is <kind>.
+	//
+	//   not-json            its layer's bytes are not JSON
+	//   other-shape         its layer is a JSON object with no dsseEnvelope
+	//   other-payload-type  its layer is a bundle whose envelope's payloadType
+	//                       is otherPayloadType, signed by the test key over
+	//                       that payloadType and the same statement
+	//   other-layer-type    its layer's mediaType is otherLayerMediaType; the
+	//                       layer is a bundle of the same statement signed by
+	//                       the other key
+	otherShape := canonicalJSON(struct {
+		MediaType        string   `json:"mediaType"`
+		MessageSignature struct{} `json:"messageSignature"`
+	}{MediaType: otherBundleMediaType})
+	for _, v := range []struct {
+		n      int
+		kind   string
+		attach func(subject Descriptor, statement []byte)
+	}{
+		{4, "not-json", func(subject Descriptor, _ []byte) {
+			attach(subject, C.MediaTypes.Bundle, C.MediaTypes.Bundle, []byte("not json\n"))
+		}},
+		{6, "other-shape", func(subject Descriptor, _ []byte) {
+			attach(subject, C.MediaTypes.Bundle, C.MediaTypes.Bundle, otherShape)
+		}},
+		{8, "other-payload-type", func(subject Descriptor, statement []byte) {
+			attachSignatureReferrer(tree, subject, signBundleAs(testKey.KeyID, testKey.Private, otherPayloadType, statement))
+		}},
+		{10, "other-layer-type", func(subject Descriptor, statement []byte) {
+			attach(subject, C.MediaTypes.Bundle, otherLayerMediaType, signBundle(otherKey.KeyID, otherKey.Private, statement))
+		}},
+	} {
+		art, statement := mk(v.n)
+		attachSignatureReferrer(tree, art.ManifestDesc, signBundle(testKey.KeyID, testKey.Private, statement))
+		v.attach(art.ManifestDesc, statement)
+		addCase("multiple-referrers-one-"+v.kind+"-last", "t-"+v.kind+"-last", art)
+	}
+
+	// bundle-second-signature-other-size: one referrer, one bundle. Its
+	// envelope carries two signatures, in this order: a 100-byte value under
+	// another keyid, then the test key's ed25519 signature under its own.
+	art, statement := mk(12)
+	otherSize, err := hex.DecodeString(fakeHex("bundle-second-signature-other-size", 200))
+	if err != nil {
+		panic(err)
+	}
+	valid := ed25519Sign(testKey, statement)
+	attachSignatureReferrer(tree, art.ManifestDesc, bundleOf(testKey.KeyID, dssePayloadType, statement, []dsseSignature{
+		{KeyID: fakeHex("bundle-second-signature-other-size-keyid", 16), Sig: base64.StdEncoding.EncodeToString(otherSize)},
+		{KeyID: testKey.KeyID, Sig: base64.StdEncoding.EncodeToString(valid)},
+	}))
+	addCase("bundle-second-signature-other-size", "t-second-signature-other-size", art)
+
+	flushTrees(fs, tree)
+	return cases
+}
+
+// ed25519Sign is key's signature over the PAE of the in-toto payloadType and
+// statementJSON: the signature signBundle puts in a bundle.
+func ed25519Sign(key SigningKey, statementJSON []byte) []byte {
+	return ed25519.Sign(key.Private, pae(dssePayloadType, statementJSON))
 }
 
 // unknownPredicateMember is a predicate member no binding names: the
