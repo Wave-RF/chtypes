@@ -1,57 +1,92 @@
 #!/usr/bin/env python3
 r"""scripts/fetch-v1/parity.py — the v1 fetch layer's merge gate (plan
 §3.3, docs/guides/fetch-v1.md §10): every ENROLLED binding passes every
-conformance case, on every toolchain leg, with the registry transport
-covered by the v1-network job. Python stdlib only.
+conformance case of both corpora (tests/fixtures/fetch-v1 and
+tests/fixtures/fetch-v2), on every toolchain leg, with the registry transport
+covered by the v1-network job, and every leg's runner command exited 0.
+Python stdlib only.
 
     scripts/fetch-v1/parity.py --selftest
-        proves this script's own failure modes on fabricated, in-memory
-        report fixtures — never files under tests/fixtures/fetch-v1/ —
-        the same discipline every other --selftest in this repository
-        follows: missing report, a failed case, an extra (case, transport)
-        pair, a stale cases_sha256, a shrunk enrolled set, and the "0
-        enrolled" vacuous pass are each independently proven to behave as
-        this script's own docstring claims.
+        proves this script's own failure modes on fabricated report and
+        exit-status fixtures in a temporary directory — never files under
+        tests/fixtures/ — the same discipline every other --selftest in this
+        repository follows: each refusal below is planted on its own, on a
+        copy of one all-green set, and must draw its own message and nothing
+        else; the all-green set itself passes; and the "0 enrolled" vacuous
+        pass behaves as this docstring claims.
 
     scripts/fetch-v1/parity.py --reports-dir <dir> [--cases <path>]
-                                [--enrolled-dir <path>] [--base-ref <ref>]
-        the real check, run by the `v1-parity` job: <dir> holds every
-        report.schema.json file every v1-conformance toolchain leg AND the
-        v1-network job uploaded (as `report-<binding>-<toolchain>.json`;
-        the network job's own report uses the sentinel toolchain name
-        "registry" — see TOOLCHAINS below).
+                                [--v2-cases <path>] [--enrolled-dir <path>]
+                                [--base-ref <ref>]
+        the real check, run by the `v1-parity` job: <dir> holds every file
+        the v1-conformance legs and the v1-network job uploaded (LEGS below).
+
+    scripts/fetch-v1/parity.py --write-status <path> --job <job>
+                                --binding <binding> --toolchain <toolchain>
+                                --exit-code <n>
+        writes one leg's exit-status record. Each leg runs it once its runner
+        command has finished, with that command's real exit status.
 
 ENROLLMENT. spec/fetch-v1/enrolled/{go,python,ts,rust} — one empty marker
 file per binding, added by that binding's own lane (plan §3.3). A binding
 with no marker file is "not enrolled (allowed only on v1)"; the switch
 lane is what first requires all four.
 
+LEGS. A leg is one place a binding's runner command runs: each
+v1-conformance matrix leg (binding, toolchain: TOOLCHAINS below mirrors
+.github/workflows/v1.yml's `v1-conformance` matrix EXACTLY; no single file is
+the source of truth for both, so a leg one of them names and the other does
+not is refused, never skipped), and, per binding, the v1-network job's run of
+that binding's runner (toolchain: the sentinel "registry"). Every leg of an
+enrolled binding uploads, by these names:
+
+    report-<binding>-<toolchain>.json     the fetch-v1 report (CHTYPES_V1_REPORT;
+                                          in v1-network, its registry rows only)
+    v2-report-<binding>-<toolchain>.json  the fetch-v2 report (CHTYPES_V2_REPORT;
+                                          v1-conformance legs only)
+    status-<binding>-<toolchain>.json     the exit-status record:
+        {"schema": 1, "job": <job>, "binding": <binding>,
+         "toolchain": <toolchain>, "exit": <the runner command's exit status>}
+
+A report says what its rows were. The exit-status record says whether
+everything the leg's command ran passed: both corpora, the runner's own
+planted-guard tests, and any other test in that command, including the ones
+that run after the report is written. Both are required.
+
 WHAT "PASS" MEANS, for every enrolled binding:
 
-  1. a report exists for EVERY toolchain leg TOOLCHAINS below lists for
-     that binding (this list mirrors .github/workflows/v1.yml's
-     `v1-conformance` matrix EXACTLY — lane 0B's own MERGE NOTES flag this
-     coupling for the integration step to keep in sync if that matrix ever
-     changes, since no single file is the source of truth for both);
-  2. every one of those reports' `cases_sha256` equals the sha256 of the
-     cases.json this run was given (a STALE report — built against an
-     older case table — never counts, even if every result in it says
-     "pass");
-  3. every (case, transport) pair in cases.json whose transport is "file"
+  1. every leg of that binding (LEGS above) has an exit-status record that
+     reads as JSON with exactly the keys above, names that same leg, and
+     says exit 0. A leg with no record but some other file never finished
+     its command; a leg with no file at all crashed, was canceled or never
+     ran. Each is refused by the leg's name;
+  2. a fetch-v1 report exists for EVERY toolchain leg TOOLCHAINS lists for
+     that binding, and a fetch-v2 report too;
+  3. every one of those reports' `cases_sha256` equals the sha256 of its
+     corpus's cases.json as this run was given it (a STALE report — built
+     against an older case table — never counts, even if every result in it
+     says "pass");
+  4. every (case, transport) pair in each corpus whose transport is "file"
      or "http" is present, with verdict "pass", across that binding's
-     toolchain-leg reports, with no extras (a toolchain-leg report is
-     never expected to attempt the "registry" transport, so one is never
-     an "extra" relative to those reports alone — see point 4);
-  4. every (case, transport="registry") pair is present, with verdict
-     "pass", in some report for that binding whose toolchain is exactly
-     "registry" (the v1-network job's own report).
+     toolchain-leg reports for that corpus, with no extras (a toolchain-leg
+     report is never expected to attempt the "registry" transport, so one is
+     never an "extra" relative to those reports alone — see point 5);
+  5. every fetch-v1 (case, transport="registry") pair is present, with
+     verdict "pass", in some report for that binding whose toolchain is
+     exactly "registry" (the v1-network job's own report). The fetch-v2
+     registry pairs are run by no leg (v1-network serves the fetch-v1 trees
+     only); this script names how many there are, and judges none of them;
+  6. no file in the reports directory is one no leg writes.
 
 The base ref must be readable (a missing base FAILS, it is never skipped). The enrolled set may only grow between any two runs this script is told
 to compare (`--base-ref`, default "origin/main"): a binding disappearing
 from spec/fetch-v1/enrolled/ is refused outright, never silently treated
 as "that binding opted out". With zero bindings enrolled, this script
-still parses cases.json and validates its own internal consistency, prints
-a LOUD "0 enrolled" line, and exits 0 — vacuously green, not skipped.
+still parses both cases.json files, prints a LOUD "0 enrolled" line, and
+exits 0 — vacuously green, not skipped.
+
+The last line of a check is its verdict: `v1-parity: pass (...)` or
+`v1-parity: FAIL (...)`, and the exit status says the same.
 """
 
 from __future__ import annotations
@@ -62,16 +97,18 @@ import json
 import os
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 DEFAULT_CASES = ROOT / "tests" / "fixtures" / "fetch-v1" / "cases.json"
+DEFAULT_V2_CASES = ROOT / "tests" / "fixtures" / "fetch-v2" / "cases.json"
 DEFAULT_ENROLLED_DIR = ROOT / "spec" / "fetch-v1" / "enrolled"
 BINDINGS = ("go", "python", "ts", "rust")
 
 # Mirrors .github/workflows/v1.yml's `v1-conformance` matrix. Keep in sync
-# by hand; see the module docstring.
+# by hand; a leg named on one side only is refused (see LEGS above).
 TOOLCHAINS: dict[str, tuple[str, ...]] = {
     "go": ("go1.27.x",),
     "python": ("3.11", "3.13", "3.14"),
@@ -79,6 +116,60 @@ TOOLCHAINS: dict[str, tuple[str, ...]] = {
     "rust": ("1.87", "stable"),  # PM's MSRV ruling (v1.yml's own comment); was 1.85
 }
 NETWORK_TOOLCHAIN = "registry"
+
+# The two jobs whose legs run a runner command, by their v1.yml job ids.
+CONFORMANCE_JOB = "v1-conformance"
+NETWORK_JOB = "v1-network"
+STATUS_SCHEMA = 1
+STATUS_KEYS = ("schema", "job", "binding", "toolchain", "exit")
+
+V1_CORPUS = "fetch-v1"
+V2_CORPUS = "fetch-v2"
+
+
+@dataclass(frozen=True)
+class Leg:
+    """One place a binding's runner command runs, and the files it uploads."""
+
+    job: str
+    binding: str
+    toolchain: str
+
+    @property
+    def name(self) -> str:
+        return f"{self.job} ({self.binding} {self.toolchain})"
+
+    @property
+    def report(self) -> str:
+        return f"report-{self.binding}-{self.toolchain}.json"
+
+    @property
+    def v2_report(self) -> str | None:
+        # v1-network runs the fetch-v1 corpus only.
+        return f"v2-report-{self.binding}-{self.toolchain}.json" if self.job == CONFORMANCE_JOB else None
+
+    @property
+    def status(self) -> str:
+        return f"status-{self.binding}-{self.toolchain}.json"
+
+    def files(self) -> tuple[str, ...]:
+        return tuple(f for f in (self.report, self.v2_report, self.status) if f)
+
+
+def legs_of(binding: str) -> list[Leg]:
+    legs = [Leg(CONFORMANCE_JOB, binding, tc) for tc in TOOLCHAINS[binding]]
+    legs.append(Leg(NETWORK_JOB, binding, NETWORK_TOOLCHAIN))
+    return legs
+
+
+def known_files() -> dict[str, Leg]:
+    """Every file name some leg of some binding writes, and that leg."""
+    out: dict[str, Leg] = {}
+    for binding in BINDINGS:
+        for leg in legs_of(binding):
+            for f in leg.files():
+                out[f] = leg
+    return out
 
 
 def sha256_of(path: Path) -> str:
@@ -121,15 +212,112 @@ def enrolled_at_ref(ref: str) -> set[str] | None:
     return {line.strip() for line in out.stdout.splitlines() if line.strip() in BINDINGS}
 
 
-def load_reports(reports_dir: Path) -> list[dict[str, Any]]:
-    reports = []
+# ------------------------------------------------------------ exit statuses
+
+
+def status_record(job: str, binding: str, toolchain: str, exit_code: int) -> dict[str, Any]:
+    return {"schema": STATUS_SCHEMA, "job": job, "binding": binding, "toolchain": toolchain, "exit": exit_code}
+
+
+def write_status(dest: Path, job: str, binding: str, toolchain: str, exit_code: int) -> None:
+    """Writes one leg's exit-status record. It records; it judges nothing:
+    a toolchain TOOLCHAINS does not list is still written, and the check
+    refuses it by name."""
+    if job not in (CONFORMANCE_JOB, NETWORK_JOB):
+        raise ValueError(f"--job {job!r} is not {CONFORMANCE_JOB!r} or {NETWORK_JOB!r}")
+    if binding not in BINDINGS:
+        raise ValueError(f"--binding {binding!r} is not one of {list(BINDINGS)}")
+    if not toolchain or "/" in toolchain:
+        raise ValueError(f"--toolchain {toolchain!r} is empty or holds a '/'")
+    dest.write_text(json.dumps(status_record(job, binding, toolchain, exit_code)) + "\n", encoding="utf-8")
+
+
+def read_status(src: Path) -> tuple[dict[str, Any] | None, str | None]:
+    """The record, or None and why it cannot be read as one."""
+    try:
+        raw = src.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        return None, f"cannot be read ({e})"
+    try:
+        rec = json.loads(raw)
+    except json.JSONDecodeError as e:
+        return None, f"not JSON ({e})"
+    if not isinstance(rec, dict):
+        return None, f"not a JSON object (a {type(rec).__name__})"
+    if sorted(rec) != sorted(STATUS_KEYS):
+        return None, f"keys {sorted(rec)}, want exactly {sorted(STATUS_KEYS)}"
+    if rec["schema"] != STATUS_SCHEMA:
+        return None, f"schema {rec['schema']!r}, want {STATUS_SCHEMA}"
+    for key in ("job", "binding", "toolchain"):
+        if not isinstance(rec[key], str):
+            return None, f"{key} {rec[key]!r} is not a string"
+    if type(rec["exit"]) is not int:  # a bool is an int to isinstance
+        return None, f"exit {rec['exit']!r} is not an integer"
+    return rec, None
+
+
+def check_legs(enrolled: set[str], reports_dir: Path) -> tuple[list[str], list[str]]:
+    """Every leg of every enrolled binding: its exit-status record, read by
+    the leg's own file name. Also refuses any file no leg writes. Returns
+    (lines, problems)."""
+    lines: list[str] = []
+    problems: list[str] = []
+    present = sorted(p.name for p in reports_dir.iterdir()) if reports_dir.is_dir() else []
+    present_set = set(present)
+    known = known_files()
+
+    for name in present:
+        leg = known.get(name)
+        if leg is None:
+            problems.append(f"unexpected file {name!r}: no leg writes it (TOOLCHAINS in "
+                            "scripts/fetch-v1/parity.py and v1.yml's v1-conformance matrix must name the same legs)")
+        elif leg.binding not in enrolled:
+            lines.append(f"{name}: {leg.binding} is not enrolled; not judged")
+
+    for binding in sorted(enrolled):
+        for leg in legs_of(binding):
+            if leg.status not in present_set:
+                if not any(f in present_set for f in leg.files()):
+                    problems.append(f"{leg.name}: wrote nothing: no report and no exit-status record "
+                                    "(the leg failed before its runner command finished, was canceled, or never ran)")
+                else:
+                    problems.append(f"{leg.name}: no exit-status record ({leg.status}): its runner command "
+                                    "never finished, so its report cannot stand for it")
+                continue
+            rec, err = read_status(reports_dir / leg.status)
+            if rec is None:
+                problems.append(f"{leg.name}: unreadable exit-status record {leg.status}: {err}")
+                continue
+            if (rec["job"], rec["binding"], rec["toolchain"]) != (leg.job, leg.binding, leg.toolchain):
+                problems.append(f"{leg.name}: exit-status record {leg.status} names another leg, "
+                                f"{rec['job']} ({rec['binding']} {rec['toolchain']})")
+                continue
+            if rec["exit"] != 0:
+                problems.append(f"{leg.name}: the runner command exited {rec['exit']}: something it ran failed "
+                                "(a corpus, a planted-guard test or another test in that command), "
+                                "whatever its report rows say")
+                continue
+            lines.append(f"{leg.name}: exit 0")
+    return lines, problems
+
+
+# ------------------------------------------------------------------ reports
+
+
+def load_reports(reports_dir: Path, pattern: str) -> list[dict[str, Any]]:
+    reports: list[dict[str, Any]] = []
     if not reports_dir.is_dir():
         return reports
-    for p in sorted(reports_dir.glob("*.json")):
+    for p in sorted(reports_dir.glob(pattern)):
         try:
-            reports.append(json.loads(p.read_text(encoding="utf-8")))
-        except json.JSONDecodeError as e:
-            reports.append({"_parse_error": f"{p}: {e}"})
+            doc = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
+            reports.append({"_parse_error": f"{p.name}: {e}"})
+            continue
+        if not isinstance(doc, dict):
+            reports.append({"_parse_error": f"{p.name}: not a JSON object"})
+            continue
+        reports.append(doc)
     return reports
 
 
@@ -142,27 +330,35 @@ def check_binding(
     reports: list[dict[str, Any]],
     cases_sha256: str,
     required_pairs: set[tuple[str, str]],
+    corpus: str = V1_CORPUS,
 ) -> list[str]:
+    # The fetch-v1 messages keep their original wording; the fetch-v2 ones
+    # name their corpus first.
+    tag = binding if corpus == V1_CORPUS else f"{corpus} {binding}"
+    of_cases = "cases.json" if corpus == V1_CORPUS else f"{corpus} cases.json"
     problems: list[str] = []
     own_reports = [r for r in reports if r.get("binding") == binding and "_parse_error" not in r]
 
     for toolchain in TOOLCHAINS[binding]:
         matching = [r for r in own_reports if r.get("toolchain") == toolchain]
         if not matching:
-            problems.append(f"{binding}: missing report for toolchain {toolchain!r}")
+            problems.append(f"{tag}: missing report for toolchain {toolchain!r}")
             continue
         for r in matching:
             if r.get("cases_sha256") != cases_sha256:
                 problems.append(
-                    f"{binding}/{toolchain}: cases_sha256 {r.get('cases_sha256')!r} does not match the head's "
-                    f"cases.json ({cases_sha256!r}) — stale report"
+                    f"{tag}/{toolchain}: cases_sha256 {r.get('cases_sha256')!r} does not match the head's "
+                    f"{of_cases} ({cases_sha256!r}) — stale report"
                 )
 
     non_registry_required = {(cid, t) for cid, t in required_pairs if t != "registry"}
     registry_required = {(cid, t) for cid, t in required_pairs if t == "registry"}
 
     toolchain_reports = [r for r in own_reports if r.get("toolchain") in TOOLCHAINS[binding]]
-    problems += _check_pairs(f"{binding} (toolchain legs)", toolchain_reports, non_registry_required, allow_registry=False)
+    problems += _check_pairs(f"{tag} (toolchain legs)", toolchain_reports, non_registry_required, allow_registry=False)
+
+    if corpus != V1_CORPUS:
+        return problems  # no leg runs the fetch-v2 registry pairs (see point 5 above)
 
     network_reports = [r for r in own_reports if r.get("toolchain") == NETWORK_TOOLCHAIN]
     if registry_required and not network_reports:
@@ -204,61 +400,122 @@ def _check_pairs(label: str, reports: list[dict[str, Any]], required: set[tuple[
     return problems
 
 
-def run(cases_path: Path, enrolled_dir: Path, reports_dir: Path, base_ref: str | None) -> tuple[int, str]:
+# -------------------------------------------------------------------- check
+
+
+def evaluate(
+    cases_path: Path,
+    enrolled_dir: Path,
+    reports_dir: Path,
+    base_ref: str | None,
+    v2_cases_path: Path = DEFAULT_V2_CASES,
+) -> tuple[int, str, list[str]]:
+    """(exit code, printed output, every problem found)."""
     lines: list[str] = []
     cases_doc = load_cases(cases_path)
     cases_sha256 = sha256_of(cases_path)
     required_pairs = case_transport_pairs(cases_doc)
+    v2_cases_doc = load_cases(v2_cases_path)
+    v2_cases_sha256 = sha256_of(v2_cases_path)
+    v2_required_pairs = case_transport_pairs(v2_cases_doc)
+    v2_registry_pairs = sorted(p for p in v2_required_pairs if p[1] == "registry")
 
     enrolled = enrolled_bindings(enrolled_dir)
-    lines.append(f"cases.json: {len(cases_doc['cases'])} cases, sha256 {cases_sha256}")
+    lines.append(f"cases.json ({V1_CORPUS}): {len(cases_doc['cases'])} cases, sha256 {cases_sha256}")
+    lines.append(f"cases.json ({V2_CORPUS}): {len(v2_cases_doc['cases'])} cases, sha256 {v2_cases_sha256}")
     lines.append(f"enrolled: {sorted(enrolled) if enrolled else '(none)'}")
+
+    def refused(problem: str) -> tuple[int, str, list[str]]:
+        return 1, "\n".join(lines + [f"FAIL: {problem}", f"v1-parity: FAIL (1 problem(s), each named above)"]), [problem]
 
     if base_ref:
         base_enrolled = enrolled_at_ref(base_ref)
         if base_enrolled is None:
-            return 1, "\n".join(lines) + f"\nFAIL: the enrolled-shrink check could not read {base_ref}; a base it cannot " \
-                                           "read is a failure, never a skip (the job's checkout must fetch the base ref)"
-        else:
-            shrunk = base_enrolled - enrolled
-            if shrunk:
-                return 1, "\n".join(lines) + f"\nFAIL: binding(s) {sorted(shrunk)} were enrolled at {base_ref} " \
-                                               "and are not enrolled now — a binding may never be un-enrolled silently"
-            lines.append(f"enrolled-shrink check: {sorted(base_enrolled)} at {base_ref}, no shrink")
+            return refused(f"the enrolled-shrink check could not read {base_ref}; a base it cannot "
+                           "read is a failure, never a skip (the job's checkout must fetch the base ref)")
+        shrunk = base_enrolled - enrolled
+        if shrunk:
+            return refused(f"binding(s) {sorted(shrunk)} were enrolled at {base_ref} "
+                           "and are not enrolled now — a binding may never be un-enrolled silently")
+        lines.append(f"enrolled-shrink check: {sorted(base_enrolled)} at {base_ref}, no shrink")
 
     if not enrolled:
         lines.append("")
         lines.append("v1-parity: 0 ENROLLED — vacuously green. No binding has added "
-                      "spec/fetch-v1/enrolled/<name> yet; this run only proves cases.json "
-                      "itself is well-formed.")
+                      "spec/fetch-v1/enrolled/<name> yet; this run only proves both cases.json "
+                      "files are well-formed.")
         lines.append(_summary_table(cases_doc, enrolled, {}))
-        return 0, "\n".join(lines)
+        lines.append("v1-parity: pass (0 enrolled, vacuously)")
+        return 0, "\n".join(lines), []
 
-    reports = load_reports(reports_dir)
-    parse_errors = [r["_parse_error"] for r in reports if "_parse_error" in r]
-    for e in parse_errors:
-        lines.append(f"FAIL: unreadable report: {e}")
+    all_problems: list[str] = []
 
-    all_problems: list[str] = list(parse_errors)
+    # 1. Every leg's exit-status record.
+    lines.append("")
+    lines.append("exit-status records (each leg's runner command, corpus and planted-guard tests together):")
+    leg_lines, leg_problems = check_legs(enrolled, reports_dir)
+    lines += [f"  {line}" for line in leg_lines]
+    lines += [f"  FAIL: {p}" for p in leg_problems]
+    all_problems += leg_problems
+
+    # 2. The fetch-v1 rows.
+    lines.append("")
+    lines.append(f"{V1_CORPUS} reports:")
+    reports = load_reports(reports_dir, "report-*.json")
+    for r in reports:
+        if "_parse_error" in r:
+            problem = f"unreadable report: {r['_parse_error']}"
+            lines.append(f"FAIL: {problem}")
+            all_problems.append(problem)
     per_binding_pass: dict[str, bool] = {}
     for binding in sorted(enrolled):
         problems = check_binding(binding, reports, cases_sha256, required_pairs)
         per_binding_pass[binding] = not problems
         if problems:
             lines.append(f"{binding}: FAIL")
-            for p in problems:
-                lines.append(f"  {p}")
+            lines += [f"  {p}" for p in problems]
         else:
             lines.append(f"{binding}: pass ({len(TOOLCHAINS[binding])} toolchain leg(s) "
                          f"+ registry: {'yes' if any(t == 'registry' for _, t in required_pairs) else 'n/a'})")
         all_problems += problems
 
+    # 3. The fetch-v2 rows.
+    lines.append("")
+    lines.append(f"{V2_CORPUS} reports ({len(v2_registry_pairs)} registry-transport pair(s) are run by no leg "
+                 "and not judged: v1-network serves the fetch-v1 trees only):")
+    v2_reports = load_reports(reports_dir, "v2-report-*.json")
+    for r in v2_reports:
+        if "_parse_error" in r:
+            problem = f"unreadable {V2_CORPUS} report: {r['_parse_error']}"
+            lines.append(f"FAIL: {problem}")
+            all_problems.append(problem)
+    for binding in sorted(enrolled):
+        problems = check_binding(binding, v2_reports, v2_cases_sha256, v2_required_pairs, corpus=V2_CORPUS)
+        if problems:
+            lines.append(f"{V2_CORPUS} {binding}: FAIL")
+            lines += [f"  {p}" for p in problems]
+        else:
+            lines.append(f"{V2_CORPUS} {binding}: pass ({len(TOOLCHAINS[binding])} toolchain leg(s))")
+        all_problems += problems
+
     lines.append(_summary_table(cases_doc, enrolled, per_binding_pass))
-    return (1 if all_problems else 0), "\n".join(lines)
+    if all_problems:
+        lines.append(f"v1-parity: FAIL ({len(all_problems)} problem(s), each named above)")
+        return 1, "\n".join(lines), all_problems
+    n_legs = sum(len(legs_of(b)) for b in enrolled)
+    lines.append(f"v1-parity: pass ({len(enrolled)} enrolled binding(s), {n_legs} leg(s) exited 0, "
+                 f"every {V1_CORPUS} and {V2_CORPUS} pair judged here passed)")
+    return 0, "\n".join(lines), []
+
+
+def run(cases_path: Path, enrolled_dir: Path, reports_dir: Path, base_ref: str | None,
+        v2_cases_path: Path = DEFAULT_V2_CASES) -> tuple[int, str]:
+    code, out, _ = evaluate(cases_path, enrolled_dir, reports_dir, base_ref, v2_cases_path)
+    return code, out
 
 
 def _summary_table(cases_doc: dict[str, Any], enrolled: set[str], per_binding_pass: dict[str, bool]) -> str:
-    rows = ["", "case x binding summary:", f"{'case':<42}" + "".join(f"{b:>10}" for b in BINDINGS)]
+    rows = ["", f"case x binding summary ({V1_CORPUS}):", f"{'case':<42}" + "".join(f"{b:>10}" for b in BINDINGS)]
     for c in cases_doc["cases"]:
         row = f"{c['id']:<42}"
         for b in BINDINGS:
@@ -270,11 +527,15 @@ def _summary_table(cases_doc: dict[str, Any], enrolled: set[str], per_binding_pa
     return "\n".join(rows)
 
 
+# ----------------------------------------------------------------- selftest
+
+
 def selftest() -> None:
+    import shutil
     import tempfile
 
-    with tempfile.TemporaryDirectory() as tmp:
-        tmp = Path(tmp)
+    with tempfile.TemporaryDirectory() as tmp_name:
+        tmp = Path(tmp_name)
         cases_path = tmp / "cases.json"
         cases_doc = {
             "schema": 1,
@@ -286,76 +547,225 @@ def selftest() -> None:
         }
         cases_path.write_text(json.dumps(cases_doc))
         cases_sha = sha256_of(cases_path)
+        # The fetch-v2 corpus: the same two cases, and one only it has ("r",
+        # as its revocation cases are), and a registry pair no leg runs.
+        v2_cases_path = tmp / "v2-cases.json"
+        v2_cases_doc = {
+            "schema": 1,
+            "source": {"generator_commit": "1" * 40, "go_sum_sha256": "1" * 64},
+            "cases": [
+                {"id": "a", "transports": ["file", "http"]},
+                {"id": "b", "transports": ["file", "http", "registry"]},
+                {"id": "r", "transports": ["file", "http"]},
+            ],
+        }
+        v2_cases_path.write_text(json.dumps(v2_cases_doc))
+        v2_sha = sha256_of(v2_cases_path)
+        assert v2_sha != cases_sha, "the two fabricated corpora must differ, or a swapped report reads as current"
 
         enrolled_dir = tmp / "enrolled"
         enrolled_dir.mkdir()
+        empty_enrolled = tmp / "enrolled-none"
+        empty_enrolled.mkdir()
 
-        def report(binding, toolchain, results, sha=None):
+        def report(binding: str, toolchain: str, results, sha: str) -> dict[str, Any]:
             return {
-                "schema": 1, "binding": binding, "toolchain": toolchain,
-                "cases_sha256": sha or cases_sha,
+                "schema": 1, "binding": binding, "toolchain": toolchain, "cases_sha256": sha,
                 "results": [{"id": cid, "transport": t, "verdict": v, "detail": ""} for cid, t, v in results],
             }
 
-        def full_pass_reports(binding):
-            out = [report(binding, tc, [("a", "file", "pass"), ("a", "http", "pass"), ("b", "file", "pass"), ("b", "http", "pass")])
-                   for tc in TOOLCHAINS[binding]]
-            out.append(report(binding, "registry", [("b", "registry", "pass")]))
-            return out
+        def rows(doc: dict[str, Any], *, registry: bool) -> list[tuple[str, str, str]]:
+            return [(c["id"], t, "pass") for c in doc["cases"] for t in c["transports"] if (t == "registry") == registry]
 
-        # 0 enrolled: vacuously green.
-        code, out = run(cases_path, enrolled_dir, tmp / "reports-empty", None)
-        assert code == 0, f"0-enrolled run should be green:\n{out}"
-        assert "0 ENROLLED" in out
+        def cli_write_status(dest: Path, leg: Leg, exit_code: int) -> None:
+            # The workflow's own command, so the reader is proven against
+            # what the writer really writes, never a hand-built record.
+            done = subprocess.run(
+                [sys.executable, str(Path(__file__).resolve()), "--write-status", str(dest), "--job", leg.job,
+                 "--binding", leg.binding, "--toolchain", leg.toolchain, "--exit-code", str(exit_code)],
+                capture_output=True, text=True, timeout=60,
+            )
+            assert done.returncode == 0, f"--write-status failed ({done.returncode}): {done.stderr}"
+            assert dest.is_file(), f"--write-status exited 0 and wrote no {dest}"
 
-        # a clean "go" enrollment, fully passing.
+        def dump(d: Path, name: str, doc: Any) -> None:
+            (d / name).write_text(json.dumps(doc))
+
+        # The one all-green set every plant below starts from: "go" enrolled,
+        # every one of its legs' files.
         (enrolled_dir / "go").touch()
-        reports_dir = tmp / "reports-ok"
-        reports_dir.mkdir()
-        for i, r in enumerate(full_pass_reports("go")):
-            (reports_dir / f"r{i}.json").write_text(json.dumps(r))
-        code, out = run(cases_path, enrolled_dir, reports_dir, None)
-        assert code == 0, f"a fully-passing enrolled binding should be green:\n{out}"
+        green = tmp / "green"
+        green.mkdir()
+        for leg in legs_of("go"):
+            if leg.job == CONFORMANCE_JOB:
+                dump(green, leg.report, report("go", leg.toolchain, rows(cases_doc, registry=False), cases_sha))
+                assert leg.v2_report
+                dump(green, leg.v2_report, report("go", leg.toolchain, rows(v2_cases_doc, registry=False), v2_sha))
+            else:
+                dump(green, leg.report, report("go", leg.toolchain, rows(cases_doc, registry=True), cases_sha))
+            cli_write_status(green / leg.status, leg, 0)
+        conf_leg = legs_of("go")[0]
+        net_leg = legs_of("go")[-1]
+        assert conf_leg.job == CONFORMANCE_JOB and net_leg.job == NETWORK_JOB
 
-        # missing report: drop the go1.27.x leg.
-        reports_dir2 = tmp / "reports-missing"
-        reports_dir2.mkdir()
-        for i, r in enumerate(full_pass_reports("go")[1:]):  # drop index 0 (the only toolchain leg for go)
-            (reports_dir2 / f"r{i}.json").write_text(json.dumps(r))
-        code, out = run(cases_path, enrolled_dir, reports_dir2, None)
-        assert code != 0 and "missing report" in out, f"a missing report should fail:\n{out}"
+        def snapshot(d: Path) -> dict[str, bytes]:
+            return {p.name: p.read_bytes() for p in sorted(d.iterdir())}
 
-        # failed case.
-        reports_dir3 = tmp / "reports-failed"
-        reports_dir3.mkdir()
-        bad = full_pass_reports("go")
-        bad[0]["results"][0]["verdict"] = "fail"
-        for i, r in enumerate(bad):
-            (reports_dir3 / f"r{i}.json").write_text(json.dumps(r))
-        code, out = run(cases_path, enrolled_dir, reports_dir3, None)
-        assert code != 0 and "did not pass" in out, f"a failed case should fail:\n{out}"
+        code, out, problems = evaluate(cases_path, enrolled_dir, green, None, v2_cases_path)
+        assert code == 0 and not problems, f"the all-green set must pass:\n{out}"
+        assert out.splitlines()[-1].startswith("v1-parity: pass ("), f"the last line is not the pass verdict:\n{out}"
+        assert f"{conf_leg.name}: exit 0" in out and f"{net_leg.name}: exit 0" in out, out
+        assert "1 registry-transport pair(s) are run by no leg" in out, out
 
-        # extra (case, transport) pair not in cases.json.
-        reports_dir4 = tmp / "reports-extra"
-        reports_dir4.mkdir()
-        extra = full_pass_reports("go")
-        extra[0]["results"].append({"id": "nonexistent-case", "transport": "file", "verdict": "pass", "detail": ""})
-        for i, r in enumerate(extra):
-            (reports_dir4 / f"r{i}.json").write_text(json.dumps(r))
-        code, out = run(cases_path, enrolled_dir, reports_dir4, None)
-        assert code != 0 and "extra result" in out, f"an extra result should fail:\n{out}"
+        planted = 0
 
-        # stale cases_sha256.
-        reports_dir5 = tmp / "reports-stale"
-        reports_dir5.mkdir()
-        stale = full_pass_reports("go")
-        stale[0] = report("go", TOOLCHAINS["go"][0], [("a", "file", "pass"), ("a", "http", "pass"),
-                                                        ("b", "file", "pass"), ("b", "http", "pass")],
-                           sha="f" * 64)
-        for i, r in enumerate(stale):
-            (reports_dir5 / f"r{i}.json").write_text(json.dumps(r))
-        code, out = run(cases_path, enrolled_dir, reports_dir5, None)
-        assert code != 0 and "stale report" in out, f"a stale cases_sha256 should fail:\n{out}"
+        def plant(name: str, mutate, must: list[str], allowed: list[str] | None = None) -> None:
+            """Copies the green set, applies one change, and requires the run
+            to fail with every `must` message, and with no problem outside
+            `allowed` (default: `must`): each refusal draws its own message."""
+            nonlocal planted
+            d = tmp / f"plant-{name}"
+            shutil.copytree(green, d)
+            mutate(d)
+            assert snapshot(d) != snapshot(green), f"plant {name}: the plant did not happen (the set is unchanged)"
+            code, out, problems = evaluate(cases_path, enrolled_dir, d, None, v2_cases_path)
+            assert code != 0, f"plant {name}: NOT CAUGHT, the run passed:\n{out}"
+            assert out.splitlines()[-1].startswith("v1-parity: FAIL ("), f"plant {name}: no FAIL verdict line:\n{out}"
+            for m in must:
+                assert any(m in p for p in problems), f"plant {name}: no problem says {m!r}:\n{out}"
+            for p in problems:
+                assert any(a in p for a in (allowed or must)), f"plant {name}: an unrelated problem {p!r}:\n{out}"
+            planted += 1
+
+        def remove(*names: str):
+            def mutate(d: Path) -> None:
+                for n in names:
+                    (d / n).unlink()
+            return mutate
+
+        def edit(name: str, change):
+            def mutate(d: Path) -> None:
+                doc = json.loads((d / name).read_text())
+                change(doc)
+                (d / name).write_text(json.dumps(doc))
+            return mutate
+
+        def set_verdict(cid: str, transport: str, verdict: str):
+            def change(doc: dict[str, Any]) -> None:
+                hit = [r for r in doc["results"] if (r["id"], r["transport"]) == (cid, transport)]
+                assert len(hit) == 1, f"no single row for {cid} {transport}"
+                hit[0]["verdict"] = verdict
+            return change
+
+        # --- the fetch-v1 rows (unchanged refusals) ---
+        plant("v1-missing-report", remove(conf_leg.report),
+              must=["go: missing report for toolchain 'go1.27.x'"],
+              allowed=["go: missing report for toolchain 'go1.27.x'", "go (toolchain legs): missing result for case"])
+        plant("v1-failed-case", edit(conf_leg.report, set_verdict("a", "file", "fail")),
+              must=["go (toolchain legs): case 'a' transport 'file' did not pass: ['fail']"])
+        plant("v1-extra-row", edit(conf_leg.report, lambda doc: doc["results"].append(
+                  {"id": "nonexistent-case", "transport": "file", "verdict": "pass", "detail": ""})),
+              must=["go (toolchain legs): extra result not in cases.json: case 'nonexistent-case' transport 'file'"])
+        plant("v1-stale", edit(conf_leg.report, lambda doc: doc.update(cases_sha256="f" * 64)),
+              must=["go/go1.27.x: cases_sha256 'ffff", "— stale report"])
+        plant("v1-registry-failed", edit(net_leg.report, set_verdict("b", "registry", "fail")),
+              must=["go (registry): case 'b' transport 'registry' did not pass: ['fail']"])
+        plant("v1-unreadable-report", lambda d: (d / conf_leg.report).write_text("{not json"),
+              must=["unreadable report: report-go-go1.27.x.json"],
+              allowed=["unreadable report: report-go-go1.27.x.json", "go: missing report for toolchain 'go1.27.x'",
+                       "go (toolchain legs): missing result for case"])
+
+        # --- the exit-status records ---
+        plant("status-missing", remove(conf_leg.status),
+              must=["v1-conformance (go go1.27.x): no exit-status record (status-go-go1.27.x.json): "
+                    "its runner command never finished"])
+        plant("status-missing-network", remove(net_leg.status),
+              must=["v1-network (go registry): no exit-status record (status-go-registry.json)"])
+        plant("status-nonzero", lambda d: cli_write_status(d / conf_leg.status, conf_leg, 1),
+              must=["v1-conformance (go go1.27.x): the runner command exited 1: something it ran failed"])
+        plant("status-nonzero-network", lambda d: cli_write_status(d / net_leg.status, net_leg, 101),
+              must=["v1-network (go registry): the runner command exited 101: something it ran failed"])
+        plant("status-not-json", lambda d: (d / conf_leg.status).write_text("exit=0\n"),
+              must=["v1-conformance (go go1.27.x): unreadable exit-status record status-go-go1.27.x.json: "
+                    "not JSON"])
+        plant("status-empty", lambda d: (d / conf_leg.status).write_text(""),
+              must=["v1-conformance (go go1.27.x): unreadable exit-status record status-go-go1.27.x.json: "
+                    "not JSON"])
+        plant("status-exit-string", edit(conf_leg.status, lambda doc: doc.update(exit="0")),
+              must=["v1-conformance (go go1.27.x): unreadable exit-status record status-go-go1.27.x.json: "
+                    "exit '0' is not an integer"])
+        plant("status-exit-bool", edit(conf_leg.status, lambda doc: doc.update(exit=False)),
+              must=["unreadable exit-status record status-go-go1.27.x.json: exit False is not an integer"])
+        plant("status-no-exit", edit(conf_leg.status, lambda doc: doc.pop("exit")),
+              must=["unreadable exit-status record status-go-go1.27.x.json: keys ['binding', 'job', 'schema', 'toolchain'], want exactly"])
+        plant("status-not-object", lambda d: (d / conf_leg.status).write_text("[0]"),
+              must=["unreadable exit-status record status-go-go1.27.x.json: not a JSON object (a list)"])
+        plant("status-wrong-leg", lambda d: cli_write_status(d / conf_leg.status, net_leg, 0),
+              must=["v1-conformance (go go1.27.x): exit-status record status-go-go1.27.x.json names another leg, "
+                    "v1-network (go registry)"])
+        plant("status-wrong-toolchain",
+              lambda d: cli_write_status(d / conf_leg.status, Leg(CONFORMANCE_JOB, "go", "go1.26.x"), 0),
+              must=["v1-conformance (go go1.27.x): exit-status record status-go-go1.27.x.json names another leg, "
+                    "v1-conformance (go go1.26.x)"])
+        plant("leg-missing-entirely", remove(*conf_leg.files()),
+              must=["v1-conformance (go go1.27.x): wrote nothing: no report and no exit-status record"],
+              allowed=["v1-conformance (go go1.27.x): wrote nothing", "go: missing report for toolchain 'go1.27.x'",
+                       "go (toolchain legs): missing result for case",
+                       "fetch-v2 go: missing report for toolchain 'go1.27.x'",
+                       "fetch-v2 go (toolchain legs): missing result for case"])
+        plant("network-leg-missing-entirely", remove(*net_leg.files()),
+              must=["v1-network (go registry): wrote nothing: no report and no exit-status record"],
+              allowed=["v1-network (go registry): wrote nothing",
+                       "go: registry-transport cases are required but no report"])
+        plant("unexpected-leg-file",
+              lambda d: cli_write_status(d / "status-go-go1.99.x.json", Leg(CONFORMANCE_JOB, "go", "go1.99.x"), 0),
+              must=["unexpected file 'status-go-go1.99.x.json': no leg writes it"])
+        plant("unexpected-other-file", lambda d: (d / "notes.txt").write_text("x"),
+              must=["unexpected file 'notes.txt': no leg writes it"])
+
+        # --- the fetch-v2 rows ---
+        assert conf_leg.v2_report
+        plant("v2-report-missing", remove(conf_leg.v2_report),
+              must=["fetch-v2 go: missing report for toolchain 'go1.27.x'"],
+              allowed=["fetch-v2 go: missing report for toolchain 'go1.27.x'",
+                       "fetch-v2 go (toolchain legs): missing result for case"])
+        plant("v2-row-failed", edit(conf_leg.v2_report, set_verdict("r", "http", "fail")),
+              must=["fetch-v2 go (toolchain legs): case 'r' transport 'http' did not pass: ['fail']"])
+        plant("v2-row-missing", edit(conf_leg.v2_report, lambda doc: doc.update(
+                  results=[x for x in doc["results"] if (x["id"], x["transport"]) != ("r", "file")])),
+              must=["fetch-v2 go (toolchain legs): missing result for case 'r' transport 'file'"])
+        plant("v2-stale", edit(conf_leg.v2_report, lambda doc: doc.update(cases_sha256=cases_sha)),
+              must=[f"fetch-v2 go/go1.27.x: cases_sha256 '{cases_sha}' does not match the head's fetch-v2 cases.json",
+                    "— stale report"])
+        plant("v2-unreadable-report", lambda d: (d / conf_leg.v2_report).write_text("[]"),
+              must=["unreadable fetch-v2 report: v2-report-go-go1.27.x.json: not a JSON object"],
+              allowed=["unreadable fetch-v2 report", "fetch-v2 go: missing report for toolchain 'go1.27.x'",
+                       "fetch-v2 go (toolchain legs): missing result for case"])
+        # A fetch-v1 report where the fetch-v2 one belongs is stale, never current.
+        plant("v2-swapped-for-v1", lambda d: (d / conf_leg.v2_report).write_bytes((d / conf_leg.report).read_bytes()),
+              must=["fetch-v2 go/go1.27.x: cases_sha256", "— stale report",
+                    "fetch-v2 go (toolchain legs): missing result for case 'r'"])
+
+        # --- the writer refuses what it cannot name ---
+        done = subprocess.run(
+            [sys.executable, str(Path(__file__).resolve()), "--write-status", str(tmp / "never.json"),
+             "--job", "v1-somethingelse", "--binding", "go", "--toolchain", "go1.27.x", "--exit-code", "0"],
+            capture_output=True, text=True, timeout=60,
+        )
+        assert done.returncode == 2 and "is not 'v1-conformance' or 'v1-network'" in done.stderr, \
+            f"--write-status must refuse an unknown job: {done.returncode} {done.stderr!r}"
+        assert not (tmp / "never.json").exists(), "--write-status refused and still wrote a record"
+
+        # 0 enrolled: vacuously green, whatever the directory holds.
+        code, out, _ = evaluate(cases_path, empty_enrolled, tmp / "reports-empty", None, v2_cases_path)
+        assert code == 0, f"0-enrolled run should be green:\n{out}"
+        assert "0 ENROLLED" in out and out.splitlines()[-1] == "v1-parity: pass (0 enrolled, vacuously)", out
+
+        # An enrolled binding with an EMPTY reports directory: every leg wrote nothing.
+        code, out, problems = evaluate(cases_path, enrolled_dir, tmp / "reports-empty", None, v2_cases_path)
+        assert code != 0, f"an enrolled binding with no files at all must fail:\n{out}"
+        for leg in legs_of("go"):
+            assert f"{leg.name}: wrote nothing" in out, f"{leg.name} is not named as having written nothing:\n{out}"
 
         # a base ref that cannot be read FAILS, never skips.
         def unreadable_enrolled_at_ref(ref: str) -> set[str] | None:
@@ -365,7 +775,7 @@ def selftest() -> None:
         original = enrolled_at_ref
         enrolled_at_ref = unreadable_enrolled_at_ref  # type: ignore[assignment]
         try:
-            code, out = run(cases_path, enrolled_dir, reports_dir, "no-such-ref")
+            code, out = run(cases_path, enrolled_dir, green, "no-such-ref", v2_cases_path)
             assert code != 0 and "could not read" in out and "never a skip" in out, \
                 f"an unreadable base ref should fail:\n{out}"
         finally:
@@ -381,33 +791,55 @@ def selftest() -> None:
         original = enrolled_at_ref
         enrolled_at_ref = fake_enrolled_at_ref  # type: ignore[assignment]
         try:
-            code, out = run(cases_path, enrolled_dir, reports_dir, "fake-ref")
+            code, out = run(cases_path, enrolled_dir, green, "fake-ref", v2_cases_path)
             assert code != 0 and "never be un-enrolled" in out, f"a shrunk enrolled set should fail:\n{out}"
         finally:
             enrolled_at_ref = original  # type: ignore[assignment]
 
-    print("parity.py --selftest: OK")
+    print(f"parity.py --selftest: OK ({planted} planted refusals, each with its own message; "
+          "the all-green set passes; 0 enrolled is vacuously green)")
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--cases", type=Path, default=DEFAULT_CASES)
+    ap.add_argument("--v2-cases", type=Path, default=DEFAULT_V2_CASES)
     ap.add_argument("--enrolled-dir", type=Path, default=DEFAULT_ENROLLED_DIR)
     ap.add_argument("--reports-dir", type=Path)
     ap.add_argument("--base-ref", default="origin/main")
     ap.add_argument("--no-base-ref", action="store_true", help="skip the enrolled-shrink check entirely")
+    ap.add_argument("--write-status", type=Path, metavar="PATH",
+                    help="write one leg's exit-status record to PATH (with --job, --binding, --toolchain, --exit-code)")
+    ap.add_argument("--job")
+    ap.add_argument("--binding")
+    ap.add_argument("--toolchain")
+    ap.add_argument("--exit-code", type=int)
     args = ap.parse_args()
 
     if args.selftest:
         selftest()
         return 0
 
+    if args.write_status:
+        if args.job is None or args.binding is None or args.toolchain is None or args.exit_code is None:
+            print("parity.py: --write-status needs --job, --binding, --toolchain and --exit-code", file=sys.stderr)
+            return 2
+        try:
+            write_status(args.write_status, args.job, args.binding, args.toolchain, args.exit_code)
+        except ValueError as e:
+            print(f"parity.py: --write-status: {e}", file=sys.stderr)
+            return 2
+        leg = Leg(args.job, args.binding, args.toolchain)
+        print(f"parity.py: {leg.name}: the runner command exited {args.exit_code}; recorded in {args.write_status}")
+        return 0
+
     if not args.reports_dir:
-        print("parity.py: --reports-dir is required (unless --selftest)", file=sys.stderr)
+        print("parity.py: --reports-dir is required (unless --selftest or --write-status)", file=sys.stderr)
         return 2
 
-    code, out = run(args.cases, args.enrolled_dir, args.reports_dir, None if args.no_base_ref else args.base_ref)
+    code, out = run(args.cases, args.enrolled_dir, args.reports_dir, None if args.no_base_ref else args.base_ref,
+                    args.v2_cases)
     print(out)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
