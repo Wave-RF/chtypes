@@ -237,6 +237,14 @@ jobs:
         run: scripts/check-selftests-wired.py --selftest
       - name: every scripts/* --selftest mode is actually invoked by CI, directly or through a verified caller
         run: scripts/check-selftests-wired.py
+      # The vendored signature test vectors are public files copied from their
+      # sources (tests/fixtures/signature-v2/vectors/SOURCES.md). The check
+      # holds each to its recorded sha256 and refuses a file that is not
+      # listed. No network, no artifact.
+      - name: selftest — the vendored signature vectors checker catches a changed byte, an extra file and a removed file
+        run: scripts/signature-v2/check-vectors.py --selftest
+      - name: the vendored signature vectors match their SHA256SUMS and nothing else is in the folder
+        run: scripts/signature-v2/check-vectors.py
       # docs/support-v2.md is GENERATED (public issue #438) and holds only what
       # the SDK owns, so no publish can make it stale and none opens a pull
       # request here: the per-line page is the artifact producer's, served with
