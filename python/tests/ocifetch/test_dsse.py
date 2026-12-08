@@ -216,7 +216,32 @@ def test_check_bundle_bytes_not_json_is_unreadable(data: bytes) -> None:
     _seed, pub = generate_keypair()
     checked = check_bundle_bytes(data, _trusted(pub))
     assert isinstance(checked, UnreadableBundle), checked
-    assert "not JSON" in checked.reason
+    assert "a signature bundle" in checked.reason
+
+
+@pytest.mark.parametrize(
+    ("before", "member"),
+    [
+        ('"mediaType":', '"mediaType":"application/vnd.example+json",'),
+        ('"payloadType":', '"payloadType":"x",'),
+        ('"sig":', '"sig":"AAAA",'),
+    ],
+    ids=["bundle", "envelope", "signature"],
+)
+def test_check_bundle_bytes_repeated_key_is_unreadable(before: str, member: str) -> None:
+    """A key twice in one object of the bundle, its envelope or a signature:
+    the bundle is not read, so it does not verify, even signed by a trusted
+    key."""
+    seed, pub = generate_keypair()
+    text = json.dumps(
+        build_bundle(seed, "test-key", subject_sha256=sha256_hex(b"x")), separators=(",", ":")
+    )
+    assert text.count(before) == 1
+    repeated = text.replace(before, member + before)
+    assert isinstance(check_bundle_bytes(text.encode(), _trusted(pub)), VerifiedBundle)
+    checked = check_bundle_bytes(repeated.encode(), _trusted(pub))
+    assert isinstance(checked, UnreadableBundle), checked
+    assert "duplicate JSON key" in checked.reason
 
 
 def test_check_bundle_bytes_reads_a_bundle() -> None:

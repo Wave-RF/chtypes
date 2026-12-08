@@ -130,16 +130,17 @@ interface ParsedEnvelope {
 const BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 
 /**
- * Parses a Sigstore bundle v0.3's DSSE envelope. Lenient on purpose: a
- * malformed or unexpectedly-shaped bundle among several referrer candidates
- * is "not usable", not a hard failure — `null` lets the caller move on to
- * the next candidate instead of raising `CORRUPT` for bytes nothing has
- * authenticated yet.
+ * Parses a Sigstore bundle v0.3's DSSE envelope. A malformed or
+ * unexpectedly-shaped bundle among several referrer candidates is "not
+ * usable", not a hard failure — `null` lets the caller move on to the next
+ * candidate instead of raising `CORRUPT` for bytes nothing has authenticated
+ * yet. That includes a bundle whose JSON repeats a key in any object, which
+ * `parseJsonNoDuplicates` refuses.
  */
 function parseEnvelope(bundleBytes: Buffer): ParsedEnvelope | null {
   let bundle: unknown;
   try {
-    bundle = JSON.parse(bundleBytes.toString('utf8'));
+    bundle = parseJsonNoDuplicates(bundleBytes);
   } catch {
     return null;
   }

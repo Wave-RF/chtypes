@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"strconv"
+	"strings"
 )
 
 // trust.go — §4's trust case group: one tree, "trust", with one tag per
@@ -17,7 +18,8 @@ import (
 // (buildTrustReferrerRefusedCases). "trust-signature-cap" holds the case of an
 // envelope over dsse.max_signatures (buildTrustSignatureCapCases), and
 // "trust-referrers-layer-type" the case of a bundle under another layer media
-// type (buildTrustLayerTypeCases).
+// type (buildTrustLayerTypeCases). "trust-repeated-key" holds the cases of a
+// bundle whose JSON carries one key twice (buildTrustRepeatedKeyCases).
 
 func buildTrustCases(fs *FileSet) []Case {
 	var cases []Case
@@ -522,6 +524,110 @@ func buildTrustLayerTypeCases(fs *FileSet) []Case {
 
 	flushTrees(fs, tree)
 	return []Case{c}
+}
+
+// buildTrustRepeatedKeyCases builds the "trust-repeated-key" tree: one tag per
+// scenario, each over its own platform manifest. Each scenario's first
+// referrer is a bundle whose bytes carry one key twice in one JSON object:
+// in the bundle document, in its DSSE envelope, in an entry of the envelope's
+// signatures, or in the signed statement. A "-first" scenario lists the valid
+// bundle after it.
+func buildTrustRepeatedKeyCases(fs *FileSet) []Case {
+	var cases []Case
+	tree := NewTree("trust-repeated-key")
+
+	mk := func(n int) (PlatformArtifact, []byte) {
+		seed := strconv.Itoa(n)
+		art := buildPlatformArtifact(tree, testKey, "linux-arm64", "26.8.6."+seed, fmt.Sprintf("20260806.%06d", n), "lts",
+			ArtifactOptions{SkipSigning: true, LibraryContentSeed: tree.Name + "-" + seed})
+		subjectName := libraryNameFor(art.PlatformKey) + "-" + art.PlatformKey + ".tar.zst"
+		return art, buildStatement(subjectName, digestHexPart(art.LayerDesc.Digest), C.PredicateTypes.Artifact, art.Predicate)
+	}
+	valid := func(statement []byte) []byte { return signBundle(testKey.KeyID, testKey.Private, statement) }
+	okCase := func(id, tag string, art PlatformArtifact) {
+		tree.PutManifest(tag, ociManifestMediaType, artifactIndexBytes(tree, art))
+		c := newCase(id, tree.Name, "file", "http")
+		c.Request.Spelling = tag
+		c.Expect.Version = strp(art.Predicate.ClickHouseVersion)
+		c.Expect.Build = strp(art.Predicate.Build)
+		c.Expect.Manifest = strp(art.ManifestDesc.Digest)
+		c.Expect.LibrarySHA256 = strp(art.Predicate.LibrarySHA256)
+		cases = append(cases, c)
+	}
+	refusedCase := func(id, tag string, art PlatformArtifact, code string, message *string) {
+		tree.PutManifest(tag, ociManifestMediaType, artifactIndexBytes(tree, art))
+		c := newCase(id, tree.Name, "file", "http")
+		c.Request.Spelling = tag
+		c.Expect.OK = false
+		c.Expect.Code = strp(code)
+		c.Expect.MessageContains = message
+		cases = append(cases, c)
+	}
+
+	// The three places outside the signed bytes. Each bundle is the valid one,
+	// signed by the test key, with one member spliced in before the member of
+	// the same name: in the bundle document, in its dsseEnvelope, and in the
+	// one entry of the envelope's signatures.
+	n := 0
+	for _, place := range []struct {
+		name, before, member string
+		first                bool
+	}{
+		{"bundle", `"mediaType": `, `"mediaType":"application/vnd.example.repeated+json",`, true},
+		{"envelope", `"payloadType": `, `"payloadType":"application/vnd.example.repeated+json",`, true},
+		{"signature", `"sig": `, `"sig":"AAAA",`, false},
+	} {
+		if place.first {
+			n++
+			art, statement := mk(n)
+			attachSignatureReferrer(tree, art.ManifestDesc, spliceBefore(valid(statement), place.before, place.member))
+			attachSignatureReferrer(tree, art.ManifestDesc, valid(statement))
+			okCase("multiple-referrers-one-"+place.name+"-repeated-key-first", "t-"+place.name+"-repeated-key-first", art)
+		}
+		n++
+		art, statement := mk(n)
+		attachSignatureReferrer(tree, art.ManifestDesc, spliceBefore(valid(statement), place.before, place.member))
+		refusedCase(place.name+"-repeated-key-only", "t-"+place.name+"-repeated-key-only", art, "CHTYPES_ARTIFACT_UNTRUSTED", strp(skippedOne))
+	}
+
+	// The signed statement, with one predicate member twice.
+	repeated := func(statement []byte) []byte {
+		return spliceBefore(statement, `"os":`, `"os":"repeated",`)
+	}
+
+	// Signed by the other key: no trusted key's signature verifies.
+	n++
+	art, statement := mk(n)
+	attachSignatureReferrer(tree, art.ManifestDesc, signBundle(otherKey.KeyID, otherKey.Private, repeated(statement)))
+	attachSignatureReferrer(tree, art.ManifestDesc, valid(statement))
+	okCase("multiple-referrers-one-statement-repeated-key-unverified-first", "t-statement-repeated-key-unverified-first", art)
+
+	n++
+	art, statement = mk(n)
+	attachSignatureReferrer(tree, art.ManifestDesc, signBundle(otherKey.KeyID, otherKey.Private, repeated(statement)))
+	refusedCase("statement-repeated-key-unverified-only", "t-statement-repeated-key-unverified-only", art, "CHTYPES_ARTIFACT_UNTRUSTED", nil)
+
+	// Signed by the test key, and listed before the valid bundle.
+	n++
+	art, statement = mk(n)
+	attachSignatureReferrer(tree, art.ManifestDesc, valid(repeated(statement)))
+	attachSignatureReferrer(tree, art.ManifestDesc, valid(statement))
+	refusedCase("statement-repeated-key-after-valid-signature-first", "t-statement-repeated-key-first", art, "CHTYPES_ARTIFACT_CORRUPT", nil)
+
+	flushTrees(fs, tree)
+	return cases
+}
+
+// spliceBefore returns doc with member inserted right before the one
+// occurrence of before, the start of a member with the same key, so the
+// bytes, not any Go value, carry that key twice in one object.
+func spliceBefore(doc []byte, before, member string) []byte {
+	s := string(doc)
+	if strings.Count(s, before) != 1 {
+		panic(fmt.Sprintf("genfixtures: %q is in the document %d times, want 1", before, strings.Count(s, before)))
+	}
+	i := strings.Index(s, before)
+	return []byte(s[:i] + member + s[i:])
 }
 
 // skippedOne is what a CHTYPES_ARTIFACT_UNTRUSTED message says after one

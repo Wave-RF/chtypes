@@ -173,6 +173,9 @@ describe('isReadableBundle', () => {
     ['a payload that is not base64', edit((e) => { e['payload'] = 'not base64 !'; })],
     ['a payload that is not a string', edit((e) => { e['payload'] = 7; })],
     ['no signatures', edit((e) => { e['signatures'] = []; })],
+    ['a key twice in the bundle', Buffer.from(good.toString('utf8').replace('{', '{"mediaType":"application/vnd.example+json",'), 'utf8')],
+    ['a key twice in the envelope', Buffer.from(good.toString('utf8').replace('"payloadType":', '"payloadType":"x","payloadType":'), 'utf8')],
+    ['a key twice in a signature', Buffer.from(good.toString('utf8').replace('"sig":', '"sig":"AAAA","sig":'), 'utf8')],
     ['signatures that are not a list', edit((e) => { e['signatures'] = {}; })],
   ])('does not read %s, and it does not verify', (_name, bytes) => {
     expect(isReadableBundle(bytes)).toBe(false);

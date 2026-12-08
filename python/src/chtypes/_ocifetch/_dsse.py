@@ -164,28 +164,29 @@ def pae_encode(payload_type: str, payload: bytes) -> bytes:
     )
 
 
-def _no_duplicate_keys(pairs: list[tuple[str, object]]) -> dict:
-    seen: set[str] = set()
-    out: dict = {}
-    for key, value in pairs:
-        if key in seen:
-            raise ArtifactCorruptError(f"duplicate JSON key {key!r} in a signed statement")
-        seen.add(key)
-        out[key] = value
-    return out
-
-
-def loads_no_duplicate_keys(data: bytes) -> dict:
+def loads_no_duplicate_keys(data: bytes, what: str = "a signed statement") -> dict:
     """`json.loads` that refuses a duplicate key anywhere in the document
     (recursively, since `object_pairs_hook` runs for every nested object).
     PLAN "Lane Python": the predicate's own fields are covered by the same
-    pass, because `predicate` is a nested object of the statement."""
+    pass, because `predicate` is a nested object of the statement. `what`
+    names the document in the error."""
+
+    def no_duplicate_keys(pairs: list[tuple[str, object]]) -> dict:
+        seen: set[str] = set()
+        out: dict = {}
+        for key, value in pairs:
+            if key in seen:
+                raise ArtifactCorruptError(f"duplicate JSON key {key!r} in {what}")
+            seen.add(key)
+            out[key] = value
+        return out
+
     try:
-        return json.loads(data.decode("utf-8"), object_pairs_hook=_no_duplicate_keys)
+        return json.loads(data.decode("utf-8"), object_pairs_hook=no_duplicate_keys)
     except UnicodeDecodeError as e:
-        raise ArtifactCorruptError(f"a signed statement was not valid UTF-8: {e}") from e
+        raise ArtifactCorruptError(f"{what} was not valid UTF-8: {e}") from e
     except json.JSONDecodeError as e:
-        raise ArtifactCorruptError(f"a signed statement was not valid JSON: {e}") from e
+        raise ArtifactCorruptError(f"{what} was not valid JSON: {e}") from e
 
 
 def _parse_statement(payload: bytes) -> Statement:
@@ -283,12 +284,14 @@ def check_bundle(
 def check_bundle_bytes(
     data: bytes, trusted_keys: tuple[TrustedKey, ...]
 ) -> VerifiedBundle | UnreadableBundle | None:
-    """`check_bundle` over a bundle's bytes: bytes that are not JSON are an
-    `UnreadableBundle` too."""
+    """`check_bundle` over a bundle's bytes: bytes that are not JSON, and JSON
+    that repeats a key in any object, are an `UnreadableBundle` too."""
     try:
-        bundle = json.loads(data)
-    except (ValueError, RecursionError) as e:  # JSONDecodeError, UnicodeDecodeError
-        return UnreadableBundle(f"a signature bundle was not JSON: {e}")
+        bundle = loads_no_duplicate_keys(data, "a signature bundle")
+    except ArtifactCorruptError as e:
+        return UnreadableBundle(str(e))
+    except RecursionError as e:
+        return UnreadableBundle(f"a signature bundle was not readable JSON: {e}")
     return check_bundle(bundle, trusted_keys)
 
 

@@ -132,6 +132,7 @@ In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. 
 - Opening a line never waits for another line's fetch, and concurrent opens of one request share one fetch (#491). The TypeScript registry already behaved this way (one promise per request in its memo, and no lock), so nothing changes here; the same tests as in the other three bindings now hold it to the rule.
 - A signature bundle whose DSSE envelope carries more than 4 signatures (`dsse.max_signatures`) is skipped like any other unreadable bundle, as the Go binding does. The first 4 signatures were read, so such a bundle verified when one of them was a trusted key's.
 - A signature referrer is one layer of the bundle media type (`application/vnd.dev.sigstore.bundle.v0.3+json`): a referrer of the signature artifact type whose one layer has another media type is skipped and the next referrer is tried, as the Python and Rust bindings do. Its layer was read as a bundle whatever its media type. The same holds for the signature of a goldens document and for a pre-seeded layout's referrers.
+- A signature bundle whose JSON repeats a key in any object (the bundle, its DSSE envelope or a signature) is skipped like any other unreadable bundle, and the next referrer is tried, as the Go and Rust bindings do. It was read keeping the last value, so it verified when a trusted key had signed its payload. A revocation bundle that repeats a key is ignored in the same way. A repeated key in a statement a trusted key signed is still `CHTYPES_ARTIFACT_CORRUPT`.
 
 ## [1.1.0] — 2026-10-06
 

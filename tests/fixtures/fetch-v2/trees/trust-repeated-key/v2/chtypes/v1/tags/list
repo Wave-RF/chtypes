@@ -1,0 +1,13 @@
+{
+  "name": "chtypes/v1",
+  "tags": [
+    "t-bundle-repeated-key-first",
+    "t-bundle-repeated-key-only",
+    "t-envelope-repeated-key-first",
+    "t-envelope-repeated-key-only",
+    "t-signature-repeated-key-only",
+    "t-statement-repeated-key-unverified-first",
+    "t-statement-repeated-key-unverified-only",
+    "t-statement-repeated-key-first"
+  ]
+}
