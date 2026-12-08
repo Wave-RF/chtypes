@@ -198,7 +198,7 @@ func (s *session) verifyManifestTrustListing(ctx context.Context, bases []string
 		}, listing, nil, nil
 	}
 	if allowUnsigned {
-		return nil, listing, []string{"chtypes: no referrer signature verified under a trusted key; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned"}, nil
+		return nil, listing, []string{WarningUnsigned}, nil
 	}
 	return nil, nil, nil, newError(CodeArtifactUntrusted, request, platform.Key, "", nil,
 		"no referrer signature for manifest %s verifies under a trusted key", manifestDigest)

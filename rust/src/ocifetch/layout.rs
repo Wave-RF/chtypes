@@ -392,8 +392,21 @@ pub fn install_unpacked(
     manifest_digest: &str,
     build: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<PathBuf> {
+    install_unpacked_keeping(root, manifest_digest, &|_| true, build)
+}
+
+/// [`install_unpacked`], where an acceptable record is a readable one that
+/// `keep` accepts: an entry in place whose record `keep` refuses holds less
+/// than what the caller has just verified, so it is moved aside and replaced
+/// like one with no readable record.
+pub fn install_unpacked_keeping(
+    root: &Path,
+    manifest_digest: &str,
+    keep: &dyn Fn(&VerifiedRecord) -> bool,
+    build: impl FnOnce(&Path) -> Result<()>,
+) -> Result<PathBuf> {
     let final_dir = unpacked_dir(root, manifest_digest)?;
-    if read_verified(&final_dir)?.is_some() {
+    if kept_record(&final_dir, keep)? {
         return Ok(final_dir);
     }
     let parent = final_dir
@@ -401,10 +414,15 @@ pub fn install_unpacked(
         .ok_or_else(|| Error::InvalidInput("unpacked dir has no parent".to_string()))?;
     std::fs::create_dir_all(parent).map_err(unwritable(parent))?;
     let tmp = create_unique_dir(parent, ".tmp-")?;
-    let result = build(&tmp).and_then(|()| install_dir(&tmp, &final_dir));
+    let result = build(&tmp).and_then(|()| install_dir(&tmp, &final_dir, keep));
     // Gone already after a successful rename; removed here otherwise.
     let _ = std::fs::remove_dir_all(&tmp);
     result.map(|_| final_dir)
+}
+
+/// Whether `dir` holds a readable record that `keep` accepts.
+fn kept_record(dir: &Path, keep: &dyn Fn(&VerifiedRecord) -> bool) -> Result<bool> {
+    Ok(read_verified(dir)?.is_some_and(|record| keep(&record)))
 }
 
 /// `install_dir`'s bounded retries: each follows another process changing
@@ -423,13 +441,14 @@ const INSTALL_ATTEMPTS: usize = 8;
 /// - A `dest` that holds an acceptable record is kept: the same content is
 ///   already installed.
 /// - Only a `dest` WITHOUT an acceptable record (foreign, torn or older
-///   format) is moved aside, into a fresh `.stale-*` directory beside it
-///   (created with `create_dir`, so never one another process holds), and
-///   replaced. If what was moved turns out to carry an acceptable record
-///   (another installer's rename landed in between), it is put back.
+///   format, or one `keep` refuses) is moved aside, into a fresh `.stale-*`
+///   directory beside it (created with `create_dir`, so never one another
+///   process holds), and replaced. If what was moved turns out to carry an
+///   acceptable record (another installer's rename landed in between), it is
+///   put back.
 ///
-/// Returns true when another process's install is the one in place.
-fn install_dir(src: &Path, dest: &Path) -> Result<bool> {
+/// Returns true when an entry already in place was kept.
+fn install_dir(src: &Path, dest: &Path, keep: &dyn Fn(&VerifiedRecord) -> bool) -> Result<bool> {
     let parent = dest
         .parent()
         .ok_or_else(|| Error::InvalidInput("unpacked dir has no parent".to_string()))?;
@@ -439,7 +458,7 @@ fn install_dir(src: &Path, dest: &Path) -> Result<bool> {
             Ok(()) => return Ok(false),
             Err(e) => last = Some(e),
         }
-        if read_verified(dest)?.is_some() {
+        if kept_record(dest, keep)? {
             return Ok(true);
         }
         if std::fs::symlink_metadata(dest).is_err() {
@@ -451,7 +470,7 @@ fn install_dir(src: &Path, dest: &Path) -> Result<bool> {
             let _ = std::fs::remove_dir_all(&stale);
             continue; // another process moved or replaced it: look again
         }
-        if read_verified(&aside)?.is_some() && std::fs::rename(&aside, dest).is_ok() {
+        if kept_record(&aside, keep)? && std::fs::rename(&aside, dest).is_ok() {
             let _ = std::fs::remove_dir_all(&stale);
             return Ok(true);
         }

@@ -28,6 +28,7 @@ from chtypes._ocifetch._ensure import (
     resolve_installed,
     with_notes,
 )
+from chtypes._ocifetch._entrypolicy import entry_not_used
 from chtypes._ocifetch._errors import (
     ArtifactCorruptError,
     ArtifactMissingError,
@@ -92,7 +93,7 @@ def resolve(request: Request, options: Options) -> tuple[list[Resolution], list[
     roots = search_roots(options.cache_dir, options.system_dirs)
     try:
         if options.resolved_offline():
-            return _resolve_offline(request, options), []
+            return _resolve_offline(request, options)
         return _resolve_online(request, options, roots)
     except TransportError as exc:
         raise _translate_transport_error(exc) from exc
@@ -103,10 +104,20 @@ def resolve(request: Request, options: Options) -> tuple[list[Resolution], list[
         raise typed from exc
 
 
-def _resolve_offline(request: Request, options: Options) -> list[Resolution]:
+def _resolve_offline(request: Request, options: Options) -> tuple[list[Resolution], list[str]]:
     out: list[Resolution] = []
+    warnings: list[str] = []
+    not_used: FetchError | None = None
     for p in C.PLATFORMS:
-        resolved = resolve_installed(request, p["key"], options)
+        try:
+            resolved = resolve_installed(request, p["key"], options)
+        except ArtifactUntrustedError as exc:
+            # An entry the call's trust policy refuses is skipped: the platform
+            # has no answer, unless no platform has one at all.
+            if not entry_not_used(exc):
+                raise
+            not_used = not_used or exc
+            continue
         if resolved is not None:
             out.append(
                 Resolution(
@@ -116,6 +127,10 @@ def _resolve_offline(request: Request, options: Options) -> list[Resolution]:
                     manifest=str(resolved.digests["manifest"]),
                 )
             )
+            if C.WARNING_UNSIGNED in resolved.warnings and C.WARNING_UNSIGNED not in warnings:
+                warnings.append(C.WARNING_UNSIGNED)
+    if not out and not_used is not None:
+        raise not_used
     if not out:
         raise ArtifactMissingError(
             with_notes(
@@ -124,7 +139,7 @@ def _resolve_offline(request: Request, options: Options) -> list[Resolution]:
                 missing_notes(options),
             )
         )
-    return out
+    return out, warnings
 
 
 def _resolve_online(
@@ -265,7 +280,7 @@ def _resolve_platform(
             raise ArtifactUntrustedError(
                 f"chtypes: no trusted signature for {request.spelling} ({platform_key})"
             )
-        warnings.append("CHTYPES_ALLOW_UNSIGNED: no trusted signature found; proceeding unsigned")
+        warnings.append(C.WARNING_UNSIGNED)
         config_desc = manifest_config_descriptor(manifest_doc)
         if config_desc is None:
             raise ArtifactCorruptError(
@@ -297,7 +312,7 @@ def _resolve_platform(
             alias_absent,
             predicate,
             cached_own_build=lambda key=platform_key: _cached_own_build(
-                roots, key, request.spelling
+                roots, key, request.spelling, options.entry_policy()
             ),
         )
     return Resolution(

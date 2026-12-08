@@ -87,7 +87,12 @@ impl Drop for Fixture {
 }
 
 /// The `Registry::fetch` tests' case ids, each served from the one tree.
-const FETCH_CASES: [&str; 3] = ["fetch-installs", "fetch-shared", "fetch-unpublished"];
+const FETCH_CASES: [&str; 4] = [
+    "fetch-installs",
+    "fetch-shared",
+    "fetch-unpublished",
+    "fetch-not-served",
+];
 
 /// The fetch tests' library bytes: no loader accepts them.
 const NOT_A_LIBRARY: &[u8] =
@@ -656,6 +661,7 @@ fn a_fetch_installs_without_opening() {
         Options {
             cache_dir: Some(fx.cache.to_string_lossy().into_owned()),
             system_dirs: Vec::new(),
+            trusted_keys: Some(vec![fx.trusted.clone()]),
             ..Options::default()
         },
     )
@@ -782,4 +788,92 @@ fn a_fetch_fails_with_the_fetch_codes() {
         .fetch("26.8")
         .expect_err("nothing installed, and offline");
     assert_eq!(err.code(), Some(crate::code::ARTIFACT_MISSING), "{err:?}");
+}
+
+/// An open whose installed lookup passes over an entry its trust policy does
+/// not serve (here, one whose record names no signer) fetches when autofetch
+/// is on: the build is installed again under the verified signature, and the
+/// open goes on to its load (which fails: the bytes are no library). With
+/// autofetch off the open is CHTYPES_ARTIFACT_UNTRUSTED and the entry is left
+/// as it was.
+#[test]
+fn an_open_fetches_for_an_installed_entry_its_trust_policy_does_not_serve() {
+    let _overrides = channel::allow_overrides_for_tests();
+    let Some(fx) = Fixture::not_a_library(
+        "an_open_fetches_for_an_installed_entry_its_trust_policy_does_not_serve",
+    ) else {
+        return;
+    };
+    let resolved = fx
+        .registry("fetch-not-served")
+        .fetch("26.8")
+        .expect("fetch(26.8)");
+    let record_path = resolved
+        .dir
+        .join(crate::ocifetch::constants::CACHE_VERIFIED_RECORD);
+    let mut record: Value = serde_json::from_slice(&std::fs::read(&record_path).unwrap()).unwrap();
+    let signer = record["signed_by"].as_str().unwrap_or("").to_string();
+    assert!(
+        !signer.is_empty(),
+        "the fetched build's record names no signer: {record}"
+    );
+    record["signed_by"] = Value::Null;
+    record["digests"]["bundle"] = Value::Null;
+    record["digests"]["bundle_manifest"] = Value::Null;
+    let unsigned = serde_json::to_vec(&record).unwrap();
+    std::fs::write(&record_path, &unsigned).unwrap();
+    let layer = format!("GET {}", fx.layer_path);
+
+    // Without autofetch: refused, and nothing changes.
+    let no_fetch = Registry::new(RegistryOptions {
+        fetch: FetchOptions {
+            bases: Some(vec![format!(
+                "{}/s-fetch-not-served/chtypes/v1",
+                fx.server.origin
+            )]),
+            cache_dir: Some(fx.cache.to_string_lossy().into_owned()),
+            system_dirs: Some(Vec::new()),
+            trusted_keys: Some(vec![fx.trusted.clone()]),
+            ..Default::default()
+        },
+        autofetch: Some(false),
+        preload: Vec::new(),
+    })
+    .expect("construction opens nothing");
+    let err = no_fetch
+        .for_version("26.8")
+        .expect_err("an entry the policy does not serve");
+    assert_eq!(
+        err.code(),
+        Some(crate::code::ARTIFACT_UNTRUSTED),
+        "an open without autofetch: {err:?}"
+    );
+    assert_eq!(
+        std::fs::read(&record_path).ok().as_deref(),
+        Some(unsigned.as_slice()),
+        "the refused entry's record changed"
+    );
+    assert_eq!(fx.requests("fetch-not-served").get(&layer), Some(&1));
+
+    // With autofetch: the open fetches and installs the build again.
+    let err = fx
+        .registry("fetch-not-served")
+        .for_version("26.8")
+        .expect_err("the bytes are no library");
+    assert_ne!(
+        err.code(),
+        Some(crate::code::ARTIFACT_UNTRUSTED),
+        "an open with autofetch: {err:?}; want it to reach the load"
+    );
+    assert_eq!(
+        fx.requests("fetch-not-served").get(&layer),
+        Some(&2),
+        "the layer, once per install"
+    );
+    let after: Value = serde_json::from_slice(&std::fs::read(&record_path).unwrap()).unwrap();
+    assert_eq!(
+        after["signed_by"].as_str(),
+        Some(signer.as_str()),
+        "the record after the open with autofetch"
+    );
 }

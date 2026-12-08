@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use super::channel;
 use super::constants;
 use super::dsse::{self, TrustedKey};
+use super::entrypolicy::{EntryPolicy, PassedOver, Standing};
 use super::error::{Error, Result};
 use super::faults;
 use super::http::{AuthConfig, Client, Clock};
@@ -165,12 +166,25 @@ pub(super) struct Resources {
     pub(super) client: Client,
     pub(super) auth: AuthConfig,
     pub(super) trust: Vec<TrustedKey>,
+    /// Whether the call allows unsigned artifacts, where the contract honors
+    /// it ([`channel::allow_unsigned`]).
+    pub(super) allow_unsigned: bool,
     /// Offline (the option, or `CHTYPES_OFFLINE=1`): no request is made.
     pub(super) offline: bool,
     /// The override, dropped with `lock_write` or `update`: it never lets a
     /// lock or an update pin a revoked build.
     pub(super) allow_revoked: bool,
     pub(super) require_revocation_check: bool,
+}
+
+impl Resources {
+    /// The call's trust policy over installed entries ([`super::entrypolicy`]).
+    pub(super) fn entry_policy(&self) -> EntryPolicy<'_> {
+        EntryPolicy {
+            trust: &self.trust,
+            allow_unsigned: self.allow_unsigned,
+        }
+    }
 }
 
 /// The ordered base list one call uses: the options' own, else
@@ -227,6 +241,7 @@ pub(super) fn resources(options: &mut Options) -> Result<Resources> {
         client,
         auth,
         trust,
+        allow_unsigned: channel::allow_unsigned(options.allow_unsigned),
         offline: channel::offline_mode(options.offline),
         allow_revoked: options.allow_revoked && !options.lock_write && !options.update,
         require_revocation_check: options.require_revocation_check,
@@ -255,7 +270,7 @@ pub fn ensure(request: &str, mut options: Options) -> Result<Resolved> {
     let res = resources(&mut options)?;
     // The option or `CHTYPES_ALLOW_UNSIGNED=1`, where the contract honors them;
     // never under the dev channel.
-    options.allow_unsigned = channel::allow_unsigned(options.allow_unsigned);
+    options.allow_unsigned = res.allow_unsigned;
 
     let lock = match &options.lock_path {
         Some(p) => lock::read(p)?,
@@ -381,6 +396,15 @@ fn ensure_online(
     oci::check_platform_manifest(&manifest, &format!("manifest {}", descriptor.digest))?;
     let layer = &manifest.layers[0];
 
+    // The entry already installed for this manifest, when it is complete.
+    let policy = res.entry_policy();
+    let final_dir = layout::unpacked_dir(&res.root, &descriptor.digest)?;
+    let existing = if is_fully_installed(&final_dir)? {
+        layout::read_verified(&final_dir)?
+    } else {
+        None
+    };
+
     let trust_result =
         referrers::trusted_statement_with_listing(&source, &descriptor.digest, &res.trust);
     let (predicate, signed_by, bundle_layer_digest, bundle_manifest_digest, mut warnings, listing) =
@@ -396,21 +420,25 @@ fn ensure_online(
                     Some(listing),
                 )
             }
-            Err(Error::ArtifactUntrusted(detail)) if options.allow_unsigned => (
-                unsigned_config(&source, &manifest)?,
+            Err(Error::ArtifactUntrusted(_)) if options.allow_unsigned => (
+                // An entry already installed is served as it is, and its own
+                // predicate stands in for the config blob, which is then not
+                // requested.
+                match &existing {
+                    Some(record) => record.predicate.clone(),
+                    None => unsigned_config(&source, &manifest)?,
+                },
                 String::new(),
                 None,
                 None,
-                vec![format!(
-                    "chtypes: no verified signature found; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned: {detail}"
-                )],
+                vec![constants::WARNING_UNSIGNED.to_string()],
                 None,
             ),
             Err(e) => return Err(e),
         };
     // An empty `signed_by` means nothing verified: `predicate` is then the
-    // manifest's own (untrusted) config blob, so none of the signed-only
-    // checks below apply to it.
+    // manifest's own (untrusted) config blob, or an installed entry's, so none
+    // of the signed-only checks below apply to it.
     let signed = !signed_by.is_empty();
 
     if signed {
@@ -422,11 +450,27 @@ fn ensure_online(
         // install of that build is never reported and nothing is downloaded
         // or installed.
         channel::ahead_of_registry(alias_absent, &predicate, || {
-            cached_own_build(&res.root, &res.system_dirs, version_request, &res.platform)
+            cached_own_build(
+                &res.root,
+                &res.system_dirs,
+                version_request,
+                &res.platform,
+                policy,
+            )
         })?;
     }
 
-    let already = is_fully_installed(&layout::unpacked_dir(&res.root, &descriptor.digest)?)?;
+    // Installed counts only for an entry this call keeps (`entrypolicy`).
+    // Under a verified signature that is an entry whose recorded signer the
+    // call's own trust list holds: any other entry counts as not installed,
+    // and the build is installed again below, from a layer checked against
+    // the signed subject, so a signer is recorded only for content checked in
+    // this call. With no verified signature (the call allows unsigned
+    // artifacts) the entry is served as it is, with the unsigned warning.
+    let keep = |record: &VerifiedRecord| {
+        !signed || policy.standing(&record.signed_by) == Standing::Trusted
+    };
+    let already = existing.as_ref().is_some_and(keep);
 
     // A revocation of the candidate, from the trust listing just read (no extra
     // listing request), refuses it before the monotonic rule and before its
@@ -471,6 +515,7 @@ fn ensure_online(
             let mut resolved =
                 record_to_resolved(request, &res.platform, &dir, record, "cache", true);
             resolved.warnings = warnings;
+            let mut resolved = policy.admitted(resolved)?;
             // A build used without a download is checked for a revocation, at
             // most once per process (docs/guides/fetch-v1.md, "Build-level
             // revocation").
@@ -482,7 +527,7 @@ fn ensure_online(
     let (library_sha256, library_bytes, library_name) = library_fields(&predicate)?;
 
     let dir = if already {
-        layout::unpacked_dir(&res.root, &descriptor.digest)?
+        final_dir
     } else {
         let fetched_layer =
             oci::fetch_blob_by_digest(&source, &layer.digest, constants::MAX_UNPACKED_BYTES)?;
@@ -506,7 +551,7 @@ fn ensure_online(
             library_bytes,
             predicate: predicate.clone(),
         };
-        layout::install_unpacked(&res.root, &descriptor.digest, |tmp| {
+        layout::install_unpacked_keeping(&res.root, &descriptor.digest, &keep, |tmp| {
             unpack::unpack_tar(&decompressed, tmp)?;
             verify_unpacked_library(tmp, &library_name, &library_sha256, library_bytes)?;
             layout::write_atomic(
@@ -530,7 +575,7 @@ fn ensure_online(
             platform.map(|p| (p.os, p.architecture)),
             options.before_index_rename.as_deref(),
         )?;
-        let mut resolved = Resolved {
+        let resolved = Resolved {
             abi_generation: channel::active().abi,
             platform: res.platform.clone(),
             request: request.to_string(),
@@ -552,6 +597,7 @@ fn ensure_online(
             already_installed: already,
             warnings,
         };
+        let mut resolved = policy.admitted(resolved)?;
         if already {
             check_used_installed(res, &mut resolved)?;
         } else {
@@ -774,10 +820,8 @@ fn ensure_frozen(
             )?;
             (stmt.predicate, stmt.signed_by.clone(), None)
         }
-        Err(Error::ArtifactUntrusted(detail)) if options.allow_unsigned => {
-            warnings.push(format!(
-                "chtypes: the locked bundle does not verify; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned: {detail}"
-            ));
+        Err(Error::ArtifactUntrusted(_)) if options.allow_unsigned => {
+            warnings.push(constants::WARNING_UNSIGNED.to_string());
             (unsigned_config(&source, &manifest)?, String::new(), None)
         }
         Err(e) => return Err(e),
@@ -819,7 +863,15 @@ fn ensure_frozen(
         library_bytes,
         predicate: predicate.clone(),
     };
-    let dir = layout::install_unpacked(&res.root, &entry.manifest, |tmp| {
+    // An entry in place is kept only when this call's policy serves it as it
+    // is (`entrypolicy`): under a verified statement, one whose recorded signer
+    // the call trusts. Any other is replaced by what was just checked against
+    // the signed subject.
+    let policy = res.entry_policy();
+    let signed = !signed_by.is_empty();
+    let keep =
+        |kept: &VerifiedRecord| !signed || policy.standing(&kept.signed_by) == Standing::Trusted;
+    let dir = layout::install_unpacked_keeping(&res.root, &entry.manifest, &keep, |tmp| {
         unpack::unpack_tar(&decompressed, tmp)?;
         verify_unpacked_library(tmp, &library_name, &library_sha256, library_bytes)?;
         layout::write_atomic(
@@ -827,15 +879,17 @@ fn ensure_frozen(
             &record.to_json_bytes()?,
         )
     })?;
+    // The record in place is the result's: this call's own, or the one kept.
+    let in_place = layout::read_verified(&dir)?.unwrap_or(record);
 
-    let resolved = Resolved {
+    let resolved = policy.admitted(Resolved {
         abi_generation: channel::active().abi,
         platform: platform.to_string(),
         request: request.to_string(),
         version: entry.version.clone(),
-        channel: record.channel,
+        channel: in_place.channel,
         build: entry.build.clone(),
-        library_path: dir.join(&library_name),
+        library_path: dir.join(&in_place.library),
         dir,
         digests: Digests {
             index: entry.index.clone(),
@@ -844,12 +898,12 @@ fn ensure_frozen(
             bundle: Some(entry.bundle.clone()),
             bundle_manifest: bundle_manifest_digest,
         },
-        predicate,
-        signed_by,
+        predicate: in_place.predicate,
+        signed_by: in_place.signed_by,
         source: fetched_manifest.base,
         already_installed: false,
         warnings,
-    };
+    })?;
     revocation::store_pending(res, &resolved, pending.as_ref());
     Ok(resolved)
 }
@@ -863,12 +917,15 @@ fn installed_by_pin(res: &Resources, request: &str, entry: &LockEntry) -> Result
 }
 
 /// [`installed_by_pin`], also saying whether a record exists under the
-/// pinned manifest but disagrees with the pin.
+/// pinned manifest but disagrees with the pin, and which entries that match
+/// the pin the call's trust policy refused (`entrypolicy`).
 fn lookup_by_pin(
     res: &Resources,
     request: &str,
     entry: &LockEntry,
-) -> Result<(Option<Resolved>, bool)> {
+) -> Result<(Option<Resolved>, bool, PassedOver)> {
+    let policy = res.entry_policy();
+    let mut over = PassedOver::default();
     let mut mismatch = false;
     for (i, root) in layout::search_roots(&res.root, &res.system_dirs)
         .iter()
@@ -889,21 +946,19 @@ fn lookup_by_pin(
             } else {
                 format!("system:{}", root.display())
             };
-            return Ok((
-                Some(record_to_resolved(
-                    request,
-                    &res.platform,
-                    &dir,
-                    record,
-                    &source,
-                    true,
-                )),
-                false,
-            ));
+            let signed_by = record.signed_by.clone();
+            let resolved = record_to_resolved(request, &res.platform, &dir, record, &source, true);
+            match policy.admit(resolved) {
+                Some(resolved) => return Ok((Some(resolved), false, over)),
+                None => {
+                    over.note(&signed_by);
+                    continue;
+                }
+            }
         }
         mismatch = true;
     }
-    Ok((None, mismatch))
+    Ok((None, mismatch, over))
 }
 
 /// `--frozen --offline`: verify the installed build against the lock with
@@ -934,15 +989,19 @@ fn resolve_frozen_offline(
         ))
     })?;
     match lookup_by_pin(res, request, entry)? {
-        (Some(resolved), _) => Ok(Resolved {
-            warnings,
-            ..resolved
-        }),
-        (None, true) => Err(Error::ArtifactPinned(format!(
+        (Some(mut resolved), _, _) => {
+            // The cache probe's warnings, then the entry's own.
+            let own = std::mem::replace(&mut resolved.warnings, warnings);
+            resolved.warnings.extend(own);
+            Ok(resolved)
+        }
+        // The pinned build is installed, and this call's policy refuses it.
+        (None, _, over) if over.any() => Err(over.error(request, &res.platform)),
+        (None, true, _) => Err(Error::ArtifactPinned(format!(
             "--frozen --offline: the installed build for {request} ({}) does not match the lock's pin {}",
             res.platform, entry.manifest
         ))),
-        (None, false) => Err(Error::ArtifactMissing(with_notes(
+        (None, false, _) => Err(Error::ArtifactMissing(with_notes(
             &format!(
                 "--frozen --offline: the build the lock pins ({}) is not installed for {request} ({})",
                 entry.manifest, res.platform
@@ -960,18 +1019,19 @@ fn resolve_offline(
     lock: Option<&Lock>,
 ) -> Result<Resolved> {
     let warnings = probe(res)?;
+    let policy = res.entry_policy();
     if let Some(lock) = lock {
         if let Some(entry) = lock.entry(request, &res.platform) {
             let dir = layout::unpacked_dir(&res.root, &entry.manifest)?;
             if let Some(record) = layout::read_verified(&dir)? {
-                return Ok(record_to_resolved(
-                    request,
-                    &res.platform,
-                    &dir,
-                    record,
-                    "cache",
-                    true,
-                ));
+                // The build the lock names is the only one that answers, so an
+                // entry the call's policy refuses fails the call.
+                let over = PassedOver::of(&record.signed_by);
+                let resolved =
+                    record_to_resolved(request, &res.platform, &dir, record, "cache", true);
+                return policy
+                    .admit(resolved)
+                    .ok_or_else(|| over.error(request, &res.platform));
             }
             // Not yet unpacked: the lock still names an exact digest, so
             // install it from local blobs only (`offline-frozen`) — no
@@ -984,23 +1044,28 @@ fn resolve_offline(
                 &res.platform,
                 &res.trust,
             )?;
-            return Ok(Resolved {
+            return policy.admitted(Resolved {
                 request: request.to_string(),
                 ..resolved
             });
         }
     }
+    let mut over = PassedOver::default();
     match find_installed(
         &res.root,
         &res.system_dirs,
         version_request,
         &res.platform,
-        &res.trust,
+        policy,
+        &mut over,
     )? {
-        Some((dir, record, source)) => Ok(Resolved {
+        Some((dir, record, source)) => policy.admitted(Resolved {
             warnings,
             ..record_to_resolved(request, &res.platform, &dir, record, &source, true)
         }),
+        // Installed entries satisfy the request, and the call's policy
+        // refused every one of them.
+        None if over.any() => Err(over.error(request, &res.platform)),
         None => Err(Error::ArtifactMissing(with_notes(
             &format!(
                 "--offline: nothing installed satisfies {request} for {}",
@@ -1072,12 +1137,14 @@ pub fn with_notes(message: &str, notes: &[String]) -> String {
 
 /// The build id of the newest cached record of this SDK's OWN fingerprint that
 /// answers the request (`find_installed`'s filter), empty when it names none,
-/// or `None` when the cache holds no such record (public issue #581).
+/// or `None` when the cache holds no such record (public issue #581). Only an
+/// entry `policy` serves counts.
 pub(super) fn cached_own_build(
     root: &Path,
     system_dirs: &[PathBuf],
     version_request: &VersionRequest,
     platform: &str,
+    policy: EntryPolicy<'_>,
 ) -> Option<String> {
     let mut best: Option<VerifiedRecord> = None;
     let dirs = std::iter::once(root).chain(system_dirs.iter().map(PathBuf::as_path));
@@ -1086,6 +1153,7 @@ pub(super) fn cached_own_build(
             if record.platform != platform
                 || !version_request.matches(&record.version)
                 || !channel::visible(&record.predicate)
+                || !policy.serves(&record.signed_by)
             {
                 continue;
             }
@@ -1112,17 +1180,25 @@ pub fn resolve_installed(
     options.platform = Some(platform.to_string());
     let res = resources(&mut options)?;
     let warnings = probe(&res)?;
+    let policy = res.entry_policy();
+    let mut over = PassedOver::default();
     match find_installed(
         &res.root,
         &res.system_dirs,
         &version_request,
         &res.platform,
-        &res.trust,
+        policy,
+        &mut over,
     )? {
-        Some((dir, record, source)) => Ok(Some(Resolved {
-            warnings,
-            ..record_to_resolved(request, &res.platform, &dir, record, &source, true)
-        })),
+        Some((dir, record, source)) => policy
+            .admitted(Resolved {
+                warnings,
+                ..record_to_resolved(request, &res.platform, &dir, record, &source, true)
+            })
+            .map(Some),
+        // Installed entries satisfy the request, and the call's policy
+        // refused every one of them (`entrypolicy`).
+        None if over.any() => Err(over.error(request, &res.platform)),
         None => Ok(None),
     }
 }
@@ -1211,10 +1287,27 @@ fn verify_one_with_revocation(
 /// unless offline, at most one check per build per process, with one attempt
 /// per base, no backoff and one 5 s deadline. Returns the warnings the open
 /// prints, or `CHTYPES_ARTIFACT_REVOKED`, or in strict mode the transport's
-/// error. Under the v1 contract it does nothing.
+/// error. Under the v1 contract it makes no revocation check.
+///
+/// Before that, on every contract, it applies the call's trust policy to the
+/// entry's record (`entrypolicy`): an entry the call refuses is
+/// `CHTYPES_ARTIFACT_UNTRUSTED`, and one served only because the call allows
+/// unsigned artifacts adds the unsigned warning. An entry whose record cannot
+/// be read is left to the load that follows.
 pub fn check_installed(resolved: &Resolved, mut options: Options) -> Result<Vec<String>> {
     let res = resources(&mut options)?;
-    revocation::check_installed_once(&res, resolved)
+    let mut warnings = Vec::new();
+    if let Some(record) = layout::read_verified(&resolved.dir)? {
+        match res.entry_policy().standing(&record.signed_by) {
+            Standing::Trusted => {}
+            Standing::Unverified => warnings.push(constants::WARNING_UNSIGNED.to_string()),
+            Standing::Refused => {
+                return Err(PassedOver::of(&record.signed_by).refusal(&resolved.dir));
+            }
+        }
+    }
+    warnings.extend(revocation::check_installed_once(&res, resolved)?);
+    Ok(warnings)
 }
 
 /// Forgets every kept revocation outcome, as a new process would: a
@@ -1537,7 +1630,8 @@ pub(super) fn check_artifact_statement(
 /// swapped for what the source now offers. Under the dev channel only an
 /// install of its own fingerprint counts ([`channel::visible`]): a newer build
 /// of another fingerprint, installed by another dev SDK, is never kept over
-/// this one's own.
+/// this one's own. Only an entry the call's trust policy serves counts
+/// (`entrypolicy`).
 fn newer_installed(
     res: &Resources,
     version_request: &VersionRequest,
@@ -1549,12 +1643,14 @@ fn newer_installed(
     }
     let cand_version = predicate["clickhouse_version"].as_str().unwrap_or("");
     let cand_build = predicate["build"].as_str().unwrap_or("");
+    let policy = res.entry_policy();
     let mut best: Option<(PathBuf, VerifiedRecord)> = None;
     for (dir, rec) in layout::list_verified(&res.root)? {
         if rec.platform != res.platform
             || rec.manifest_digest == candidate_manifest
             || !version_request.matches(&rec.version)
             || !channel::visible(&rec.predicate)
+            || !policy.serves(&rec.signed_by)
         {
             continue;
         }
@@ -1612,13 +1708,18 @@ fn version_key(version: &str) -> [u64; 4] {
 /// directory... the first request for one verifies it against its
 /// signature exactly as a freshly downloaded layer would, then unpacks
 /// it") — entirely offline, from local blobs only.
+///
+/// An entry that satisfies the request and that `policy` refuses is skipped,
+/// in every root, and noted in `over` (`entrypolicy`).
 pub(super) fn find_installed(
     root: &Path,
     system_dirs: &[PathBuf],
     version_request: &VersionRequest,
     platform: &str,
-    trust: &[TrustedKey],
+    policy: EntryPolicy<'_>,
+    over: &mut PassedOver,
 ) -> Result<Option<(PathBuf, VerifiedRecord, String)>> {
+    let trust = policy.trust;
     let mut best: Option<(PathBuf, VerifiedRecord, String)> = None;
     let mut consider = |dir: PathBuf, record: VerifiedRecord, source: String| {
         // Under the dev channel, only its own fingerprint's builds (channel::visible).
@@ -1626,6 +1727,10 @@ pub(super) fn find_installed(
             || !version_request.matches(&record.version)
             || !channel::visible(&record.predicate)
         {
+            return;
+        }
+        if !policy.serves(&record.signed_by) {
+            over.note(&record.signed_by);
             return;
         }
         let better = match &best {
@@ -1656,7 +1761,10 @@ pub(super) fn find_installed(
     // the cache first, then each system directory, and install it from
     // local blobs only (no network, regardless of caller).
     if let Some((dir, record)) = install_preseeded(root, root, version_request, platform, trust)? {
-        return Ok(Some((dir, record, "cache".to_string())));
+        if policy.serves(&record.signed_by) {
+            return Ok(Some((dir, record, "cache".to_string())));
+        }
+        over.note(&record.signed_by);
     }
     for sysdir in system_dirs {
         // Read blobs from the (read-only) system directory; write the
@@ -1664,7 +1772,10 @@ pub(super) fn find_installed(
         if let Some((dir, record)) =
             install_preseeded(sysdir, root, version_request, platform, trust)?
         {
-            return Ok(Some((dir, record, format!("system:{}", sysdir.display()))));
+            if policy.serves(&record.signed_by) {
+                return Ok(Some((dir, record, format!("system:{}", sysdir.display()))));
+            }
+            over.note(&record.signed_by);
         }
     }
     Ok(None)
@@ -1981,7 +2092,9 @@ mod cache_roots_tests {
             layer_digest: format!("sha256:{}", "c".repeat(64)),
             bundle_digest: None,
             bundle_manifest_digest: None,
-            signed_by: String::new(),
+            // A signer the channel's own trust list holds, as a verified
+            // install records.
+            signed_by: dsse::trusted_keys(None).unwrap()[0].keyid.clone(),
             library: "lib.so".to_string(),
             library_sha256: oci::sha256_hex(library.as_bytes()),
             library_bytes: library.len() as u64,
@@ -2318,7 +2431,9 @@ mod cache_strict_tests {
             layer_digest: format!("sha256:{}", "c".repeat(64)),
             bundle_digest: None,
             bundle_manifest_digest: None,
-            signed_by: String::new(),
+            // A signer the channel's own trust list holds, as a verified
+            // install records.
+            signed_by: dsse::trusted_keys(None).unwrap()[0].keyid.clone(),
             library: "lib.so".to_string(),
             library_sha256: oci::sha256_hex(library.as_bytes()),
             library_bytes: library.len() as u64,
@@ -2663,7 +2778,12 @@ mod preseed_scan_tests {
         let req = VersionRequest::parse(request).unwrap();
         let trust = trust(key);
         layout::blob_reads::count(cache, || {
-            find_installed(cache, &[], &req, "linux-arm64", &trust).unwrap()
+            let policy = EntryPolicy {
+                trust: &trust,
+                allow_unsigned: false,
+            };
+            let mut over = PassedOver::default();
+            find_installed(cache, &[], &req, "linux-arm64", policy, &mut over).unwrap()
         })
     }
 

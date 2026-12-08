@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 )
@@ -467,19 +468,21 @@ func resolveOffline(ro resolvedOptions, req Request, platform Platform) (*Resolv
 // installedByPin finds the installed build a lock pin names: an unpacked
 // directory named by the pinned manifest digest, in the cache or a system
 // directory, whose verified.json is for the requested platform and records
-// exactly the pinned manifest, layer and bundle digests. It touches no
-// network and creates nothing. nil, nil means no installed build matches.
+// exactly the pinned manifest, layer and bundle digests, and which the
+// call's trust policy serves (entrypolicy.go). It touches no network and
+// creates nothing. nil, nil means no installed build matches.
 func installedByPin(ro resolvedOptions, req Request, platform Platform, pin LockPin) (*Resolved, error) {
-	res, _, err := lookupByPin(ro, req, platform, pin)
+	res, _, _, err := lookupByPin(ro, req, platform, pin)
 	return res, err
 }
 
 // lookupByPin is installedByPin that also reports whether a record exists
-// under the pinned manifest's directory but disagrees with the pin.
-func lookupByPin(ro resolvedOptions, req Request, platform Platform, pin LockPin) (res *Resolved, mismatch bool, err error) {
+// under the pinned manifest's directory but disagrees with the pin, and
+// which entries matching the pin the call's trust policy refused.
+func lookupByPin(ro resolvedOptions, req Request, platform Platform, pin LockPin) (res *Resolved, mismatch bool, over passedOver, err error) {
 	warnings, err := probeRoots(ro)
 	if err != nil {
-		return nil, false, err
+		return nil, false, over, err
 	}
 	for i, dir := range ro.searchDirs() {
 		udir := newLayout(dir, true).unpackedDir(pin.Manifest)
@@ -492,9 +495,14 @@ func lookupByPin(ro resolvedOptions, req Request, platform Platform, pin LockPin
 			mismatch = true
 			continue
 		}
-		return recordToResolved(rec, udir, platform.Key, req.Spelling, "", true, rootSource(i, dir), warnings), false, nil
+		res, ok := ro.admit(recordToResolved(rec, udir, platform.Key, req.Spelling, "", true, rootSource(i, dir), warnings))
+		if !ok {
+			over.note(rec.SignedBy)
+			continue
+		}
+		return res, false, over, nil
 	}
-	return nil, mismatch, nil
+	return nil, mismatch, over, nil
 }
 
 // resolveFrozenOffline implements --frozen --offline: verify the installed
@@ -511,11 +519,14 @@ func resolveFrozenOffline(ro resolvedOptions, req Request, platform Platform) (*
 		return nil, newError(CodeArtifactPinned, req.Spelling, platform.Key, "", nil,
 			"lock file %s names no entry for %s/%s; re-lock with `fetch --lock`", ro.lockPath, req.Spelling, platform.Key)
 	}
-	res, mismatch, err := lookupByPin(ro, req, platform, pin)
+	res, mismatch, over, err := lookupByPin(ro, req, platform, pin)
 	if err != nil {
 		return nil, err
 	}
 	if res == nil {
+		if over.any() {
+			return nil, over.err(req.Spelling, platform.Key)
+		}
 		if mismatch {
 			return nil, newError(CodeArtifactPinned, req.Spelling, platform.Key, "", nil,
 				"the installed build for %s/%s does not match the lock's pin %s (platform, manifest, layer or bundle digest differs)", req.Spelling, platform.Key, pin.Manifest)
@@ -609,8 +620,8 @@ func (s *session) resolveAndInstall(ctx context.Context, ro resolvedOptions, l *
 	// fingerprint's build, reached through the tag because the registry has
 	// none at this SDK's own, is never reported installed: it is refused
 	// before the cache is touched (aheadOfRegistry; public issue #578).
-	if rec, dir, ok := readInstalledRecord(l, manifestDigest); ok {
-		if err := ro.ch.aheadOfRegistry(l, aliasAbsent, rec.Predicate, req.Spelling, platform.Key); err != nil {
+	serveInstalled := func(rec *verifiedRecord, dir string, warnings []string) (*Resolved, *ImageIndex, error) {
+		if err := ro.ch.aheadOfRegistry(l, aliasAbsent, rec.Predicate, req.Spelling, platform.Key, ro.servable); err != nil {
 			return nil, nil, err
 		}
 		if err := l.writeBlob(desc.Digest, manifestBody); err != nil {
@@ -619,10 +630,15 @@ func (s *session) resolveAndInstall(ctx context.Context, ro resolvedOptions, l *
 		if err := l.addIndexEntry(*desc, s.hookBeforeIndexRename); err != nil {
 			return nil, nil, err
 		}
-		res := recordToResolved(rec, dir, platform.Key, req.Spelling, indexDigest, true, base, nil)
-		if existing, found := newerAlreadyInstalled(l, ro.ch, platform.Key, req.Spelling, manifestDigest, rec.Version, rec.Build); found {
-			warnings := []string{monotonicWarning(existing, rec.Version, rec.Build)}
-			res = recordToResolved(&existing.rec, existing.dir, platform.Key, req.Spelling, indexDigest, true, base, warnings)
+		res := recordToResolved(rec, dir, platform.Key, req.Spelling, indexDigest, true, base, warnings)
+		if existing, found := newerAlreadyInstalled(ro, l, platform.Key, req.Spelling, manifestDigest, rec.Version, rec.Build); found {
+			kept := append(slices.Clone(warnings), monotonicWarning(existing, rec.Version, rec.Build))
+			res = recordToResolved(&existing.rec, existing.dir, platform.Key, req.Spelling, indexDigest, true, base, kept)
+		}
+		res, ok := ro.admit(res)
+		if !ok {
+			return nil, nil, newError(CodeArtifactUntrusted, req.Spelling, platform.Key, base, nil,
+				"the installed entry for manifest %s is not one this call's trust policy serves", manifestDigest)
 		}
 		// A build used without a download is checked for a revocation, at most
 		// once per process (docs/guides/fetch-v1.md, "Build-level revocation").
@@ -631,10 +647,25 @@ func (s *session) resolveAndInstall(ctx context.Context, ro resolvedOptions, l *
 		}
 		return res, idx, nil
 	}
+	// Installed counts only for an entry whose recorded signer the call's own
+	// trust list holds (entrypolicy.go). Any other entry counts as not
+	// installed: its signature is looked for below, as on a first install.
+	installedRec, installedDir, installed := readInstalledRecord(l, manifestDigest)
+	if installed && ro.standing(installedRec.SignedBy) == entryTrusted {
+		return serveInstalled(installedRec, installedDir, nil)
+	}
 
 	stmt, listing, warnings, err := s.verifyManifestTrustListing(ctx, ro.bases, manifestDigest, layerDesc.Digest, platform, req.Spelling, ro.trustedKeys, ro.allowUnsigned)
 	if err != nil {
 		return nil, nil, err
+	}
+	// No signature verified and the call allows unsigned artifacts: the entry
+	// already installed is served as it is, with the unsigned warning. With a
+	// verified signature the build is installed again below, from a layer
+	// checked against the signed subject, and replaces that entry: a signer is
+	// recorded only for content checked in this call.
+	if stmt == nil && installed {
+		return serveInstalled(installedRec, installedDir, warnings)
 	}
 
 	// An SDK ahead of the registry (public issue #578): the alias for its own
@@ -642,7 +673,7 @@ func (s *session) resolveAndInstall(ctx context.Context, ro resolvedOptions, l *
 	// for another. Refused from the signed statement, before the layer is
 	// requested, so nothing is downloaded or installed.
 	if stmt != nil {
-		if err := ro.ch.aheadOfRegistry(l, aliasAbsent, stmt.Statement.Predicate, req.Spelling, platform.Key); err != nil {
+		if err := ro.ch.aheadOfRegistry(l, aliasAbsent, stmt.Statement.Predicate, req.Spelling, platform.Key, ro.servable); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -679,13 +710,13 @@ func (s *session) resolveAndInstall(ctx context.Context, ro resolvedOptions, l *
 	if stmt != nil {
 		candidateVersion := stringPredicate(stmt.Statement.Predicate, "clickhouse_version")
 		candidateBuild := stringPredicate(stmt.Statement.Predicate, "build")
-		if existing, found := newerAlreadyInstalled(l, ro.ch, platform.Key, req.Spelling, manifestDigest, candidateVersion, candidateBuild); found {
+		if existing, found := newerAlreadyInstalled(ro, l, platform.Key, req.Spelling, manifestDigest, candidateVersion, candidateBuild); found {
 			warnings = append(warnings, monotonicWarning(existing, candidateVersion, candidateBuild))
 			// The candidate manifest is discarded, never installed, so no
 			// blob and no index entry is written for it — only the
 			// already-installed (newer) entry's own index entry, which is
 			// already there, stays.
-			res := recordToResolved(&existing.rec, existing.dir, platform.Key, req.Spelling, indexDigest, true, base, warnings)
+			res, _ := ro.admit(recordToResolved(&existing.rec, existing.dir, platform.Key, req.Spelling, indexDigest, true, base, warnings))
 			if err := s.checkUsedInstalled(ctx, ro, res); err != nil {
 				return nil, nil, err
 			}
@@ -706,7 +737,7 @@ func (s *session) resolveAndInstall(ctx context.Context, ro resolvedOptions, l *
 	if lerr != nil {
 		return nil, nil, lerr
 	}
-	resolved, err := s.installManifest(l, req, platform, manifestDigest, *desc, manifestBody, layerDesc, layerResult.body, stmt, libraryRelPath, unsignedConfig, indexDigest, base, warnings)
+	resolved, err := s.installManifest(ro, l, req, platform, manifestDigest, *desc, manifestBody, layerDesc, layerResult.body, stmt, libraryRelPath, unsignedConfig, indexDigest, base, warnings)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -731,8 +762,12 @@ func storePending(ro resolvedOptions, res *Resolved, pending *found) {
 }
 
 // installManifest unpacks layerBody and installs it under l, returning the
-// Resolved value (§1.3's guarantees).
-func (s *session) installManifest(l *layout, req Request, platform Platform, manifestDigest Digest, desc Descriptor, manifestBody []byte, layerDesc Descriptor, layerBody []byte, stmt *verifiedStatement, libraryRelPath string, unsignedConfig map[string]any, indexDigest Digest, base string, warnings []string) (*Resolved, error) {
+// Resolved value (§1.3's guarantees). The caller has checked layerBody
+// against the layer digest the signed statement covers. An entry already in
+// place is kept only when the call's trust policy accepts it as what this
+// call installs: under a verified signature, an entry whose recorded signer
+// the call trusts; without one, any entry. Every other entry is replaced.
+func (s *session) installManifest(ro resolvedOptions, l *layout, req Request, platform Platform, manifestDigest Digest, desc Descriptor, manifestBody []byte, layerDesc Descriptor, layerBody []byte, stmt *verifiedStatement, libraryRelPath string, unsignedConfig map[string]any, indexDigest Digest, base string, warnings []string) (*Resolved, error) {
 	if err := l.writeBlob(desc.Digest, manifestBody); err != nil {
 		return nil, err
 	}
@@ -801,11 +836,25 @@ func (s *session) installManifest(l *layout, req Request, platform Platform, man
 	}
 	rec.Digests = Digests{Index: indexDigest, Manifest: desc.Digest, Layer: layerDesc.Digest, Bundle: bundleDigest, BundleManifest: bundleManifestDigest}
 
-	dir, already, err := l.writeVerifiedRecord(manifestDigest, up.dir, rec)
+	keep := func(existing *verifiedRecord) bool {
+		return stmt == nil || ro.standing(existing.SignedBy) == entryTrusted
+	}
+	dir, already, err := l.writeVerifiedRecord(manifestDigest, up.dir, rec, keep)
 	if err != nil {
 		return nil, err
 	}
-	res := recordToResolved(&rec, dir, platform.Key, req.Spelling, indexDigest, already, base, warnings)
+	if already {
+		// Another install of this manifest is the one in place: the result is
+		// its record's, under this call's policy.
+		if kept, rerr := readVerifiedRecord(dir); rerr == nil {
+			rec = *kept
+		}
+	}
+	res, ok := ro.admit(recordToResolved(&rec, dir, platform.Key, req.Spelling, indexDigest, already, base, warnings))
+	if !ok {
+		return nil, newError(CodeArtifactUntrusted, req.Spelling, platform.Key, base, nil,
+			"the installed entry for manifest %s is not one this call's trust policy serves", manifestDigest)
+	}
 	return res, nil
 }
 
@@ -906,7 +955,10 @@ func (s *session) libraryPathFor(ctx context.Context, bases []string, manifest *
 // Under the dev channel only an install of its own fingerprint counts
 // (channel.visible): a newer build of another fingerprint, installed by
 // another dev SDK, is never kept over this one's own.
-func newerAlreadyInstalled(l *layout, ch *channel, platformKey, request string, excludeManifest Digest, version, build string) (*installedEntry, bool) {
+//
+// Only an entry the call's trust policy serves counts (entrypolicy.go): one
+// it refuses is never kept over the registry's build.
+func newerAlreadyInstalled(ro resolvedOptions, l *layout, platformKey, request string, excludeManifest Digest, version, build string) (*installedEntry, bool) {
 	if !spellingRegex.MatchString(request) {
 		return nil, false
 	}
@@ -914,6 +966,8 @@ func newerAlreadyInstalled(l *layout, ch *channel, platformKey, request string, 
 	if err != nil {
 		return nil, false
 	}
+	entries = ro.servable(entries, platformKey, request, nil)
+	ch := ro.ch
 	var best *installedEntry
 	for i, e := range entries {
 		if e.rec.Platform != platformKey || e.rec.Digests.Manifest == excludeManifest || !ch.visible(e.rec.Predicate) {
@@ -990,6 +1044,11 @@ func rootSource(i int, dir string) string {
 // root order; public issue #486). Only when no root holds such a record does
 // it install a pre-seeded index.json entry from local blobs, trying the roots
 // in the same order. Nothing is created unless such an install begins.
+//
+// An entry the call's trust policy refuses is skipped, in every root
+// (entrypolicy.go). When nothing else answers and such an entry satisfied
+// the request, the answer is CHTYPES_ARTIFACT_UNTRUSTED, naming which kind
+// of entry was not used; the entry itself is left as it is.
 func resolveInstalledInternal(ro resolvedOptions, req Request, platformKey string) (*Resolved, error) {
 	warnings, err := probeRoots(ro)
 	if err != nil {
@@ -999,11 +1058,13 @@ func resolveInstalledInternal(ro resolvedOptions, req Request, platformKey strin
 	dirs := ro.searchDirs()
 	var best *installedEntry
 	var bestSource string
+	var over passedOver
 	for i, dir := range dirs {
 		entries, err := listUnpacked(dir)
 		if err != nil {
 			continue
 		}
+		entries = ro.servable(entries, platformKey, req.Spelling, &over)
 		cand, ok := newestMatching(entries, platformKey, req.Spelling, ro.ch)
 		if !ok {
 			continue
@@ -1013,7 +1074,8 @@ func resolveInstalledInternal(ro resolvedOptions, req Request, platformKey strin
 		}
 	}
 	if best != nil {
-		return recordToResolved(&best.rec, best.dir, platformKey, req.Spelling, "", true, bestSource, warnings), nil
+		res, _ := ro.admit(recordToResolved(&best.rec, best.dir, platformKey, req.Spelling, "", true, bestSource, warnings))
+		return res, nil
 	}
 	for i, dir := range dirs {
 		// A pre-seeded index.json entry with no verified.json yet: verify
@@ -1032,6 +1094,9 @@ func resolveInstalledInternal(ro resolvedOptions, req Request, platformKey strin
 			res.Warnings = append(warnings, res.Warnings...)
 			return res, nil
 		}
+	}
+	if over.any() {
+		return nil, over.err(req.Spelling, platformKey)
 	}
 	return nil, nil
 }
@@ -1258,7 +1323,7 @@ func verifyPreseededEntry(srcLayout, dstLayout *layout, ch *channel, req Request
 				BundleManifest: stmt.BundleManifestDigest,
 			},
 		}
-		dir, already, werr := dstLayout.writeVerifiedRecord(manifestDigest, up.dir, rec)
+		dir, already, werr := dstLayout.writeVerifiedRecord(manifestDigest, up.dir, rec, nil)
 		if werr != nil {
 			continue
 		}
@@ -1342,7 +1407,7 @@ func installPreseededByDigest(l *layout, manifestDigest Digest, trustedKeys []ed
 			BundleManifest: stmt.BundleManifestDigest,
 		},
 	}
-	_, _, werr := l.writeVerifiedRecord(manifestDigest, up.dir, rec)
+	_, _, werr := l.writeVerifiedRecord(manifestDigest, up.dir, rec, nil)
 	return werr
 }
 
@@ -1516,7 +1581,7 @@ func FetchSigned(ctx context.Context, repositorySuffix, ref, predicateType strin
 		return &SignedArtifact{
 			Bytes:    layerResult.body,
 			Digests:  Digests{Manifest: manifestDigest, Layer: layerDesc.Digest},
-			Warnings: []string{"chtypes: no signature found; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned"},
+			Warnings: []string{WarningUnsigned},
 		}, nil
 	}
 	return nil, newError(CodeArtifactUntrusted, ref, "", base, nil, "no referrer signature verifies under a trusted key")
@@ -1592,7 +1657,7 @@ func (s *session) ensureFrozen(ctx context.Context, ro resolvedOptions, l *layou
 	if vr.verified {
 		stmt = &verifiedStatement{KeyID: vr.keyID, Statement: *vr.statement, BundleDigest: pin.Bundle}
 	} else {
-		warnings = []string{"chtypes: the locked bundle is unsigned or untrusted; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned"}
+		warnings = []string{WarningUnsigned}
 	}
 	var pending *found
 	if ro.ch.revocation && stmt != nil {
@@ -1621,7 +1686,7 @@ func (s *session) ensureFrozen(ctx context.Context, ro resolvedOptions, l *layou
 	if lerr != nil {
 		return nil, lerr
 	}
-	res, err := s.installManifest(l, req, platform, pin.Manifest, desc, manifestResult.body, m.Layers[0], layerResult.body, stmt, libraryRelPath, unsignedConfig, pin.Index, base, warnings)
+	res, err := s.installManifest(ro, l, req, platform, pin.Manifest, desc, manifestResult.body, m.Layers[0], layerResult.body, stmt, libraryRelPath, unsignedConfig, pin.Index, base, warnings)
 	if err != nil {
 		return nil, err
 	}

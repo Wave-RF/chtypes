@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 )
 
 // Resolution is what a request resolves to on one platform.
@@ -43,20 +44,36 @@ func resolveBuilds(ctx context.Context, ro resolvedOptions, spelling string) ([]
 	}
 	if ro.offline {
 		var out []Resolution
+		var warnings []string
+		var notUsed error
 		for _, p := range Platforms {
 			res, err := resolveInstalledInternal(ro, Request{Spelling: spelling, Platform: p.Key}, p.Key)
+			if EntryNotUsed(err) {
+				// An entry the call's trust policy refuses is skipped: the
+				// platform has no answer, unless no platform has one at all.
+				if notUsed == nil {
+					notUsed = err
+				}
+				continue
+			}
 			if err != nil {
 				return nil, nil, err
 			}
 			if res != nil {
 				out = append(out, Resolution{Platform: p.Key, Version: res.Version, Build: res.Build, Manifest: res.Digests.Manifest})
+				if slices.Contains(res.Warnings, WarningUnsigned) {
+					warnings = withUnsignedWarning(warnings)
+				}
 			}
+		}
+		if len(out) == 0 && notUsed != nil {
+			return nil, nil, notUsed
 		}
 		if len(out) == 0 {
 			return nil, nil, newError(CodeArtifactMissing, spelling, "", "", nil, "%s", WithNotes(
 				fmt.Sprintf("no installed artifact for %s on any platform, and --offline forbids a network fetch", spelling), missingNotes(ro)))
 		}
-		return out, nil, nil
+		return out, warnings, nil
 	}
 
 	s := newSession(ro)
@@ -88,7 +105,7 @@ func resolveBuilds(ctx context.Context, ro resolvedOptions, spelling string) ([]
 		warnings = append(warnings, w...)
 		var predicate map[string]any
 		if stmt != nil {
-			if err := ro.ch.aheadOfRegistry(cache, aliasAbsent, stmt.Statement.Predicate, spelling, p.Key); err != nil {
+			if err := ro.ch.aheadOfRegistry(cache, aliasAbsent, stmt.Statement.Predicate, spelling, p.Key, ro.servable); err != nil {
 				return nil, nil, err
 			}
 			predicate = stmt.Statement.Predicate

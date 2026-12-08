@@ -117,7 +117,7 @@ func TestWriteVerifiedRecordAndReuse(t *testing.T) {
 	}
 	rec := testRecord(manifestDigest)
 
-	gotDir, already, err := l.writeVerifiedRecord(manifestDigest, unpackDir, rec)
+	gotDir, already, err := l.writeVerifiedRecord(manifestDigest, unpackDir, rec, nil)
 	if err != nil {
 		t.Fatalf("writeVerifiedRecord: %v", err)
 	}
@@ -138,7 +138,7 @@ func TestWriteVerifiedRecordAndReuse(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(unpackDir2, "lib.so"), []byte("y"), 0o644); err != nil {
 		t.Fatalf("seed second unpack dir: %v", err)
 	}
-	gotDir2, already2, err := l.writeVerifiedRecord(manifestDigest, unpackDir2, rec)
+	gotDir2, already2, err := l.writeVerifiedRecord(manifestDigest, unpackDir2, rec, nil)
 	if err != nil {
 		t.Fatalf("writeVerifiedRecord (second): %v", err)
 	}
@@ -282,7 +282,7 @@ func TestWriteVerifiedRecordReplacesAnUnreadableRecord(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(fresh, "lib.so"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	dir, already, err := l.writeVerifiedRecord(manifestDigest, fresh, testRecord(manifestDigest))
+	dir, already, err := l.writeVerifiedRecord(manifestDigest, fresh, testRecord(manifestDigest), nil)
 	if err != nil || already {
 		t.Fatalf("replace: dir=%s already=%v err=%v", dir, already, err)
 	}
@@ -337,7 +337,7 @@ func TestWriteVerifiedRecordConcurrentInstallsKeepTheFirst(t *testing.T) {
 			go func(i int) {
 				defer wg.Done()
 				<-start
-				dir, already, err := l.writeVerifiedRecord(manifestDigest, dirs[i], testRecord(manifestDigest))
+				dir, already, err := l.writeVerifiedRecord(manifestDigest, dirs[i], testRecord(manifestDigest), nil)
 				results[i] = result{dir, already, err}
 			}(i)
 		}

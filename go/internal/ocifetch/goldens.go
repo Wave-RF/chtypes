@@ -198,7 +198,7 @@ func (s *session) fetchGoldens(ctx context.Context, ro resolvedOptions, bases []
 		return &SignedArtifact{
 			Bytes:    unsigned[0].body,
 			Digests:  Digests{Manifest: unsigned[0].manifest, Layer: unsigned[0].blob},
-			Warnings: []string{"chtypes: no signature found; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned"},
+			Warnings: []string{WarningUnsigned},
 		}, nil
 	}
 	if ro.allowUnsigned && len(unsigned) > 1 {

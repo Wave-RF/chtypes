@@ -375,7 +375,8 @@ fn install_record(cache: &Path, n: u64, version: &str, build: &str) -> PathBuf {
             "bundle": null,
             "bundle_manifest": null,
         },
-        "signed_by": null,
+        // The dev channel's own key, as a verified install records.
+        "signed_by": "824345f9bcf8e5bf",
         "predicate": {
             "clickhouse_version": version,
             "build": build,

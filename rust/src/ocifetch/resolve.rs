@@ -10,6 +10,7 @@ use super::ensure::{
     Options, cached_own_build, check_artifact_statement, find_installed, notes_for, probe,
     resources, unsigned_config, validate_predicate, with_notes,
 };
+use super::entrypolicy::{PassedOver, Standing, with_unsigned_warning};
 use super::error::{Error, Result};
 use super::oci::{self, Source, VersionRequest};
 use super::referrers;
@@ -51,24 +52,43 @@ pub fn resolve(spelling: &str, mut options: Options) -> Result<(Vec<Resolution>,
 
     if channel::offline_mode(options.offline) {
         probe(&res)?;
+        let policy = res.entry_policy();
         let mut out = Vec::new();
+        let mut warnings = Vec::new();
+        // The first platform whose installed entries the call's policy
+        // refused (`entrypolicy`): the answer only when no platform has one.
+        let mut refused: Option<Error> = None;
         for platform in constants::PLATFORMS {
-            if let Some((_, record, _)) = find_installed(
+            let mut over = PassedOver::default();
+            match find_installed(
                 &res.root,
                 &res.system_dirs,
                 &version_request,
                 platform.key,
-                &res.trust,
+                policy,
+                &mut over,
             )? {
-                out.push(Resolution {
-                    platform: platform.key.to_string(),
-                    version: record.version,
-                    build: record.build,
-                    manifest: record.manifest_digest,
-                });
+                Some((_, record, _)) => {
+                    if policy.standing(&record.signed_by) == Standing::Unverified {
+                        with_unsigned_warning(&mut warnings);
+                    }
+                    out.push(Resolution {
+                        platform: platform.key.to_string(),
+                        version: record.version,
+                        build: record.build,
+                        manifest: record.manifest_digest,
+                    });
+                }
+                None if over.any() && refused.is_none() => {
+                    refused = Some(over.error(spelling, platform.key));
+                }
+                None => {}
             }
         }
         if out.is_empty() {
+            if let Some(err) = refused {
+                return Err(err);
+            }
             return Err(Error::ArtifactMissing(with_notes(
                 &format!(
                     "no installed artifact for {spelling} on any platform, and --offline forbids a network fetch"
@@ -76,7 +96,7 @@ pub fn resolve(spelling: &str, mut options: Options) -> Result<(Vec<Resolution>,
                 &notes_for(&res),
             )));
         }
-        return Ok((out, Vec::new()));
+        return Ok((out, warnings));
     }
 
     // The option or `CHTYPES_ALLOW_UNSIGNED=1`, where the contract honors
@@ -105,32 +125,33 @@ pub fn resolve(spelling: &str, mut options: Options) -> Result<(Vec<Resolution>,
         let manifest: oci::Manifest = serde_json::from_slice(&fetched_manifest.bytes)?;
         oci::check_platform_manifest(&manifest, &format!("manifest {manifest_digest}"))?;
         let layer = &manifest.layers[0];
-        let predicate = match referrers::find_trusted_statement(
-            &source,
-            &manifest_digest,
-            &res.trust,
-        ) {
-            Ok(stmt) => {
-                check_artifact_statement(&stmt, &layer.digest)?;
-                validate_predicate(&stmt.predicate, platform.key, Some(&version_request))?;
-                // An SDK ahead of the registry (public issue #578), from the
-                // signed statement, exactly as a fetch refuses it.
-                channel::ahead_of_registry(alias_absent, &stmt.predicate, || {
-                    cached_own_build(&res.root, &res.system_dirs, &version_request, platform.key)
-                })?;
-                stmt.predicate
-            }
-            // Allow-unsigned: no statement verified, so the version and
-            // build are the config blob's, as an unsigned install records
-            // them.
-            Err(Error::ArtifactUntrusted(detail)) if allow_unsigned => {
-                warnings.push(format!(
-                    "chtypes: no verified signature found; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned: {detail}"
-                ));
-                unsigned_config(&source, &manifest)?
-            }
-            Err(e) => return Err(e),
-        };
+        let predicate =
+            match referrers::find_trusted_statement(&source, &manifest_digest, &res.trust) {
+                Ok(stmt) => {
+                    check_artifact_statement(&stmt, &layer.digest)?;
+                    validate_predicate(&stmt.predicate, platform.key, Some(&version_request))?;
+                    // An SDK ahead of the registry (public issue #578), from the
+                    // signed statement, exactly as a fetch refuses it.
+                    channel::ahead_of_registry(alias_absent, &stmt.predicate, || {
+                        cached_own_build(
+                            &res.root,
+                            &res.system_dirs,
+                            &version_request,
+                            platform.key,
+                            res.entry_policy(),
+                        )
+                    })?;
+                    stmt.predicate
+                }
+                // Allow-unsigned: no statement verified, so the version and
+                // build are the config blob's, as an unsigned install records
+                // them.
+                Err(Error::ArtifactUntrusted(_)) if allow_unsigned => {
+                    warnings.push(constants::WARNING_UNSIGNED.to_string());
+                    unsigned_config(&source, &manifest)?
+                }
+                Err(e) => return Err(e),
+            };
         out.push(Resolution {
             platform: platform.key.to_string(),
             version: predicate["clickhouse_version"]

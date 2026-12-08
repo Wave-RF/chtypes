@@ -84,7 +84,8 @@ fn offline_env_makes_no_request_and_loads_an_installed_build() {
         layer_digest: format!("sha256:{}", "c".repeat(64)),
         bundle_digest: None,
         bundle_manifest_digest: None,
-        signed_by: String::new(),
+        // The dev channel's own key, as a verified install records.
+        signed_by: channel::DEV_KEY_ID.to_string(),
         library: "lib.so".to_string(),
         library_sha256: oci::sha256_hex(library.as_bytes()),
         library_bytes: library.len() as u64,

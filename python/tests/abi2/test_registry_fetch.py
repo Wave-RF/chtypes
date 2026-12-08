@@ -28,6 +28,7 @@ from chtypes import (
     ArtifactError,
     ArtifactMissingError,
     ArtifactUnpublishedError,
+    ArtifactUntrustedError,
     FetchOptions,
     Registry,
     _setup,
@@ -143,6 +144,50 @@ def test_fetch_shares_one_fetch_with_an_open(served: Flight) -> None:
     requests = served.requests("fetch-shared")
     assert requests["GET /chtypes/v1/manifests/26.8"] == 1, requests
     assert requests["GET " + served.layer_path] == 1, requests
+
+
+def test_open_fetches_for_an_entry_its_policy_does_not_serve(served: Flight) -> None:
+    """An installed entry whose record names no signer is not served to an open
+    that does not allow unsigned artifacts. With autofetch the open goes on to
+    a fetch, which looks for the signature as on a first install and installs
+    the build again; without it the open is CHTYPES_ARTIFACT_UNTRUSTED and the
+    entry is left as it was."""
+    resolved = served.registry("fetch-installs").fetch("26.8")
+    record_path = resolved.dir / "verified.json"
+    record = json.loads(record_path.read_text())
+    signer = record["signed_by"]
+    assert signer, f"the fetched build's record names no signer: {record}"
+    record["signed_by"] = None
+    record["digests"]["bundle"] = None
+    record["digests"]["bundle_manifest"] = None
+    unsigned = json.dumps(record)
+    record_path.write_text(unsigned)
+
+    # Without autofetch: refused, and nothing changes.
+    no_fetch = Registry(
+        fetch=FetchOptions(
+            bases=(f"{served.origin}/s-fetch-installs/chtypes/v1",),
+            cache_dir=served.cache,
+            system_dirs=(),
+            trusted_keys=(served.trusted,),
+        ),
+        autofetch=False,
+    )
+    with pytest.raises(ArtifactUntrustedError):
+        no_fetch.for_version("26.8")
+    assert record_path.read_text() == unsigned, "the refused entry's record changed"
+    assert served.requests("fetch-installs")["GET " + served.layer_path] == 1
+
+    # With autofetch: the open fetches, the build is installed again under the
+    # verified signature, and the open goes on to its load (which fails here:
+    # the bytes are no library).
+    with pytest.raises(ArtifactError) as raised:
+        served.registry("fetch-installs").for_version("26.8")
+    assert not isinstance(raised.value, ArtifactUntrustedError), raised.value
+    assert served.requests("fetch-installs")["GET " + served.layer_path] == 2, (
+        "the layer is fetched once per install"
+    )
+    assert json.loads(record_path.read_text())["signed_by"] == signer
 
 
 def test_fetch_errors_are_the_fetch_codes(served: Flight, tmp_path: Path) -> None:

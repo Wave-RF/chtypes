@@ -39,7 +39,7 @@ import { RELEASE_KEYS, TEST_KEYS } from '../../src/ocifetch/constants.gen.js';
 import { checkArtifactStatement, keyIdOfRawKey, parseStatement } from '../../src/ocifetch/dsse.js';
 import { effectiveFetchOptions, ensure, listInstalled, resolveInstalled } from '../../src/ocifetch/ensure.js';
 import { cacheRoot, decodeRecord, encodeRecord, systemDirs, unpackedDir, type VerifiedRecord } from '../../src/ocifetch/layout.js';
-import { ArtifactMissingError, FetchV1Error } from '../../src/ocifetch/errors.js';
+import { ArtifactMissingError, ArtifactUntrustedError, FetchV1Error } from '../../src/ocifetch/errors.js';
 import type { ArtifactPredicate, FetchV1Options } from '../../src/ocifetch/types.js';
 
 useDevChannelForTests();
@@ -310,7 +310,7 @@ describe('public issue #528: CHTYPES_OFFLINE=1 is the environment twin of the of
       layerDigest: `sha256:${'c'.repeat(64)}`,
       bundleDigest: null,
       bundleManifestDigest: null,
-      signedBy: null,
+      signedBy: DEV_KEY_ID,
       // A build of this SDK's own ABI: its predicate names the generated
       // fingerprint, as a dev artifact's signed predicate does, so the dev
       // channel's record filter sees it.
@@ -334,6 +334,73 @@ describe('public issue #528: CHTYPES_OFFLINE=1 is the environment twin of the of
     } finally {
       requests.stop();
     }
+    expect(requests.count()).toBe(0);
+  });
+});
+
+// The cache-entry rule under the dev channel (guide §1): nothing allows an
+// unsigned artifact there, so an entry whose record names no signer is never
+// served, offline or by resolveInstalled, with the unsigned option and variable
+// set or not, and it is left as it was. An entry whose record names another key
+// than the staging key is the same case.
+describe('the cache-entry rule under the dev channel', () => {
+  const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex');
+
+  it.each([
+    { name: 'no signer', signer: null, detail: 'an entry installed without a signature was not used' },
+    { name: 'another key', signer: TEST_KEYS[0]!.keyid, detail: 'an entry whose signer this call does not trust was not used' },
+  ])('an entry whose record names $name is refused, whatever asks for unsigned', async ({ signer, detail }) => {
+    clearEnv();
+    const cacheDir = await tempDir();
+    const root = cacheRoot(cacheDir);
+    const library = 'library 26.8.1.1';
+    const hex = sha256(`${root}26.8.1.1`);
+    const record: VerifiedRecord = {
+      platform: 'linux-arm64',
+      version: '26.8.1.1',
+      channel: null,
+      build: '20260801.000001',
+      library: 'lib.so',
+      librarySha256: sha256(library),
+      libraryBytes: library.length,
+      indexDigest: null,
+      manifestDigest: `sha256:${hex}`,
+      layerDigest: `sha256:${'c'.repeat(64)}`,
+      bundleDigest: null,
+      bundleManifestDigest: null,
+      signedBy: signer,
+      predicate: { clickhouse_version: '26.8.1.1', build: '20260801.000001', abi_fingerprint: ABI_FINGERPRINT } as unknown as ArtifactPredicate,
+    };
+    const entry = unpackedDir(root, hex);
+    await mkdir(entry, { recursive: true });
+    await writeFile(path.join(entry, 'lib.so'), library);
+    const recordPath = path.join(entry, 'verified.json');
+    await writeFile(recordPath, encodeRecord(record));
+    const before = await readFile(recordPath, 'utf8');
+
+    const out: string[] = [];
+    const restore = captureIgnoredForTests((text) => out.push(text));
+    const requests = countRequests();
+    try {
+      for (const unsigned of [false, true]) {
+        vi.stubEnv('CHTYPES_ALLOW_UNSIGNED', unsigned ? '1' : '');
+        const options: FetchV1Options = { cacheDir, systemDirs: [], platform: 'linux-arm64', allowUnsigned: unsigned };
+        for (const call of [() => ensure('26.8', { ...options, offline: true }), () => resolveInstalled('26.8', 'linux-arm64', options)]) {
+          let caught: unknown;
+          try {
+            await call();
+          } catch (err) {
+            caught = err;
+          }
+          expect(caught, `unsigned asked for: ${unsigned}`).toBeInstanceOf(ArtifactUntrustedError);
+          expect((caught as Error).message).toContain(detail);
+        }
+      }
+    } finally {
+      requests.stop();
+      restore();
+    }
+    expect(await readFile(recordPath, 'utf8'), "the refused entry's record changed").toBe(before);
     expect(requests.count()).toBe(0);
   });
 });

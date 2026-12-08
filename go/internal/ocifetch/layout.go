@@ -470,15 +470,16 @@ func (l *layout) listAllBlobDigests() []Digest {
 // writeVerifiedRecord writes verified.json into unpackDir (already populated
 // by unpackLibrary) and moves the directory into place as manifestDigest's
 // unpacked directory (installDir). If the destination already holds a record
-// a reader accepts (another fetch landed on the same manifest digest first),
+// keep accepts (another fetch landed on the same manifest digest first),
 // unpackDir is discarded and the existing directory is left untouched. If it
-// holds an entry WITHOUT an acceptable record (a foreign, torn or
-// older-format one), the caller has just re-verified from the cache's own
-// blobs, so that entry is moved aside and replaced. unpackDir is consumed
-// either way: it is never left behind, even on an error.
-func (l *layout) writeVerifiedRecord(manifestDigest Digest, unpackDir string, rec verifiedRecord) (dest string, alreadyInstalled bool, err error) {
+// holds an entry WITHOUT such a record (a foreign, torn or older-format one,
+// or one keep refuses), the caller has just verified what it installs, so
+// that entry is moved aside and replaced. A nil keep accepts every readable
+// record. unpackDir is consumed either way: it is never left behind, even on
+// an error.
+func (l *layout) writeVerifiedRecord(manifestDigest Digest, unpackDir string, rec verifiedRecord, keep func(*verifiedRecord) bool) (dest string, alreadyInstalled bool, err error) {
 	dest = l.unpackedDir(manifestDigest)
-	if _, rerr := readVerifiedRecord(dest); rerr == nil {
+	if keptRecord(dest, keep) {
 		_ = os.RemoveAll(unpackDir)
 		return dest, true, nil
 	}
@@ -493,7 +494,14 @@ func (l *layout) writeVerifiedRecord(manifestDigest Digest, unpackDir string, re
 		_ = os.RemoveAll(unpackDir)
 		return "", false, err
 	}
-	return installDir(unpackDir, dest)
+	return installDir(unpackDir, dest, keep)
+}
+
+// keptRecord reports whether dir holds a readable record that keep accepts;
+// a nil keep accepts every readable record.
+func keptRecord(dir string, keep func(*verifiedRecord) bool) bool {
+	rec, err := readVerifiedRecord(dir)
+	return err == nil && (keep == nil || keep(rec))
 }
 
 // installDirAttempts bounds installDir's retries: each one follows another
@@ -509,15 +517,16 @@ const installDirAttempts = 8
 //     installer wins and every later one finds dest in place.
 //   - A dest that holds an acceptable record is kept, and src is discarded:
 //     the same content is already installed.
-//   - Only a dest WITHOUT an acceptable record (foreign, torn or older-format)
-//     is moved aside, and only into a fresh ".stale-*" directory beside it.
-//     If what was moved turns out to carry an acceptable record (another
-//     installer's rename landed between the read and the move), it is put
-//     back.
+//   - Only a dest WITHOUT an acceptable record (foreign, torn or older-format,
+//     or one keep refuses) is moved aside, and only into a fresh ".stale-*"
+//     directory beside it. If what was moved turns out to carry an acceptable
+//     record (another installer's rename landed between the read and the
+//     move), it is put back.
 //
-// It returns alreadyInstalled true when another process's install is the one
-// in place. src is consumed either way.
-func installDir(src, dest string) (string, bool, error) {
+// An acceptable record is a readable one that keep accepts; a nil keep
+// accepts every readable record. It returns alreadyInstalled true when
+// another process's install is the one in place. src is consumed either way.
+func installDir(src, dest string, keep func(*verifiedRecord) bool) (string, bool, error) {
 	var lastErr error
 	for attempt := 0; attempt < installDirAttempts; attempt++ {
 		err := os.Rename(src, dest)
@@ -525,7 +534,7 @@ func installDir(src, dest string) (string, bool, error) {
 			return dest, false, nil
 		}
 		lastErr = err
-		if _, rerr := readVerifiedRecord(dest); rerr == nil {
+		if keptRecord(dest, keep) {
 			_ = os.RemoveAll(src)
 			return dest, true, nil
 		}
@@ -542,7 +551,7 @@ func installDir(src, dest string) (string, bool, error) {
 			_ = os.RemoveAll(stale)
 			continue // another process moved or replaced it: look again
 		}
-		if _, rerr := readVerifiedRecord(aside); rerr == nil && os.Rename(aside, dest) == nil {
+		if keptRecord(aside, keep) && os.Rename(aside, dest) == nil {
 			_ = os.RemoveAll(stale)
 			_ = os.RemoveAll(src)
 			return dest, true, nil
@@ -600,6 +609,13 @@ func listUnpacked(dir string) ([]installedEntry, error) {
 	return out, nil
 }
 
+// entryMatches reports whether e satisfies request for platform under ch: its
+// platform is platform, ch can see it (another fingerprint's build is never
+// the answer, channel.go), and its version satisfies versionWithin.
+func entryMatches(e installedEntry, platform, request string, ch *channel) bool {
+	return e.rec.Platform == platform && ch.visible(e.rec.Predicate) && versionWithin(request, e.rec.Version)
+}
+
 // newestMatching picks, among entries whose platform equals platform and
 // whose version satisfies versionWithin(request, version), the newest by
 // (version, build) — build compared as the fixed-width string it is
@@ -607,16 +623,9 @@ func listUnpacked(dir string) ([]installedEntry, error) {
 func newestMatching(entries []installedEntry, platform, request string, ch *channel) (*installedEntry, bool) {
 	var candidates []installedEntry
 	for _, e := range entries {
-		if e.rec.Platform != platform {
-			continue
+		if entryMatches(e, platform, request, ch) {
+			candidates = append(candidates, e)
 		}
-		if !ch.visible(e.rec.Predicate) {
-			continue // another fingerprint's build (channel.go): never the answer
-		}
-		if !versionWithin(request, e.rec.Version) {
-			continue
-		}
-		candidates = append(candidates, e)
 	}
 	if len(candidates) == 0 {
 		return nil, false

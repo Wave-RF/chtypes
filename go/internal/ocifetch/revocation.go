@@ -722,12 +722,21 @@ func (s *session) checkWithDeadline(ctx context.Context, ro resolvedOptions, sub
 // (docs/guides/fetch-v1.md §9, "check_installed"): the stored record, then,
 // unless offline, at most one check per build per process. It returns the
 // warnings the open prints, or CHTYPES_ARTIFACT_REVOKED, or in strict mode the
-// transport's error. Under the v1 contract it does nothing.
+// transport's error. Under the v1 contract it makes no revocation check.
+//
+// Before that, on every contract, it applies the call's trust policy to the
+// entry's record (entrypolicy.go): an entry the call refuses is
+// CHTYPES_ARTIFACT_UNTRUSTED, and one served only because the call allows
+// unsigned artifacts adds the unsigned warning.
 func CheckInstalled(ctx context.Context, res *Resolved, opts *Options) ([]string, error) {
 	ro, err := resolveOptions(opts)
 	if err != nil {
 		return nil, err
 	}
+	policy, err := ro.checkEntry(res)
+	if err != nil {
+		return nil, err
+	}
 	w, err := newSession(ro).checkInstalledOnce(ctx, ro, res)
-	return w, cacheIOError(err, ro.cacheDir)
+	return append(policy, w...), cacheIOError(err, ro.cacheDir)
 }

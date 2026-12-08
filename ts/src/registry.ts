@@ -68,6 +68,7 @@ import {
   withNotes,
 } from './ocifetch/index.js';
 import { ENV_AUTOFETCH_NAME, SPELLING_REGEX } from './ocifetch/constants.gen.js';
+import { entryNotUsed } from './ocifetch/entrypolicy.js';
 import { trustedKeysOfHex, withEnvironment } from './env.js';
 import { commitSetup, latchSetup, settleFailedOpen, setupGeneration } from './setup.js';
 
@@ -283,7 +284,14 @@ export class Registry {
     }
     let resolved: Resolved | undefined;
     try {
-      resolved = await this.#lookupHeld(request, platform);
+      try {
+        resolved = await this.#lookupHeld(request, platform);
+      } catch (err) {
+        // The only installed entries that satisfy the request are ones this
+        // open's trust policy does not serve: with autofetch, a fetch looks
+        // for the signature, as on a first install.
+        if (!(mayFetch && entryNotUsed(err))) throw err;
+      }
       if (resolved === undefined && mayFetch) resolved = await this.#ensureHeld(request);
     } catch (err) {
       throw typedFilesystemError(err);

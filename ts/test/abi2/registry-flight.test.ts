@@ -37,6 +37,7 @@ import {
   ArtifactError,
   CODE_ARTIFACT_MISSING,
   CODE_ARTIFACT_UNPUBLISHED,
+  CODE_ARTIFACT_UNTRUSTED,
   type Library,
   Registry,
   setup,
@@ -391,7 +392,7 @@ describe.skipIf(!stubsAvailable)('the registry with a fetch in flight (public is
 
 /** This host's platform key: the `fetch` cases need a host this SDK publishes for. */
 const HOST = hostPlatformKey(process.platform, process.arch);
-const FETCH_CASES = ['fetch-installs', 'fetch-shared', 'fetch-unpublished'] as const;
+const FETCH_CASES = ['fetch-installs', 'fetch-shared', 'fetch-unpublished', 'fetch-not-served'] as const;
 type FetchCaseId = (typeof FETCH_CASES)[number];
 /** The served build's library bytes: no loader accepts them. */
 const NOT_A_LIBRARY = Buffer.from('chtypes registry fetch test: these bytes are not a loadable library\n');
@@ -489,7 +490,7 @@ describe.skipIf(HOST === undefined)('registry.fetch, the fetch-only call (public
     expect(() => setup({ timezone: 'Europe/Berlin' })).not.toThrow();
     resetSetupForTests();
     // The installed lookup an open makes now answers, with no request.
-    const options = { cacheDir: cache, systemDirs: [] };
+    const options = { cacheDir: cache, systemDirs: [], trustedKeys: [TEST_KEY] };
     expect((await resolveInstalled('26.8', HOST as NonNullable<typeof HOST>, options))?.digests.manifest).toBe(res.digests.manifest);
     // One build of the line: a prune supersedes nothing, and the build is held.
     expect(await prune(options, { keep: 1 })).toEqual([]);
@@ -524,6 +525,49 @@ describe.skipIf(HOST === undefined)('registry.fetch, the fetch-only call (public
     expect(log.get('GET /chtypes/v1/manifests/26.8')).toBe(1);
     expect(log.get(`GET ${layerPath}`)).toBe(1);
     expect(registry.libraries()).toEqual([]);
+  }, 120_000);
+
+  // An installed entry whose record names no signer is not served to an open
+  // that does not allow unsigned artifacts. With autofetch the open goes on to
+  // a fetch, which looks for the signature as on a first install and installs
+  // the build again; without it the open is CHTYPES_ARTIFACT_UNTRUSTED and the
+  // entry is left as it was.
+  it('an open fetches for an installed entry its trust policy does not serve', async () => {
+    resetSetupForTests();
+    const cache = freshCache();
+    const res = await bounded((await registryOver('fetch-not-served', cache)).fetch('26.8'), "fetch('26.8')");
+    const recordPath = path.join(res.dir, 'verified.json');
+    const record = JSON.parse(readFileSync(recordPath, 'utf8')) as { signed_by: string | null; digests: Record<string, string | null> };
+    const signer = record.signed_by;
+    expect(signer, 'the fetched build names a signer').toBeTruthy();
+    record.signed_by = null;
+    record.digests['bundle'] = null;
+    record.digests['bundle_manifest'] = null;
+    const unsigned = JSON.stringify(record);
+    writeFileSync(recordPath, unsigned);
+    try {
+      // Without autofetch: refused, and nothing changes.
+      const noFetch = await Registry.open({
+        fetch: { bases: [`${server.origin}/s-fetch-not-served/chtypes/v1`], cacheDir: cache, systemDirs: [], trustedKeys: [TEST_KEY.ed25519Hex] },
+        autofetch: false,
+      });
+      const refused = await rejection(noFetch.for('26.8'));
+      expect(refused).toBeInstanceOf(ArtifactError);
+      expect((refused as ArtifactError).code).toBe(CODE_ARTIFACT_UNTRUSTED);
+      expect(readFileSync(recordPath, 'utf8'), "the refused entry's record changed").toBe(unsigned);
+      expect((await requests('fetch-not-served')).get(`GET ${layerPath}`)).toBe(1);
+
+      // With autofetch: the open fetches, the build is installed again under
+      // the verified signature, and the open goes on to its load (which fails
+      // here: the bytes are no library).
+      const opened = await bounded(rejection((await registryOver('fetch-not-served', cache)).for('26.8')), 'the open with autofetch');
+      expect(opened).toBeInstanceOf(ArtifactError);
+      expect((opened as ArtifactError).code).not.toBe(CODE_ARTIFACT_UNTRUSTED);
+      expect((await requests('fetch-not-served')).get(`GET ${layerPath}`), 'the layer is fetched once per install').toBe(2);
+      expect((JSON.parse(readFileSync(recordPath, 'utf8')) as { signed_by: string | null }).signed_by).toBe(signer);
+    } finally {
+      resetSetupForTests();
+    }
   }, 120_000);
 
   it("fails with the fetch layer's own codes, and refuses a spelling as for() does", async () => {

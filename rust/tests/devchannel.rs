@@ -546,3 +546,77 @@ fn the_dev_channel_sees_only_its_own_fingerprints_records() {
     ));
     assert!(channel::visible(&serde_json::json!({})));
 }
+
+/// The cache-entry rule under the dev channel (docs/guides/fetch-v1.md §1):
+/// nothing can allow unsigned artifacts there, so an installed entry whose
+/// record names no signer, or a signer other than the staging key, is never
+/// served. Offline and in the installed lookup it is
+/// CHTYPES_ARTIFACT_UNTRUSTED, naming which it was, whether or not the call
+/// asks for unsigned artifacts, and the entry is left as it was.
+#[test]
+fn the_dev_channel_refuses_an_entry_with_no_signer() {
+    let cache = scratch("entry-policy");
+    let cache_arg = cache.to_string_lossy().into_owned();
+    let root = layout::cache_root(Some(&cache_arg)).unwrap();
+    let entry = root
+        .join(ocifetch::constants::CACHE_UNPACKED_DIR)
+        .join("d".repeat(64));
+    layout::write_atomic(&entry.join("libchtypes.so"), b"x").unwrap();
+    let record_path = entry.join(ocifetch::constants::CACHE_VERIFIED_RECORD);
+    let options = |offline: bool, allow_unsigned: bool| Options {
+        platform: Some("linux-arm64".to_string()),
+        cache_dir: Some(cache_arg.clone()),
+        system_dirs: Vec::new(),
+        offline,
+        allow_unsigned,
+        ..Options::default()
+    };
+    let test_key_id = "6c3468e4ec653ac0";
+    for (signer, detail) in [
+        ("", "an entry installed without a signature was not used"),
+        (
+            test_key_id,
+            "an entry whose signer this call does not trust was not used",
+        ),
+    ] {
+        let record = VerifiedRecord {
+            platform: "linux-arm64".to_string(),
+            version: "26.8.1.1".to_string(),
+            build: "20260801.000001".to_string(),
+            manifest_digest: format!("sha256:{}", "d".repeat(64)),
+            signed_by: signer.to_string(),
+            library_sha256: hex(&[0u8; 32]),
+            predicate: serde_json::json!({
+                "clickhouse_version": "26.8.1.1",
+                "build": "20260801.000001",
+                "abi_fingerprint": ocifetch::abi_fingerprint::DEV_ABI_FINGERPRINT,
+            }),
+            ..sample_record()
+        };
+        let before = record.to_json_bytes().unwrap();
+        layout::write_atomic(&record_path, &before).unwrap();
+        for allow_unsigned in [false, true] {
+            let want = |what: &str, got: Result<(), Error>| match got {
+                Err(Error::ArtifactUntrusted(m)) if m.contains(detail) => {}
+                other => panic!(
+                    "signer {signer:?}, unsigned asked for {allow_unsigned}: {what} = {other:?}; want CHTYPES_ARTIFACT_UNTRUSTED with {detail:?}"
+                ),
+            };
+            want(
+                "the offline fetch",
+                ensure::ensure("26.8", options(true, allow_unsigned)).map(|_| ()),
+            );
+            want(
+                "the installed lookup",
+                ensure::resolve_installed("26.8", "linux-arm64", options(false, allow_unsigned))
+                    .map(|_| ()),
+            );
+        }
+        assert_eq!(
+            std::fs::read(&record_path).ok(),
+            Some(before),
+            "signer {signer:?}: the refused entry's record changed"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&cache);
+}

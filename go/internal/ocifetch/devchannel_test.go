@@ -334,6 +334,81 @@ func TestDevOfflineEnvMakesNoRequestAndLoadsAnInstalledBuild(t *testing.T) {
 	}
 }
 
+// The cache-entry rule under the dev channel (docs/guides/fetch-v1.md §1):
+// nothing allows an unsigned artifact there, so an entry whose record names no
+// signer is never served, offline or by resolve_installed, with the unsigned
+// option and variable set or not, and it is left as it was. An entry whose
+// record names another key than the staging key is the same case.
+func TestDevChannelRefusesAnEntryWithNoSigner(t *testing.T) {
+	devChannelForTest(t)
+	captureIgnored(t)
+	cache := t.TempDir()
+	requests := 0
+	o := func() *Options {
+		return &Options{CacheDir: cache, SystemDirs: []string{}, OnRequest: func(*http.Request) { requests++ }}
+	}
+	req := Request{Spelling: "26.8", Platform: "linux-arm64"}
+	root, err := CacheRoot(o())
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := writeDevRecordRoot(t, root, "26.8.1.1", "20260801.000001")
+	record := filepath.Join(entry, CacheVerifiedRecord)
+	setSigner := func(signer string) []byte {
+		t.Helper()
+		rec, err := readVerifiedRecord(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec.SignedBy = signer
+		b, err := encodeRecord(*rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(record, b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	for _, c := range []struct{ signer, detail string }{
+		{"", "an entry installed without a signature was not used"},
+		{TestKeys[0].KeyID, "an entry whose signer this call does not trust was not used"},
+	} {
+		before := setSigner(c.signer)
+		for _, unsigned := range []bool{false, true} {
+			t.Setenv(EnvAllowUnsignedName, "")
+			if unsigned {
+				t.Setenv(EnvAllowUnsignedName, "1")
+			}
+			offline := o()
+			offline.Offline, offline.AllowUnsigned = true, unsigned
+			_, err := Ensure(context.Background(), req, offline)
+			var fe *FetchError
+			if !errors.As(err, &fe) || fe.Code != CodeArtifactUntrusted || !strings.Contains(err.Error(), c.detail) {
+				t.Errorf("signer %q, unsigned asked for %v: offline Ensure = %v; want %s with %q", c.signer, unsigned, err, CodeArtifactUntrusted, c.detail)
+			}
+			plain := o()
+			plain.AllowUnsigned = unsigned
+			_, err = ResolveInstalled(req, "linux-arm64", plain)
+			if !errors.As(err, &fe) || fe.Code != CodeArtifactUntrusted || !strings.Contains(err.Error(), c.detail) {
+				t.Errorf("signer %q, unsigned asked for %v: ResolveInstalled = %v; want %s with %q", c.signer, unsigned, err, CodeArtifactUntrusted, c.detail)
+			}
+		}
+		if after, err := os.ReadFile(record); err != nil || !bytes.Equal(after, before) {
+			t.Errorf("signer %q: the refused entry's record changed (%v)", c.signer, err)
+		}
+	}
+	if requests != 0 {
+		t.Errorf("%d request(s) were made by cache-only lookups", requests)
+	}
+	// The staging key's own entry is served.
+	setSigner(DevKeyID)
+	t.Setenv(EnvAllowUnsignedName, "")
+	if res, err := ResolveInstalled(req, "linux-arm64", o()); err != nil || res == nil || res.Dir != entry || len(res.Warnings) != 0 {
+		t.Errorf("an entry the staging key signed: ResolveInstalled = %v, %v; want %s and no warning", res, err, entry)
+	}
+}
+
 // The alias step (docs/guides/fetch-v1.md §3): the dev channel names its alias
 // with its OWN fingerprint, the generated constant, which is the header's; the
 // v1 contract has no alias; and only a version spelling gets one.

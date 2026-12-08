@@ -47,6 +47,7 @@ use crate::error::{Error, Refusal, Result};
 use crate::library::{Library, open_image, settle_failed_open};
 use crate::ocifetch::constants::ENV_AUTOFETCH_NAME;
 use crate::ocifetch::ensure::{self, Options, Resolved};
+use crate::ocifetch::entrypolicy;
 use crate::ocifetch::hold::{self, HoldState};
 use crate::ocifetch::layout;
 use crate::ocifetch::oci::VersionRequest;
@@ -567,7 +568,8 @@ impl Registry {
     /// of [`Registry::open`] whose failure settles the setup.
     fn resolve_and_open(&self, request: &str, may_fetch: bool) -> Result<Arc<Library>> {
         let platform = host_platform();
-        let resolved = match lookup_held(request, &platform, &self.fetch)? {
+        let fetches = self.autofetch && may_fetch;
+        let resolved = match lookup_held(request, &platform, &self.fetch, fetches)? {
             Some(r) => {
                 // The installed-build revocation check, before anything reads
                 // the library (`check_installed`; docs/guides/fetch-v1.md,
@@ -578,7 +580,7 @@ impl Registry {
                 }
                 r
             }
-            None if self.autofetch && may_fetch => self.ensure_held(request)?,
+            None if fetches => self.ensure_held(request)?,
             None => {
                 let message = format!(
                     "nothing installed answers {request} for {platform}{}",
@@ -609,12 +611,21 @@ impl Registry {
 /// The installed lookup, then this process's hold on the build it found
 /// ([`hold::hold`]), taken before anything reads the library. A build a
 /// concurrent prune removed between the two is looked up again, once; removed
-/// twice, it is a miss.
-fn lookup_held(request: &str, platform: &str, fetch: &FetchOptions) -> Result<Option<Resolved>> {
+/// twice, it is a miss. So is a lookup that passed over an installed entry its
+/// trust policy does not serve, when the open `fetches`: the fetch answers
+/// under the same policy.
+fn lookup_held(
+    request: &str,
+    platform: &str,
+    fetch: &FetchOptions,
+    fetches: bool,
+) -> Result<Option<Resolved>> {
     for _ in 0..2 {
-        let Some(resolved) = ensure::resolve_installed(request, platform, fetch.to_options())?
-        else {
-            return Ok(None);
+        let resolved = match ensure::resolve_installed(request, platform, fetch.to_options()) {
+            Ok(Some(resolved)) => resolved,
+            Ok(None) => return Ok(None),
+            Err(e) if fetches && entrypolicy::entry_not_used(&e) => return Ok(None),
+            Err(e) => return Err(e.into()),
         };
         if hold::hold(&resolved.dir) != HoldState::Vanished {
             return Ok(Some(resolved));

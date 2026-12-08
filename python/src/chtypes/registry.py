@@ -53,6 +53,7 @@ from ._ocifetch import _constants as _fetch_constants
 from ._ocifetch._dsse import TrustedKey as _TrustedKey
 from ._ocifetch._dsse import trusted_keys_from_hex
 from ._ocifetch._ensure import detect_host_platform, missing_notes, with_notes
+from ._ocifetch._entrypolicy import entry_not_used
 from ._ocifetch._errors import FetchError
 from ._ocifetch._hold import VANISHED, hold, removed_while_held
 from ._ocifetch._layout import resolve_cache_root, search_roots
@@ -443,7 +444,15 @@ class Registry:
             raise errors.ArtifactIncompatibleError(str(exc), reason="host_platform") from None
         options = self._fetch._to_options(platform)
         try:
-            resolved = _lookup_held(fetch_request, platform, options)
+            try:
+                resolved = _lookup_held(fetch_request, platform, options)
+            except FetchError as exc:
+                # The only installed entries that satisfy the request are ones
+                # this open's trust policy does not serve: with autofetch, a
+                # fetch looks for the signature, as on a first install.
+                if not (allow_fetch and entry_not_used(exc)):
+                    raise
+                resolved = None
             if resolved is None:
                 if not allow_fetch:
                     raise errors.ArtifactMissingError(

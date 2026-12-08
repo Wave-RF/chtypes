@@ -107,6 +107,9 @@ type FetchError struct {
 	// signed, the manifest a signed one revokes, and its advisories. nil for
 	// every other code.
 	Revocation *Revocation
+	// entryNotUsed marks the CHTYPES_ARTIFACT_UNTRUSTED of a cache-only
+	// lookup that passed over an installed entry (EntryNotUsed).
+	entryNotUsed bool
 }
 
 func (e *FetchError) Error() string { return e.Msg }

@@ -278,6 +278,12 @@ func (r *Registry) lead(ctx context.Context, f *flight, request string, mayFetch
 	opts := r.fetch.internal()
 	req := ocifetch.Request{Spelling: request}
 	res, err := lookupHeld(req, opts)
+	if err != nil && mayFetch && ocifetch.EntryNotUsed(err) {
+		// The only installed entries that satisfy the request are ones this
+		// open's trust policy does not serve: a fetch looks for the signature,
+		// as on a first install.
+		err = nil
+	}
 	switch {
 	case err != nil:
 		// A refused version spelling is the caller's own misuse, refused

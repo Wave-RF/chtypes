@@ -7,13 +7,14 @@
  */
 
 import { noteIgnoredOverrides, offlineMode } from './channel.js';
-import { PLATFORMS } from './constants.gen.js';
+import { PLATFORMS, WARNING_UNSIGNED } from './constants.gen.js';
 import { missingNotes, requestOptionsFor, resolveBases, resolveInstalled, verifyManifestTrust, withNotes } from './ensure.js';
+import { entryNotUsed } from './entrypolicy.js';
 import { ArtifactMissingError, ArtifactUnpublishedError } from './errors.js';
 import { unwritable } from './faults.js';
 import { cacheRoot } from './layout.js';
 import { checkSpelling, type Descriptor, fetchManifestBytesByDigest, parseManifest, resolveIndex, selectPlatformDescriptor } from './oci.js';
-import type { FetchV1Options, PlatformKey } from './types.js';
+import type { FetchV1Options, PlatformKey, Resolved } from './types.js';
 
 /** What a request resolves to on one platform. */
 export interface Resolution {
@@ -59,18 +60,31 @@ async function resolveIn(spelling: string, options: FetchV1Options): Promise<Res
   checkSpelling(spelling);
   if (offlineMode(options.offline)) {
     const resolutions: Resolution[] = [];
+    const offlineWarnings: string[] = [];
+    let notUsed: unknown;
     for (const p of PLATFORMS) {
-      const hit = await resolveInstalled(spelling, p.key, options);
+      let hit: Resolved | undefined;
+      try {
+        hit = await resolveInstalled(spelling, p.key, options);
+      } catch (err) {
+        // An entry the call's trust policy refuses is skipped: the platform
+        // has no answer, unless no platform has one at all.
+        if (!entryNotUsed(err)) throw err;
+        notUsed ??= err;
+        continue;
+      }
       if (hit !== undefined) {
         resolutions.push({ platform: p.key, version: hit.version, build: hit.build, manifest: hit.digests.manifest });
+        if (hit.warnings.includes(WARNING_UNSIGNED) && !offlineWarnings.includes(WARNING_UNSIGNED)) offlineWarnings.push(WARNING_UNSIGNED);
       }
     }
+    if (resolutions.length === 0 && notUsed !== undefined) throw notUsed;
     if (resolutions.length === 0) {
       throw new ArtifactMissingError(
         withNotes(`chtypes: no installed artifact for ${spelling} on any platform, and --offline forbids a network fetch`, await missingNotes(options)),
       );
     }
-    return { resolutions, warnings: [] };
+    return { resolutions, warnings: offlineWarnings };
   }
 
   const bases = resolveBases(options);

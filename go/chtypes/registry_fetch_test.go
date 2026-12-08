@@ -15,6 +15,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -205,5 +206,80 @@ func TestRegistryFetchErrorsAreTheFetchCodes(t *testing.T) {
 	}
 	if _, err := offline.Fetch(t.Context(), "26.8"); !errors.As(err, &ae) || ae.Code != CodeArtifactMissing {
 		t.Fatalf("an offline Fetch with nothing installed = %v, want CHTYPES_ARTIFACT_MISSING", err)
+	}
+}
+
+// TestOpenFetchesForAnEntryItsPolicyDoesNotServe: an installed entry whose
+// record names no signer is not served to an open that does not allow unsigned
+// artifacts. With autofetch the open goes on to a fetch, which looks for the
+// signature as on a first install and installs the build again; without it the
+// open is CHTYPES_ARTIFACT_UNTRUSTED and the entry is left as it was.
+func TestOpenFetchesForAnEntryItsPolicyDoesNotServe(t *testing.T) {
+	fx := newFetchFixture(t)
+	res, err := fx.registry(t, "fetch-installs").Fetch(t.Context(), "26.8")
+	if err != nil {
+		t.Fatalf("Fetch(26.8) = %v", err)
+	}
+	recordPath := filepath.Join(res.Dir, ocifetch.CacheVerifiedRecord)
+	raw, err := os.ReadFile(recordPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record map[string]any
+	if err := json.Unmarshal(raw, &record); err != nil {
+		t.Fatal(err)
+	}
+	signer, _ := record["signed_by"].(string)
+	if signer == "" {
+		t.Fatalf("the fetched build's record names no signer: %s", raw)
+	}
+	record["signed_by"] = nil
+	record["digests"].(map[string]any)["bundle"] = nil
+	record["digests"].(map[string]any)["bundle_manifest"] = nil
+	unsigned := mustJSON(t, record)
+	if err := os.WriteFile(recordPath, unsigned, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Without autofetch: refused, and nothing changes.
+	noFetch, err := NewRegistry(WithFetchOptions(FetchOptions{
+		Bases: []string{fx.origin + "/s-fetch-installs/chtypes/v1"}, CacheDir: fx.cache,
+		SystemDirs: []string{}, TrustedKeys: []string{fx.trusted},
+	}), WithAutoFetch(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = noFetch.For("26.8")
+	var ae *ArtifactError
+	if !errors.As(err, &ae) || ae.Code != CodeArtifactUntrusted {
+		t.Fatalf("an open without autofetch = %v; want CHTYPES_ARTIFACT_UNTRUSTED", err)
+	}
+	if after, err := os.ReadFile(recordPath); err != nil || string(after) != string(unsigned) {
+		t.Fatalf("the refused entry's record changed (%v)", err)
+	}
+	if n := fx.requests(t, "fetch-installs")["GET "+fx.layerPath]; n != 1 {
+		t.Fatalf("the layer was fetched %d times before the open with autofetch, want once", n)
+	}
+
+	// With autofetch: the open fetches, the build is installed again under the
+	// verified signature, and the open goes on to its load (which fails here:
+	// the bytes are no library).
+	_, err = fx.registry(t, "fetch-installs").For("26.8")
+	if !errors.As(err, &ae) || ae.Code == CodeArtifactUntrusted {
+		t.Fatalf("an open with autofetch = %v; want it to reach the load of bytes that are no library", err)
+	}
+	if n := fx.requests(t, "fetch-installs")["GET "+fx.layerPath]; n != 2 {
+		t.Errorf("the layer was fetched %d times, want twice: once per install", n)
+	}
+	raw, err = os.ReadFile(recordPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record = map[string]any{}
+	if err := json.Unmarshal(raw, &record); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := record["signed_by"].(string); got != signer {
+		t.Errorf("after the open with autofetch the record names the signer %q, want %q", got, signer)
 	}
 }

@@ -42,6 +42,9 @@ pub mod abi_fingerprint;
 pub mod channel;
 pub mod dsse;
 pub mod ensure;
+// An installed entry under the trust policy of the call that wants it
+// (docs/guides/fetch-v1.md §1).
+pub mod entrypolicy;
 pub mod error;
 pub mod faults;
 pub mod goldens;

@@ -24,7 +24,7 @@ import {
   writeVerifiedRecord,
 } from '../../src/ocifetch/layout.js';
 import type { ArtifactPredicate } from '../../src/ocifetch/types.js';
-import { useFetchV1ForTests } from '../../src/ocifetch/channel.js';
+import { activeChannel, useFetchV1ForTests } from '../../src/ocifetch/channel.js';
 
 // This file tests the v1 fetch contract that the ABI v2 dev channel narrows
 // (src/ocifetch/channel.ts): its fixtures name their own registry and key, and
@@ -69,7 +69,8 @@ function recordFor(version: string, build: string, salt: string): { record: Veri
       layerDigest: `sha256:${'c'.repeat(64)}`,
       bundleDigest: null,
       bundleManifestDigest: null,
-      signedBy: null,
+      // As a verified install leaves it: a signer the active channel trusts.
+      signedBy: activeChannel().keys[0]!.keyid,
       predicate: { clickhouse_version: version, build } as unknown as ArtifactPredicate,
     },
   };

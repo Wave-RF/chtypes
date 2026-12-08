@@ -268,8 +268,9 @@ func (c *channel) visible(pred map[string]any) bool {
 // is installed and an install of that build is never reported, because the
 // lookup this SDK opens through would refuse it. nil in every other case:
 // the alias answered, the tag's build is this SDK's own, or the contract has
-// no own fingerprint.
-func (c *channel) aheadOfRegistry(l *layout, aliasAbsent bool, pred map[string]any, request, platform string) error {
+// no own fingerprint. servable is the call's trust policy over installed
+// entries (entrypolicy.go): only an entry it serves is named as usable.
+func (c *channel) aheadOfRegistry(l *layout, aliasAbsent bool, pred map[string]any, request, platform string, servable func([]installedEntry, string, string, *passedOver) []installedEntry) error {
 	if !aliasAbsent || c.visible(pred) {
 		return nil
 	}
@@ -279,7 +280,7 @@ func (c *channel) aheadOfRegistry(l *layout, aliasAbsent bool, pred map[string]a
 	// request, found through the filter open uses (newestMatching), so open
 	// works while fetch refuses. Only the message grows.
 	if entries, err := listUnpacked(l.dir); err == nil {
-		if own, ok := newestMatching(entries, platform, request, c); ok {
+		if own, ok := newestMatching(servable(entries, platform, request, nil), platform, request, c); ok {
 			msg += cachedOwnSuffix(own.rec.Build)
 		}
 	}

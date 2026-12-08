@@ -73,14 +73,16 @@ func TestInstallModesFollowTheUmask(t *testing.T) {
 }
 
 // writeRecordRoot installs one record by hand under root, as any binding
-// would have left it, and returns the entry directory.
+// would have left it, and returns the entry directory. The record names the
+// active contract's own key as its signer, so a call under the default trust
+// list is served it.
 func writeRecordRoot(t *testing.T, root, version, build string) string {
 	t.Helper()
 	lib := []byte("library " + version + " " + build)
 	sum := sha256.Sum256(lib)
 	manifest := sha256.Sum256([]byte(root + version + build))
 	rec := verifiedRecord{
-		Schema: 1, Platform: "linux-arm64", Version: version, Build: build,
+		Schema: 1, Platform: "linux-arm64", Version: version, Build: build, SignedBy: active().keys[0].KeyID,
 		LibraryPath: "lib.so", LibrarySHA256: hex.EncodeToString(sum[:]), LibraryBytes: int64(len(lib)),
 		Digests:   Digests{Manifest: Digest("sha256:" + hex.EncodeToString(manifest[:])), Layer: Digest("sha256:" + hex64('c'))},
 		Predicate: map[string]any{"clickhouse_version": version, "build": build, "library_sha256": hex.EncodeToString(sum[:])},

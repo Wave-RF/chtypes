@@ -11,6 +11,7 @@ import hashlib
 import json
 import shutil
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -34,6 +35,7 @@ from chtypes._ocifetch._errors import (
     ArtifactCorruptError,
     ArtifactMissingError,
     ArtifactUnpublishedError,
+    ArtifactUntrustedError,
     SourceUnreachableError,
 )
 from chtypes._ocifetch._http import Clock, HttpResponse
@@ -326,6 +328,54 @@ def test_offline_env_with_an_installed_build_loads_it(
     record_path.write_text(json.dumps(record))
     resolved = ensure(Request("26.8"), options)
     assert resolved.dir == entry
+    assert no_network == []
+
+
+@pytest.mark.parametrize(
+    ("signer", "detail"),
+    [
+        (None, "an entry installed without a signature was not used"),
+        (C.TEST_KEYS[0]["keyid"], "an entry whose signer this call does not trust was not used"),
+    ],
+    ids=["no-signer", "another-key"],
+)
+def test_the_dev_channel_refuses_an_entry_with_no_signer(
+    signer: str | None,
+    detail: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    no_network: list[str],
+) -> None:
+    """The cache-entry rule under the dev channel (docs/guides/fetch-v1.md §1):
+    nothing allows an unsigned artifact there, so an entry whose record names no
+    signer is never served, offline or by resolve_installed, with the unsigned
+    option and variable set or not, and it is left as it was. An entry whose
+    record names another key than the staging key is the same case."""
+    from .test_cache_roots import _write_record
+
+    cache = tmp_path / "cache"
+    entry = _write_record(resolve_cache_root(cache), "26.8.1.1", "20260801.000001")
+    record_path = entry / C.CACHE_VERIFIED_RECORD
+    record = json.loads(record_path.read_text())
+    assert record["signed_by"] == _channel.DEV_KEY_ID
+    record["predicate"]["abi_fingerprint"] = CHS_ABI_FINGERPRINT
+    record["signed_by"] = signer
+    record_path.write_text(json.dumps(record))
+    before = record_path.read_bytes()
+
+    for unsigned in (False, True):
+        monkeypatch.setenv(C.ENV_ALLOW_UNSIGNED_NAME, "1" if unsigned else "")
+        options = Options(
+            cache_dir=cache, system_dirs=(), platform="linux-arm64", allow_unsigned=unsigned
+        )
+        for call in (
+            lambda options=options: ensure(Request("26.8"), replace(options, offline=True)),
+            lambda options=options: resolve_installed(Request("26.8"), "linux-arm64", options),
+        ):
+            with pytest.raises(ArtifactUntrustedError) as raised:
+                call()
+            assert detail in str(raised.value), f"unsigned asked for {unsigned}: {raised.value}"
+    assert record_path.read_bytes() == before, "the refused entry's record changed"
     assert no_network == []
 
 

@@ -520,19 +520,26 @@ const COMMIT_ATTEMPTS = 8;
  * - An entry that holds an acceptable record is kept, and the staging
  *   directory is discarded: the same content is already installed.
  * - Only an entry WITHOUT an acceptable record (foreign, torn or older
- *   format; the caller has just re-verified from the blobs) is moved aside,
- *   into a fresh `.stale-*` directory beside it, and replaced. If what was
- *   moved turns out to carry an acceptable record (another installer's
- *   rename landed in between), it is put back.
+ *   format, or one `keep` refuses; the caller has just verified what it
+ *   staged) is moved aside, into a fresh `.stale-*` directory beside it, and
+ *   replaced. If what was moved turns out to carry an acceptable record
+ *   (another installer's rename landed in between), it is put back.
  *
- * Returns true when another process's install is the one in place. The
- * staging directory is consumed either way. A filesystem failure is thrown
- * as it came; the public layer types it (`isFilesystemError`).
+ * An acceptable record is a readable one that `keep` accepts; without `keep`,
+ * every readable record.
+ *
+ * Returns true when an entry already in place was kept. The staging
+ * directory is consumed either way. A filesystem failure is thrown as it
+ * came; the public layer types it (`isFilesystemError`).
  */
-export async function commitStaging(stagingDir: string, finalDir: string): Promise<boolean> {
+export async function commitStaging(stagingDir: string, finalDir: string, keep?: (existing: VerifiedRecord) => boolean): Promise<boolean> {
+  const kept = async (dir: string): Promise<boolean> => {
+    const record = await readVerifiedRecord(dir);
+    return record !== undefined && (keep === undefined || keep(record));
+  };
   let lastErr: unknown;
   try {
-    if ((await readVerifiedRecord(finalDir)) !== undefined) return true;
+    if (await kept(finalDir)) return true;
     for (let attempt = 0; attempt < COMMIT_ATTEMPTS; attempt++) {
       try {
         await rename(stagingDir, finalDir);
@@ -540,7 +547,7 @@ export async function commitStaging(stagingDir: string, finalDir: string): Promi
       } catch (err) {
         lastErr = err;
       }
-      if ((await readVerifiedRecord(finalDir)) !== undefined) return true;
+      if (await kept(finalDir)) return true;
       if (!(await pathExists(finalDir))) continue; // what stood there went away: try the rename again
       const stale = await mkdtemp(path.join(path.dirname(finalDir), '.stale-'));
       const aside = path.join(stale, 'old');
@@ -550,7 +557,7 @@ export async function commitStaging(stagingDir: string, finalDir: string): Promi
         await rm(stale, { recursive: true, force: true }).catch(() => {});
         continue; // another process moved or replaced it: look again
       }
-      if ((await readVerifiedRecord(aside)) !== undefined) {
+      if (await kept(aside)) {
         try {
           await rename(aside, finalDir);
           await rm(stale, { recursive: true, force: true }).catch(() => {});

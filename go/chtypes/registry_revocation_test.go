@@ -53,11 +53,15 @@ func TestOpenRefusesAStoredRevocationBeforeLoad(t *testing.T) {
 		"clickhouse_version": "26.13.2.1", "build": "20261013.000002", "channel": "lts",
 		"library": "libchtypes.so", "library_sha256": hex.EncodeToString(libSum[:]), "library_bytes": len(lib),
 	}
+	// The record names the key this registry trusts as its signer, so the
+	// open is served the entry and reaches the stored revocation.
+	keySum := sha256.Sum256(pub)
+	signer := hex.EncodeToString(keySum[:8])
 	record := map[string]any{
 		"schema": ocifetch.ProdV2RecordSchema, "platform": runtime.GOOS + "-" + runtime.GOARCH, "version": "26.13.2.1", "channel": "lts",
 		"build": "20261013.000002", "library": "libchtypes.so", "library_sha256": hex.EncodeToString(libSum[:]), "library_bytes": len(lib),
 		"digests":   map[string]any{"index": nil, "manifest": manifest, "layer": layer, "bundle": nil, "bundle_manifest": nil},
-		"signed_by": nil, "predicate": pred,
+		"signed_by": signer, "predicate": pred,
 	}
 	statement := map[string]any{
 		"_type": ocifetch.StatementType, "predicateType": ocifetch.PredicateTypeRevocation,
