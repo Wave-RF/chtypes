@@ -33,6 +33,7 @@ import {
   PinningRefusedError,
   useDevChannelForTests,
   useFetchV1ForTests,
+  useProdV2ForTests,
   visibleToChannel,
 } from '../../src/ocifetch/channel.js';
 import { RELEASE_KEYS, TEST_KEYS } from '../../src/ocifetch/constants.gen.js';
@@ -131,6 +132,65 @@ describe('rule r6: the staging base and key, and nothing else', () => {
       }
       expect(text).toContain(DEV_CHANNEL_BASE);
       expect(text).toContain(DEV_KEY_ID);
+    } finally {
+      restore();
+    }
+  });
+});
+
+// Written by hand, apart from every constant: a release key changes only with
+// these pins and scripts/fetch-v1/gen-constants.py's PINNED_RELEASE_KEY_IDS.
+const STAGING_KEY_IDS = ['824345f9bcf8e5bf'];
+const RELEASE_KEY_IDS = ['deb275922dbff76e'];
+
+/** sha256-first16hex over a key's raw bytes, derived here, apart from the fetch layer's own. */
+function keyIdOf(publicKeyHex: string): string {
+  return createHash('sha256').update(Buffer.from(publicKeyHex, 'hex')).digest('hex').slice(0, 16);
+}
+
+describe('the default trust is the pinned keys', () => {
+  it('trusts the staging key alone on the dev channel, and exactly the release key in the release list, the v1 contract and the production-v2 channel', () => {
+    // Each channel is read as the fetch layer reads it at run time (its own key
+    // list, and the trust effectiveFetchOptions gives a call with no options);
+    // each id is derived from the key's bytes as well as read from the list;
+    // and each whole list is compared, so a key appended at load fails.
+    clearEnv();
+    expect(RELEASE_KEYS.map((k) => k.keyid)).toEqual(RELEASE_KEY_IDS);
+    expect(RELEASE_KEYS.map((k) => keyIdOf(k.ed25519Hex))).toEqual(RELEASE_KEY_IDS);
+    const channels: readonly (readonly [string, () => () => void, readonly string[]])[] = [
+      ['the dev channel', useDevChannelForTests, STAGING_KEY_IDS],
+      ['the v1 contract', useFetchV1ForTests, RELEASE_KEY_IDS],
+      ['the production-v2 channel', useProdV2ForTests, RELEASE_KEY_IDS],
+    ];
+    for (const [name, use, want] of channels) {
+      const restore = use();
+      try {
+        const keys = activeChannel().keys;
+        const trust = effectiveFetchOptions({}).trustedKeys;
+        expect(
+          keys.map((k) => k.keyid),
+          `${name}'s key list, as declared`,
+        ).toEqual(want);
+        expect(
+          keys.map((k) => keyIdOf(k.ed25519Hex)),
+          `${name}'s key list, derived from its keys`,
+        ).toEqual(want);
+        expect(
+          trust.map((k) => k.keyid),
+          `${name}'s trust for a call with no options, as declared`,
+        ).toEqual(want);
+        expect(
+          trust.map((k) => keyIdOf(k.ed25519Hex)),
+          `${name}'s trust for a call with no options, derived from its keys`,
+        ).toEqual(want);
+      } finally {
+        restore();
+      }
+    }
+    // The production-v2 channel trusts exactly the release list, key for key.
+    const restore = useProdV2ForTests();
+    try {
+      expect(activeChannel().keys.map((k) => [k.keyid, k.ed25519Hex])).toEqual(RELEASE_KEYS.map((k) => [k.keyid, k.ed25519Hex]));
     } finally {
       restore();
     }
