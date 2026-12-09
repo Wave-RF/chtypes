@@ -509,8 +509,14 @@ def evaluate(
         lines.append(f"v1-parity: FAIL ({len(all_problems)} problem(s), each named above)")
         return 1, "\n".join(lines), all_problems
     n_legs = sum(len(legs_of(b)) for b in enrolled)
+    # A green check must not read as covering pairs nothing ran: name them.
+    not_run = ""
+    if v2_registry_pairs:
+        ids = ", ".join(cid for cid, _ in v2_registry_pairs)
+        not_run = (f"; {len(v2_registry_pairs)} {V2_CORPUS} registry-transport pair(s) NOT RUN "
+                   f"(no leg pushes the {V2_CORPUS} trees): {ids}")
     lines.append(f"v1-parity: pass ({len(enrolled)} enrolled binding(s), {n_legs} leg(s) exited 0, "
-                 f"every {V1_CORPUS} and {V2_CORPUS} pair judged here passed)")
+                 f"every {V1_CORPUS} and {V2_CORPUS} pair judged here passed{not_run})")
     return 0, "\n".join(lines), []
 
 
@@ -628,6 +634,11 @@ def selftest() -> None:
         assert f"{conf_leg.name}: exit 0" in out and f"{net_leg.name}: exit 0" in out, out
         assert "v1-parity: pass (2 enrolled binding(s), 6 leg(s) exited 0" in out, out
         assert "1 registry-transport pair(s) are run by no leg" in out, out
+        v2_reg = sorted(cid for cid, t in case_transport_pairs(load_cases(v2_cases_path)) if t == "registry")
+        assert v2_reg, "the selftest corpus must hold a fetch-v2 registry pair, or the NOT RUN line is not exercised"
+        last = out.splitlines()[-1]
+        assert f"{len(v2_reg)} {V2_CORPUS} registry-transport pair(s) NOT RUN" in last and all(c in last for c in v2_reg), (
+            f"the pass line does not name the fetch-v2 registry pairs nothing ran:\n{last}")
 
         planted = 0
 
