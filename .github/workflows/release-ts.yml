@@ -166,16 +166,19 @@ jobs:
           cd ts && pnpm publish --dry-run --access public --no-git-checks --tag "$dist_tag"
       # What the publish would upload: `pnpm publish` packs the tarball again,
       # and its own report of that tarball (sha512 integrity, sha1 shasum and
-      # file name) must equal the tarball the built-package check read.
+      # file name) must equal the tarball the built-package check read. The
+      # publish job runs the same step, word for word but for PACK_DIR, on its
+      # own fresh pack before it uploads.
       - name: the tarball a publish packs is the tarball the built-package check read (dry run)
         if: github.event_name == 'workflow_dispatch' && inputs.dry_run
         env:
           TAG_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          PACK_DIR: ${{ runner.temp }}/ua-pack
         run: |
           dist_tag="$(scripts/release-channel.sh get ts "$TAG_NAME" NPM_DIST_TAG)"
           shopt -s nullglob
-          tgz=("$RUNNER_TEMP"/ua-pack/*.tgz)
-          [ "${#tgz[@]}" -eq 1 ] || { echo "::error::wanted one tarball in $RUNNER_TEMP/ua-pack"; exit 1; }
+          tgz=("$PACK_DIR"/*.tgz)
+          [ "${#tgz[@]}" -eq 1 ] || { echo "::error::wanted one tarball in $PACK_DIR"; exit 1; }
           report="$(cd ts && pnpm publish --dry-run --json --access public --no-git-checks --tag "$dist_tag" 2> "$RUNNER_TEMP/tm-dry-publish.err")" || { cat "$RUNNER_TEMP/tm-dry-publish.err"; echo "::error::pnpm publish --dry-run --json failed"; exit 1; }
           read -r filename shasum integrity < <(python3 -c 'import json,sys; d=json.loads(sys.stdin.read()); print(d["filename"], d["shasum"], d["integrity"])' <<<"$report")
           want_sri="sha512-$(openssl dgst -sha512 -binary "${tgz[0]}" | base64 -w0)"
@@ -210,9 +213,10 @@ jobs:
       # This job builds again, so the built-package check runs again, on a
       # fresh pack of this build, right before the publish packs it once more
       # (`pnpm publish` packs the same bytes as `pnpm pack` from the same
-      # build: measured with pnpm 12.4.1, and checked in a dry run by the
-      # build job). The fresh pack must also equal the build job's tarball,
-      # and the verify job reads npm's copy against this sha256.
+      # build: measured with pnpm 12.4.1, checked in a dry run by the build
+      # job, and checked again in this job by the step before the upload).
+      # The fresh pack must also equal the build job's tarball, and the
+      # verify job reads npm's copy against this sha256.
       - name: no fixture key or test switch in a fresh pack of this build, and it is the build job's tarball
         id: material
         env:
@@ -233,6 +237,27 @@ jobs:
           echo "checked here: $sha256; checked in the build job: $BUILD_SHA256"
           [ "${#sha256}" -eq 64 ] && [ "$sha256" = "$BUILD_SHA256" ] || { echo "::error::this job's tarball is not the one the build job checked"; exit 1; }
           echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
+      # Before anything uploads: the build job's dry-run comparison, word for
+      # word but for PACK_DIR. `pnpm publish` packs the tarball again, and its
+      # own report of that tarball (sha512 integrity, sha1 shasum and file
+      # name) must equal the fresh pack this job's built-package check read,
+      # or the job fails here and nothing is published.
+      - name: the tarball a publish packs is the tarball the built-package check read
+        env:
+          TAG_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          PACK_DIR: ${{ runner.temp }}/tm-publish-pack
+        run: |
+          dist_tag="$(scripts/release-channel.sh get ts "$TAG_NAME" NPM_DIST_TAG)"
+          shopt -s nullglob
+          tgz=("$PACK_DIR"/*.tgz)
+          [ "${#tgz[@]}" -eq 1 ] || { echo "::error::wanted one tarball in $PACK_DIR"; exit 1; }
+          report="$(cd ts && pnpm publish --dry-run --json --access public --no-git-checks --tag "$dist_tag" 2> "$RUNNER_TEMP/tm-dry-publish.err")" || { cat "$RUNNER_TEMP/tm-dry-publish.err"; echo "::error::pnpm publish --dry-run --json failed"; exit 1; }
+          read -r filename shasum integrity < <(python3 -c 'import json,sys; d=json.loads(sys.stdin.read()); print(d["filename"], d["shasum"], d["integrity"])' <<<"$report")
+          want_sri="sha512-$(openssl dgst -sha512 -binary "${tgz[0]}" | base64 -w0)"
+          want_sha1="$(sha1sum "${tgz[0]}" | cut -d' ' -f1)"
+          echo "publish would pack: $filename $shasum $integrity"
+          echo "checked:            ${tgz[0]##*/} $want_sha1 $want_sri"
+          [ "$filename" = "${tgz[0]##*/}" ] && [ "$shasum" = "$want_sha1" ] && [ "$integrity" = "$want_sri" ] || { echo "::error::the tarball a publish packs is not the tarball the built-package check read"; exit 1; }
       - name: publish, under the mode's dist-tag (dev for a 2.0.0-dev.N, latest for a stable 2.N.N)
         env:
           TAG_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
