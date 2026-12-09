@@ -142,9 +142,10 @@ NAMES.
           the gated hooks, the test-runner gates and the test-key table names.
           Matched as whole words, case-sensitive, comments included. The union
           applies to every package, so one binding's name is caught in any.
-  hook    any other identifier ending `ForTest`, `ForTests`, `ForTesting`,
-          `_for_test`, `_for_tests` or `_for_testing` (the last three in any
-          case) that is not on its own binding's HOOK_ALLOWLIST. Each allowed
+  hook    any other identifier that contains `ForTest` (`ForTests`,
+          `ForTesting`, `…ForTestsOnly`) or `_for_test` in any case
+          (`_for_tests`, `_FOR_TESTS`, `…_for_tests_only`), anywhere in it,
+          and is not on its own binding's HOOK_ALLOWLIST. Each allowed
           hook carries the reason it stays and the file:line that shows it
           touches no trust, channel, revocation or verification path; a hook
           that touches one moves out of the package instead. Every package
@@ -377,10 +378,13 @@ def allowlist_problems(root: str, allowlist: dict[str, dict[str, tuple[str, str]
     return out
 
 
+# A whole identifier that contains `ForTest` (so `ForTests`, `ForTesting`,
+# `…ForTestsOnly`) or `_for_test` in any case (`_for_tests`, `_FOR_TESTS`),
+# anywhere in it.
 HOOK_NAME = re.compile(
     rb"(?<![A-Za-z0-9_])[A-Za-z0-9_]*"
-    rb"(?:ForTest(?:s|ing)?|_[Ff][Oo][Rr]_[Tt][Ee][Ss][Tt](?:[Ss]|[Ii][Nn][Gg])?)"
-    rb"(?![A-Za-z0-9_])")
+    rb"(?:ForTest|_[Ff][Oo][Rr]_[Tt][Ee][Ss][Tt])"
+    rb"[A-Za-z0-9_]*")
 
 # Go: the platforms and tag sets a consumer builds, and the seams tag.
 GO_PLATFORMS = (("linux", "amd64"), ("linux", "arm64"), ("darwin", "arm64"))
@@ -1829,6 +1833,12 @@ def plants() -> list[Plant]:
                    b"DEADLINE_FOR_TESTS", "FAIL", (" hook DEADLINE_FOR_TESTS -",), ("hook",)))
     P.append(Plant("hook: an unlisted ForTesting name", "go", {"p/zz.go": b"package p\n\nfunc resetForTesting() {}\n"},
                    b"resetForTesting", "FAIL", (" hook resetForTesting -",), ("hook",)))
+    P.append(Plant("hook: a name with ForTests inside it", "npm",
+                   {"package/dist/zz.js": b"export function resetForTestsOnly() {}\n"},
+                   b"resetForTestsOnly", "FAIL", (" hook resetForTestsOnly -",), ("hook",)))
+    P.append(Plant("hook: a name with _for_tests inside it", "wheel",
+                   {"chtypes/zz.py": b"def reset_for_tests_only():\n    pass\n"},
+                   b"reset_for_tests_only", "FAIL", (" hook reset_for_tests_only -",), ("hook",)))
     P.append(Plant("hook: another binding's allowed name", "wheel", {"chtypes/zz.py": b"def resetSetupForTests(): pass\n"},
                    b"resetSetupForTests", "FAIL", (" hook resetSetupForTests -",), ("hook",)))
     # The import rule, every form.
