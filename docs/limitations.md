@@ -35,6 +35,14 @@ Detect the intersection at compile time and decline it rather than mispreview:
 
 A gateway that previews the intersection anyway shows a row that cannot exist.
 
+## A preview checks only the table it is given
+
+This is a known limitation of chtypes 2.0. A preview evaluates an insert against one table: the one whose `CREATE TABLE` statement you compiled. It does not evaluate anything else the insert would set off on a server. A materialized view that reads from that table is not evaluated, and neither are the view's query, the view's target table, or any views chained after it. On a server, an INSERT runs each of those too, and any of them can refuse it.
+
+So an accepted preview says nothing about whether those views and their target tables would accept the insert. A filter you compile yourself, such as a copy of a view's `WHERE`, is evaluated as that filter only. It does not stand in for the view.
+
+If you need to know whether the whole insert would succeed, views included, insert through the server.
+
 ## Declined by design
 
 Each of these is `unsupported` — an `UnsupportedError`, `Error::Unsupported`, or the `unsupported` outcome. None of them is a rejection, and none is a defect.
