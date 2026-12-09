@@ -1697,6 +1697,17 @@ def all_member_bytes(path: str, exclude: tuple[str, ...] = ()) -> bytes:
     return out
 
 
+def member_paths(path: str) -> set[str]:
+    """The paths a synthetic package holds: a Go module folder's files, or an
+    archive's member names."""
+    if os.path.isdir(path):
+        return {os.path.relpath(os.path.join(d, n), path) for d, _, ns in os.walk(path) for n in ns}
+    data = read_public(path)
+    if data.startswith(b"PK"):
+        return set(zipfile.ZipFile(io.BytesIO(data)).namelist())
+    return set(tarfile.open(fileobj=io.BytesIO(gzip.decompress(data)), mode="r:").getnames())
+
+
 @dataclass
 class Plant:
     label: str
@@ -2063,7 +2074,10 @@ def selftest() -> int:
                        f"plant {p.label}: the package did not change")
             if p.needle:
                 expect(p.needle in tb_p, f"plant {p.label}: the needle is not in the planted package")
-                expect(p.needle not in tb_c or p.expect == "PASS" or p.drop, f"plant {p.label}: the needle is already in the control")
+                expect(p.needle not in tb_c or p.expect == "PASS", f"plant {p.label}: the needle is already in the control")
+            for d in p.drop:
+                expect(d in member_paths(control) and d not in member_paths(path),
+                       f"plant {p.label}: {d} is not in the control, or is still in the planted package")
             r = check_one(root, p.fmt, path)
             started += 1
             out = r.output()
