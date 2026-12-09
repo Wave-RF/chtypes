@@ -8,9 +8,9 @@ import hashlib
 import pytest
 
 import chtypes
+from _fixture_keys import TEST_KEYS
 from chtypes import FetchOptions, UsageError
 from chtypes._ocifetch import _channel
-from chtypes._ocifetch import _constants as C
 
 
 @pytest.fixture(autouse=True)
@@ -23,7 +23,7 @@ def _overridable() -> object:
 
 
 def test_a_hex_key_becomes_a_record_whose_key_id_is_derived() -> None:
-    key = C.TEST_KEYS[0]
+    key = TEST_KEYS[0]
     (record,) = FetchOptions(trusted_keys=(key["ed25519_hex"],))._trusted_keys() or ()
     raw = bytes.fromhex(key["ed25519_hex"])
     assert record.public_key == raw

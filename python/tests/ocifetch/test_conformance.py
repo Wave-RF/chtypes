@@ -40,12 +40,12 @@ import pytest
 
 import chtypes._ocifetch._ensure as _ensure_module
 import chtypes._ocifetch._http as _http_module
+from _fetch_seams import fixture_trusted_keys
 from chtypes.__main__ import _published_tags
 from chtypes._ocifetch import _channel
 from chtypes._ocifetch import _constants as C
 from chtypes._ocifetch._dsse import (
     TrustedKey,
-    fixture_trusted_keys,
     release_trusted_keys,
     verify_bundle,
 )

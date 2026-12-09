@@ -12,10 +12,10 @@ from pathlib import Path
 import pytest
 
 import chtypes._ocifetch._http as http_module
+from _fetch_seams import fixture_trusted_keys
 from chtypes import FetchOptions, Registry, UsageError
 from chtypes._ocifetch import _channel
 from chtypes._ocifetch import _constants as C
-from chtypes._ocifetch._dsse import fixture_trusted_keys
 
 
 @pytest.fixture(autouse=True)

@@ -16,6 +16,8 @@ from pathlib import Path
 import pytest
 
 import chtypes._ocifetch._http as http_module
+from _fetch_seams import fixture_trusted_keys
+from _fixture_keys import TEST_KEYS
 from chtypes._abi2._decls import CHS_ABI_FINGERPRINT
 from chtypes._ocifetch import _channel
 from chtypes._ocifetch import _constants as C
@@ -164,12 +166,10 @@ def test_the_dev_channel_ignores_every_override_naming_each_once(
     """r6: no override. Every base, trust and unsigned setting, from the
     environment and from the options, is ignored, and each is named exactly once
     per process, however many calls see it."""
-    test_key = C.TEST_KEYS[0]["ed25519_hex"]
+    test_key = TEST_KEYS[0]["ed25519_hex"]
     monkeypatch.setenv(C.ENV_BASES_NAME, "http://127.0.0.1:9/chtypes/v1")
     monkeypatch.setenv(C.ENV_TRUSTED_KEYS_NAME, str(test_key))
     monkeypatch.setenv(C.ENV_ALLOW_UNSIGNED_NAME, "1")
-    from chtypes._ocifetch._dsse import fixture_trusted_keys
-
     options = Options(
         bases=("http://127.0.0.1:9/x",),
         trusted_keys=fixture_trusted_keys(),
