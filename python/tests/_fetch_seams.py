@@ -5,7 +5,8 @@ no state and no selector. Every reader in the package looks it up as the module
 attribute `_channel.active` each time it reads, so each switch here replaces
 that attribute with a function returning the contract it selects, and returns
 the function that puts the previous one back. Switches nest: a restore undoes
-only its own switch.
+only its own switch. `tests/conftest.py` proves, before any test runs, that
+every switch reaches the package's readers (`_seams_sentinel.py`).
 
 The fixture test key is generated into `_fixture_keys.py`, here in `tests/`,
 never into the shipped constants; `fixture_trusted_keys` turns it into
