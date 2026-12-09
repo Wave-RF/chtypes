@@ -2543,16 +2543,23 @@ def _link_plant(relpath: str) -> Any:
     return apply
 
 
-# An injection: a newline ends the Go line comment the value used to
-# be written into, and the rest is package-level Go that adds the test key to
-# the default trust list at init.
+# An injection: a newline ends the Go line comment the value used to be
+# written into, and the rest is package-level Go that replaces the release key
+# with the test key at init. Compiled against the generator from before this
+# rule, it made the production channels trust the test key at run time (they
+# share ReleaseKeys' backing array). The selftest requires --write and --check
+# to refuse it by name, and the append form too.
 COMMENT_INJECTION = (
     "CHTYPES_BASES\n"
     "func init() {\n"
-    "\tReleaseKeys = append(ReleaseKeys, ReleaseKey{KeyID: TestKeys[0].KeyID, Ed25519Hex: TestKeys[0].Ed25519Hex})\n"
+    "\tReleaseKeys[0] = ReleaseKey{KeyID: TestKeys[0].KeyID, Ed25519Hex: TestKeys[0].Ed25519Hex}\n"
     "}\n"
     "\n"
     "//"
+)
+COMMENT_INJECTION_APPEND = COMMENT_INJECTION.replace(
+    "ReleaseKeys[0] = ReleaseKey{KeyID: TestKeys[0].KeyID, Ed25519Hex: TestKeys[0].Ed25519Hex}",
+    "ReleaseKeys = append(ReleaseKeys, ReleaseKey{KeyID: TestKeys[0].KeyID, Ed25519Hex: TestKeys[0].Ed25519Hex})",
 )
 
 
@@ -2593,6 +2600,8 @@ def _render_plants() -> list[tuple[str, Any, str, str]]:
 
     return [
         ("a Go line comment ended by a newline in registry.env_bases, then code", env_bases_unconstrained_by_schema,
+         "registry.env_bases is 'CHTYPES_BASES\\nfunc init()", "only as an environment variable name"),
+        ("the same injection in its append form", put(("registry", "env_bases"), COMMENT_INJECTION_APPEND),
          "registry.env_bases is 'CHTYPES_BASES\\nfunc init()", "only as an environment variable name"),
         ("an astral character in env.cache", put(("env", "cache"), "CHTYPES_CACHE\U0001F600"),
          "env.cache is 'CHTYPES_CACHE\U0001F600'", "only as an environment variable name"),
