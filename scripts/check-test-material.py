@@ -88,10 +88,14 @@ THE PACKAGES, and what "shipped" means for each:
          found by walking go/ the way `./...` does (testdata/, folders
          starting with `_` or `.`, and nested modules skipped), whether or not
          a listed platform compiles it, so a package that only another
-         platform builds is read too; less the test seams: the files compiled
-         only when `chtypes_testseams` is set. The tag control: at least one
-         such file must exist, and the listing must place every one of them
-         outside every untagged build, or the run is REFUSED.
+         platform builds is read too; less the test seams: the files the
+         listing compiles only when `chtypes_testseams` is set AND whose own
+         `//go:build` line requires it (the tag alone, or a conjunction `&&`
+         with it as a term), so they compile on no platform without the tag.
+         A file the tag merely enables (`chtypes_testseams || windows`) is
+         read like any other. The tag control: at least one such file must
+         exist, and the listing must place every one of them outside every
+         untagged build, or the run is REFUSED.
 
 Every member is read as bytes; nothing is parsed as a language except a
 shipped `.py` file for the import rule (Python's own `ast`; a file it cannot
@@ -194,9 +198,10 @@ and one 1,984-byte key) and synthetic packages of every format: a control that
 passes; a key plant, a switch plant and an empty package per format; a plant
 per key class, per encoding and per name rule; nested archives, an archive two
 levels deep and a member compressed with xz; every hook and import rule form;
-Go's untagged, linked-only, darwin-only and windows-only files, a windows-only
-package, the folders the walk skips, a tagged file that must pass and a
-missing seams file; the source rules; the gate; the CI
+Go's untagged, linked-only, darwin-only and windows-only files, a file only
+darwin embeds, a windows-only package, the folders the walk skips, a file the
+seams tag merely enables, tagged files that must pass and a missing seams
+file; the source rules; the gate; the CI
 plants; and `--sums`. Each plant must change its target (its package's sha256
 differs from the control's, the needle is in the planted bytes and not in the
 control's) and flip the verdict. Then every guard is deleted in turn and at
@@ -370,7 +375,7 @@ GUARDS = (
     "name", "key-hex", "key-hex-in-order", "key-0x", "key-decimal", "key-base64",
     "key-base64-in-order", "key-raw", "key-id", "key-id-in-order", "switch", "hook",
     "import", "nested", "unread-compressed", "empty", "missing-format", "key-floor",
-    "go-control", "go-union", "go-walk", "gate-result", "gate-record",
+    "go-control", "go-union", "go-walk", "go-seam-expr", "gate-result", "gate-record",
     "source-test-constraint", "source-outputs",
 )
 DISABLED: set[str] = set()
@@ -941,6 +946,64 @@ def go_walk(go_dir: str) -> set[str]:
     return out
 
 
+GO_EXPR_TOKEN = re.compile(r"\s*(\(|\)|&&|\|\||!|[A-Za-z0-9_.]+)")
+
+
+def requires_seams_tag(expr: str) -> bool:
+    """Whether a `//go:build` expression is the seams tag alone, or a
+    conjunction (`&&`) one of whose terms is: the only shapes that compile on
+    no platform without the tag. Anything else that mentions the tag
+    (`chtypes_testseams || windows`, `!chtypes_testseams`) is not a seam."""
+    toks: list[str] = []
+    i, text = 0, expr.strip()
+    while i < len(text):
+        m = GO_EXPR_TOKEN.match(text, i)
+        if not m:
+            return False
+        toks.append(m.group(1))
+        i = m.end()
+
+    def implies(t: list[str]) -> bool:
+        while len(t) >= 2 and t[0] == "(":
+            depth = 0
+            for j, x in enumerate(t):
+                depth += (x == "(") - (x == ")")
+                if depth == 0:
+                    break
+            if j != len(t) - 1:
+                break
+            t = t[1:-1]
+        parts: list[list[str]] = [[]]
+        depth = 0
+        for x in t:
+            depth += (x == "(") - (x == ")")
+            if depth == 0 and x == "||":
+                return False
+            if depth == 0 and x == "&&":
+                parts.append([])
+            else:
+                parts[-1].append(x)
+        if len(parts) == 1:
+            return t == [SEAMS_TAG]
+        return any(implies(q) for q in parts)
+
+    return implies(toks)
+
+
+def is_seam(path: str) -> bool:
+    """A file the listing compiles only with the seams tag counts as a test
+    seam only when its own `//go:build` line requires the tag."""
+    if not on("go-seam-expr"):
+        return True
+    if private_name(path):
+        return False
+    try:
+        c = go_constraint(read_public(path).decode("utf-8", "replace"))
+    except OSError:
+        return False
+    return c is not None and requires_seams_tag(c)
+
+
 def read_go_package(go_dir: str, problems: list[str]) -> Package | None:
     label = f"go:{os.path.basename(os.path.normpath(go_dir))}"
     pkg = Package("go", label)
@@ -969,9 +1032,14 @@ def read_go_package(go_dir: str, problems: list[str]) -> Package | None:
         pkgs = go_list(go_dir, "linux", "amd64", tags, problems)
         if pkgs is not None:
             tagged |= go_files(pkgs, GO_COMPILED_FIELDS)
-    seams = tagged - compiled
+    tag_only = tagged - compiled
+    seams = {f for f in tag_only if is_seam(f)}
     extra = go_walk(go_dir) - compiled - seams if on("go-walk") else set()
     rel = lambda p: os.path.relpath(p, real_root)  # noqa: E731
+    if tag_only - seams:
+        pkg.census_extra.append(
+            f"census: go {len(tag_only - seams)} files compiled only with -tags {SEAMS_TAG} whose //go:build "
+            "line does not require it, read: " + ", ".join(sorted(rel(p) for p in tag_only - seams)))
     pkg.census_extra.append(
         "census: go test seams (compiled only with -tags " + SEAMS_TAG + ", excluded): "
         + (", ".join(sorted(rel(p) for p in seams)) if seams else "none"))
@@ -1664,6 +1732,21 @@ def plants() -> list[Plant]:
              th.encode(), "PASS", ("p/seams.go, p/zz.go",), ()),
     ):
         P.append(Plant(label, "go", {"p/zz.go": content}, needle, exp, names, guards))
+    # A file only a darwin build embeds: no walk reads a .txt, so only the
+    # darwin listing names it.
+    P.append(Plant("Go: a file embedded only on darwin holding the key", "go",
+                   {"p/zz.go": b"//go:build darwin\n\npackage p\n\nimport _ \"embed\"\n\n//go:embed zz.txt\nvar zz string\n",
+                    "p/zz.txt": th.encode() + b"\n"},
+                   th.encode(), "FAIL", (f"p/zz.txt:1 key hex {kt}",), ("go-union",)))
+    # A seam is a file whose own //go:build line requires the tag: one the tag
+    # merely enables on the listed platforms is read like any other.
+    P.append(Plant("Go: a file under `chtypes_testseams || windows` holding a switch", "go",
+                   {"p/zz.go": b"//go:build chtypes_testseams || windows\n\npackage p\n\n// see UseDevChannelForTests\n"},
+                   b"UseDevChannelForTests", "FAIL", ("p/zz.go:5 switch UseDevChannelForTests -",), ("go-seam-expr",)))
+    P.append(Plant("Go: a conjunction with the test-seams tag passes", "go",
+                   {"p/zz.go": b"//go:build linux && (chtypes_testseams && !windows)\n\npackage p\n\n"
+                               b"// see UseDevChannelForTests\n"},
+                   b"UseDevChannelForTests", "PASS", ("p/seams.go, p/zz.go",), ()))
     # A whole package that no listed platform compiles: `go list ./...` names
     # no package there, so only the walk finds it.
     P.append(Plant("Go: a windows-only package holding a switch", "go",
