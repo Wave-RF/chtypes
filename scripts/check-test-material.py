@@ -80,15 +80,18 @@ THE PACKAGES, and what "shipped" means for each:
          that file, and docs.rs builds from it.
   go     Go has no package file: the module zip is the whole go/ tree, test
          source included by design, and the Go toolchain compiles only part of
-         it. So shipped means COMPILED: every file `go list -deps` names for the
-         module's own packages on linux/amd64, linux/arm64 and darwin/arm64,
-         each with no tag and with `chtypes_linked` (Go, C, header, assembly,
-         syso and embedded files), plus go.mod, plus every non-test file no
-         listed platform compiles (it compiles on some other platform), less
-         the test seams: the files compiled only when `chtypes_testseams` is
-         set. The tag control: at least one such file must exist, and the
-         listing must place every one of them outside every untagged build,
-         or the run is REFUSED.
+         it. So shipped means what a consumer's build can compile: every file
+         `go list -deps` names for the module's own packages on linux/amd64,
+         linux/arm64 and darwin/arm64, each with no tag and with
+         `chtypes_linked` (Go, C, header, assembly, syso and embedded files),
+         plus go.mod, plus every other non-test source file (GO_SOURCE_EXTS)
+         found by walking go/ the way `./...` does (testdata/, folders
+         starting with `_` or `.`, and nested modules skipped), whether or not
+         a listed platform compiles it, so a package that only another
+         platform builds is read too; less the test seams: the files compiled
+         only when `chtypes_testseams` is set. The tag control: at least one
+         such file must exist, and the listing must place every one of them
+         outside every untagged build, or the run is REFUSED.
 
 Every member is read as bytes; nothing is parsed as a language except a
 shipped `.py` file for the import rule (Python's own `ast`; a file it cannot
@@ -191,8 +194,9 @@ and one 1,984-byte key) and synthetic packages of every format: a control that
 passes; a key plant, a switch plant and an empty package per format; a plant
 per key class, per encoding and per name rule; nested archives, an archive two
 levels deep and a member compressed with xz; every hook and import rule form;
-Go's untagged, linked-only, darwin-only and windows-only files, a tagged file
-that must pass and a missing seams file; the source rules; the gate; the CI
+Go's untagged, linked-only, darwin-only and windows-only files, a windows-only
+package, the folders the walk skips, a tagged file that must pass and a
+missing seams file; the source rules; the gate; the CI
 plants; and `--sums`. Each plant must change its target (its package's sha256
 differs from the control's, the needle is in the planted bytes and not in the
 control's) and flip the verdict. Then every guard is deleted in turn and at
@@ -329,7 +333,10 @@ GO_TAG_SETS = ("", "chtypes_linked")
 SEAMS_TAG = "chtypes_testseams"
 GO_COMPILED_FIELDS = ("GoFiles", "CgoFiles", "CFiles", "CXXFiles", "MFiles", "HFiles", "FFiles",
                       "SFiles", "SwigFiles", "SwigCXXFiles", "SysoFiles", "EmbedFiles")
-GO_IGNORED_FIELDS = ("IgnoredGoFiles", "IgnoredOtherFiles")
+# Every file name ending the go command builds from (go/build's source
+# kinds): Go, C, C++, Objective-C, headers, Fortran, assembly, SWIG and syso.
+GO_SOURCE_EXTS = (".go", ".c", ".cc", ".cpp", ".cxx", ".m", ".h", ".hh", ".hpp", ".hxx",
+                  ".f", ".F", ".for", ".f90", ".s", ".S", ".sx", ".swig", ".swigcxx", ".syso")
 
 # The generated test-only outputs (written by scripts/fetch-v1/gen-constants.py):
 # each holds the fixture test-key table and must sit on no shipped path.
@@ -363,7 +370,7 @@ GUARDS = (
     "name", "key-hex", "key-hex-in-order", "key-0x", "key-decimal", "key-base64",
     "key-base64-in-order", "key-raw", "key-id", "key-id-in-order", "switch", "hook",
     "import", "nested", "unread-compressed", "empty", "missing-format", "key-floor",
-    "go-control", "go-union", "go-ignored", "gate-result", "gate-record",
+    "go-control", "go-union", "go-walk", "gate-result", "gate-record",
     "source-test-constraint", "source-outputs",
 )
 DISABLED: set[str] = set()
@@ -879,7 +886,7 @@ def read_archive_package(fmt: str, path: str, problems: list[str]) -> Package | 
 
 
 def go_list(go_dir: str, goos: str, goarch: str, tags: str, problems: list[str]) -> list[dict] | None:
-    fields = ",".join(("ImportPath", "Name", "Dir", "Module") + GO_COMPILED_FIELDS + GO_IGNORED_FIELDS)
+    fields = ",".join(("ImportPath", "Name", "Dir", "Module") + GO_COMPILED_FIELDS)
     cmd = ["go", "list", "-deps", f"-json={fields}", f"-tags={tags}", "./..."]
     env = dict(os.environ, GOOS=goos, GOARCH=goarch, CGO_ENABLED="1", GOFLAGS="", GOWORK="off")
     try:
@@ -916,6 +923,24 @@ def go_files(pkgs: list[dict], fields: tuple[str, ...]) -> set[str]:
     return out
 
 
+def go_walk(go_dir: str) -> set[str]:
+    """Every non-test source file of the module under `go_dir`, found by
+    walking it the way the go command's `./...` does: testdata/, folders
+    whose names start with `_` or `.`, and nested modules (a folder with its
+    own go.mod) are skipped. Whether any platform compiles a file plays no
+    part, so a package that no listed platform builds is read too."""
+    out: set[str] = set()
+    for dirpath, dirnames, filenames in os.walk(go_dir):
+        dirnames[:] = sorted(d for d in dirnames
+                             if d != "testdata" and not d.startswith(("_", "."))
+                             and not os.path.isfile(os.path.join(dirpath, d, "go.mod")))
+        real = os.path.realpath(dirpath)
+        for name in filenames:
+            if name.endswith(GO_SOURCE_EXTS) and not name.endswith("_test.go"):
+                out.add(os.path.normpath(os.path.join(real, name)))
+    return out
+
+
 def read_go_package(go_dir: str, problems: list[str]) -> Package | None:
     label = f"go:{os.path.basename(os.path.normpath(go_dir))}"
     pkg = Package("go", label)
@@ -927,7 +952,6 @@ def read_go_package(go_dir: str, problems: list[str]) -> Package | None:
         return pkg
     real_root = os.path.realpath(go_dir)
     compiled: set[str] = set()
-    ignored: set[str] = set()
     listed_any = False
     for goos, goarch in GO_PLATFORMS:
         for tags in GO_TAG_SETS:
@@ -940,14 +964,13 @@ def read_go_package(go_dir: str, problems: list[str]) -> Package | None:
             files = go_files(pkgs, GO_COMPILED_FIELDS)
             pkg.census_extra.append(f"census: go {goos}/{goarch} tags=[{tags}] {len(pkgs)} packages, {len(files)} files compiled")
             compiled |= files
-            ignored |= {f for f in go_files(pkgs, GO_IGNORED_FIELDS) if not f.endswith("_test.go")}
     tagged: set[str] = set()
     for tags in (SEAMS_TAG, "chtypes_linked," + SEAMS_TAG):
         pkgs = go_list(go_dir, "linux", "amd64", tags, problems)
         if pkgs is not None:
             tagged |= go_files(pkgs, GO_COMPILED_FIELDS)
     seams = tagged - compiled
-    extra = ignored - compiled - seams if on("go-ignored") else set()
+    extra = go_walk(go_dir) - compiled - seams if on("go-walk") else set()
     rel = lambda p: os.path.relpath(p, real_root)  # noqa: E731
     pkg.census_extra.append(
         "census: go test seams (compiled only with -tags " + SEAMS_TAG + ", excluded): "
@@ -1636,11 +1659,25 @@ def plants() -> list[Plant]:
             ("Go: a linked-only file holding the key", b"//go:build chtypes_linked && linux\n\npackage p\n\nconst k = \"" + th.encode() + b"\"\n",
              th.encode(), "FAIL", (f"p/zz.go:5 key hex {kt}",), ("go-union",)),
             ("Go: a windows-only file holding the key", b"//go:build windows\n\npackage p\n\nconst k = \"" + th.encode() + b"\"\n",
-             th.encode(), "FAIL", (f"p/zz.go:5 key hex {kt}",), ("go-ignored",)),
+             th.encode(), "FAIL", (f"p/zz.go:5 key hex {kt}",), ("go-walk",)),
             ("Go: a test-seams file holding the key passes", b"//go:build chtypes_testseams\n\npackage p\n\nconst k2 = \"" + th.encode() + b"\"\n",
              th.encode(), "PASS", ("p/seams.go, p/zz.go",), ()),
     ):
         P.append(Plant(label, "go", {"p/zz.go": content}, needle, exp, names, guards))
+    # A whole package that no listed platform compiles: `go list ./...` names
+    # no package there, so only the walk finds it.
+    P.append(Plant("Go: a windows-only package holding a switch", "go",
+                   {"internal/winonly/w.go": b"//go:build windows\n\npackage winonly\n\n// see UseDevChannelForTests\n"},
+                   b"UseDevChannelForTests", "FAIL", ("internal/winonly/w.go:5 switch UseDevChannelForTests -",),
+                   ("go-walk",)))
+    # What the walk skips, as `./...` does: testdata/, `_` and `.` folders, and
+    # a nested module. Each holds a switch name, and the run passes.
+    skipped = b"package q\n\n// see UseDevChannelForTests\n"
+    P.append(Plant("Go: testdata, `_` and `.` folders and a nested module are not read", "go",
+                   {"p/testdata/q.go": skipped, "_tools/q.go": skipped, ".cache/q.go": skipped,
+                    "nested/go.mod": b"module example.com/nested\n\ngo 1.21\n", "nested/q.go": skipped},
+                   b"UseDevChannelForTests", "PASS", ("census: go 0 non-test files no listed platform compiles",
+                                                      " 0 hits"), ()))
     P.append(Plant("Go: no test-seams file", "go", {}, b"", "REFUSED",
                    ("tag control has nothing to prove",), ("go-control",), drop=("p/seams.go",)))
     # Empty packages.
