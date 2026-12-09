@@ -53,10 +53,13 @@ this check's:
     .github/workflows itself, written as its plain path. Nothing under
     .github/workflows or .github/actions is a symlink.
   - A run that mentions cargo-audit, or runs `cargo audit`, is exactly the
-    pinned install line, a newline, AUDIT_RUN and a newline, in a step whose
+    pinned install line, the assertion line AUDIT_ASSERT with the install's
+    version, and AUDIT_RUN, each followed by a newline, in a step whose
     keys are only name, id, continue-on-error and run; no action is handed
     cargo-audit; there is at least one install and one version in all.
-    (cargo-audit has no run-time assertion, so this is its only check.)
+    The installed cargo-audit is then checked at run time by the assertion
+    script's --cargo-audit mode, which the exact form above requires between
+    the install and the audit, with the install's own version.
   - No rust-toolchain or rust-toolchain.toml, by any case, at any depth of the
     repository, and no .cargo/config or .cargo/config.toml (nor a .cargo that
     is a file or a link). The assertion reads the folders from where it runs
@@ -144,6 +147,7 @@ ASSERT_SELFTEST = f"{ASSERT_SCRIPT} --selftest"
 USES_RUST = re.compile(r"\b(cargo|rustc|rustdoc)\b")
 FULL = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 AUDIT_INSTALL = re.compile(r'cargo install cargo-audit --locked --version "=([0-9]+\.[0-9]+\.[0-9]+)"')
+AUDIT_ASSERT = f'{ASSERT_SCRIPT} --cargo-audit "{{}}"'
 AUDIT_RUN = 'cd rust && "$HOME/.cargo/bin/cargo-audit" audit'
 AUDIT_MENTION = re.compile(r"cargo-audit|(^|&&|\|\||[;|({`]|\$\()\s*cargo\s+audit\b", re.MULTILINE)
 AUDIT_STEP_KEYS = {"name", "id", "continue-on-error", "run"}
@@ -249,7 +253,8 @@ def describe(step):
 
 def is_assertion(step):
     return (isinstance(step, dict) and isinstance(step.get("run"), str)
-            and "assert-rust-toolchain.sh" in step["run"] and step["run"] != ASSERT_SELFTEST)
+            and "assert-rust-toolchain.sh" in step["run"] and step["run"] != ASSERT_SELFTEST
+            and not AUDIT_INSTALL.match(step["run"]))  # the cargo-audit step, read by Checker.audit
 
 
 class Checker:
@@ -350,10 +355,24 @@ class Checker:
             return
         lines = run.split("\n")
         m = AUDIT_INSTALL.fullmatch(lines[0])
-        if not (m and run == f"{lines[0]}\n{AUDIT_RUN}\n"):
+        if m:
+            want = AUDIT_ASSERT.format(m.group(1))
+            if run == f"{lines[0]}\n{AUDIT_RUN}\n":
+                self.fail(f"{where}: the cargo-audit step has no `{want}` line between the install and the audit run")
+                return
+            if run == f"{lines[0]}\n{AUDIT_RUN}\n{want}\n":
+                self.fail(f"{where}: the cargo-audit assertion `{want}` comes after the audit run, not before it")
+                return
+            asked = re.fullmatch(re.escape(AUDIT_ASSERT).replace(re.escape("{}"), "([0-9]+\\.[0-9]+\\.[0-9]+)"),
+                                 lines[1] if len(lines) > 1 else "")
+            if asked and asked.group(1) != m.group(1) and run == f"{lines[0]}\n{lines[1]}\n{AUDIT_RUN}\n":
+                self.fail(f"{where}: the cargo-audit assertion asks for {asked.group(1)}, but the install pins {m.group(1)}")
+                return
+        if not (m and run == f"{lines[0]}\n{AUDIT_ASSERT.format(m.group(1))}\n{AUDIT_RUN}\n"):
             self.fail(
                 f"{where}: a run that mentions cargo-audit or runs cargo audit is not exactly "
-                f'`cargo install cargo-audit --locked --version "=X.Y.Z"` then `{AUDIT_RUN}`: {run[:240]!r}'
+                f'`cargo install cargo-audit --locked --version "=X.Y.Z"`, then '
+                f"`{AUDIT_ASSERT.format('X.Y.Z')}` with the same version, then `{AUDIT_RUN}`: {run[:240]!r}"
             )
             return
         extra = sorted(str(k) for k in step if k not in AUDIT_STEP_KEYS)
@@ -622,6 +641,7 @@ def selftest():
             print(f"selftest FAIL: ci.yml should hold one cargo-audit install to plant on, not {installs}")
             return 1
         audit_line = f'cargo install cargo-audit --locked --version "={installs[0]}"'
+        audit_assert = AUDIT_ASSERT.format(installs[0])
 
         def edit(fname, old, new, count=1, regex=False):
             def plant(d):
@@ -921,9 +941,16 @@ def selftest():
              "the cargo-audit step carries ['env']", "ci.yml"),
             ("cargo-audit handed to an action", steps("- uses: taiki-e/install-action@" + "0" * 40, "  with:", "    tool: cargo-audit"),
              "hands cargo-audit to an action", "planted.yml"),
-            ("no cargo-audit install", edit("ci.yml", f"          {audit_line}\n          {AUDIT_RUN}\n", "          echo none\n"),
+            ("no cargo-audit install", edit("ci.yml", f"          {audit_line}\n          {audit_assert}\n          {AUDIT_RUN}\n", "          echo none\n"),
              "no cargo-audit install found", "workflows"),
-            ("two cargo-audit versions", steps(f'- run: |\n          cargo install cargo-audit --locked --version "=0.22.0"\n          {AUDIT_RUN}'),
+            ("the cargo-audit assertion missing", edit("ci.yml", f"          {audit_assert}\n", ""),
+             "has no `scripts/assert-rust-toolchain.sh --cargo-audit \"0.23.0\"` line between the install and the audit run", "ci.yml"),
+            ("the cargo-audit assertion for another version", edit("ci.yml", audit_assert, AUDIT_ASSERT.format("0.22.0")),
+             "the cargo-audit assertion asks for 0.22.0, but the install pins 0.23.0", "ci.yml"),
+            ("the cargo-audit assertion after the audit run",
+             edit("ci.yml", f"          {audit_assert}\n          {AUDIT_RUN}\n", f"          {AUDIT_RUN}\n          {audit_assert}\n"),
+             "comes after the audit run, not before it", "ci.yml"),
+            ("two cargo-audit versions", steps(f'- run: |\n          cargo install cargo-audit --locked --version "=0.22.0"\n          {AUDIT_ASSERT.format("0.22.0")}\n          {AUDIT_RUN}'),
              "cargo-audit installs at", "workflows"),
             ("a run that is not a string", steps("- run: [a]"), "run is not a string", "planted.yml"),
             # -- files

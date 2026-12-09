@@ -8,8 +8,11 @@
 #                                                patch, from the toolchain the install step installed
 #   scripts/assert-rust-toolchain.sh 1.87        the same, for a matrix leg that names rust-version
 #                                                itself (any other MAJOR.MINOR is refused)
-#   scripts/assert-rust-toolchain.sh --selftest  plant each failure with fake cargo, rustc, rustdoc and
-#                                                rustup on PATH, and require each one's own message
+#   scripts/assert-rust-toolchain.sh --cargo-audit X.Y.Z
+#                                                the cargo-audit the install step put in
+#                                                $HOME/.cargo/bin reports exactly X.Y.Z
+#   scripts/assert-rust-toolchain.sh --selftest  plant each failure with fake cargo, rustc, rustdoc,
+#                                                rustup and cargo-audit, and require each one's own message
 #
 # WHY. scripts/check-rust-toolchain-pin.py reads the workflows, but which
 # toolchain runs is settled at run time: a job's or step's env, the shell,
@@ -47,6 +50,11 @@
 #     working directory or below it.
 # Below the working directory, .git and node_modules are not read: cargo runs
 # in neither.
+#
+# --cargo-audit X.Y.Z: `$HOME/.cargo/bin/cargo-audit --version` prints its name
+# and version (`cargo-audit 0.23.0`; through `cargo audit` the name reads
+# `cargo-audit-audit`); the last word of the output must be exactly X.Y.Z. It
+# fails if the binary is missing, not executable, fails or prints nothing.
 #
 # What it does not see: a toolchain switch in a later step (a run that calls
 # rustup, or writes GITHUB_ENV, GITHUB_PATH or a toolchain file, after this
@@ -602,14 +610,127 @@ selftest() {
     fi
   done
 
+  audit_selftest "$tmp"
+  bad=$((bad + AUDIT_BAD))
   if [ "$bad" -ne 0 ]; then
-    echo "assert-rust-toolchain selftest: $bad of $((n + 4)) cases wrong"
+    echo "assert-rust-toolchain selftest: $bad of $((n + 4 + AUDIT_N)) cases wrong"
     return 1
   fi
-  echo "assert-rust-toolchain selftest: all $n planted failures refused, each with its own line; the stable, msrv, rust-version-leg and harmless-config controls pass"
+  echo "assert-rust-toolchain selftest: all $n planted failures refused, each with its own line; the stable, msrv, rust-version-leg and harmless-config controls pass; $AUDIT_N cargo-audit cases, controls included, give the verdict planted"
+}
+
+# audit_assert <X.Y.Z>: the cargo-audit the install step put in $HOME/.cargo/bin
+# reports exactly that version.
+audit_assert() {
+  local want=${1:-} bin="${HOME:-}/.cargo/bin/cargo-audit" out last
+  local -a words
+  if ! [[ $want =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "FAIL the cargo-audit version asked for is '$want', not X.Y.Z"
+    exit 1
+  fi
+  if [ ! -e "$bin" ]; then
+    echo "FAIL cargo-audit is not installed at $bin"
+    exit 1
+  fi
+  if [ ! -f "$bin" ] || [ ! -x "$bin" ]; then
+    echo "FAIL $bin is not an executable file"
+    exit 1
+  fi
+  if ! out="$("$bin" --version 2>&1)"; then
+    echo "FAIL $bin --version failed: $(first_line "$out")"
+    exit 1
+  fi
+  last="${out##*$'\n'}"
+  read -r -a words <<<"$last" || true
+  if [ "${#words[@]}" -eq 0 ]; then
+    echo "FAIL $bin --version printed nothing"
+    exit 1
+  fi
+  if [ "${words[${#words[@]}-1]}" != "$want" ]; then
+    echo "FAIL cargo-audit at $bin reports '$(first_line "$last")', not version $want"
+    exit 1
+  fi
+  echo "assert-rust-toolchain: ok; cargo-audit at $bin reports version $want"
+}
+
+# audit_selftest <tmp>: plant each way the installed cargo-audit can be wrong;
+# sets AUDIT_BAD and AUDIT_N.
+audit_selftest() {
+  local tmp=$1 name w bin line hit needle rc out want=0.23.0
+  AUDIT_BAD=0 AUDIT_N=0
+  for name in control-plain control-name-only-form other-version suffix prefix-v empty missing not-executable fails; do
+    w="$tmp/audit-$name"
+    bin="$w/home/.cargo/bin/cargo-audit"
+    mkdir -p "$w/home/.cargo/bin"
+    needle=""
+    case "$name" in
+      control-plain) printf '#!/bin/sh\necho "cargo-audit %s"\n' "$want" >"$bin" ;;
+      control-name-only-form) printf '#!/bin/sh\necho "cargo-audit-audit %s"\n' "$want" >"$bin" ;;
+      other-version)
+        printf '#!/bin/sh\necho "cargo-audit 0.23.1"\n' >"$bin"
+        needle="FAIL cargo-audit at $bin reports 'cargo-audit 0.23.1', not version $want"
+        ;;
+      suffix)
+        printf '#!/bin/sh\necho "cargo-audit 0.23.0-rc1"\n' >"$bin"
+        needle="FAIL cargo-audit at $bin reports 'cargo-audit 0.23.0-rc1', not version $want"
+        ;;
+      prefix-v)
+        printf '#!/bin/sh\necho "cargo-audit v0.23.0"\n' >"$bin"
+        needle="FAIL cargo-audit at $bin reports 'cargo-audit v0.23.0', not version $want"
+        ;;
+      empty)
+        printf '#!/bin/sh\nexit 0\n' >"$bin"
+        needle="FAIL $bin --version printed nothing"
+        ;;
+      missing) needle="FAIL cargo-audit is not installed at $bin" ;;
+      not-executable)
+        printf '#!/bin/sh\necho "cargo-audit %s"\n' "$want" >"$bin"
+        chmod -x "$bin"
+        needle="FAIL $bin is not an executable file"
+        ;;
+      fails)
+        printf '#!/bin/sh\necho "error: planted" >&2\nexit 3\n' >"$bin"
+        needle="FAIL $bin --version failed: error: planted"
+        ;;
+    esac
+    if [ -e "$bin" ] && [ "$name" != not-executable ]; then chmod +x "$bin"; fi
+    set +e
+    out="$(env -i PATH=/usr/bin:/bin HOME="$w/home" "$BASH" "$SELF" --cargo-audit "$want" 2>&1)"
+    rc=$?
+    set -e
+    AUDIT_N=$((AUDIT_N + 1))
+    if [ -z "$needle" ]; then
+      if [ "$rc" -eq 0 ] && contains "$out" "assert-rust-toolchain: ok; cargo-audit" && ! contains "$out" FAIL; then
+        echo "selftest: audit control '$name' passes: $out"
+      else
+        echo "selftest FAIL: audit control '$name' does not pass (rc $rc):"
+        printf '%s\n' "$out" | sed 's/^/    /'
+        AUDIT_BAD=$((AUDIT_BAD + 1))
+      fi
+      continue
+    fi
+    hit=""
+    while IFS= read -r line; do
+      if [ "$line" = "$needle" ]; then hit=$line && break; fi
+    done <<<"$out"
+    if [ "$rc" -ne 0 ] && [ -n "$hit" ] && ! contains "$out" "assert-rust-toolchain: ok"; then
+      echo "selftest: caught audit '$name': $hit"
+    else
+      echo "selftest FAIL: audit '$name' was not refused with its own line ($needle), rc $rc:"
+      printf '%s\n' "$out" | sed 's/^/    /'
+      AUDIT_BAD=$((AUDIT_BAD + 1))
+    fi
+  done
 }
 
 case "${1:-}" in
   --selftest) selftest ;;
+  --cargo-audit)
+    if [ "$#" -ne 2 ]; then
+      echo "usage: scripts/assert-rust-toolchain.sh --cargo-audit X.Y.Z" >&2
+      exit 1
+    fi
+    audit_assert "$2"
+    ;;
   *) assert "$@" ;;
 esac

@@ -925,6 +925,7 @@ jobs:
         continue-on-error: true
         run: |
           cargo install cargo-audit --locked --version "=0.23.0"
+          scripts/assert-rust-toolchain.sh --cargo-audit "0.23.0"
           cd rust && "$HOME/.cargo/bin/cargo-audit" audit
 
       - name: verdict — all four scanners' outcomes, and this step is red if any is `failure`
