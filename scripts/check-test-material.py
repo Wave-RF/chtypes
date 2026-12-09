@@ -441,7 +441,7 @@ GUARDS = (
     "name", "key-hex", "key-hex-in-order", "key-0x", "key-decimal", "key-base64",
     "key-base64-in-order", "key-raw", "key-id", "key-id-in-order", "switch", "hook",
     "import", "nested", "unread-compressed", "empty", "missing-format", "key-floor",
-    "go-control", "go-union", "go-walk", "go-seam-expr", "go-tag-read", "go-census-read",
+    "go-control", "go-union", "go-walk", "go-seam-expr", "go-tag-read", "go-census-read", "go-nested-module",
     "gate-result", "gate-record",
     "source-test-constraint", "source-outputs",
     "allowlist-reason", "allowlist-anchor", "allowlist-range", "allowlist-path", "allowlist-name",
@@ -1009,7 +1009,19 @@ def go_list(go_dir: str, goos: str, goarch: str, tags: str, problems: list[str])
     except json.JSONDecodeError as e:
         problems.append(f"go: `go list` printed JSON this check cannot read for {goos}/{goarch} ({e})")
         return None
-    return [o for o in out if (o.get("Module") or {}).get("Main")]
+    # The module's own packages, and those of a module whose path lies under
+    # its path (a nested module): a consumer's build compiles a nested module
+    # this module imports, from that module's own copy.
+    mains = {o["Module"].get("Path") for o in out if (o.get("Module") or {}).get("Main")}
+
+    def ours(o: dict) -> bool:
+        mod = o.get("Module") or {}
+        if mod.get("Main"):
+            return True
+        path = mod.get("Path") or ""
+        return on("go-nested-module") and any(m and (path == m or path.startswith(m + "/")) for m in mains)
+
+    return [o for o in out if ours(o)]
 
 
 def go_files(pkgs: list[dict], fields: tuple[str, ...]) -> set[str]:
@@ -1112,6 +1124,7 @@ def read_go_package(go_dir: str, problems: list[str]) -> Package | None:
     real_root = os.path.realpath(go_dir)
     compiled: set[str] = set()
     listed_any = False
+    nested: set[str] = set()  # the nested modules whose packages are read
     for goos, goarch in GO_PLATFORMS:
         for tags in GO_TAG_SETS:
             if not on("go-union") and (goos, goarch, tags) != (GO_PLATFORMS[0] + (GO_TAG_SETS[0],)):
@@ -1120,6 +1133,7 @@ def read_go_package(go_dir: str, problems: list[str]) -> Package | None:
             if pkgs is None:
                 continue
             listed_any = listed_any or bool(pkgs)
+            nested |= {p["Module"].get("Path", "") for p in pkgs if not p["Module"].get("Main")}
             files = go_files(pkgs, GO_COMPILED_FIELDS)
             pkg.census_extra.append(f"census: go {goos}/{goarch} tags=[{tags}] {len(pkgs)} packages, {len(files)} files compiled")
             compiled |= files
@@ -1127,6 +1141,7 @@ def read_go_package(go_dir: str, problems: list[str]) -> Package | None:
     for tags in (SEAMS_TAG, "chtypes_linked," + SEAMS_TAG):
         pkgs = go_list(go_dir, "linux", "amd64", tags, problems)
         if pkgs is not None:
+            nested |= {p["Module"].get("Path", "") for p in pkgs if not p["Module"].get("Main")}
             tagged |= go_files(pkgs, GO_COMPILED_FIELDS)
     tag_only = tagged - compiled
     seams = {f for f in tag_only if is_seam(f)}
@@ -1147,6 +1162,11 @@ def read_go_package(go_dir: str, problems: list[str]) -> Package | None:
     pkg.census_extra.append(
         f"census: go {len(extra)} non-test files no listed platform compiles, read anyway"
         + (": " + ", ".join(sorted(rel(p) for p in extra)) if extra else ""))
+    in_tree = sorted(os.path.relpath(d, go_dir) for d, _, names in os.walk(go_dir)
+                     if "go.mod" in names and os.path.realpath(d) != real_root)
+    pkg.census_extra.append(
+        f"census: go nested modules in the tree: {', '.join(in_tree) or 'none'}; imported by the module's "
+        f"packages, so read: {', '.join(sorted(nested)) or 'none'}")
     if on("go-control") and not seams:
         problems.append(f"{label}: no non-test file is compiled only with -tags {SEAMS_TAG}, so the tag "
                         "control has nothing to prove (the test seams file is missing, or the tag no longer "
@@ -1977,7 +1997,25 @@ def plants() -> list[Plant]:
                    {"p/testdata/q.go": skipped, "_tools/q.go": skipped, ".cache/q.go": skipped,
                     "nested/go.mod": b"module example.com/nested\n\ngo 1.21\n", "nested/q.go": skipped},
                    b"UseDevChannelForTests", "PASS", ("census: go 0 non-test files no listed platform compiles",
-                                                      " 0 hits"), ()))
+                                                      "census: go nested modules in the tree: nested; imported by the "
+                                                      "module's packages, so read: none", " 0 hits"), ()))
+    # A nested module that a shipped file imports: a consumer compiles it, so
+    # its packages are read; one whose files lie outside the tree is refused.
+    nested_mod = (b"module example.com/selftest\n\ngo 1.21\n\nrequire example.com/selftest/fixtures v0.0.0\n\n"
+                  b"replace example.com/selftest/fixtures => ")
+    uses = {"p/uses.go": b"package p\n\nimport \"example.com/selftest/fixtures\"\n\nvar UsesK = fixtures.K\n"}
+    fixture_mod = {"fixtures/go.mod": b"module example.com/selftest/fixtures\n\ngo 1.21\n",
+                   "fixtures/keys.go": b"package fixtures\n\nconst K = \"" + th.encode() + b"\"\n"}
+    P.append(Plant("Go: a nested module a shipped file imports holding the key", "go",
+                   dict(uses, **fixture_mod, **{"go.mod": nested_mod + b"./fixtures\n"}),
+                   th.encode(), "FAIL", (f"fixtures/keys.go:3 key hex {kt}",
+                                         "census: go nested modules in the tree: fixtures; imported by the module's "
+                                         "packages, so read: example.com/selftest/fixtures"), ("go-nested-module",)))
+    P.append(Plant("Go: a nested module a shipped file imports, outside the tree", "go",
+                   dict(uses, **{"go.mod": nested_mod + b"../fixtures-out\n"}),
+                   b"../fixtures-out", "REFUSED", ("fixtures-out/keys.go lies outside",),
+                   ("go-nested-module", "go-outside"),
+                   outside={"fixtures-out/" + k.split("/", 1)[1]: v for k, v in fixture_mod.items()}))
     P.append(Plant("Go: a compiled file that links outside the module", "go", {}, b"p/zz.go", "REFUSED",
                    ("p/zz.go lies outside",), ("go-outside",), links={"p/zz.go": "../../zz-outside.go"},
                    outside={"zz-outside.go": b"package p\n\nconst Outside = 1\n"}))
