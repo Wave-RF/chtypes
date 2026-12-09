@@ -239,11 +239,14 @@ jobs:
         run: scripts/check-selftests-wired.py
       # The vendored signature test vectors are public files copied from their
       # sources (tests/fixtures/signature-v2/vectors/SOURCES.md). The check
-      # holds each to its recorded sha256 and refuses a file that is not
-      # listed. No network, no artifact.
-      - name: selftest — the vendored signature vectors checker catches a changed byte, an extra file and a removed file
+      # holds each to its recorded sha256 and to the sha256 the vendoring
+      # script pins for it, and refuses a file that is not listed. No network,
+      # no artifact.
+      - name: selftest — the vendoring script refuses an upstream file or a reduced file that differs from its pinned sha256
+        run: scripts/signature-v2/vendor-vectors.py --selftest
+      - name: selftest — the vendored signature vectors checker catches a changed byte, an extra or missing file, a vector changed together with its listed sum, a malformed SHA256SUMS, a path or a symbolic link, and unreadable pins
         run: scripts/signature-v2/check-vectors.py --selftest
-      - name: the vendored signature vectors match their SHA256SUMS and nothing else is in the folder
+      - name: the vendored signature vectors match their SHA256SUMS, each file matches the sha256 pinned in vendor-vectors.py, and nothing else is in the folder
         run: scripts/signature-v2/check-vectors.py
       # The Rust toolchain pin has two halves. scripts/assert-rust-toolchain.sh
       # runs in every Rust job, right after the install, and asks the tools
@@ -347,6 +350,17 @@ jobs:
         run: scripts/check-standalone.sh --selftest
       - name: standalone check — a bare copy builds, the linked API is absent, the suite's census
         run: scripts/check-standalone.sh --no-artifacts
+      # The run-time test of the trust the fetch layer uses by default, by
+      # name: the census above prints counts only. A -run filter that matches
+      # nothing exits 0, so the step also refuses a run without the test's own
+      # pass line (the pattern holds no character grep treats specially).
+      - name: the default trust is the pinned keys, by name
+        run: |
+          rc=0
+          (cd go && go test -count=1 -v -run '^TestDefaultTrustIsThePinnedKeys$' ./internal/ocifetch/) > "$RUNNER_TEMP/default-trust.log" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/default-trust.log"
+          [ "$rc" -eq 0 ] || { echo "::error::go test exited $rc on TestDefaultTrustIsThePinnedKeys"; exit 1; }
+          grep -q -- '^--- PASS: TestDefaultTrustIsThePinnedKeys (' "$RUNNER_TEMP/default-trust.log" || { echo "::error::TestDefaultTrustIsThePinnedKeys did not pass by name"; exit 1; }
       - name: CLI parity — this binding's chtypes command line matches the shared expectation
         run: scripts/check-cli-parity.sh go
       # The census JSON is diagnostic: it is how a failure is READ, never how a
@@ -403,6 +417,16 @@ jobs:
           python3 scripts/abi-v1/majors.py assert-identity python "$RUNNER_TEMP/abi-identity.log"
       - name: suite — the artifact tests skip by name, the rest runs
         run: scripts/check-suite.sh --no-artifacts python
+      # The run-time test of the trust the fetch layer uses by default, by
+      # name: the suite above runs -q. A renamed or missing test is refused by
+      # pytest, and the step also refuses a run without the test's own pass line.
+      - name: the default trust is the pinned keys, by name
+        run: |
+          rc=0
+          (cd python && uv run pytest -v tests/ocifetch/test_devchannel.py::test_the_default_trust_is_the_pinned_keys) > "$RUNNER_TEMP/default-trust.log" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/default-trust.log"
+          [ "$rc" -eq 0 ] || { echo "::error::pytest exited $rc on test_the_default_trust_is_the_pinned_keys"; exit 1; }
+          grep -qF -- 'test_the_default_trust_is_the_pinned_keys PASSED' "$RUNNER_TEMP/default-trust.log" || { echo "::error::test_the_default_trust_is_the_pinned_keys did not pass by name"; exit 1; }
       - name: CLI parity — this binding's chtypes command line matches the shared expectation
         run: scripts/check-cli-parity.sh python
 

@@ -2,7 +2,8 @@
 
 Public test vectors, vendored so tests can read them offline. Regenerate the
 reduced file with `scripts/signature-v2/vendor-vectors.py`; check the folder
-with `scripts/signature-v2/check-vectors.py`.
+with `scripts/signature-v2/check-vectors.py`. This file is rendered from the
+pins in `vendor-vectors.py`: write it with `check-vectors.py --write-sources`.
 
 ## wycheproof-mldsa-65-verify.json
 

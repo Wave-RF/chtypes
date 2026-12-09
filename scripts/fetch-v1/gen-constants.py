@@ -36,27 +36,186 @@ and the fetch layer, which cannot import each other). The error codes
 constants are these (docs/reference/bindings-v1.md §4, the codes; public
 issue #500), so no binding types a code's spelling by hand.
 
-VALIDATION. Beyond spec/fetch-v1/schema/constants.schema.json (which a later
-schema-validation script under scripts/fetch-v1/ checks, once it exists), this
-script also asserts a structural invariant no JSON Schema keyword expresses: no
+WHAT THE CHECKS ARE FOR. They catch accidents:
+
+  - a committed fixture key copied into a default trust list or into the dev
+    channel;
+  - a renderer bug that writes a wrong key into a table, or a value into a
+    comment;
+  - a constants value that would change the meaning of the generated code;
+  - a release key added or changed without the independent pins changing too:
+    PINNED_RELEASE_KEY_IDS below, and each binding's own run-time test of the
+    trust its fetch layer uses by default.
+
+Not covered:
+
+  - a renderer change that also changes the pinned id set and the bindings'
+    run-time tests in the same change (the pull request process's job);
+  - trust assembled in ways the run-time tests do not exercise;
+  - anything the built-package check will hold later.
+
+VALIDATION. The source is read strictly with scripts/fetch-v1/schema_check.py's
+reader (bytes that are not UTF-8, a byte order mark, a raw control character in
+a string, NaN, Infinity, a key that appears twice in one object and a lone
+surrogate are refused, never read as Python's json module reads them) and
+validated against spec/fetch-v1/schema/constants.schema.json with its
+validator, on every `--write` and `--check`, so a value the schema refuses
+never reaches a generated file. Nothing is read or written through a symbolic
+link: every path component from the repository root down to each file this
+script reads or writes, and to each module it loads (schema_check.py,
+vendor-vectors.py), is checked first. The repository root is taken from the
+script's own path as it was run, never resolved, so a link at scripts/ or
+scripts/fetch-v1/ is one of those components, not a way to another tree.
+
+RENDERED VALUES. Whatever the schema in the same tree says, every value of the
+source must pass this script's own rule for it (RENDERED, a closed tree: an
+unknown member is refused) before anything is rendered: an environment
+variable name is ^[A-Z][A-Z0-9_]*$, a media type ^[a-z0-9.+/-]+$, a
+predicate type an https URL of the same characters, a key exactly 64 and a key
+id exactly 16 lowercase hex digits, an error code
+^CHTYPES_[A-Z0-9]+(_[A-Z0-9]+)*$, a number a non-negative int or finite float
+and never a boolean, and every other string printable ASCII with at least one
+character that is not a space, without
+` " ' \ < > | $ { } — but for the two spelling regexes, which need \ | $, and
+the cache root template, which needs $ { }. Each language then has one
+escaper (go_literal, py_literal, ts_literal, rust_literal) that is right for
+any string, and the guide writes every string as a code span the value cannot
+close (md_code). No value of the source is ever written into a comment:
+comments carry constant names or fixed text.
+
+INVARIANTS. Beyond the schema, this script also asserts a structural invariant
+no JSON Schema keyword expresses: no
 `test_keys` entry's key id may ever appear in `trust.release_keys` — a test
 key must never be part of the default trust list a production build ships
-with. That check runs on every `--write` and `--check`, not only on the
-selftest's own fabricated violation.
+with. Every key must be exactly 64 lowercase hex digits and every key id the
+first 16 hex of sha256 over the key's bytes (`trust.keyid_algorithm`,
+sha256-first16hex), and no key id and no key, compared as bytes, may appear
+twice, within a list or across both, so a test key cannot reach the default
+trust list under another id or another spelling. The key ids derived from
+`trust.release_keys`' keys must also be exactly PINNED_RELEASE_KEY_IDS, in
+order: a pin kept here, not in the source, so a release key added, removed or
+changed in the source alone is refused by name. That check runs on every
+`--write` and `--check`, not only on the selftest's own fabricated violation.
+
+So does the signature algorithm table's own arithmetic (`signature_algorithms`,
+docs/guides/fetch-v1.md §4): the table is closed (an algorithm or a
+member this script does not render is refused), the composite's sizes are the
+sums of its parts', its prefix is 32 bytes of ASCII, its label is ASCII, its
+context is hex of at most 255 bytes, and its known answer has the table's sizes
+and equals the vendored RFC 10073 vector
+(tests/fixtures/signature-v2/vectors/rfc10073-mldsa65-ed25519.json) byte for
+byte. Every size, the prefix, the label and the pre-hash must also be the
+values RFC 8032, FIPS 204 and RFC 10073 publish (PUBLISHED below), and the
+context must be empty, because the known answer is RFC 10073's signature under
+the empty context: a table that stays self-consistent but moves a size from one
+part to the other, or names another label, is refused. The vendored vector
+must carry the sha256 scripts/signature-v2/vendor-vectors.py pins for it, so
+the vector and the known answer cannot change together. A missing vendored
+file is a failure, never a skip. This script cannot verify that signature:
+Python's standard library has no ML-DSA and no Ed25519. Each binding's own
+tests do.
+
+The committed fixture keys are read too: FIXTURE_KEYS names every file under
+tests/fixtures whose name ends `.hex` and that holds a key (64 hex digits, in
+either case), as a test key or an untrusted key; a key file it does not name is
+refused, as is a named one that is missing or cannot be read, a symbolic link
+under tests/fixtures, and a file or symbolic link under tests/ whose name says
+private key (`private*` or `*.pem`, in either case; never opened) beside no
+public key it names. Most of their private keys are committed beside them, so
+none of them, compared as bytes, may be anywhere in the source outside
+`test_keys`: not in `trust.release_keys`, which the production channels trust
+too, nor in any other member; nor in the four files that hand-write the dev
+channel's key (CHANNEL_RELPATHS), read as every hex digit in the file in order,
+so a key inside a longer run, split over adjacent string literals or over lines
+is found too. `test_keys` lists exactly
+the keys FIXTURE_KEYS names as test keys, and never an untrusted one (the key
+the untrusted-signer cases are signed with, and the revocation-statement
+table's).
+
+The generated files are read back as well: each default trust table a
+generated file carries (ReleaseKeys or RELEASE_KEYS in each binding, the
+default trust table in the guide) is sliced from its exact opener to its exact
+closer, and must hold exactly the source's release keys, entry by entry, and
+each binding's test-key table, sliced the same way, exactly `test_keys`. So
+that nothing outside those tables adds trust, each generated file (the guide:
+its block) names the default trust list, in either case, on its fixed lines
+only (RELEASE_LIST_LINES); holds no fixture key outside its test-key table,
+even split over literals; runs nothing at init (Go: no `func init`) and binds
+each constant once, from literals (Python); and holds a run of 64 or more hex
+digits only in those tables, on its header line as the source's sha256, or as
+the known answer's own value on its own line (HEADER_LINES,
+KNOWN_ANSWER_LINES, KNOWN_ANSWER_BLOCKS). A generated Python file must be
+read by Python as UTF-8 (tokenize.detect_encoding on its bytes: no coding
+cookie naming another encoding, no byte order mark), the encoding every check
+here reads it in. And every literal of each generated code file reads back
+equal to the member of the source it is rendered from: each file is read as
+the small subset of its language the renderers write (Go, TypeScript and Rust
+by a reader here, Python by ast), every constant it declares is named in that
+language's table (DECLARED) beside the member it comes from, and each string is
+read back by the reader of the escaper that wrote it (_go_read, _ts_read,
+_rust_read, ast.literal_eval), so a renderer that writes another member's value,
+another environment variable's name, or a declaration the table does not name,
+is refused. The guide's block is held by the byte compare and its trust table
+read-back only. A renderer that writes otherwise is refused by `--write` and
+`--check` even though both run that renderer.
+
+`--check` compares bytes, so a line-ending change in a generated file is
+drift, and `--write` refuses, writing nothing, wherever `--check` would refuse
+the source or the guide's markers, and wherever `--check` would refuse the
+tree it is about to write: every check `--check` makes is made on the rendered
+bytes before any is written. Both refuse a path `--write` writes that is there
+but is not a regular file (a folder, say), and a folder on the way to one that
+is not a folder. `--write` writes each file to a temporary file beside it and
+renames them all into place only once every one is written; stopped part way,
+by a failure or an interrupt, it leaves no temporary file behind and no folder
+it made that holds nothing. A folder is recorded before it is made, and the
+cleanup also removes every file beside a planned path that is named as this
+script names its temporary files, so an interrupt between making a temporary
+file or a folder and recording it leaves nothing either.
+
+SELFTEST. Every refusal above is planted on a copy and must draw its own
+message from `--check` and from `--write` (which must write nothing); a read
+that fails is planted by replacing the reader, since chmod does not stop root,
+and the pin by two ids, to prove their order is compared; `--write` is stopped
+part way at each stage, by a failure and by an interrupt; hostile strings are
+rendered by each escaper and read back (Python by ast, TypeScript by `node`,
+which must be on PATH; Go and Rust against fixed literals and a reader of their
+literal grammar, not compiled here); every value is replaced by a canary to
+prove none reaches a comment (a line of its own, a line inside a comment or a
+docstring that spans lines, or the comment after code) or leaves a literal or
+a code span, and renderers that write a value into a comment are planted to
+prove that run names each one; and the script itself is run on a planted copy,
+as CI runs it (and through a symbolic link at scripts/), and must exit
+non-zero with its verdict line.
 """
 
 from __future__ import annotations
 
 import argparse
+import ast
+import base64
+import binascii
 import hashlib
+import importlib.util
+import io
 import json
+import math
+import os
+import re
 import shutil
+import stat
+import subprocess
 import sys
 import tempfile
+import tokenize
 from pathlib import Path
 from typing import Any
 
-ROOT = Path(__file__).resolve().parent.parent.parent
+# The script's path as it was run, never resolved: resolving would follow a
+# symbolic link at scripts/ or scripts/fetch-v1/ to wherever it points, and every
+# link check below would then walk that other folder, not this tree.
+SCRIPT_PATH = Path(os.path.abspath(__file__))
+ROOT = SCRIPT_PATH.parent.parent.parent
 SOURCE_RELPATH = "spec/fetch-v1/constants.json"
 GUIDE_RELPATH = "docs/guides/fetch-v1.md"
 
@@ -76,31 +235,777 @@ GUIDE_END = "<!-- END GENERATED: fetch-v1 constants -->"
 # ------------------------------------------------------------------ loading
 
 
+def first_link(root: Path, relpath: str) -> str | None:
+    """The first of root/<relpath>'s path components below root, the last one
+    included, that is a symbolic link, as a path relative to root; or None.
+    The walk schema_check.py's linked_component makes, written out here
+    because a module is checked before it is loaded."""
+    here = root
+    for part in Path(relpath).parts:
+        here = here / part
+        if here.is_symlink():
+            return here.relative_to(root).as_posix()
+    return None
+
+
+def _load_sibling(relpath: str) -> Any:
+    """A script of this repository's scripts/ folder, loaded as a module. No
+    component from the repository root down to it, the file included, may be a
+    symbolic link: a module that is not a plain file in the tree is never run."""
+    linked = first_link(ROOT, f"scripts/{relpath}")
+    if linked:
+        raise SystemExit(f"gen-constants: {linked} is a symbolic link on the way to scripts/{relpath}; a module this "
+                         "script loads is a plain file in the tree, so it was not loaded")
+    path = ROOT / "scripts" / relpath
+    try:
+        spec = importlib.util.spec_from_file_location(path.stem.replace("-", "_"), path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    except Exception as exc:  # noqa: BLE001 - without it nothing here can be checked
+        raise SystemExit(f"gen-constants: scripts/{relpath} cannot be loaded: {type(exc).__name__}: {exc}")
+    return module
+
+
+# The strict JSON reader and the schema validator, and the vendored vector's pin.
+SCHEMA_CHECK = _load_sibling("fetch-v1/schema_check.py")
+VENDOR_VECTORS = _load_sibling("signature-v2/vendor-vectors.py")
+SCHEMA_NAME = "constants.schema.json"
+
+
+class SourceRefused(Exception):
+    """The constants source cannot be read as JSON this script accepts."""
+
+
 def load_constants(root: Path) -> tuple[dict[str, Any], str]:
-    """Parse root/spec/fetch-v1/constants.json and return (data, sha256-hex
-    of its exact bytes) — the hash generated files name in their header."""
+    """Parse root/spec/fetch-v1/constants.json strictly and return (data,
+    sha256-hex of its exact bytes) — the hash generated files name in their
+    header. The bytes must be strict UTF-8 (never replaced), and
+    schema_check.py's reader refuses a byte order mark, a raw control
+    character in a string and a lone surrogate in any string or key."""
     path = root / SOURCE_RELPATH
-    text = path.read_text(encoding="utf-8")
-    sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
-    return json.loads(text), sha
+    try:
+        raw = path.read_bytes()
+        data = SCHEMA_CHECK.load_json(raw.decode("utf-8"))
+    except (OSError, ValueError) as exc:
+        raise SourceRefused(f"{SOURCE_RELPATH} is not JSON this script reads: {type(exc).__name__}: {exc}")
+    return data, hashlib.sha256(raw).hexdigest()
 
 
-def validate(data: dict[str, Any]) -> list[str]:
-    """Structural invariants beyond the JSON Schema. Pure, so --selftest can
-    drive it with a fabricated violation."""
+def schema_problems(data: Any, root: Path) -> list[str]:
+    """The source against root's constants.schema.json, with schema_check.py's
+    validator: [] or the one refusal."""
+    try:
+        schema = SCHEMA_CHECK.load_schema(SCHEMA_NAME, root)
+    except SystemExit as exc:
+        return [f"{SCHEMA_NAME} cannot be used: {exc}"]
+    try:
+        SCHEMA_CHECK.validate(data, schema, schema)
+    except SCHEMA_CHECK.SchemaError as exc:
+        return [f"{SOURCE_RELPATH} does not match {SCHEMA_NAME}: {exc.message} (at {exc.path})"]
+    return []
+
+
+# The signature algorithm table (docs/guides/fetch-v1.md §4) is closed:
+# these are the algorithms this script renders, each with exactly these
+# members. Rendering follows the source's order; an algorithm or a member that
+# is not here is refused, as the schema refuses it.
+ED25519 = "Ed25519"
+COMPOSITE = "MLDSA65-Ed25519-SHA512"
+SIGNATURE_ALGORITHM_MEMBERS: dict[str, tuple[str, ...]] = {
+    ED25519: ("public_key_bytes", "signature_bytes"),
+    COMPOSITE: (
+        "public_key_bytes",
+        "signature_bytes",
+        "prefix",
+        "label",
+        "prehash",
+        "context_hex",
+        "mldsa_public_key_bytes",
+        "mldsa_signature_bytes",
+        "known_answer",
+    ),
+}
+PREHASHES = ("sha512",)
+
+# The values the standards publish for these algorithms, with where each comes
+# from. The table must carry exactly these: a self-consistent table can still
+# move a size from one part to the other, or name another prefix or label, and
+# the known answer is only held to the table's sizes. The context must be empty
+# because the known answer is RFC 10073's `s`, its signature under the empty
+# context.
+PUBLISHED: dict[str, dict[str, tuple[Any, str]]] = {
+    ED25519: {
+        "public_key_bytes": (32, "RFC 8032's Ed25519 public key size"),
+        "signature_bytes": (64, "RFC 8032's Ed25519 signature size"),
+    },
+    COMPOSITE: {
+        "public_key_bytes": (1984, "RFC 10073's public key size for this algorithm"),
+        "signature_bytes": (3373, "RFC 10073's signature size for this algorithm"),
+        "prefix": ("CompositeAlgorithmSignatures2025", "RFC 10073's prefix"),
+        "label": ("COMPSIG-MLDSA65-Ed25519-SHA512", "RFC 10073's label for this algorithm"),
+        "prehash": ("sha512", "RFC 10073's pre-hash for this algorithm"),
+        "context_hex": ("", "the empty context, under which the known answer, RFC 10073's `s`, is signed"),
+        "mldsa_public_key_bytes": (1952, "FIPS 204's ML-DSA-65 public key size"),
+        "mldsa_signature_bytes": (3309, "FIPS 204's ML-DSA-65 signature size"),
+    },
+}
+
+# The composite's known answer: RFC 10073's own test vector for the algorithm,
+# under the empty context. Each value must equal the named member of the
+# vendored file, decoded from base64 (`m` is the file's own; `pk` and `s` are
+# the test's whose tcId is VECTOR_TCID).
+VECTOR_RELPATH = "tests/fixtures/signature-v2/vectors/rfc10073-mldsa65-ed25519.json"
+VECTOR_TCID = "id-MLDSA65-Ed25519-SHA512"
+KNOWN_ANSWER_SOURCE: dict[str, str] = {"public_key_hex": "pk", "message_hex": "m", "signature_hex": "s"}
+
+
+def _is_size(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _is_printable_ascii(value: Any) -> bool:
+    return isinstance(value, str) and all(0x20 <= ord(c) <= 0x7E for c in value)
+
+
+def _is_lower_hex(value: Any) -> bool:
+    """Lowercase hex of whole bytes; the empty string is zero bytes."""
+    return isinstance(value, str) and len(value) % 2 == 0 and all(c in "0123456789abcdef" for c in value)
+
+
+def _short(value: Any) -> str:
+    """repr(value), shortened so that a refusal never prints a whole key."""
+    text = repr(value)
+    return text if len(text) <= 80 else f"{text[:40]}… ({len(text)} characters)"
+
+
+def load_known_answer_vector(root: Path) -> tuple[dict[str, bytes] | None, list[str]]:
+    """The vendored RFC 10073 vector under root, as ({known-answer member:
+    bytes}, problems) or (None, problems). Absent, unreadable, malformed and a
+    sha256 other than the one vendor-vectors.py pins are all failures: the
+    known answer is never left unchecked, nor held to a vector that changed
+    with it."""
+    path = root / VECTOR_RELPATH
+    if not path.is_file():
+        return None, [
+            f"{VECTOR_RELPATH} is missing, so signature_algorithms.{COMPOSITE}.known_answer cannot be "
+            "checked against it: a failure, never a skip"
+        ]
     problems: list[str] = []
-    test_keyids = {k["keyid"] for k in data.get("test_keys", [])}
-    release_keyids = {k["keyid"] for k in data.get("trust", {}).get("release_keys", [])}
+    try:
+        raw = path.read_bytes()
+        pinned = VENDOR_VECTORS.REDUCED_SHA256[path.name]
+        if hashlib.sha256(raw).hexdigest() != pinned:
+            problems.append(
+                f"{VECTOR_RELPATH} has sha256 {hashlib.sha256(raw).hexdigest()}, not the {pinned} pinned in "
+                "scripts/signature-v2/vendor-vectors.py"
+            )
+        doc = json.loads(raw.decode("utf-8"))
+        tests = [t for t in doc["tests"] if t["tcId"] == VECTOR_TCID]
+        if len(tests) != 1:
+            return None, problems + [f"{VECTOR_RELPATH} holds {len(tests)} tests whose tcId is {VECTOR_TCID!r}, not one"]
+        encoded = {"pk": tests[0]["pk"], "m": doc["m"], "s": tests[0]["s"]}
+        return {
+            member: base64.b64decode(encoded[source], validate=True)
+            for member, source in KNOWN_ANSWER_SOURCE.items()
+        }, problems
+    except (OSError, ValueError, KeyError, TypeError, binascii.Error) as exc:
+        return None, problems + [
+            f"{VECTOR_RELPATH} cannot be read as the RFC 10073 vector: {type(exc).__name__}: {exc}"
+        ]
+
+
+def validate_signature_algorithms(data: dict[str, Any], root: Path) -> list[str]:
+    """Every way `signature_algorithms` is internally wrong. A message names the
+    member it refuses by its path in the source."""
+    where = "signature_algorithms"
+    table = data.get(where)
+    if not isinstance(table, dict) or set(table) != set(SIGNATURE_ALGORITHM_MEMBERS):
+        names = sorted(table) if isinstance(table, dict) else table
+        return [f"{where} names {names}; the closed table is exactly {sorted(SIGNATURE_ALGORITHM_MEMBERS)}"]
+    problems: list[str] = []
+    for name, members in SIGNATURE_ALGORITHM_MEMBERS.items():
+        entry = table[name]
+        if not isinstance(entry, dict) or set(entry) != set(members):
+            have = sorted(entry) if isinstance(entry, dict) else entry
+            problems.append(f"{where}.{name} has members {have}; this script renders exactly {sorted(members)}")
+    if problems:
+        return problems
+    for name, members in SIGNATURE_ALGORITHM_MEMBERS.items():
+        for member in members:
+            if member.endswith("_bytes") and not _is_size(table[name][member]):
+                problems.append(f"{where}.{name}.{member} is {table[name][member]!r}, not a positive integer")
+    if problems:
+        return problems
+    for name, published in PUBLISHED.items():
+        for member, (want, source) in published.items():
+            have = table[name][member]
+            if type(have) is not type(want) or have != want:
+                problems.append(f"{where}.{name}.{member} must be {want!r} ({source}), not {_short(have)}")
+
+    ed, comp = table[ED25519], table[COMPOSITE]
+    c = f"{where}.{COMPOSITE}"
+    # A composite key is the ML-DSA key then the Ed25519 key, and a composite
+    # signature the ML-DSA signature then the Ed25519 one: each size is a sum.
+    for whole, part in (("public_key_bytes", "mldsa_public_key_bytes"), ("signature_bytes", "mldsa_signature_bytes")):
+        want = comp[part] + ed[whole]
+        if comp[whole] != want:
+            problems.append(
+                f"{c}.{whole} is {comp[whole]}, not {c}.{part} + {where}.{ED25519}.{whole} "
+                f"({comp[part]} + {ed[whole]} = {want})"
+            )
+    if not _is_printable_ascii(comp["prefix"]) or len(comp["prefix"]) != 32:
+        problems.append(f"{c}.prefix is {_short(comp['prefix'])}, not 32 bytes of printable ASCII")
+    if not _is_printable_ascii(comp["label"]) or not 1 <= len(comp["label"]) <= 255:
+        problems.append(
+            f"{c}.label is {_short(comp['label'])}, not 1 to 255 bytes of printable ASCII (it is also the "
+            "ML-DSA part's context, which holds at most 255 bytes)"
+        )
+    if comp["prehash"] not in PREHASHES:
+        problems.append(f"{c}.prehash is {_short(comp['prehash'])}; this script knows {list(PREHASHES)}")
+    if not _is_lower_hex(comp["context_hex"]) or len(comp["context_hex"]) > 2 * 255:
+        problems.append(f"{c}.context_hex is {_short(comp['context_hex'])}, not lowercase hex of at most 255 bytes")
+
+    # The known answer. This script CANNOT verify the signature (the standard
+    # library has no ML-DSA and no Ed25519), so it holds the three values to
+    # the table's sizes and to the vendored vector, byte for byte. That the
+    # signature verifies under these constants is each binding's own test.
+    k = f"{c}.known_answer"
+    answer = comp["known_answer"]
+    if not isinstance(answer, dict) or set(answer) != set(KNOWN_ANSWER_SOURCE):
+        have = sorted(answer) if isinstance(answer, dict) else answer
+        return problems + [f"{k} has members {have}; exactly {sorted(KNOWN_ANSWER_SOURCE)}"]
+    malformed = [m for m in KNOWN_ANSWER_SOURCE if not _is_lower_hex(answer[m]) or not answer[m]]
+    if malformed:
+        return problems + [f"{k}.{m} is {_short(answer[m])}, not lowercase hex of one or more whole bytes" for m in malformed]
+    for member, size in (("public_key_hex", "public_key_bytes"), ("signature_hex", "signature_bytes")):
+        if len(answer[member]) // 2 != comp[size]:
+            problems.append(f"{k}.{member} is {len(answer[member]) // 2} bytes, not {c}.{size} ({comp[size]})")
+    vector, vector_problems = load_known_answer_vector(root)
+    problems += vector_problems
+    if vector is None:
+        return problems
+    for member, source in KNOWN_ANSWER_SOURCE.items():
+        if bytes.fromhex(answer[member]) != vector[member]:
+            problems.append(
+                f"{k}.{member} is not `{source}` of {VECTOR_RELPATH} (sha256 "
+                f"{hashlib.sha256(bytes.fromhex(answer[member])).hexdigest()[:16]}…, the file's is "
+                f"{hashlib.sha256(vector[member]).hexdigest()[:16]}…)"
+            )
+    return problems
+
+
+def validate(data: dict[str, Any], root: Path) -> list[str]:
+    """The JSON Schema and the structural invariants beyond it. `root` is the
+    tree the schema, the vendored known-answer vector and the committed fixture
+    keys are read from; nothing else is read, so --selftest can drive this with
+    a fabricated violation."""
+    problems = schema_problems(data, root)
+    # Whatever the schema in the tree says, every value is one this script
+    # renders safely in four languages and in Markdown.
+    problems += rendered_value_problems(data)
+    if not isinstance(data, dict):
+        return problems
+    test_keys = [k for k in data.get("test_keys", []) if isinstance(k, dict)]
+    trust = data.get("trust") if isinstance(data.get("trust"), dict) else {}
+    test_keyids = {k.get("keyid") for k in test_keys}
+    release_keyids = {k.get("keyid") for k in trust.get("release_keys", []) if isinstance(k, dict)}
     overlap = sorted(test_keyids & release_keyids)
     if overlap:
         problems.append(
             f"test key id(s) {overlap} appear in trust.release_keys — a test key must never be "
             "in the default trust list"
         )
-    for k in data.get("test_keys", []):
+    for k in test_keys:
         if k.get("trusted_by_default") is not False:
             problems.append(f"test key {k.get('keyid')!r} does not have trusted_by_default: false")
+    problems.extend(validate_key_ids(data, trust))
+    problems.extend(pinned_release_key_problems(trust))
+    problems.extend(validate_fixture_keys(data, root))
+    problems.extend(validate_signature_algorithms(data, root))
     return problems
+
+
+KEYID_ALGORITHM = "sha256-first16hex"
+
+# The release keys' ids, pinned here and not in the source: the ids derived from
+# trust.release_keys' keys must be exactly these, in this order. A release key
+# added, removed or changed in the source alone is refused; changing one is a
+# change to this pin too, and to each binding's run-time test of the trust its
+# fetch layer uses by default, which pins the same ids by hand.
+PINNED_RELEASE_KEY_IDS: tuple[str, ...] = ("deb275922dbff76e",)
+
+
+def pinned_release_key_problems(trust: dict[str, Any]) -> list[str]:
+    """trust.release_keys against PINNED_RELEASE_KEY_IDS: [] or the one
+    refusal. Each id is derived from its key's bytes, never read from the
+    entry's own keyid; a key that is not 64 hex digits derives no id."""
+    entries = trust.get("release_keys")
+    derived: list[str] = []
+    for entry in entries if isinstance(entries, list) else []:
+        key = entry.get("ed25519_hex") if isinstance(entry, dict) else None
+        if isinstance(key, str) and ANY_CASE_KEY_HEX.fullmatch(key):
+            derived.append(hashlib.sha256(bytes.fromhex(key)).hexdigest()[:16])
+        else:
+            derived.append("(no key)")
+    if tuple(derived) == PINNED_RELEASE_KEY_IDS:
+        return []
+    return [f"trust.release_keys' key ids, derived from their keys, are {derived}, not PINNED_RELEASE_KEY_IDS "
+            f"{list(PINNED_RELEASE_KEY_IDS)}: a release key is added, removed or changed only with this script's pin "
+            "and each binding's run-time test of its default trust changed with it"]
+
+
+def validate_key_ids(data: dict[str, Any], trust: dict[str, Any]) -> list[str]:
+    """Every release key and test key is named by the first 16 hex of sha256
+    over its raw key, and no key id and no key appears twice, within one list or
+    across both: a test key must not reach the default trust list under another
+    id, nor a release key be listed again under one."""
+    problems: list[str] = []
+    algorithm = trust.get("keyid_algorithm")
+    if algorithm != KEYID_ALGORITHM:
+        problems.append(f"trust.keyid_algorithm is {_short(algorithm)}; this script derives key ids as {KEYID_ALGORITHM!r}")
+    ids: dict[str, str] = {}
+    keys: dict[bytes, str] = {}
+    for where, entries in (("trust.release_keys", trust.get("release_keys")), ("test_keys", data.get("test_keys"))):
+        for i, entry in enumerate(entries if isinstance(entries, list) else []):
+            if not isinstance(entry, dict):
+                continue  # the schema refuses it
+            at = f"{where}[{i}]"
+            keyid, key = entry.get("keyid"), entry.get("ed25519_hex")
+            # Whatever the schema in this tree says: a key is exactly 64
+            # lowercase hex digits, and it is compared, and named, by its bytes.
+            if not (isinstance(key, str) and KEY_HEX.fullmatch(key)):
+                problems.append(f"{at}.ed25519_hex is {_short(key)}, not exactly 64 lowercase hex digits (32 raw bytes)")
+            key_bytes = bytes.fromhex(key) if isinstance(key, str) and ANY_CASE_KEY_HEX.fullmatch(key) else None
+            if key_bytes is not None:
+                want = hashlib.sha256(key_bytes).hexdigest()[:16]
+                if keyid != want:
+                    problems.append(f"{at}.keyid is {_short(keyid)}, not {want!r}, the first 16 hex of sha256 over its key")
+                if key_bytes in keys:
+                    problems.append(f"{at}.ed25519_hex is also {keys[key_bytes]}'s key")
+                keys.setdefault(key_bytes, at)
+            if isinstance(keyid, str):
+                if keyid in ids:
+                    problems.append(f"{at}.keyid {keyid!r} is also {ids[keyid]}'s")
+                ids.setdefault(keyid, at)
+    return problems
+
+
+KEY_HEX = re.compile(r"[0-9a-f]{64}")
+ANY_CASE_KEY_HEX = re.compile(r"[0-9a-fA-F]{64}")
+
+# The committed fixture keys. Each one signs fixtures, and for most the
+# private half is committed beside it (this script never opens a private key
+# file: it knows them by name only), so no fixture key may ever be in a default
+# trust list, nor be a channel's hand-written key. Every file under
+# FIXTURE_ROOT whose name ends `.hex` and that holds a key (a run of exactly 64
+# hex digits, in either case) must be named here, and every file named here
+# must be there and readable: a fixture key this script cannot read is a
+# failure, never a skip. Every file under PRIVATE_KEY_ROOT whose name starts
+# `private` or ends `.pem` must sit beside a public key named here.
+# A test key is one `test_keys` lists, and `test_keys` lists exactly the test
+# keys. An untrusted key is in no list of the constants: the fetch corpora's
+# other-key signs the untrusted-signer cases (the `untrusted-key` case and its
+# kin), and revocation-statement/key.pub.hex signs the revocation-statement
+# table, which the delivery side generates with a key of its own whose private
+# half is not in this repository; each binding's revocation tests trust it
+# explicitly, case by case, and nothing trusts it by default.
+FIXTURE_ROOT = "tests/fixtures"
+PRIVATE_KEY_ROOT = "tests"
+TEST_KEY = "test"
+UNTRUSTED_KEY = "untrusted"
+FIXTURE_KEYS: dict[str, str] = {
+    "tests/fixtures/fetch-v1/test-key/public.hex": TEST_KEY,
+    "tests/fixtures/fetch-v1/other-key/public.hex": UNTRUSTED_KEY,
+    "tests/fixtures/fetch-v2/test-key/public.hex": TEST_KEY,
+    "tests/fixtures/fetch-v2/other-key/public.hex": UNTRUSTED_KEY,
+    "tests/fixtures/revocation-statement/key.pub.hex": UNTRUSTED_KEY,
+}
+FIXTURE_KEY_TEXT = re.compile(r"[0-9a-f]{64}\n?")
+# A key in a file's bytes: exactly 64 hex digits, in either case, inside no longer run.
+KEY_IN_BYTES = re.compile(rb"(?<![0-9a-fA-F])[0-9a-fA-F]{64}(?![0-9a-fA-F])")
+
+# The dev channel's trusted key is written by hand, once per binding, outside
+# the constants: each file is read, and no fixture key may be among its hex
+# digits read in order (hex_digits).
+CHANNEL_RELPATHS = (
+    "go/internal/ocifetch/channel.go",
+    "python/src/chtypes/_ocifetch/_channel.py",
+    "ts/src/ocifetch/channel.ts",
+    "rust/src/ocifetch/channel.rs",
+)
+
+
+def _read_bytes(path: Path) -> bytes:
+    """Every file read for a key is read here; the selftest replaces it to
+    plant a read that fails."""
+    return path.read_bytes()
+
+
+def _is_private_key_name(name: str) -> bool:
+    """A file name that says private key: it starts `private` or ends `.pem`.
+    Such a file is never opened."""
+    lower = name.lower()
+    return lower.startswith("private") or lower.endswith(".pem")
+
+
+def _walk(root: Path, top: str) -> tuple[list[str], list[str]]:
+    """(every file, every symbolic link) under root/top, as paths relative to
+    root, without following a link."""
+    files: list[str] = []
+    links: list[str] = []
+    base = root / top
+    if base.is_symlink() or not base.is_dir():
+        return files, links
+    for here, folders, names in os.walk(base):
+        folders.sort()
+        names.sort()
+        for name in folders + names:
+            path = Path(here) / name
+            relpath = path.relative_to(root).as_posix()
+            if path.is_symlink():
+                links.append(relpath)
+            elif name in names:
+                files.append(relpath)
+    return files, links
+
+
+def read_fixture_keys(root: Path) -> tuple[dict[str, bytes], list[str]]:
+    """({relpath: the key's bytes} for every FIXTURE_KEYS file, problems). A
+    `.hex` file under FIXTURE_ROOT that holds a key FIXTURE_KEYS does not name
+    is a problem, and so is one that cannot be read, a symbolic link under
+    FIXTURE_ROOT, a private key file (by its name) beside no named public key,
+    and a named file that is not there, is not a regular file, cannot be read,
+    or is not one line of exactly 64 lowercase hex digits."""
+    problems: list[str] = []
+    files, links = _walk(root, PRIVATE_KEY_ROOT)
+    key_folders = {Path(relpath).parent.as_posix() for relpath in FIXTURE_KEYS}
+    for relpath in links:
+        if relpath.startswith(f"{FIXTURE_ROOT}/"):
+            problems.append(f"{relpath} is a symbolic link under {FIXTURE_ROOT}; the fixture keys are read from plain "
+                            "files and folders only, so it is a failure, never a skip")
+    for relpath in files + links:
+        name = Path(relpath).name
+        if _is_private_key_name(name):
+            if Path(relpath).parent.as_posix() not in key_folders:
+                problems.append(
+                    f"{relpath} is a private key file by its name (never opened) beside no public key FIXTURE_KEYS "
+                    "names: FIXTURE_KEYS must name its public key, as a test key or as an untrusted key"
+                )
+            continue
+        if relpath in FIXTURE_KEYS or relpath in links or not relpath.startswith(f"{FIXTURE_ROOT}/"):
+            continue
+        if not name.lower().endswith(".hex"):
+            continue
+        if not (root / relpath).is_file():
+            problems.append(f"{relpath} is not a regular file, so whether it holds a key is unknown: a failure, never "
+                            "a skip")
+            continue
+        try:
+            raw = _read_bytes(root / relpath)
+        except OSError as exc:
+            problems.append(f"{relpath} cannot be read, so whether it holds a key is unknown: {type(exc).__name__}: "
+                            f"{exc}: a failure, never a skip")
+            continue
+        if KEY_IN_BYTES.search(raw):
+            problems.append(
+                f"{relpath} is a committed fixture key this script does not know: FIXTURE_KEYS must name it, as a "
+                "test key (which test_keys then lists) or as an untrusted key (which no list in the constants holds)"
+            )
+    keys: dict[str, bytes] = {}
+    for relpath in FIXTURE_KEYS:
+        path = root / relpath
+        if not path.exists() and not path.is_symlink():
+            problems.append(f"{relpath} is missing, so the committed fixture keys cannot all be checked: a failure, "
+                            "never a skip")
+            continue
+        if path.is_symlink() or not path.is_file():
+            problems.append(f"{relpath} is not a regular file, so its key cannot be read: a failure, never a skip")
+            continue
+        try:
+            raw = _read_bytes(path)
+        except OSError as exc:
+            problems.append(f"{relpath} cannot be read: {type(exc).__name__}: {exc}: a failure, never a skip")
+            continue
+        if not FIXTURE_KEY_TEXT.fullmatch(raw.decode("ascii", "replace")):
+            problems.append(f"{relpath} is not one line of exactly 64 lowercase hex digits: a failure, never a skip")
+            continue
+        keys[relpath] = bytes.fromhex(raw.decode("ascii").strip())
+    return keys, problems
+
+
+def keys_outside_test_keys(data: Any, where: str = "") -> list[tuple[str, bytes]]:
+    """(path, the key's bytes) for every string of the source outside
+    `test_keys` that is 64 hex digits in either case: every key a default trust
+    list holds (today trust.release_keys, which the production channels trust
+    too), and any a later member adds."""
+    if isinstance(data, dict):
+        found: list[tuple[str, bytes]] = []
+        for name, value in data.items():
+            if not where and name == "test_keys":
+                continue
+            found += keys_outside_test_keys(value, f"{where}.{name}" if where else str(name))
+        return found
+    if isinstance(data, list):
+        return [k for i, item in enumerate(data) for k in keys_outside_test_keys(item, f"{where}[{i}]")]
+    if isinstance(data, str) and ANY_CASE_KEY_HEX.fullmatch(data):
+        return [(where, bytes.fromhex(data))]
+    return []
+
+
+def fixture_keys_by_key(fixture: dict[str, bytes]) -> dict[bytes, list[str]]:
+    """{a key's bytes: every FIXTURE_KEYS file that holds it}."""
+    named: dict[bytes, list[str]] = {}
+    for relpath, key in fixture.items():
+        named.setdefault(key, []).append(relpath)
+    return named
+
+
+def hex_digits(lines: list[str], skip: range | None = None) -> tuple[str, list[int]]:
+    """Every hex digit of `lines`, lowercased and in order, and the index of
+    the line each one is on, the lines in `skip` left out: the file with every
+    other character removed, so a key inside a longer run, or split over
+    adjacent string literals or over lines, reads as one run of digits."""
+    digits: list[str] = []
+    at: list[int] = []
+    for i, line in enumerate(lines):
+        if skip is not None and i in skip:
+            continue
+        for ch in line.lower():
+            if ch in "0123456789abcdef":
+                digits.append(ch)
+                at.append(i)
+    return "".join(digits), at
+
+
+def channel_key_problems(root: Path, named: dict[bytes, list[str]]) -> list[str]:
+    """Each channel file against every fixture key, compared as bytes: the
+    file's hex digits are read in order across every line (hex_digits, the
+    flattening the generated files are read with too), so a fixture key inside
+    a longer run, split over adjacent string literals or over lines, in either
+    case, is found; one refusal per place, naming the line its first digit is
+    on. A channel file that is missing, is not a regular file or cannot be read
+    is a failure, never a skip."""
+    problems: list[str] = []
+    for relpath in CHANNEL_RELPATHS:
+        path = root / relpath
+        if not path.exists() and not path.is_symlink():
+            problems.append(f"{relpath} is missing, so its hand-written key cannot be held against the fixture keys: "
+                            "a failure, never a skip")
+            continue
+        if path.is_symlink() or not path.is_file():
+            problems.append(f"{relpath} is not a regular file, so its hand-written key cannot be read: a failure, "
+                            "never a skip")
+            continue
+        try:
+            raw = _read_bytes(path)
+        except OSError as exc:
+            problems.append(f"{relpath} cannot be read: {type(exc).__name__}: {exc}: a failure, never a skip")
+            continue
+        # Byte for byte: a byte that is not ASCII is never a hex digit.
+        flat, at = hex_digits(raw.decode("latin-1").split("\n"))
+        for key, relpaths in named.items():
+            start = flat.find(key.hex())
+            while start != -1:
+                problems.append(
+                    f"{relpath} line {at[start] + 1} holds the committed fixture key {' and '.join(relpaths)}: a "
+                    "channel's hand-written key is never a fixture key"
+                )
+                start = flat.find(key.hex(), start + 1)
+    return problems
+
+
+def validate_fixture_keys(data: dict[str, Any], root: Path) -> list[str]:
+    """The committed fixture keys against the source, compared as bytes: none
+    is anywhere outside `test_keys`; `test_keys` holds exactly the test keys,
+    each test-key file's key among them; and no untrusted key is in it. Nor is
+    any of them a channel's hand-written key (CHANNEL_RELPATHS)."""
+    fixture, problems = read_fixture_keys(root)
+    named = fixture_keys_by_key(fixture)
+    for where, key in keys_outside_test_keys(data):
+        if key in named:
+            problems.append(
+                f"{where} is the committed fixture key {' and '.join(named[key])}, which signs fixtures: no fixture "
+                "key may be in a default trust list"
+            )
+    problems += channel_key_problems(root, named)
+    test_fixture = {key for relpath, key in fixture.items() if FIXTURE_KEYS[relpath] == TEST_KEY}
+    listed: set[bytes] = set()
+    entries = data.get("test_keys")
+    for i, entry in enumerate(entries if isinstance(entries, list) else []):
+        key = entry.get("ed25519_hex") if isinstance(entry, dict) else None
+        if not (isinstance(key, str) and ANY_CASE_KEY_HEX.fullmatch(key)):
+            continue  # the rules refuse it
+        key_bytes = bytes.fromhex(key)
+        listed.add(key_bytes)
+        untrusted = [relpath for relpath in named.get(key_bytes, []) if FIXTURE_KEYS[relpath] == UNTRUSTED_KEY]
+        if untrusted:
+            problems.append(
+                f"test_keys[{i}].ed25519_hex is the committed untrusted fixture key {' and '.join(untrusted)}: no list "
+                "in the constants may hold an untrusted key"
+            )
+        elif key_bytes not in test_fixture:
+            problems.append(
+                f"test_keys[{i}].ed25519_hex is no committed test-key fixture's key: test_keys lists exactly the keys "
+                "FIXTURE_KEYS names as test keys"
+            )
+    for relpath, key in fixture.items():
+        if FIXTURE_KEYS[relpath] == TEST_KEY and key not in listed:
+            problems.append(f"{relpath}'s key is not in test_keys: test_keys lists exactly the keys FIXTURE_KEYS "
+                            "names as test keys")
+    return problems
+
+
+# ------------------------------------------------------------------ what may be rendered
+#
+# Every value of the source is rendered into code in four languages and into
+# Markdown, so this script holds each one to a rule of its own, whatever the
+# schema in the same tree says. The rules are a closed tree: an object has
+# exactly the members named here, a list's items and a map's keys and values
+# each have a rule, and a leaf the tree does not name is refused. A string
+# rule allows printable ASCII only, so no line terminator, no control
+# character, no surrogate and nothing outside ASCII is ever rendered; on top of
+# that the default rule refuses every character that ends or opens something
+# in one of the outputs (` " ' \\ < > | $ { }). Three fields need a few of
+# them, named in their rule: the two spelling regexes (\\ | $) and the cache
+# root template, a shell path template (${ }). Numbers are integers or finite
+# numbers, never booleans, and never negative.
+
+TEXT_REFUSED = frozenset("`\"'\\<>|${}")
+
+
+def _text_rule(allowed: str = "") -> tuple[Any, str]:
+    """Printable ASCII without the refused characters, and at least one
+    character that is not a space: a code span holds no run of spaces alone
+    (md_code), so the guide could not write one."""
+    refused = TEXT_REFUSED - set(allowed)
+    shown = " ".join(sorted(refused))
+    what = f"non-empty printable ASCII without {shown}, and not only spaces"
+
+    def ok(value: Any) -> bool:
+        return (isinstance(value, str) and bool(value.strip(" "))
+                and all(0x20 <= ord(c) <= 0x7E and c not in refused for c in value))
+
+    return ok, what
+
+
+def _pattern_rule(pattern: str, what: str) -> tuple[Any, str]:
+    compiled = re.compile(pattern, re.ASCII)
+    return (lambda value: isinstance(value, str) and compiled.fullmatch(value) is not None), f"{what} ({pattern})"
+
+
+TEXT = _text_rule()
+REGEX_TEXT = _text_rule("\\|$")
+TEMPLATE_TEXT = _text_rule("${}")
+ENV_NAME = _pattern_rule(r"[A-Z][A-Z0-9_]*", "an environment variable name")
+MEDIA_TYPE = _pattern_rule(r"[a-z0-9.+/-]+", "a media type")
+PREDICATE_TYPE = _pattern_rule(r"https://[a-z0-9.+/-]+", "an https URL")
+HEX = _pattern_rule(r"(?:[0-9a-f]{2})*", "lowercase hex of whole bytes")
+SOME_HEX = _pattern_rule(r"(?:[0-9a-f]{2})+", "lowercase hex of one or more whole bytes")
+KEY = _pattern_rule(r"[0-9a-f]{64}", "exactly 64 lowercase hex digits")
+KEY_ID = _pattern_rule(r"[0-9a-f]{16}", "exactly 16 lowercase hex digits")
+ERROR_CODE = _pattern_rule(r"CHTYPES_[A-Z0-9]+(?:_[A-Z0-9]+)*", "an error code")
+COUNT = (lambda v: type(v) is int and v >= 0), "a non-negative integer"
+NUMBER = (lambda v: type(v) in (int, float) and math.isfinite(v) and v >= 0), "a non-negative finite number"
+BOOLEAN = (lambda v: type(v) is bool), "true or false"
+
+
+def _obj(**members: Any) -> tuple[str, dict[str, Any]]:
+    return ("object", members)
+
+
+def _named(members: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """An object whose member names are not Python identifiers."""
+    return ("object", members)
+
+
+def _list(item: Any) -> tuple[str, Any]:
+    return ("list", item)
+
+
+def _map(key: tuple[Any, str], value: Any) -> tuple[str, Any, Any]:
+    return ("map", key, value)
+
+
+MEDIA_TYPE_MEMBERS = (
+    "index", "manifest", "empty_config", "config", "layer", "bundle", "artifact_type", "goldens_artifact_type",
+    "fixtures_artifact_type", "channel_artifact_type", "revocation_artifact_type",
+)
+RENDERED = _obj(
+    schema=COUNT,
+    abi_generation=COUNT,
+    registry=_obj(default_bases=_list(TEXT), env_bases=ENV_NAME, base_separator=TEXT, allowed_schemes=_list(TEXT),
+                  fixtures_repository_suffix=TEXT),
+    env=_obj(cache=ENV_NAME, token=ENV_NAME, trusted_keys=ENV_NAME, allow_unsigned=ENV_NAME, autofetch=ENV_NAME,
+             target=ENV_NAME, strict_cache=ENV_NAME, retired=_list(ENV_NAME)),
+    spelling=_obj(regex=REGEX_TEXT, refuse_hint_regex=REGEX_TEXT),
+    platforms=_list(_obj(key=TEXT, os=TEXT, architecture=TEXT)),
+    media_types=_named({member: MEDIA_TYPE for member in MEDIA_TYPE_MEMBERS}),
+    dsse=_obj(payload_type=MEDIA_TYPE, max_signatures=COUNT),
+    # https://in-toto.io/Statement/v1: an upper-case S, so plain text.
+    statement_type=TEXT,
+    predicate_types=_obj(artifact=PREDICATE_TYPE, goldens=PREDICATE_TYPE, fixtures=PREDICATE_TYPE,
+                         channel=PREDICATE_TYPE, revocation=PREDICATE_TYPE),
+    signature_algorithms=_named({
+        ED25519: _obj(public_key_bytes=COUNT, signature_bytes=COUNT),
+        COMPOSITE: _obj(public_key_bytes=COUNT, signature_bytes=COUNT, prefix=TEXT, label=TEXT, prehash=TEXT,
+                        context_hex=HEX, mldsa_public_key_bytes=COUNT, mldsa_signature_bytes=COUNT,
+                        known_answer=_obj(public_key_hex=SOME_HEX, message_hex=SOME_HEX, signature_hex=SOME_HEX)),
+    }),
+    trust=_obj(release_keys=_list(_obj(keyid=KEY_ID, ed25519_hex=KEY)), keyid_algorithm=TEXT),
+    test_keys=_list(_obj(keyid=KEY_ID, ed25519_hex=KEY, trusted_by_default=BOOLEAN)),
+    retry=_obj(attempts=COUNT, first_wait_s=NUMBER, multiplier=NUMBER, retry_statuses=_list(COUNT),
+               retry_after_statuses=_list(COUNT), retry_after_over_budget=TEXT, digest_404=TEXT, tag_404=TEXT,
+               retired_statuses=_list(COUNT)),
+    timeouts=_obj(connect_s=NUMBER, idle_read_s=NUMBER, revocation_check_s=NUMBER),
+    limits=_obj(manifest_bytes=COUNT, bundle_bytes=COUNT, tags_list_bytes=COUNT, layout_index_bytes=COUNT,
+                max_referrers=COUNT, max_redirects=COUNT, max_unpacked_bytes=COUNT, zstd_window_log_max=COUNT,
+                retired_body_bytes=COUNT, retired_message_code_points=COUNT),
+    cache=_obj(root_template=TEMPLATE_TEXT, system_dirs=_list(TEXT), unpacked_dir=TEXT, verified_record=TEXT,
+               revocation_record=TEXT, annotation_prefix=TEXT),
+    prod_v2=_obj(name=TEXT, abi_generation=COUNT, record_schema=COUNT, cache_leaf=TEXT, default_bases=_list(TEXT),
+                 system_dirs=_list(TEXT)),
+    lock=_obj(schema=COUNT, default_file=TEXT),
+    autofetch=_obj(unpublished_memo_s=NUMBER),
+    errors=_map(ERROR_CODE, COUNT),
+)
+
+
+def rendered_value_problems(data: Any, rule: Any = RENDERED, where: str = "") -> list[str]:
+    """Every value of `data` that this script would render but its rule
+    refuses, and every member the closed rule tree does not name, as
+    '<path> ...'. [] means every value may be rendered."""
+    at = where or "the source"
+    if rule[0] == "object":
+        members = rule[1]
+        if not isinstance(data, dict) or set(data) != set(members):
+            have = sorted(data) if isinstance(data, dict) else _short(data)
+            return [f"{at} has members {_short(have)}; gen-constants renders exactly {sorted(members)}"]
+        problems: list[str] = []
+        for name, sub in members.items():
+            problems += rendered_value_problems(data[name], sub, f"{where}.{name}" if where else name)
+        return problems
+    if rule[0] == "list":
+        if not isinstance(data, list):
+            return [f"{at} is {_short(data)}, not a list"]
+        problems = []
+        for i, item in enumerate(data):
+            problems += rendered_value_problems(item, rule[1], f"{where}[{i}]")
+        return problems
+    if rule[0] == "map":
+        if not isinstance(data, dict):
+            return [f"{at} is {_short(data)}, not an object"]
+        (key_ok, key_what), value_rule = rule[1], rule[2]
+        problems = []
+        for key, value in data.items():
+            if not key_ok(key):
+                problems.append(f"{at} has the member name {_short(key)}; gen-constants renders one only as {key_what}")
+            else:
+                problems += rendered_value_problems(value, value_rule, f"{where}.{key}")
+        return problems
+    ok, what = rule
+    if not ok(data):
+        return [f"{at} is {_short(data)}; gen-constants renders it only as {what}"]
+    return []
 
 
 # ------------------------------------------------------------------ renderers
@@ -112,21 +1017,159 @@ def validate(data: dict[str, Any]) -> list[str]:
 GENERATED_NOTICE = "spec/fetch-v1/constants.json"
 
 
-def _go_string(s: str) -> str:
-    # A Go raw string literal when the value contains no backtick and no
-    # literal CR, which is true of every regex and URL here; otherwise a
-    # normal interpreted string via json.dumps (handles backslash escaping
-    # the same way Go's double-quoted strings do for the characters we emit).
-    if "`" not in s and "\r" not in s:
+# One escaper per output language. Each one is correct for ANY string, not
+# only for what the rules above let through: printable ASCII but the quote and
+# the backslash is written as itself, and every other character as the
+# language's own escape, so a literal is always one line of ASCII. The
+# selftest reads hostile strings back through each language's grammar.
+
+
+def _printable(ch: str) -> bool:
+    return 0x20 <= ord(ch) <= 0x7E
+
+
+def go_literal(s: str) -> str:
+    """A Go string literal for `s`: a raw literal (`...`) when `s` is printable
+    ASCII without a backtick, which is true of every regex and URL here, so a
+    backslash stays a backslash; otherwise an interpreted literal with \\uXXXX
+    and \\UXXXXXXXX escapes. A lone surrogate has no Go literal: refused."""
+    if not isinstance(s, str):
+        raise TypeError(f"a Go string literal of {_short(s)}")
+    if all(_printable(ch) and ch != "`" for ch in s):
         return f"`{s}`"
-    return json.dumps(s)
+    out = ['"']
+    for ch in s:
+        o = ord(ch)
+        if ch in '"\\':
+            out.append("\\" + ch)
+        elif _printable(ch):
+            out.append(ch)
+        elif 0xD800 <= o <= 0xDFFF:
+            raise ValueError(f"U+{o:04X} is a lone surrogate, which no Go string literal holds")
+        elif o <= 0xFFFF:
+            out.append(f"\\u{o:04x}")
+        else:
+            out.append(f"\\U{o:08x}")
+    out.append('"')
+    return "".join(out)
+
+
+def py_literal(s: str) -> str:
+    """A Python double-quoted string literal for `s`, with \\xXX, \\uXXXX and
+    \\UXXXXXXXX escapes (never json.dumps, whose \\uD83D\\uDE00 is two code
+    points in Python). Double quotes are `ruff format`'s style."""
+    if not isinstance(s, str):
+        raise TypeError(f"a Python string literal of {_short(s)}")
+    out = ['"']
+    for ch in s:
+        o = ord(ch)
+        if ch in '"\\':
+            out.append("\\" + ch)
+        elif _printable(ch):
+            out.append(ch)
+        elif o <= 0xFF:
+            out.append(f"\\x{o:02x}")
+        elif o <= 0xFFFF:
+            out.append(f"\\u{o:04x}")
+        else:
+            out.append(f"\\U{o:08x}")
+    out.append('"')
+    return "".join(out)
+
+
+def ts_literal(s: str) -> str:
+    """A TypeScript double-quoted string literal for `s`: a JavaScript string
+    is UTF-16 code units, so every unit that is not printable ASCII is written
+    \\uXXXX (an astral character as its surrogate pair, a lone surrogate as
+    itself)."""
+    if not isinstance(s, str):
+        raise TypeError(f"a TypeScript string literal of {_short(s)}")
+    units = s.encode("utf-16-be", "surrogatepass")
+    out = ['"']
+    for i in range(0, len(units), 2):
+        u = int.from_bytes(units[i : i + 2], "big")
+        ch = chr(u)
+        if ch in '"\\':
+            out.append("\\" + ch)
+        elif 0x20 <= u <= 0x7E:
+            out.append(ch)
+        else:
+            out.append(f"\\u{u:04x}")
+    out.append('"')
+    return "".join(out)
+
+
+def rust_literal(s: str) -> str:
+    """A Rust string literal for `s`, with \\u{...} escapes (Rust has no
+    \\uXXXX, and its \\x stops at 0x7F). A lone surrogate is not a Rust char:
+    refused."""
+    if not isinstance(s, str):
+        raise TypeError(f"a Rust string literal of {_short(s)}")
+    out = ['"']
+    for ch in s:
+        o = ord(ch)
+        if ch in '"\\':
+            out.append("\\" + ch)
+        elif _printable(ch):
+            out.append(ch)
+        elif 0xD800 <= o <= 0xDFFF:
+            raise ValueError(f"U+{o:04X} is a lone surrogate, which no Rust string literal holds")
+        else:
+            out.append(f"\\u{{{o:x}}}")
+    out.append('"')
+    return "".join(out)
+
+
+def md_code(s: str) -> str:
+    """`s` as a Markdown code span it cannot close: the fence is one backtick
+    longer than the longest run of backticks in `s`, padded with a space when
+    `s` starts or ends with a backtick or a space (CommonMark strips one space
+    from each end). A value that would leave the span or the table row it sits
+    in (a line terminator, any control character, a `|`) is refused, and so
+    are the empty string and a run of spaces, which no code span holds."""
+    if not isinstance(s, str):
+        raise TypeError(f"a Markdown code span of {_short(s)}")
+    if not s.strip(" "):
+        raise ValueError(f"{_short(s)} is empty or only spaces, which no code span holds")
+    bad = [ch for ch in s if ord(ch) < 0x20 or ord(ch) == 0x7F or ch in "|\u0085\u2028\u2029"]
+    if bad:
+        raise ValueError(f"{_short(s)} holds {_short(bad[0])}, which would leave a code span or a table row")
+    longest = max((len(run) for run in re.findall("`+", s)), default=0)
+    fence = "`" * (longest + 1)
+    pad = " " if s[0] in "` " or s[-1] in "` " else ""
+    return f"{fence}{pad}{s}{pad}{fence}"
+
+
+def md_number(value: Any) -> str:
+    """A number as the guide's prose writes it; anything but an int or a
+    finite float (a bool, a string) is refused."""
+    if type(value) not in (int, float) or not math.isfinite(value):
+        raise TypeError(f"a number in the guide of {_short(value)}")
+    return str(value)
+
+
+def _count(value: Any) -> str:
+    """A non-negative integer as code writes it; anything else is refused."""
+    if not COUNT[0](value):
+        raise TypeError(f"an integer of {_short(value)}")
+    return str(value)
+
+
+def _bool_word(value: Any, true: str, false: str) -> str:
+    if type(value) is not bool:
+        raise TypeError(f"a boolean of {_short(value)}")
+    return true if value else false
+
+
+_go_string = go_literal
 
 
 def code_suffix(code: str) -> str:
     """`CHTYPES_ARTIFACT_MISSING` -> `ARTIFACT_MISSING`: a code's constant name
-    in Python and TypeScript (after `CODE_`) and in Rust's `code` module."""
-    if not code.startswith("CHTYPES_"):
-        raise SystemExit(f"gen-constants: error code {code!r} does not start with CHTYPES_")
+    in Python and TypeScript (after `CODE_`) and in Rust's `code` module. The
+    code is part of an identifier, so it must be an ERROR_CODE."""
+    if not ERROR_CODE[0](code):
+        raise ValueError(f"error code {_short(code)} is not {ERROR_CODE[1]}")
     return code.removeprefix("CHTYPES_")
 
 
@@ -134,6 +1177,112 @@ def code_pascal(code: str) -> str:
     """`CHTYPES_ARTIFACT_MISSING` -> `ArtifactMissing`: a Go code constant is
     `Code` followed by this."""
     return "".join(p.capitalize() for p in code_suffix(code).split("_"))
+
+
+def sigalg_go(name: str) -> str:
+    """`MLDSA65-Ed25519-SHA512` -> `MLDSA65Ed25519SHA512`: an algorithm's part of
+    a Go identifier."""
+    return own_name(name).replace("-", "")
+
+
+def sigalg_upper(name: str) -> str:
+    """`MLDSA65-Ed25519-SHA512` -> `MLDSA65_ED25519_SHA512`: an algorithm's part
+    of a Python, TypeScript or Rust constant's name."""
+    return own_name(name).replace("-", "_").upper()
+
+
+# A member's part of a Go identifier; every other binding uses the member's own
+# name in upper case, after the algorithm's.
+_GO_SIGALG_MEMBER: dict[str, str] = {
+    "public_key_bytes": "PublicKeyBytes",
+    "signature_bytes": "SignatureBytes",
+    "prefix": "Prefix",
+    "label": "Label",
+    "prehash": "Prehash",
+    "context_hex": "ContextHex",
+    "mldsa_public_key_bytes": "MLDSAPublicKeyBytes",
+    "mldsa_signature_bytes": "MLDSASignatureBytes",
+}
+_GO_KNOWN_ANSWER_MEMBER: dict[str, str] = {
+    "public_key_hex": "KnownAnswerPublicKeyHex",
+    "message_hex": "KnownAnswerMessageHex",
+    "signature_hex": "KnownAnswerSignatureHex",
+}
+
+
+def own_name(name: str) -> str:
+    """The script's own spelling of an algorithm `name` from the source (a
+    key of SIGNATURE_ALGORITHM_MEMBERS), for a comment or an identifier: no
+    source text reaches a comment. Anything else is refused."""
+    for own in SIGNATURE_ALGORITHM_MEMBERS:
+        if own == name:
+            return own
+    raise ValueError(f"{_short(name)} is not an algorithm this script renders")
+
+
+def known_answer_comment(name: str) -> list[str]:
+    """The comment above an algorithm's known answer, without a comment marker."""
+    return [
+        f"The known answer of {own_name(name)}: a public key, a message and a",
+        "signature that verify under the constants above (RFC 10073's own vector,",
+        "empty context).",
+    ]
+
+
+def sigalg_scalars(entry: dict[str, Any]) -> list[tuple[str, Any]]:
+    """An algorithm's scalar members, in the source's order (everything but
+    its known answer). A member name is part of an identifier, so it must be
+    one this script renders."""
+    members = {m for ms in SIGNATURE_ALGORITHM_MEMBERS.values() for m in ms}
+    for member in entry:
+        if member not in members:
+            raise ValueError(f"{_short(member)} is not a signature algorithm member this script renders")
+    return [(member, value) for member, value in entry.items() if member != "known_answer"]
+
+
+def _go_aligned(pairs: list[tuple[str, str]]) -> list[str]:
+    """One gofmt alignment group of a const block: `\tName = value`, the `=`
+    in one column."""
+    width = max(len(name) for name, _ in pairs)
+    return [f"\t{name.ljust(width)} = {value}" for name, value in pairs]
+
+
+def _go_signature_algorithm_consts(data: dict[str, Any]) -> list[str]:
+    """The signature algorithms' part of the Go const block: the names, each
+    algorithm's scalar members, then each known answer, one alignment group
+    apiece and a blank line after each."""
+    table = data["signature_algorithms"]
+    lines: list[str] = []
+    lines.append("\t// The signature algorithms (docs/guides/fetch-v1.md §4): each one's name,")
+    lines.append("\t// wherever an algorithm is spelled.")
+    lines.extend(_go_aligned([(f"SignatureAlgorithm{sigalg_go(name)}", _go_string(name)) for name in table]))
+    lines.append("")
+    for name, entry in table.items():
+        if len(entry) > 2:
+            lines.append(f"\t// {own_name(name)}: the raw sizes of a whole public key and a whole")
+            lines.append("\t// signature, and what the message both parts sign is built from.")
+        else:
+            lines.append(f"\t// {own_name(name)}: the raw sizes of a whole public key and a whole signature.")
+        pairs = []
+        for member, value in sigalg_scalars(entry):
+            rendered = _go_string(value) if isinstance(value, str) else str(value)
+            pairs.append((f"{sigalg_go(name)}{_GO_SIGALG_MEMBER[member]}", rendered))
+        lines.extend(_go_aligned(pairs))
+        lines.append("")
+    for name, entry in table.items():
+        if "known_answer" not in entry:
+            continue
+        lines.extend(f"\t// {line}" for line in known_answer_comment(name))
+        lines.extend(
+            _go_aligned(
+                [
+                    (f"{sigalg_go(name)}{_GO_KNOWN_ANSWER_MEMBER[member]}", _go_string(value))
+                    for member, value in entry["known_answer"].items()
+                ]
+            )
+        )
+        lines.append("")
+    return lines
 
 
 def _go_code_consts(data: dict[str, Any]) -> list[str]:
@@ -240,6 +1389,7 @@ def render_go(data: dict[str, Any], sha: str) -> str:
     for n, v in rev_consts:
         lines.append(f"\t{n.ljust(rev_w)} = {v}")
     lines.append("")
+    lines.extend(_go_signature_algorithm_consts(data))
     lines.append(f"\tKeyIDAlgorithm = {_go_string(trust['keyid_algorithm'])}")
     lines.append("")
     lines.append(f"\tRetryAttempts         = {retry['attempts']}")
@@ -280,8 +1430,8 @@ def render_go(data: dict[str, Any], sha: str) -> str:
     go_list = ", ".join(_go_string(v) for v in env["retired"])
     lines.append(f"var EnvRetired = []string{{{go_list}}}")
     lines.append("")
-    lines.append("// DefaultBases is the ordered, fallback base URL list used when")
-    lines.append(f"// {env['target'] if False else reg['env_bases']} is unset.")
+    lines.append("// DefaultBases is the ordered, fallback base URL list used when the")
+    lines.append("// environment variable EnvBasesName names is unset.")
     go_list = ", ".join(_go_string(v) for v in reg["default_bases"])
     lines.append(f"var DefaultBases = []string{{{go_list}}}")
     lines.append("")
@@ -303,6 +1453,24 @@ def render_go(data: dict[str, Any], sha: str) -> str:
         lines.append(
             f"\t{{Key: {_go_string(p['key'])}, OS: {_go_string(p['os'])}, "
             f"Architecture: {_go_string(p['architecture'])}}},"
+        )
+    lines.append("}")
+    lines.append("")
+    lines.append("// SignatureAlgorithm is one entry of SignatureAlgorithms: an algorithm's name and")
+    lines.append("// the raw sizes of a whole public key and a whole signature.")
+    lines.append("type SignatureAlgorithm struct {")
+    lines.append("\tName           string")
+    lines.append("\tPublicKeyBytes int")
+    lines.append("\tSignatureBytes int")
+    lines.append("}")
+    lines.append("")
+    lines.append("// SignatureAlgorithms is the closed table of signature algorithms")
+    lines.append("// (docs/guides/fetch-v1.md §4), in the source's order.")
+    lines.append("var SignatureAlgorithms = []SignatureAlgorithm{")
+    for name, entry in data["signature_algorithms"].items():
+        lines.append(
+            f"\t{{Name: {_go_string(name)}, PublicKeyBytes: {entry['public_key_bytes']}, "
+            f"SignatureBytes: {entry['signature_bytes']}}},"
         )
     lines.append("}")
     lines.append("")
@@ -370,7 +1538,7 @@ def render_go(data: dict[str, Any], sha: str) -> str:
     for k in data["test_keys"]:
         lines.append(
             f"\t{{KeyID: {_go_string(k['keyid'])}, Ed25519Hex: {_go_string(k['ed25519_hex'])}, "
-            f"TrustedByDefault: {str(k['trusted_by_default']).lower()}}},"
+            f"TrustedByDefault: {_bool_word(k['trusted_by_default'], 'true', 'false')}}},"
         )
     lines.append("}")
     lines.append("")
@@ -392,13 +1560,10 @@ def render_go(data: dict[str, Any], sha: str) -> str:
 
 
 def _py_str(s: str) -> str:
-    """A Python double-quoted string literal for `s`. `json.dumps` escapes
-    exactly the characters every value in spec/fetch-v1/constants.json needs
-    (backslash, and nothing more exotic), and always double-quotes — the
-    default `ruff format` quote style this repository uses, so the generated
-    file is already format-clean and `ruff format --check` never re-touches
-    it."""
-    return json.dumps(s)
+    """py_literal: always double-quoted, the default `ruff format` quote style
+    this repository uses, so the generated file is already format-clean and
+    `ruff format --check` never re-touches it."""
+    return py_literal(s)
 
 
 def _py_tuple(reprs: list[str]) -> str:
@@ -411,6 +1576,56 @@ def _py_tuple(reprs: list[str]) -> str:
     if len(reprs) == 1:
         return f"({reprs[0]},)"
     return f"({', '.join(reprs)})"
+
+
+PY_LINE_LENGTH = 100  # python/pyproject.toml [tool.ruff] line-length
+PY_HEX_CHUNK = 64
+
+
+def _py_str_assign(name: str, value: str) -> list[str]:
+    """`NAME: Final[str] = "value"`, laid out as `ruff format` leaves it: on one
+    line when that fits, else alone inside parentheses when that fits, else as
+    adjacent literals of PY_HEX_CHUNK characters, one per line (a key or a
+    signature in hex is far past any line length, and E501 is on)."""
+    head = f"{name}: Final[str] ="
+    if len(f"{head} {_py_str(value)}") <= PY_LINE_LENGTH:
+        return [f"{head} {_py_str(value)}"]
+    if len(f"    {_py_str(value)}") <= PY_LINE_LENGTH:
+        return [f"{head} (", f"    {_py_str(value)}", ")"]
+    chunks = [value[i : i + PY_HEX_CHUNK] for i in range(0, len(value), PY_HEX_CHUNK)]
+    return [f"{head} (", *(f"    {_py_str(chunk)}" for chunk in chunks), ")"]
+
+
+def _py_signature_algorithms(data: dict[str, Any]) -> list[str]:
+    table = data["signature_algorithms"]
+    lines: list[str] = []
+    lines.append("# The signature algorithms (docs/guides/fetch-v1.md §4): each one's name, the")
+    lines.append("# raw sizes of a whole public key and a whole signature, and for the composite")
+    lines.append("# what the message both parts sign is built from.")
+    for name in table:
+        lines.append(f"SIGNATURE_ALGORITHM_{sigalg_upper(name)}: Final[str] = {_py_str(name)}")
+    for name, entry in table.items():
+        for member, value in sigalg_scalars(entry):
+            const = f"{sigalg_upper(name)}_{member.upper()}"
+            if isinstance(value, str):
+                lines.extend(_py_str_assign(const, value))
+            else:
+                lines.append(f"{const}: Final[int] = {value}")
+    lines.append("SIGNATURE_ALGORITHMS: Final[tuple[dict[str, object], ...]] = (")
+    for name, entry in table.items():
+        lines.append(
+            f'    {{"name": {_py_str(name)}, "public_key_bytes": {entry["public_key_bytes"]}, '
+            f'"signature_bytes": {entry["signature_bytes"]}}},'
+        )
+    lines.append(")")
+    for name, entry in table.items():
+        if "known_answer" not in entry:
+            continue
+        lines.extend(f"# {line}" for line in known_answer_comment(name))
+        for member, value in entry["known_answer"].items():
+            lines.extend(_py_str_assign(f"{sigalg_upper(name)}_KNOWN_ANSWER_{member.upper()}", value))
+    lines.append("")
+    return lines
 
 
 def render_python(data: dict[str, Any], sha: str) -> str:
@@ -493,6 +1708,7 @@ def render_python(data: dict[str, Any], sha: str) -> str:
     lines.append(f"PREDICATE_TYPE_CHANNEL: Final[str] = {_py_str(pt['channel'])}")
     lines.append(f"PREDICATE_TYPE_REVOCATION: Final[str] = {_py_str(pt['revocation'])}")
     lines.append("")
+    lines.extend(_py_signature_algorithms(data))
     lines.append(f"KEYID_ALGORITHM: Final[str] = {_py_str(trust['keyid_algorithm'])}")
     lines.append("RELEASE_KEYS: Final[tuple[dict[str, str], ...]] = (")
     for k in trust["release_keys"]:
@@ -509,7 +1725,7 @@ def render_python(data: dict[str, Any], sha: str) -> str:
         lines.append("    {")
         lines.append(f'        "keyid": {_py_str(k["keyid"])},')
         lines.append(f'        "ed25519_hex": {_py_str(k["ed25519_hex"])},')
-        lines.append(f'        "trusted_by_default": {k["trusted_by_default"]!r},')
+        lines.append(f'        "trusted_by_default": {_bool_word(k["trusted_by_default"], "True", "False")},')
         lines.append("    },")
     lines.append(")")
     lines.append("")
@@ -620,7 +1836,10 @@ def render_ts(data: dict[str, Any], sha: str) -> str:
     autofetch = data["autofetch"]
 
     def arr(xs: list[str]) -> str:
-        return "[" + ", ".join(json.dumps(x) for x in xs) + "]"
+        return "[" + ", ".join(ts_literal(x) for x in xs) + "]"
+
+    def nums(xs: list[int]) -> str:
+        return "[" + ", ".join(str(x) for x in xs) + "]"
 
     lines: list[str] = []
     lines.append("// Code generated by scripts/fetch-v1/gen-constants.py from")
@@ -629,59 +1848,89 @@ def render_ts(data: dict[str, Any], sha: str) -> str:
     lines.append("export const SCHEMA_VERSION = " + str(data["schema"]) + " as const;")
     lines.append("export const ABI_GENERATION = " + str(data["abi_generation"]) + " as const;")
     lines.append("")
-    lines.append(f"export const ENV_BASES_NAME = {json.dumps(reg['env_bases'])} as const;")
-    lines.append(f"export const BASE_SEPARATOR = {json.dumps(reg['base_separator'])} as const;")
-    lines.append(f"export const FIXTURES_REPO_SUFFIX = {json.dumps(reg['fixtures_repository_suffix'])} as const;")
+    lines.append(f"export const ENV_BASES_NAME = {ts_literal(reg['env_bases'])} as const;")
+    lines.append(f"export const BASE_SEPARATOR = {ts_literal(reg['base_separator'])} as const;")
+    lines.append(f"export const FIXTURES_REPO_SUFFIX = {ts_literal(reg['fixtures_repository_suffix'])} as const;")
     lines.append(f"export const DEFAULT_BASES = {arr(reg['default_bases'])} as const;")
     lines.append(f"export const ALLOWED_SCHEMES = {arr(reg['allowed_schemes'])} as const;")
     lines.append("")
-    lines.append(f"export const ENV_CACHE_NAME = {json.dumps(env['cache'])} as const;")
-    lines.append(f"export const ENV_TOKEN_NAME = {json.dumps(env['token'])} as const;")
-    lines.append(f"export const ENV_TRUSTED_KEYS_NAME = {json.dumps(env['trusted_keys'])} as const;")
-    lines.append(f"export const ENV_ALLOW_UNSIGNED_NAME = {json.dumps(env['allow_unsigned'])} as const;")
-    lines.append(f"export const ENV_AUTOFETCH_NAME = {json.dumps(env['autofetch'])} as const;")
-    lines.append(f"export const ENV_TARGET_NAME = {json.dumps(env['target'])} as const;")
-    lines.append(f"export const ENV_CACHE_STRICT_NAME = {json.dumps(env['strict_cache'])} as const;")
+    lines.append(f"export const ENV_CACHE_NAME = {ts_literal(env['cache'])} as const;")
+    lines.append(f"export const ENV_TOKEN_NAME = {ts_literal(env['token'])} as const;")
+    lines.append(f"export const ENV_TRUSTED_KEYS_NAME = {ts_literal(env['trusted_keys'])} as const;")
+    lines.append(f"export const ENV_ALLOW_UNSIGNED_NAME = {ts_literal(env['allow_unsigned'])} as const;")
+    lines.append(f"export const ENV_AUTOFETCH_NAME = {ts_literal(env['autofetch'])} as const;")
+    lines.append(f"export const ENV_TARGET_NAME = {ts_literal(env['target'])} as const;")
+    lines.append(f"export const ENV_CACHE_STRICT_NAME = {ts_literal(env['strict_cache'])} as const;")
     lines.append(f"export const ENV_RETIRED = {arr(env['retired'])} as const;")
     lines.append("")
-    lines.append(f"export const SPELLING_REGEX = {json.dumps(spelling['regex'])} as const;")
-    lines.append(f"export const SPELLING_REFUSE_HINT_REGEX = {json.dumps(spelling['refuse_hint_regex'])} as const;")
+    lines.append(f"export const SPELLING_REGEX = {ts_literal(spelling['regex'])} as const;")
+    lines.append(f"export const SPELLING_REFUSE_HINT_REGEX = {ts_literal(spelling['refuse_hint_regex'])} as const;")
     lines.append("")
     lines.append("export const PLATFORMS = [")
     for p in data["platforms"]:
         lines.append(
-            f"  {{ key: {json.dumps(p['key'])}, os: {json.dumps(p['os'])}, "
-            f"architecture: {json.dumps(p['architecture'])} }},"
+            f"  {{ key: {ts_literal(p['key'])}, os: {ts_literal(p['os'])}, "
+            f"architecture: {ts_literal(p['architecture'])} }},"
         )
     lines.append("] as const;")
     lines.append("")
-    lines.append(f"export const MEDIA_TYPE_INDEX = {json.dumps(mt['index'])} as const;")
-    lines.append(f"export const MEDIA_TYPE_MANIFEST = {json.dumps(mt['manifest'])} as const;")
-    lines.append(f"export const MEDIA_TYPE_EMPTY_CONFIG = {json.dumps(mt['empty_config'])} as const;")
-    lines.append(f"export const MEDIA_TYPE_CONFIG = {json.dumps(mt['config'])} as const;")
-    lines.append(f"export const MEDIA_TYPE_LAYER = {json.dumps(mt['layer'])} as const;")
-    lines.append(f"export const MEDIA_TYPE_BUNDLE = {json.dumps(mt['bundle'])} as const;")
-    lines.append(f"export const ARTIFACT_TYPE = {json.dumps(mt['artifact_type'])} as const;")
-    lines.append(f"export const GOLDENS_ARTIFACT_TYPE = {json.dumps(mt['goldens_artifact_type'])} as const;")
-    lines.append(f"export const FIXTURES_ARTIFACT_TYPE = {json.dumps(mt['fixtures_artifact_type'])} as const;")
-    lines.append(f"export const CHANNEL_ARTIFACT_TYPE = {json.dumps(mt['channel_artifact_type'])} as const;")
-    lines.append(f"export const REVOCATION_ARTIFACT_TYPE = {json.dumps(mt['revocation_artifact_type'])} as const;")
+    lines.append(f"export const MEDIA_TYPE_INDEX = {ts_literal(mt['index'])} as const;")
+    lines.append(f"export const MEDIA_TYPE_MANIFEST = {ts_literal(mt['manifest'])} as const;")
+    lines.append(f"export const MEDIA_TYPE_EMPTY_CONFIG = {ts_literal(mt['empty_config'])} as const;")
+    lines.append(f"export const MEDIA_TYPE_CONFIG = {ts_literal(mt['config'])} as const;")
+    lines.append(f"export const MEDIA_TYPE_LAYER = {ts_literal(mt['layer'])} as const;")
+    lines.append(f"export const MEDIA_TYPE_BUNDLE = {ts_literal(mt['bundle'])} as const;")
+    lines.append(f"export const ARTIFACT_TYPE = {ts_literal(mt['artifact_type'])} as const;")
+    lines.append(f"export const GOLDENS_ARTIFACT_TYPE = {ts_literal(mt['goldens_artifact_type'])} as const;")
+    lines.append(f"export const FIXTURES_ARTIFACT_TYPE = {ts_literal(mt['fixtures_artifact_type'])} as const;")
+    lines.append(f"export const CHANNEL_ARTIFACT_TYPE = {ts_literal(mt['channel_artifact_type'])} as const;")
+    lines.append(f"export const REVOCATION_ARTIFACT_TYPE = {ts_literal(mt['revocation_artifact_type'])} as const;")
     lines.append("")
-    lines.append(f"export const DSSE_PAYLOAD_TYPE = {json.dumps(dsse['payload_type'])} as const;")
+    lines.append(f"export const DSSE_PAYLOAD_TYPE = {ts_literal(dsse['payload_type'])} as const;")
     lines.append(f"export const DSSE_MAX_SIGNATURES = {dsse['max_signatures']} as const;")
     lines.append("")
-    lines.append(f"export const STATEMENT_TYPE = {json.dumps(data['statement_type'])} as const;")
+    lines.append(f"export const STATEMENT_TYPE = {ts_literal(data['statement_type'])} as const;")
     lines.append("")
-    lines.append(f"export const PREDICATE_TYPE_ARTIFACT = {json.dumps(pt['artifact'])} as const;")
-    lines.append(f"export const PREDICATE_TYPE_GOLDENS = {json.dumps(pt['goldens'])} as const;")
-    lines.append(f"export const PREDICATE_TYPE_FIXTURES = {json.dumps(pt['fixtures'])} as const;")
-    lines.append(f"export const PREDICATE_TYPE_CHANNEL = {json.dumps(pt['channel'])} as const;")
-    lines.append(f"export const PREDICATE_TYPE_REVOCATION = {json.dumps(pt['revocation'])} as const;")
+    lines.append(f"export const PREDICATE_TYPE_ARTIFACT = {ts_literal(pt['artifact'])} as const;")
+    lines.append(f"export const PREDICATE_TYPE_GOLDENS = {ts_literal(pt['goldens'])} as const;")
+    lines.append(f"export const PREDICATE_TYPE_FIXTURES = {ts_literal(pt['fixtures'])} as const;")
+    lines.append(f"export const PREDICATE_TYPE_CHANNEL = {ts_literal(pt['channel'])} as const;")
+    lines.append(f"export const PREDICATE_TYPE_REVOCATION = {ts_literal(pt['revocation'])} as const;")
     lines.append("")
-    lines.append(f"export const KEYID_ALGORITHM = {json.dumps(trust['keyid_algorithm'])} as const;")
+    sigalgs = data["signature_algorithms"]
+    lines.append("// The signature algorithms (docs/guides/fetch-v1.md §4): each one's name, the")
+    lines.append("// raw sizes of a whole public key and a whole signature, and for the composite")
+    lines.append("// what the message both parts sign is built from.")
+    for name in sigalgs:
+        lines.append(f"export const SIGNATURE_ALGORITHM_{sigalg_upper(name)} = {ts_literal(name)} as const;")
+    for name, entry in sigalgs.items():
+        for member, value in sigalg_scalars(entry):
+            rendered = ts_literal(value) if isinstance(value, str) else _count(value)
+            lines.append(f"export const {sigalg_upper(name)}_{member.upper()} = {rendered} as const;")
+    lines.append("export const SIGNATURE_ALGORITHMS = [")
+    for name, entry in sigalgs.items():
+        lines.append(
+            f"  {{ name: {ts_literal(name)}, publicKeyBytes: {entry['public_key_bytes']}, "
+            f"signatureBytes: {entry['signature_bytes']} }},"
+        )
+    lines.append("] as const;")
+    lines.append("/** A signature algorithm's name: one of `SIGNATURE_ALGORITHMS`. */")
+    lines.append("export type SignatureAlgorithmName =")
+    for i, name in enumerate(sigalgs):
+        lines.append(f"  | {ts_literal(name)}{';' if i == len(sigalgs) - 1 else ''}")
+    for name, entry in sigalgs.items():
+        if "known_answer" not in entry:
+            continue
+        lines.extend(f"// {line}" for line in known_answer_comment(name))
+        for member, value in entry["known_answer"].items():
+            lines.append(
+                f"export const {sigalg_upper(name)}_KNOWN_ANSWER_{member.upper()} = {ts_literal(value)} as const;"
+            )
+    lines.append("")
+    lines.append(f"export const KEYID_ALGORITHM = {ts_literal(trust['keyid_algorithm'])} as const;")
     lines.append("export const RELEASE_KEYS = [")
     for k in trust["release_keys"]:
-        lines.append(f"  {{ keyid: {json.dumps(k['keyid'])}, ed25519Hex: {json.dumps(k['ed25519_hex'])} }},")
+        lines.append(f"  {{ keyid: {ts_literal(k['keyid'])}, ed25519Hex: {ts_literal(k['ed25519_hex'])} }},")
     lines.append("] as const;")
     lines.append("")
     lines.append("// Fixture-only keys. A conformance case trusts one only by explicitly naming")
@@ -689,26 +1938,20 @@ def render_ts(data: dict[str, Any], sha: str) -> str:
     lines.append("export const TEST_KEYS = [")
     for k in data["test_keys"]:
         lines.append(
-            f"  {{ keyid: {json.dumps(k['keyid'])}, ed25519Hex: {json.dumps(k['ed25519_hex'])}, "
-            f"trustedByDefault: {json.dumps(k['trusted_by_default'])} }},"
+            f"  {{ keyid: {ts_literal(k['keyid'])}, ed25519Hex: {ts_literal(k['ed25519_hex'])}, "
+            f"trustedByDefault: {_bool_word(k['trusted_by_default'], 'true', 'false')} }},"
         )
     lines.append("] as const;")
     lines.append("")
     lines.append(f"export const RETRY_ATTEMPTS = {retry['attempts']} as const;")
     lines.append(f"export const RETRY_FIRST_WAIT_S = {float(retry['first_wait_s'])} as const;")
     lines.append(f"export const RETRY_MULTIPLIER = {float(retry['multiplier'])} as const;")
-    lines.append(f"export const RETRY_STATUSES = {arr([str(v) for v in retry['retry_statuses']])};" .replace('"', ""))
-    lines.append(
-        f"export const RETRY_AFTER_STATUSES = {arr([str(v) for v in retry['retry_after_statuses']])};".replace(
-            '"', ""
-        )
-    )
-    lines.append(f"export const RETRY_AFTER_OVER_BUDGET = {json.dumps(retry['retry_after_over_budget'])} as const;")
-    lines.append(f"export const DIGEST_404_POLICY = {json.dumps(retry['digest_404'])} as const;")
-    lines.append(f"export const TAG_404_POLICY = {json.dumps(retry['tag_404'])} as const;")
-    lines.append(
-        f"export const RETIRED_STATUSES = {arr([str(v) for v in retry['retired_statuses']])};".replace('"', "")
-    )
+    lines.append(f"export const RETRY_STATUSES = {nums(retry['retry_statuses'])};")
+    lines.append(f"export const RETRY_AFTER_STATUSES = {nums(retry['retry_after_statuses'])};")
+    lines.append(f"export const RETRY_AFTER_OVER_BUDGET = {ts_literal(retry['retry_after_over_budget'])} as const;")
+    lines.append(f"export const DIGEST_404_POLICY = {ts_literal(retry['digest_404'])} as const;")
+    lines.append(f"export const TAG_404_POLICY = {ts_literal(retry['tag_404'])} as const;")
+    lines.append(f"export const RETIRED_STATUSES = {nums(retry['retired_statuses'])};")
     lines.append("")
     lines.append(f"export const CONNECT_TIMEOUT_S = {float(timeouts['connect_s'])} as const;")
     lines.append(f"export const IDLE_READ_TIMEOUT_S = {float(timeouts['idle_read_s'])} as const;")
@@ -731,22 +1974,22 @@ def render_ts(data: dict[str, Any], sha: str) -> str:
     # would try to evaluate it as a JS expression. biome's
     # noTemplateCurlyInString is a false positive here, suppressed inline.
     lines.append("// biome-ignore lint/suspicious/noTemplateCurlyInString: a shell path template, not JS")
-    lines.append(f"export const CACHE_ROOT_TEMPLATE = {json.dumps(cache['root_template'])} as const;")
+    lines.append(f"export const CACHE_ROOT_TEMPLATE = {ts_literal(cache['root_template'])} as const;")
     lines.append(f"export const SYSTEM_CACHE_DIRS = {arr(cache['system_dirs'])} as const;")
     pv2 = data["prod_v2"]
-    lines.append(f"export const PROD_V2_NAME = {json.dumps(pv2['name'])} as const;")
+    lines.append(f"export const PROD_V2_NAME = {ts_literal(pv2['name'])} as const;")
     lines.append(f"export const PROD_V2_ABI_GENERATION = {pv2['abi_generation']} as const;")
     lines.append(f"export const PROD_V2_RECORD_SCHEMA = {pv2['record_schema']} as const;")
-    lines.append(f"export const PROD_V2_CACHE_DIR = {json.dumps(pv2['cache_leaf'])} as const;")
+    lines.append(f"export const PROD_V2_CACHE_DIR = {ts_literal(pv2['cache_leaf'])} as const;")
     lines.append(f"export const PROD_V2_BASES = {arr(pv2['default_bases'])} as const;")
     lines.append(f"export const PROD_V2_SYSTEM_DIRS = {arr(pv2['system_dirs'])} as const;")
-    lines.append(f"export const CACHE_UNPACKED_DIR = {json.dumps(cache['unpacked_dir'])} as const;")
-    lines.append(f"export const CACHE_VERIFIED_RECORD = {json.dumps(cache['verified_record'])} as const;")
-    lines.append(f"export const CACHE_REVOCATION_RECORD = {json.dumps(cache['revocation_record'])} as const;")
-    lines.append(f"export const CACHE_ANNOTATION_PREFIX = {json.dumps(cache['annotation_prefix'])} as const;")
+    lines.append(f"export const CACHE_UNPACKED_DIR = {ts_literal(cache['unpacked_dir'])} as const;")
+    lines.append(f"export const CACHE_VERIFIED_RECORD = {ts_literal(cache['verified_record'])} as const;")
+    lines.append(f"export const CACHE_REVOCATION_RECORD = {ts_literal(cache['revocation_record'])} as const;")
+    lines.append(f"export const CACHE_ANNOTATION_PREFIX = {ts_literal(cache['annotation_prefix'])} as const;")
     lines.append("")
     lines.append(f"export const LOCK_SCHEMA = {lock['schema']} as const;")
-    lines.append(f"export const LOCK_DEFAULT_FILE = {json.dumps(lock['default_file'])} as const;")
+    lines.append(f"export const LOCK_DEFAULT_FILE = {ts_literal(lock['default_file'])} as const;")
     lines.append("")
     lines.append(f"export const AUTOFETCH_UNPUBLISHED_MEMO_S = {float(autofetch['unpublished_memo_s'])} as const;")
     lines.append("")
@@ -755,18 +1998,18 @@ def render_ts(data: dict[str, Any], sha: str) -> str:
     lines.append("// the four new v1-only codes are assigned here, not inherited.")
     lines.append("export const ERROR_EXIT_CODES: Readonly<Record<string, number>> = {")
     for code, exit_code in data["errors"].items():
-        lines.append(f"  {json.dumps(code)}: {exit_code},")
+        lines.append(f"  {ts_literal(code)}: {exit_code},")
     lines.append("};")
     lines.append("")
     lines.append("/** One of the shared error codes (docs/guides/fetch-v1.md §8): the `code` of every `ArtifactError`. */")
     lines.append("export type ErrorCode =")
     codes = list(data["errors"])
     for i, code in enumerate(codes):
-        lines.append(f"  | {json.dumps(code)}{';' if i == len(codes) - 1 else ''}")
+        lines.append(f"  | {ts_literal(code)}{';' if i == len(codes) - 1 else ''}")
     lines.append("")
     lines.append("// The shared error codes, one per entry of ERROR_EXIT_CODES, in its order.")
     for code in codes:
-        lines.append(f"export const CODE_{code_suffix(code)} = {json.dumps(code)} satisfies ErrorCode;")
+        lines.append(f"export const CODE_{code_suffix(code)} = {ts_literal(code)} satisfies ErrorCode;")
     lines.append("")
     return "\n".join(lines)
 
@@ -786,8 +2029,7 @@ def render_rust(data: dict[str, Any], sha: str) -> str:
     lock = data["lock"]
     autofetch = data["autofetch"]
 
-    def rs_str(s: str) -> str:
-        return json.dumps(s)
+    rs_str = rust_literal
 
     def rs_arr(xs: list[str]) -> str:
         return "&[" + ", ".join(rs_str(x) for x in xs) + "]"
@@ -856,6 +2098,45 @@ def render_rust(data: dict[str, Any], sha: str) -> str:
     lines.append(f"pub const PREDICATE_TYPE_CHANNEL: &str = {rs_str(pt['channel'])};")
     lines.append(f"pub const PREDICATE_TYPE_REVOCATION: &str = {rs_str(pt['revocation'])};")
     lines.append("")
+    sigalgs = data["signature_algorithms"]
+    lines.append("// The signature algorithms (docs/guides/fetch-v1.md §4): each one's name, the")
+    lines.append("// raw sizes of a whole public key and a whole signature, and for the composite")
+    lines.append("// what the message both parts sign is built from.")
+    for name in sigalgs:
+        lines.append(f"pub const SIGNATURE_ALGORITHM_{sigalg_upper(name)}: &str = {rs_str(name)};")
+    for name, entry in sigalgs.items():
+        for member, value in sigalg_scalars(entry):
+            const = f"{sigalg_upper(name)}_{member.upper()}"
+            if isinstance(value, str):
+                lines.append(f"pub const {const}: &str = {rs_str(value)};")
+            else:
+                lines.append(f"pub const {const}: usize = {value};")
+    lines.append("")
+    lines.append("/// One entry of SIGNATURE_ALGORITHMS: an algorithm's name and the raw sizes of")
+    lines.append("/// a whole public key and a whole signature.")
+    lines.append("pub struct SignatureAlgorithm {")
+    lines.append("    pub name: &'static str,")
+    lines.append("    pub public_key_bytes: usize,")
+    lines.append("    pub signature_bytes: usize,")
+    lines.append("}")
+    lines.append("")
+    lines.append("/// The closed table of signature algorithms (docs/guides/fetch-v1.md §4), in")
+    lines.append("/// the source's order.")
+    lines.append("pub const SIGNATURE_ALGORITHMS: &[SignatureAlgorithm] = &[")
+    for name, entry in sigalgs.items():
+        lines.append(
+            f"    SignatureAlgorithm {{ name: {rs_str(name)}, public_key_bytes: {entry['public_key_bytes']}, "
+            f"signature_bytes: {entry['signature_bytes']} }},"
+        )
+    lines.append("];")
+    for name, entry in sigalgs.items():
+        if "known_answer" not in entry:
+            continue
+        lines.append("")
+        lines.extend(f"// {line}" for line in known_answer_comment(name))
+        for member, value in entry["known_answer"].items():
+            lines.append(f"pub const {sigalg_upper(name)}_KNOWN_ANSWER_{member.upper()}: &str = {rs_str(value)};")
+    lines.append("")
     lines.append(f"pub const KEYID_ALGORITHM: &str = {rs_str(trust['keyid_algorithm'])};")
     lines.append("")
     lines.append("/// One trusted ed25519 public key, raw 32 bytes as lowercase hex.")
@@ -884,7 +2165,7 @@ def render_rust(data: dict[str, Any], sha: str) -> str:
     for k in data["test_keys"]:
         lines.append(
             f"    TestKey {{ keyid: {rs_str(k['keyid'])}, ed25519_hex: {rs_str(k['ed25519_hex'])}, "
-            f"trusted_by_default: {str(k['trusted_by_default']).lower()} }},"
+            f"trusted_by_default: {_bool_word(k['trusted_by_default'], 'true', 'false')} }},"
         )
     lines.append("];")
     lines.append("")
@@ -954,7 +2235,7 @@ def render_rust(data: dict[str, Any], sha: str) -> str:
     lines.append("/// or fetch error. The crate re-exports this module as `chtypes::code`.")
     lines.append("pub mod code {")
     for code in data["errors"]:
-        lines.append(f"    /// `{code}`.")
+        lines.append("    /// A shared error code: `CHTYPES_` and then this constant's name.")
         lines.append(f"    pub const {code_suffix(code)}: &str = {rs_str(code)};")
     lines.append("}")
     lines.append("")
@@ -981,7 +2262,10 @@ def _md_table(headers: list[str], rows: list[list[str]]) -> list[str]:
 def render_guide_block(data: dict[str, Any], sha: str) -> str:
     """The exact text between GUIDE_BEGIN/GUIDE_END in docs/guides/fetch-v1.md:
     a human-readable table, never hand-typed (the same discipline
-    scripts/policy-merge-check.py's CONTRIBUTING.md block follows)."""
+    scripts/policy-merge-check.py's CONTRIBUTING.md block follows). Every
+    string from the source is a code span it cannot close (md_code), and every
+    number is written by md_number, which takes nothing but a number."""
+    code, num = md_code, md_number
     lines = [GUIDE_BEGIN, ""]
     lines.append(
         f"Generated from `{SOURCE_RELPATH}` (sha256:`{sha}`) by `scripts/fetch-v1/gen-constants.py`; "
@@ -991,55 +2275,75 @@ def render_guide_block(data: dict[str, Any], sha: str) -> str:
     lines.append("")
     lines.append("## Reference")
     lines.append("")
-    lines.append(f"- schema `{data['schema']}` · ABI generation `{data['abi_generation']}`")
-    lines.append(f"- default base(s): {', '.join(f'`{b}`' for b in data['registry']['default_bases'])}")
+    lines.append(f"- schema {code(num(data['schema']))} · ABI generation {code(num(data['abi_generation']))}")
+    lines.append(f"- default base(s): {', '.join(code(b) for b in data['registry']['default_bases'])}")
     pv2 = data["prod_v2"]
     lines.append(
-        f"- production generation-2 channel `{pv2['name']}`: ABI `{pv2['abi_generation']}`, record schema "
-        f"`{pv2['record_schema']}`, cache leaf `{pv2['cache_leaf']}`, base(s) "
-        f"{', '.join(f'`{b}`' for b in pv2['default_bases'])}, system dirs "
-        f"{', '.join(f'`{d}`' for d in pv2['system_dirs'])}, trusting the release key above"
+        f"- production generation-2 channel {code(pv2['name'])}: ABI {code(num(pv2['abi_generation']))}, record "
+        f"schema {code(num(pv2['record_schema']))}, cache leaf {code(pv2['cache_leaf'])}, base(s) "
+        f"{', '.join(code(b) for b in pv2['default_bases'])}, system dirs "
+        f"{', '.join(code(d) for d in pv2['system_dirs'])}, trusting the release key above"
     )
-    platform_keys = ", ".join(f"`{p['key']}`" for p in data["platforms"])
+    platform_keys = ", ".join(code(p["key"]) for p in data["platforms"])
     lines.append(f"- platforms: {platform_keys}")
     lines.append("")
     lines.extend(
         _md_table(
             ["media type / artifactType", "value"],
-            [[f"`{key}`", f"`{value}`"] for key, value in data["media_types"].items()],
+            [[code(key), code(value)] for key, value in data["media_types"].items()],
         )
     )
     lines.append("")
     lines.extend(
         _md_table(
             ["predicateType", "value"],
-            [[f"`{key}`", f"`{value}`"] for key, value in data["predicate_types"].items()],
+            [[code(key), code(value)] for key, value in data["predicate_types"].items()],
         )
+    )
+    lines.append("")
+    sigalgs = data["signature_algorithms"]
+    lines.extend(
+        _md_table(
+            ["signature algorithm", "public key bytes", "signature bytes"],
+            [[code(own_name(name)), num(e["public_key_bytes"]), num(e["signature_bytes"])] for name, e in sigalgs.items()],
+        )
+    )
+    lines.append("")
+    comp = sigalgs[COMPOSITE]
+    answer = comp["known_answer"]
+    context = f"{code(comp['context_hex'])} (hex)" if comp["context_hex"] else "empty"
+    lines.append(
+        f"{code(COMPOSITE)} is built from the prefix {code(comp['prefix'])}, the label {code(comp['label'])}, the "
+        f"pre-hash {code(comp['prehash'])} and the context, which is {context}. Its ML-DSA-65 part comes first: "
+        f"{num(comp['mldsa_public_key_bytes'])} bytes of the public key and {num(comp['mldsa_signature_bytes'])} of the "
+        f"signature. Its known answer (`known_answer`) is a public key of {num(len(answer['public_key_hex']) // 2)} "
+        f"bytes, a message of {num(len(answer['message_hex']) // 2)} and a signature of "
+        f"{num(len(answer['signature_hex']) // 2)}, each equal to RFC 10073's own vector in `{VECTOR_RELPATH}`."
     )
     lines.append("")
     lines.extend(
         _md_table(
             ["default trust (release key)", "key id"],
-            [[f"`{k['ed25519_hex']}`", f"`{k['keyid']}`"] for k in data["trust"]["release_keys"]],
+            [[code(k["ed25519_hex"]), code(k["keyid"])] for k in data["trust"]["release_keys"]],
         )
     )
     lines.append("")
     lines.append(
-        f"Key id algorithm: `{data['trust']['keyid_algorithm']}` — the first 16 hex characters of "
+        f"Key id algorithm: {code(data['trust']['keyid_algorithm'])} — the first 16 hex characters of "
         "sha256 over the raw 32-byte public key (`go/internal/ocifetch/dsse.go` `keyIDFor`, unchanged from v0)."
     )
     lines.append("")
     lines.append("## 7. The retry table")
     lines.append("")
     lines.append(
-        f"{data['retry']['attempts']} attempts, first wait {data['retry']['first_wait_s']}s, "
-        f"×{data['retry']['multiplier']} each time; retry on "
-        f"{', '.join(str(s) for s in data['retry']['retry_statuses'])}; honor `Retry-After` on "
-        f"{', '.join(str(s) for s in data['retry']['retry_after_statuses'])}; a `Retry-After` past the "
+        f"{num(data['retry']['attempts'])} attempts, first wait {num(data['retry']['first_wait_s'])}s, "
+        f"×{num(data['retry']['multiplier'])} each time; retry on "
+        f"{', '.join(num(s) for s in data['retry']['retry_statuses'])}; honor `Retry-After` on "
+        f"{', '.join(num(s) for s in data['retry']['retry_after_statuses'])}; a `Retry-After` past the "
         "remaining budget is refused rather than shortened, and the refusal names the value."
     )
     lines.append("")
-    lines.append(f"A digest 404: `{data['retry']['digest_404']}`. A tag 404: `{data['retry']['tag_404']}`.")
+    lines.append(f"A digest 404: {code(data['retry']['digest_404'])}. A tag 404: {code(data['retry']['tag_404'])}.")
     lines.append("")
     lines.append(
         "A transport failure while reading a response body (a body shorter than its Content-Length, a reset, "
@@ -1049,12 +2353,12 @@ def render_guide_block(data: dict[str, Any], sha: str) -> str:
         "(§10) hold every binding to this."
     )
     lines.append("")
-    retired = ", ".join(str(s) for s in data["retry"]["retired_statuses"])
+    retired = ", ".join(num(s) for s in data["retry"]["retired_statuses"])
     lines.append(
         f"A {retired}, on any request: permanent, a retired repository. It is never retried and never a reason "
         "to try the next base, and it is `CHTYPES_SOURCE_RETIRED`, carrying the registry's own message from at "
-        f"most {data['limits']['retired_body_bytes']} bytes of the body, cut to "
-        f"{data['limits']['retired_message_code_points']} code points (§2, \"A retired repository\"). Under "
+        f"most {num(data['limits']['retired_body_bytes'])} bytes of the body, cut to "
+        f"{num(data['limits']['retired_message_code_points'])} code points (§2, \"A retired repository\"). Under "
         "generation 2, one whose body's `errors[0].detail.revoked` is an object is `CHTYPES_ARTIFACT_REVOKED` "
         "instead, and just as permanent (\"Build-level revocation\")."
     )
@@ -1062,7 +2366,7 @@ def render_guide_block(data: dict[str, Any], sha: str) -> str:
     lines.append(
         "The revocation check of a build that is already installed (\"Build-level revocation\") never uses this "
         "table: it makes one attempt per base, with no backoff, and the whole check has one deadline of "
-        f"{data['timeouts']['revocation_check_s']} seconds."
+        f"{num(data['timeouts']['revocation_check_s'])} seconds."
     )
     lines.append("")
     lines.append("## 8. Errors")
@@ -1070,7 +2374,7 @@ def render_guide_block(data: dict[str, Any], sha: str) -> str:
     lines.extend(
         _md_table(
             ["error code", "exit status"],
-            [[f"`{code}`", str(exit_code)] for code, exit_code in data["errors"].items()],
+            [[code(name), num(exit_code)] for name, exit_code in data["errors"].items()],
         )
     )
     lines.append("")
@@ -1128,6 +2432,12 @@ def render_guide_block(data: dict[str, Any], sha: str) -> str:
 
 
 def render_all(data: dict[str, Any], sha: str) -> dict[str, str]:
+    """Every generated file but the guide, as text. Refuses (ValueError) a
+    source holding any value the rendered-value rules refuse, so no renderer
+    ever sees one, whichever caller skipped validate()."""
+    refused = rendered_value_problems(data)
+    if refused:
+        raise ValueError("the renderers refuse the source: " + "; ".join(refused))
     return {
         OUTPUT_RELPATHS["go"]: render_go(data, sha),
         OUTPUT_RELPATHS["python"]: render_python(data, sha),
@@ -1138,99 +2448,3350 @@ def render_all(data: dict[str, Any], sha: str) -> dict[str, str]:
     }
 
 
-def guide_with_block(root: Path, block: str) -> str | None:
-    """root's docs/guides/fetch-v1.md with its generated block replaced by
-    `block`, or None if the guide does not exist or carries no markers."""
-    path = root / GUIDE_RELPATH
-    if not path.exists():
+GUIDE_PROBLEM = (
+    f"{GUIDE_RELPATH} is missing or does not carry exactly one {GUIDE_BEGIN!r} and one {GUIDE_END!r}, "
+    "in that order"
+)
+
+
+def guide_text_with_block(text: str, block: str) -> str | None:
+    """`text` with its generated block replaced by `block`, or None if `text`
+    does not carry exactly one pair of markers, in order."""
+    if text.count(GUIDE_BEGIN) != 1 or text.count(GUIDE_END) != 1:
         return None
-    text = path.read_text(encoding="utf-8")
     start = text.find(GUIDE_BEGIN)
     end = text.find(GUIDE_END)
-    if start == -1 or end == -1 or end < start:
+    if end < start:
         return None
     end += len(GUIDE_END)
     return text[:start] + block + text[end:]
 
 
-def check_tree(root: Path) -> list[str]:
-    """Every way root's generated outputs disagree with regenerating from
-    root's own spec/fetch-v1/constants.json. [] means everything agrees."""
-    data, sha = load_constants(root)
-    problems = validate(data)
-    if problems:
-        return problems
-    rendered = render_all(data, sha)
-    for relpath, text in rendered.items():
-        path = root / relpath
-        if not path.exists():
-            problems.append(f"{relpath} does not exist; run --write")
-        elif path.read_text(encoding="utf-8") != text:
-            problems.append(f"{relpath} disagrees with a fresh regeneration; run --write")
-    guide_block = render_guide_block(data, sha)
-    new_guide = guide_with_block(root, guide_block)
-    if new_guide is None:
-        problems.append(f"{GUIDE_RELPATH} is missing or carries no {GUIDE_BEGIN!r}/{GUIDE_END!r} markers")
-    else:
-        current = (root / GUIDE_RELPATH).read_text(encoding="utf-8")
-        if current != new_guide:
-            problems.append(f"{GUIDE_RELPATH}'s generated block disagrees with a fresh regeneration; run --write")
-    # Also require that no `test_keys` entry ever reaches the generated
-    # outputs' DEFAULT trust table under a different name — guards the
-    # renderers themselves, not just the source.
-    for relpath in (OUTPUT_RELPATHS["go"], OUTPUT_RELPATHS["python"], OUTPUT_RELPATHS["ts"], OUTPUT_RELPATHS["rust"]):
-        path = root / relpath
-        if not path.exists():
-            continue
-        text = path.read_text(encoding="utf-8")
-        for k in data["test_keys"]:
-            release_block_markers = ("ReleaseKeys", "RELEASE_KEYS")
-            # A cheap, language-agnostic check: the test key's hex must not
-            # appear anywhere near a "release" identifier's definition line.
-            for line in text.splitlines():
-                if k["ed25519_hex"] in line and any(m in line for m in release_block_markers):
-                    problems.append(f"{relpath}: a test key hex literal appears on a release-keys line")
+def _guide_text(raw: bytes | None) -> str | None:
+    """The guide's bytes as text, or None if there is no guide or it is not
+    UTF-8. Read without newline translation."""
+    if raw is None:
+        return None
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+def guide_with_block(root: Path, block: str) -> str | None:
+    """root's docs/guides/fetch-v1.md with its generated block replaced by
+    `block`, or None if the guide does not exist, is not UTF-8, or does not
+    carry exactly one pair of markers."""
+    text = _guide_text(_read_file(root / GUIDE_RELPATH))
+    return None if text is None else guide_text_with_block(text, block)
+
+
+SCHEMA_RELPATH = f"spec/fetch-v1/schema/{SCHEMA_NAME}"
+INIT_RELPATH = "python/src/chtypes/_ocifetch/__init__.py"
+# Every path --write writes: each one is absent or a regular file, and every
+# folder on the way to it is a folder, before anything is written.
+WRITTEN_RELPATHS = (*OUTPUT_RELPATHS.values(), GUIDE_RELPATH, INIT_RELPATH)
+# Every path this script reads or writes, each checked for a symbolic link at
+# every component from the repository root down before anything is read.
+TOUCHED_RELPATHS = (SOURCE_RELPATH, SCHEMA_RELPATH, VECTOR_RELPATH, *FIXTURE_KEYS, *CHANNEL_RELPATHS,
+                    *WRITTEN_RELPATHS)
+
+
+def link_problems(root: Path) -> list[str]:
+    """One problem per path this script reads or writes that a symbolic link
+    stands on the way to, from root down, the last component included."""
+    problems = []
+    for relpath in TOUCHED_RELPATHS:
+        linked = SCHEMA_CHECK.linked_component(root, relpath)
+        if linked:
+            problems.append(f"{linked} is a symbolic link on the way to {relpath}; every folder from the repository "
+                            "root down, and every file this script reads or writes, is plain")
     return problems
 
 
-def write_tree(root: Path) -> None:
-    data, sha = load_constants(root)
-    problems = validate(data)
+def _kind(mode: int) -> str:
+    return "a folder" if stat.S_ISDIR(mode) else "a symbolic link" if stat.S_ISLNK(mode) else "not a regular file"
+
+
+def target_problems(root: Path) -> list[str]:
+    """One problem per path --write writes that is there but is not a regular
+    file, and per folder on the way to one that is there but is not a folder.
+    --write would fail part way through on it, so --check and --write both
+    refuse it before anything is written."""
+    problems = []
+    for relpath in WRITTEN_RELPATHS:
+        here = root
+        parts = Path(relpath).parts
+        for i, part in enumerate(parts):
+            here = here / part
+            if not os.path.lexists(here):
+                break
+            mode = os.lstat(here).st_mode
+            if i == len(parts) - 1 and not stat.S_ISREG(mode):
+                problems.append(f"{relpath} is {_kind(mode)}, not a regular file; --write replaces regular files only, "
+                                "so it writes nothing")
+            elif i < len(parts) - 1 and not stat.S_ISDIR(mode):
+                problems.append(f"{here.relative_to(root).as_posix()} is not a folder, on the way to {relpath}; "
+                                "--write writes nothing")
+                break
+    return problems
+
+
+def _read_file(path: Path) -> bytes | None:
+    return path.read_bytes() if path.is_file() else None
+
+
+def _refusals(root: Path) -> tuple[list[str], Any, str]:
+    """(what --check and --write both refuse in the source, data, sha).
+    Nothing is read through a symbolic link, and nothing is rendered when the
+    source is refused."""
+    problems = link_problems(root)
     if problems:
-        raise SystemExit("\n".join(f"gen-constants: {p}" for p in problems))
+        return problems, None, ""
+    problems = target_problems(root)
+    if problems:
+        return problems, None, ""
+    try:
+        data, sha = load_constants(root)
+    except SourceRefused as exc:
+        return [str(exc)], None, ""
+    return validate(data, root), data, sha
+
+
+class TrustTable:
+    """A default trust list as one generated file writes it: its exact opening
+    line(s), the exact line that closes it (None: the blank line that ends a
+    Markdown table), and the exact lines of one entry, which between them
+    capture `keyid` and `key`."""
+
+    def __init__(self, opener: tuple[str, ...], closer: str | None, *entry: str) -> None:
+        self.opener, self.closer, self.entry = opener, closer, tuple(re.compile(line) for line in entry)
+
+
+_KEYID_RE, _KEY_RE = "(?P<keyid>[0-9a-f]{16})", "(?P<key>[0-9a-f]{64})"
+# Fixed text, never the renderers' own, so the check reads what a renderer
+# wrote: a renderer that writes another key into the table, or the table in
+# another shape, is refused even when --write and --check run that renderer.
+TRUST_TABLES: dict[str, TrustTable] = {
+    OUTPUT_RELPATHS["go"]: TrustTable(
+        ("var ReleaseKeys = []ReleaseKey{",), "}", rf"\t\{{KeyID: `{_KEYID_RE}`, Ed25519Hex: `{_KEY_RE}`\}},"),
+    OUTPUT_RELPATHS["python"]: TrustTable(
+        ("RELEASE_KEYS: Final[tuple[dict[str, str], ...]] = (",), ")",
+        r"    \{", rf'        "keyid": "{_KEYID_RE}",', rf'        "ed25519_hex": "{_KEY_RE}",', r"    \},"),
+    OUTPUT_RELPATHS["ts"]: TrustTable(
+        ("export const RELEASE_KEYS = [",), "] as const;", rf'  \{{ keyid: "{_KEYID_RE}", ed25519Hex: "{_KEY_RE}" \}},'),
+    OUTPUT_RELPATHS["rust"]: TrustTable(
+        ("pub const RELEASE_KEYS: &[ReleaseKey] = &[",), "];",
+        rf'    ReleaseKey \{{ keyid: "{_KEYID_RE}", ed25519_hex: "{_KEY_RE}" \}},'),
+    GUIDE_RELPATH: TrustTable(
+        ("| default trust (release key)" + " " * 39 + " | key id" + " " * 12 + " |", "| " + "-" * 66 + " | " + "-" * 18 + " |"),
+        None, rf"\| `{_KEY_RE}` \| `{_KEYID_RE}` \|"),
+}
+HEX_RUN = re.compile(r"[0-9a-fA-F]{64,}")
+
+
+def _key_names(keys: set[str]) -> list[str]:
+    """Keys by their derived key id, so a refusal never prints a whole key."""
+    return sorted(hashlib.sha256(bytes.fromhex(k)).hexdigest()[:16] if len(k) == 64 else f"a run of {len(k)} hex digits"
+                  for k in keys)
+
+
+def _key_table(lines: list[str], table: TrustTable, keys: list[tuple[str, str]], what: str,
+               listed: str) -> tuple[list[str], range | None]:
+    """The key table `table` in `lines` against `keys`, the source's (key id,
+    key) pairs, which `listed` names: ([] or the one refusal, the indices of
+    the lines from its opener to its closer, or None when it cannot be sliced).
+    The table runs from its opener, which is there exactly once, to the first
+    blank line after it; its closer is that run's last line and is there once;
+    the runs of 64 or more hex digits in it, compared in either case, are
+    exactly the keys; every other line belongs to one entry of the exact shape;
+    and its entries are the keys, in order."""
+    n = len(table.opener)
+    starts = [i for i in range(len(lines) - n + 1) if tuple(lines[i : i + n]) == table.opener]
+    if len(starts) != 1:
+        return [f"{what}: its opener {table.opener[0]!r} is there {len(starts)} times, not once"], None
+    first = starts[0] + n
+    end = next((i for i in range(first, len(lines)) if lines[i] == ""), len(lines))
+    body = lines[first:end]
+    if table.closer is not None:
+        closers = body.count(table.closer)
+        if closers != 1 or body[-1:] != [table.closer]:
+            return [f"{what}: its closer {table.closer!r} is there {closers} times before the first blank line after "
+                    "its opener, not once as that run's last line"], None
+        body = body[:-1]
+    span = range(starts[0], end)
+    found = {run.lower() for run in HEX_RUN.findall("\n".join(body))}
+    want = {key.lower() for _, key in keys}
+    if found != want:
+        return [f"{what} holds the keys whose ids are {_key_names(found)}, not {listed} {_key_names(want)}"], span
+    pairs: list[tuple[str, str]] = []
+    for i in range(0, len(body), len(table.entry)):
+        captured: dict[str, str] = {}
+        lines_of_entry = body[i : i + len(table.entry)]
+        if len(lines_of_entry) != len(table.entry):
+            return [f"{what} ends inside an entry: {_short(lines_of_entry[0])}"], span
+        for pattern, line in zip(table.entry, lines_of_entry, strict=True):
+            entry = pattern.fullmatch(line)
+            if entry is None:
+                return [f"{what} holds a line that is not one entry's: {_short(line)}"], span
+            captured.update(entry.groupdict())
+        pairs.append((captured["keyid"], captured["key"]))
+    if pairs != keys:
+        return [f"{what}'s entries are not {listed} (key id, key) pairs, in order"], span
+    return [], span
+
+
+def _pairs(keys: Any) -> list[tuple[str, str]]:
+    return [(k["keyid"], k["ed25519_hex"]) for k in keys]
+
+
+def trust_table_problems(relpath: str, raw: bytes, release_keys: list[dict[str, Any]]) -> list[str]:
+    """relpath's default trust table against trust.release_keys: [] or the one
+    refusal (_key_table says what is checked)."""
+    what = f"{relpath}'s default trust table"
+    try:
+        lines = raw.decode("utf-8").split("\n")
+    except UnicodeDecodeError:
+        return [f"{what} cannot be read: the file is not UTF-8"]
+    return _key_table(lines, TRUST_TABLES[relpath], _pairs(release_keys), what, "trust.release_keys'")[0]
+
+
+# Each binding's test-key table, read back the way its default trust table is:
+# fixed text, never the renderers' own. test_keys is always trusted_by_default
+# false, so each entry spells false.
+TEST_TABLES: dict[str, TrustTable] = {
+    OUTPUT_RELPATHS["go"]: TrustTable(
+        ("var TestKeys = []TestKey{",), "}",
+        rf"\t\{{KeyID: `{_KEYID_RE}`, Ed25519Hex: `{_KEY_RE}`, TrustedByDefault: false\}},"),
+    OUTPUT_RELPATHS["python"]: TrustTable(
+        ("TEST_KEYS: Final[tuple[dict[str, object], ...]] = (",), ")",
+        r"    \{", rf'        "keyid": "{_KEYID_RE}",', rf'        "ed25519_hex": "{_KEY_RE}",',
+        r'        "trusted_by_default": False,', r"    \},"),
+    OUTPUT_RELPATHS["ts"]: TrustTable(
+        ("export const TEST_KEYS = [",), "] as const;",
+        rf'  \{{ keyid: "{_KEYID_RE}", ed25519Hex: "{_KEY_RE}", trustedByDefault: false \}},'),
+    OUTPUT_RELPATHS["rust"]: TrustTable(
+        ("pub const TEST_KEYS: &[TestKey] = &[",), "];",
+        rf'    TestKey \{{ keyid: "{_KEYID_RE}", ed25519_hex: "{_KEY_RE}", trusted_by_default: false \}},'),
+}
+
+# Every line of a generated file (of the guide, its generated block) that names
+# the default trust list, in either case, exactly and in order: its
+# declaration, and in Go the two comments that name it. Any other line that
+# names it (code that appends to it, rebinds it or copies it, a second table, a
+# table in a comment or a string with a live one beside it) is refused.
+RELEASE_LIST_NAME = re.compile(r"releasekeys|release_keys", re.IGNORECASE)
+RELEASE_LIST_LINES: dict[str, tuple[str, ...]] = {
+    OUTPUT_RELPATHS["go"]: (
+        "// ReleaseKeys is the default trust list: today's release key, unrotated for",
+        "var ReleaseKeys = []ReleaseKey{",
+        "// the v1 contract with v2 values, trusting ReleaseKeys. Built, not yet the default.",
+    ),
+    OUTPUT_RELPATHS["python"]: ("RELEASE_KEYS: Final[tuple[dict[str, str], ...]] = (",),
+    OUTPUT_RELPATHS["ts"]: ("export const RELEASE_KEYS = [",),
+    OUTPUT_RELPATHS["rust"]: ("pub const RELEASE_KEYS: &[ReleaseKey] = &[",),
+    OUTPUT_RELPATHS["go_public"]: (),
+    OUTPUT_RELPATHS["python_codes"]: (),
+    GUIDE_RELPATH: (),
+}
+
+# The only places a generated file may hold a run of 64 or more hex digits,
+# in either case, besides its default trust table and its test-key table: the
+# source's own sha256 on its header line (the line at that index, exactly), and
+# the composite's known answer, each value on its own exact line (Python: its
+# own parenthesized block of lowercase literals) and equal to its source member,
+# signature_algorithms["MLDSA65-Ed25519-SHA512"].known_answer.<member>. Any
+# other run is refused, whatever it holds.
+_CODE_HEADER = "// spec/fetch-v1/constants.json (sha256:{sha}). DO NOT EDIT."
+_PY_HEADER = "# Source sha256: {sha}"
+HEADER_LINES: dict[str, tuple[int, str]] = {
+    OUTPUT_RELPATHS["go"]: (1, _CODE_HEADER),
+    OUTPUT_RELPATHS["python"]: (2, _PY_HEADER),
+    OUTPUT_RELPATHS["ts"]: (1, _CODE_HEADER),
+    OUTPUT_RELPATHS["rust"]: (1, _CODE_HEADER),
+    OUTPUT_RELPATHS["go_public"]: (1, _CODE_HEADER),
+    OUTPUT_RELPATHS["python_codes"]: (2, _PY_HEADER),
+    # Counted from the block's BEGIN marker.
+    GUIDE_RELPATH: (2, "Generated from `spec/fetch-v1/constants.json` (sha256:`{sha}`) by "
+                       "`scripts/fetch-v1/gen-constants.py`; do not hand-edit between the markers. Covers this guide's "
+                       "§7 and §8, plus a quick reference for the media types, predicate types and default trust key "
+                       "introduced in earlier sections."),
+}
+KNOWN_ANSWER_LINES: dict[str, dict[str, str]] = {
+    OUTPUT_RELPATHS["go"]: {
+        "public_key_hex": "\tMLDSA65Ed25519SHA512KnownAnswerPublicKeyHex = `{hex}`",
+        "message_hex": "\tMLDSA65Ed25519SHA512KnownAnswerMessageHex   = `{hex}`",
+        "signature_hex": "\tMLDSA65Ed25519SHA512KnownAnswerSignatureHex = `{hex}`",
+    },
+    OUTPUT_RELPATHS["ts"]: {
+        "public_key_hex": 'export const MLDSA65_ED25519_SHA512_KNOWN_ANSWER_PUBLIC_KEY_HEX = "{hex}" as const;',
+        "message_hex": 'export const MLDSA65_ED25519_SHA512_KNOWN_ANSWER_MESSAGE_HEX = "{hex}" as const;',
+        "signature_hex": 'export const MLDSA65_ED25519_SHA512_KNOWN_ANSWER_SIGNATURE_HEX = "{hex}" as const;',
+    },
+    OUTPUT_RELPATHS["rust"]: {
+        "public_key_hex": 'pub const MLDSA65_ED25519_SHA512_KNOWN_ANSWER_PUBLIC_KEY_HEX: &str = "{hex}";',
+        "message_hex": 'pub const MLDSA65_ED25519_SHA512_KNOWN_ANSWER_MESSAGE_HEX: &str = "{hex}";',
+        "signature_hex": 'pub const MLDSA65_ED25519_SHA512_KNOWN_ANSWER_SIGNATURE_HEX: &str = "{hex}";',
+    },
+}
+# Python's: this opening line, then one or more lines of one lowercase hex
+# literal each, then ")"; the literals joined are the member's value.
+KNOWN_ANSWER_BLOCKS: dict[str, dict[str, str]] = {
+    OUTPUT_RELPATHS["python"]: {
+        "public_key_hex": "MLDSA65_ED25519_SHA512_KNOWN_ANSWER_PUBLIC_KEY_HEX: Final[str] = (",
+        "message_hex": "MLDSA65_ED25519_SHA512_KNOWN_ANSWER_MESSAGE_HEX: Final[str] = (",
+        "signature_hex": "MLDSA65_ED25519_SHA512_KNOWN_ANSWER_SIGNATURE_HEX: Final[str] = (",
+    },
+}
+_PY_HEX_CHUNK_LINE = re.compile(r'    "([0-9a-f]+)"')
+GO_OUTPUTS = (OUTPUT_RELPATHS["go"], OUTPUT_RELPATHS["go_public"])
+PYTHON_OUTPUTS = (OUTPUT_RELPATHS["python"], OUTPUT_RELPATHS["python_codes"])
+# `func`, then whitespace or comments, then `init`: a package initializer.
+GO_INIT = re.compile(r"\bfunc(?:\s|/\*.*?\*/|//[^\n]*\n)+init\b", re.DOTALL)
+
+
+def _shown(line: str) -> str:
+    """A line for a refusal: every run of 64 or more hex digits replaced by its
+    length, so a refusal never prints a whole key."""
+    return _short(HEX_RUN.sub(lambda m: f"<{len(m.group())} hex digits>", line))
+
+
+def _hex_run_label(run: str) -> str:
+    if len(run) == 64:
+        return f"a 64-hex-digit run (key id {_key_names({run})[0]})"
+    return f"a {len(run)}-hex-digit run"
+
+
+def release_name_problems(relpath: str, lines: list[str], offset: int) -> list[str]:
+    """The lines that name the default trust list, in either case, against
+    RELEASE_LIST_LINES[relpath]: [] or the one refusal, naming the lines."""
+    want = list(RELEASE_LIST_LINES[relpath])
+    have = [(i, line) for i, line in enumerate(lines) if RELEASE_LIST_NAME.search(line)]
+    if [line for _, line in have] == want:
+        return []
+    left, extra = list(want), []
+    for i, line in have:
+        if line in left:
+            left.remove(line)
+        else:
+            extra.append(i + 1 + offset)
+    why = []
+    if extra:
+        why.append(f"line(s) {extra} are not among them")
+    if left:
+        why.append(f"{len(left)} of them are not there")
+    return [f"{relpath} names the default trust list on lines other than its {len(want)} fixed one(s): "
+            f"{'; '.join(why or ['they are in another order'])}"]
+
+
+def fixture_hex_problems(relpath: str, lines: list[str], offset: int, test_span: range | None,
+                         named: dict[bytes, list[str]]) -> list[str]:
+    """No fixture key, in either case, anywhere in the file outside its
+    test-key table: its hex digits are read in order across every other line,
+    so a key split over two literals is found too (hex_digits). One refusal
+    per place, naming the line its first digit is on."""
+    flat, at = hex_digits(lines, test_span)
+    problems = []
+    for key, relpaths in named.items():
+        start = flat.find(key.hex())
+        while start != -1:
+            problems.append(f"{relpath} holds the committed fixture key {' and '.join(relpaths)} on line "
+                            f"{at[start] + 1 + offset}, outside its test-key table: a generated file writes a fixture "
+                            "key there only")
+            start = flat.find(key.hex(), start + 1)
+    return problems
+
+
+def go_init_problems(relpath: str, text: str) -> list[str]:
+    """A generated Go file declares; it runs nothing at init."""
+    return [f"{relpath} declares func init on line {text.count(chr(10), 0, m.start()) + 1}: a generated file declares "
+            "constants and runs nothing" for m in GO_INIT.finditer(text)]
+
+
+_PY_IMPORTS = {("__future__", "annotations"), ("typing", "Final")}
+_PY_ANNOTATION_NODES = (ast.Name, ast.Subscript, ast.Tuple, ast.Constant, ast.Load)
+_PY_VALUE_NODES = (ast.Constant, ast.Tuple, ast.Dict, ast.Load)
+
+
+def _py_declaration(stmt: ast.stmt, first: bool) -> bool:
+    """The module's docstring, one of its two imports, or `NAME: annotation =
+    literal`, the literal made of constants, tuples and dicts only."""
+    if first and isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str):
+        return True
+    if isinstance(stmt, ast.ImportFrom):
+        return stmt.level == 0 and len(stmt.names) == 1 and stmt.names[0].asname is None and (
+            (stmt.module, stmt.names[0].name) in _PY_IMPORTS)
+    if not (isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.simple == 1
+            and stmt.value is not None):
+        return False
+    if not all(isinstance(node, _PY_ANNOTATION_NODES) for node in ast.walk(stmt.annotation)):
+        return False
+    for node in ast.walk(stmt.value):
+        if not isinstance(node, _PY_VALUE_NODES):
+            return False
+        if isinstance(node, ast.Constant) and type(node.value) not in (str, int, float, bool):
+            return False
+    return True
+
+
+def python_declaration_problems(relpath: str, text: str) -> list[str]:
+    """A generated Python file binds each name once and holds nothing but its
+    docstring, its two imports and declarations of one new constant from
+    literals: no later line rebinds a constant, by name or otherwise."""
+    try:
+        module = ast.parse(text)
+    except SyntaxError as exc:
+        return [f"{relpath} is not Python: {exc.msg} on line {exc.lineno}"]
+    lines = text.split("\n")
+    problems: list[str] = []
+    bound: dict[str, int] = {}
+    for index, stmt in enumerate(module.body):
+        names: list[tuple[str, int]] = []
+        for node in ast.walk(stmt):
+            if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+                names.append((node.id, node.lineno))
+            elif isinstance(node, ast.alias):
+                names.append(((node.asname or node.name).split(".")[0], stmt.lineno))
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                names.append((node.name, node.lineno))
+        for name, line in names:
+            if name in bound:
+                problems.append(f"{relpath} binds {name} again on line {line} (line {bound[name]} binds it first): a "
+                                "generated constant is bound once")
+            else:
+                bound[name] = line
+        if not _py_declaration(stmt, index == 0):
+            problems.append(f"{relpath} holds a statement that is not a declaration of one new constant from literals "
+                            f"on line {stmt.lineno}: {_shown(lines[stmt.lineno - 1])}")
+    return problems
+
+
+def python_encoding_problems(relpath: str, raw: bytes) -> list[str]:
+    """A generated Python file is read by Python as UTF-8: tokenize's own
+    detection on its bytes (a coding cookie on its first two lines, a byte
+    order mark) must say exactly utf-8, the encoding every check here reads it
+    in. A cookie naming utf-7, say, makes Python read a line every check here
+    reads as a comment as code."""
+    try:
+        encoding, _ = tokenize.detect_encoding(io.BytesIO(raw).readline)
+    except SyntaxError as exc:
+        return [f"{relpath} declares a source encoding Python refuses: {exc}"]
+    if encoding != "utf-8":
+        return [f"{relpath} is read by Python as {encoding!r}, not 'utf-8' (a coding cookie or a byte order mark): "
+                "every check here reads it as UTF-8"]
+    return []
+
+
+def _python_block_lines(lines: list[str], opener: str, value: str) -> set[int]:
+    """The lines of each block that opens with `opener`, holds one or more
+    lowercase hex literals alone on their lines and closes with ")", whose
+    literals joined are `value`."""
+    claimed: set[int] = set()
+    for i, line in enumerate(lines):
+        if line != opener:
+            continue
+        j, chunks = i + 1, []
+        while j < len(lines) and (chunk := _PY_HEX_CHUNK_LINE.fullmatch(lines[j])):
+            chunks.append(chunk.group(1))
+            j += 1
+        if chunks and j < len(lines) and lines[j] == ")" and "".join(chunks) == value:
+            claimed.update(range(i, j + 1))
+    return claimed
+
+
+def hex_run_problems(relpath: str, lines: list[str], offset: int, spans: tuple[range | None, ...],
+                     data: dict[str, Any], sha: str) -> list[str]:
+    """Every run of 64 or more hex digits, in either case, is in one of the
+    file's key tables, on its header line naming the source's sha256, or on a
+    known answer's own line equal to its source member; one refusal per run
+    that is anywhere else."""
+    claimed: set[int] = set()
+    for span in spans:
+        if span is not None:
+            claimed.update(span)
+    if relpath in HEADER_LINES:
+        at, form = HEADER_LINES[relpath]
+        if at < len(lines) and lines[at] == form.replace("{sha}", sha):
+            claimed.add(at)
+    table = data.get("signature_algorithms")
+    entry = table.get(COMPOSITE) if isinstance(table, dict) else None
+    answer = entry.get("known_answer") if isinstance(entry, dict) else None
+    answer = answer if isinstance(answer, dict) else {}
+    for member, form in KNOWN_ANSWER_LINES.get(relpath, {}).items():
+        if isinstance(answer.get(member), str):
+            want = form.replace("{hex}", answer[member])
+            claimed.update(i for i, line in enumerate(lines) if line == want)
+    for member, opener in KNOWN_ANSWER_BLOCKS.get(relpath, {}).items():
+        if isinstance(answer.get(member), str):
+            claimed.update(_python_block_lines(lines, opener, answer[member]))
+    return [f"{relpath} holds {_hex_run_label(run)} on line {i + 1 + offset}, outside its key tables, its header's "
+            f"source sha256 and its known answer's own lines: {_shown(line)}"
+            for i, line in enumerate(lines) if i not in claimed for run in HEX_RUN.findall(line)]
+
+
+# ------------------------------------------------------------------ every literal, read back
+#
+# Each generated code file is read as the small subset of its language the
+# renderers write: Go, TypeScript and Rust by the tokenizer and readers below,
+# Python by ast. Every string is read by the reader of the escaper that wrote
+# it (_go_read, _ts_read, _rust_read; Python's own ast.literal_eval), every
+# constant it declares must be one DECLARED names for that file, and its value
+# must equal the member of the source it is rendered from. These tables are
+# written here, beside the renderers and apart from them: a renderer that
+# writes another member's value, another environment variable's name, or a
+# declaration no table names, is refused even though --write and --check both
+# run it. Names are the binding's API, so a table derives an algorithm's or a
+# code's constant name with the renderers' own helpers; values never are.
+
+
+class Unread(ValueError):
+    """A generated file holds what the read-back does not read."""
+
+
+_TOKEN_NUMBER = re.compile(r"[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
+_TOKEN_IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_TOKEN_PUNCT = frozenset("()[]{},:;=&<>|")
+
+
+def _code_tokens(text: str, language: str) -> list[tuple[str, Any, int]]:
+    """(kind, value, line) for each token of a generated Go, TypeScript or
+    Rust file: "str" (the value its language's reader reads), "num" (an int,
+    or a float when it has a point or an exponent), "id" (an identifier, or in
+    Rust a lifetime), "p" (one character of _TOKEN_PUNCT). Spaces and comments
+    are dropped; anything else raises Unread."""
+    reader = {"go": _go_read, "ts": _ts_read, "rust": _rust_read}[language]
+    tokens: list[tuple[str, Any, int]] = []
+    i, line, n = 0, 1, len(text)
+    while i < n:
+        c = text[i]
+        if c == "\n":
+            line += 1
+            i += 1
+        elif c in " \t":
+            i += 1
+        elif text.startswith("//", i):
+            end = text.find("\n", i)
+            i = n if end < 0 else end
+        elif text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            if end < 0:
+                raise Unread(f"line {line}: a block comment that does not end")
+            line += text.count("\n", i, end)
+            i = end + 2
+        elif c == '"' or (c == "`" and language == "go"):
+            j = i + 1
+            while j < n and text[j] != c:
+                j += 2 if c == '"' and text[j] == "\\" else 1
+            if j >= n:
+                raise Unread(f"line {line}: a string literal that does not end")
+            try:
+                tokens.append(("str", reader(text[i : j + 1]), line))
+            except ValueError as exc:
+                raise Unread(f"line {line}: {exc}") from None
+            line += text.count("\n", i, j)
+            i = j + 1
+        elif c == "'" and language == "rust" and (m := _TOKEN_IDENT.match(text, i + 1)) and text[m.end():m.end() + 1] != "'":
+            tokens.append(("id", "'" + m.group(), line))
+            i = m.end()
+        elif m := _TOKEN_NUMBER.match(text, i):
+            number = m.group()
+            tokens.append(("num", float(number) if any(ch in number for ch in ".eE") else int(number), line))
+            i = m.end()
+        elif m := _TOKEN_IDENT.match(text, i):
+            tokens.append(("id", m.group(), line))
+            i = m.end()
+        elif c in _TOKEN_PUNCT:
+            tokens.append(("p", c, line))
+            i += 1
+        else:
+            raise Unread(f"line {line}: {c!r} is not part of what the renderers write")
+    return tokens
+
+
+class _Cursor:
+    """A walk over _code_tokens' tokens."""
+
+    def __init__(self, tokens: list[tuple[str, Any, int]]) -> None:
+        self.tokens, self.i = tokens, 0
+
+    def peek(self, ahead: int = 0) -> tuple[str, Any, int]:
+        at = self.i + ahead
+        if at < len(self.tokens):
+            return self.tokens[at]
+        return ("end", None, self.tokens[-1][2] if self.tokens else 1)
+
+    def done(self) -> bool:
+        return self.i >= len(self.tokens)
+
+    def at(self, kind: str, value: Any = None, ahead: int = 0) -> bool:
+        token = self.peek(ahead)
+        return token[0] == kind and (value is None or token[1] == value)
+
+    def take(self, kind: str, value: Any = None) -> tuple[str, Any, int]:
+        token = self.peek()
+        if token[0] != kind or (value is not None and token[1] != value):
+            raise Unread(f"line {token[2]}: {value if value is not None else kind} where it holds {token[1]!r}")
+        self.i += 1
+        return token
+
+    def literal(self) -> Any:
+        token = self.peek()
+        if token[0] in ("str", "num"):
+            self.i += 1
+            return token[1]
+        if token[0] == "id" and token[1] in ("true", "false"):
+            self.i += 1
+            return token[1] == "true"
+        raise Unread(f"line {token[2]}: a literal where it holds {token[1]!r}")
+
+    def items(self, close: str, item: Any) -> list[Any]:
+        """item(), separated by commas, a trailing one allowed, up to `close`."""
+        out = []
+        while not self.at("p", close):
+            out.append(item())
+            if not self.at("p", close):
+                self.take("p", ",")
+        self.take("p", close)
+        return out
+
+    def fields(self, close: str, value: Any, string_keys: bool = False) -> dict[Any, Any]:
+        """`key: value()` pairs, separated by commas, a trailing one allowed, up
+        to `close`; a key is an identifier (or a string, with string_keys) and
+        is there once."""
+        out: dict[Any, Any] = {}
+
+        def field() -> None:
+            token = self.peek()
+            if string_keys and token[0] == "str":
+                key = self.literal()
+            else:
+                key = self.take("id")[1]
+            if key in out:
+                raise Unread(f"line {token[2]}: the key {key!r} twice")
+            self.take("p", ":")
+            out[key] = value()
+
+        self.items(close, field)
+        return out
+
+    def skip_type(self, until: str) -> None:
+        """A type: identifiers, lifetimes and the punctuation of a type, up to
+        `until`, which is left to read. No literal is part of a type."""
+        while not self.at("p", until):
+            token = self.peek()
+            if token[0] == "id" or (token[0] == "p" and token[1] in "&[]<>,|"):
+                self.i += 1
+            else:
+                raise Unread(f"line {token[2]}: {token[1]!r} inside a type")
+
+
+def _declare(out: dict[str, tuple[Any, int]], name: str, value: Any, line: int) -> None:
+    if name in out:
+        raise Unread(f"line {line}: {name} is declared twice (line {out[name][1]} first)")
+    out[name] = (value, line)
+
+
+def _go_declarations(text: str) -> dict[str, tuple[Any, int]]:
+    """{name: (value, line)} for every constant and variable a generated Go
+    file declares: `const ( Name [Type] = literal ... )`, `var Name =
+    []T{literal or {Field: literal, ...}, ...}`, `var Name = map[K]V{literal:
+    literal, ...}`; and `type Name struct {Field Type ...}` or `type Name Type`,
+    which declare no value. Anything else raises Unread."""
+    c = _Cursor(_code_tokens(text, "go"))
+    c.take("id", "package")
+    c.take("id")
+    out: dict[str, tuple[Any, int]] = {}
+    while not c.done():
+        keyword = c.take("id")
+        if keyword[1] == "const":
+            c.take("p", "(")
+            while not c.at("p", ")"):
+                name = c.take("id")
+                if c.at("id"):
+                    c.take("id")
+                c.take("p", "=")
+                _declare(out, name[1], c.literal(), name[2])
+            c.take("p", ")")
+        elif keyword[1] == "var":
+            name = c.take("id")
+            c.take("p", "=")
+            if c.at("id", "map"):
+                c.take("id", "map")
+                c.take("p", "[")
+                c.take("id")
+                c.take("p", "]")
+                c.take("id")
+                c.take("p", "{")
+                _declare(out, name[1], c.fields("}", c.literal, string_keys=True), name[2])
+            else:
+                c.take("p", "[")
+                c.take("p", "]")
+                c.take("id")
+                c.take("p", "{")
+
+                def element() -> Any:
+                    if c.at("p", "{"):
+                        c.take("p", "{")
+                        return c.fields("}", c.literal)
+                    return c.literal()
+
+                _declare(out, name[1], c.items("}", element), name[2])
+        elif keyword[1] == "type":
+            c.take("id")
+            if c.at("id", "struct"):
+                c.take("id", "struct")
+                c.take("p", "{")
+                while not c.at("p", "}"):
+                    c.take("id")
+                    c.take("id")
+                c.take("p", "}")
+            else:
+                c.take("id")
+        else:
+            raise Unread(f"line {keyword[2]}: {keyword[1]!r} is not a declaration the renderers write")
+    return out
+
+
+def _ts_value(c: _Cursor) -> Any:
+    if c.at("p", "["):
+        c.take("p", "[")
+        return c.items("]", lambda: _ts_value(c))
+    if c.at("p", "{"):
+        c.take("p", "{")
+        return c.fields("}", lambda: _ts_value(c), string_keys=True)
+    return c.literal()
+
+
+def _ts_declarations(text: str) -> dict[str, tuple[Any, int]]:
+    """{name: (value, line)} for every `export const NAME[: Type] = value [as
+    const | satisfies Type];` (a value: a literal, an array of values, an
+    object of `key: value`) and every `export type Name = | "a" | "b";` (its
+    value: the strings, in order). Anything else raises Unread."""
+    c = _Cursor(_code_tokens(text, "ts"))
+    out: dict[str, tuple[Any, int]] = {}
+    while not c.done():
+        c.take("id", "export")
+        keyword = c.take("id")
+        name = c.take("id")
+        if keyword[1] == "const":
+            if c.at("p", ":"):
+                c.take("p", ":")
+                c.skip_type("=")
+            c.take("p", "=")
+            value = _ts_value(c)
+            if c.at("id", "as"):
+                c.take("id", "as")
+                c.take("id", "const")
+            elif c.at("id", "satisfies"):
+                c.take("id", "satisfies")
+                c.take("id")
+        elif keyword[1] == "type":
+            c.take("p", "=")
+            value = []
+            if c.at("p", "|"):
+                c.take("p", "|")
+            value.append(c.take("str")[1])
+            while c.at("p", "|"):
+                c.take("p", "|")
+                value.append(c.take("str")[1])
+        else:
+            raise Unread(f"line {keyword[2]}: {keyword[1]!r} is not a declaration the renderers write")
+        c.take("p", ";")
+        _declare(out, name[1], value, name[2])
+    return out
+
+
+def _rust_value(c: _Cursor) -> Any:
+    if c.at("p", "&"):
+        c.take("p", "&")
+        c.take("p", "[")
+        return c.items("]", lambda: _rust_value(c))
+    if c.at("id") and c.at("p", "{", ahead=1):
+        c.take("id")
+        c.take("p", "{")
+        return c.fields("}", lambda: _rust_value(c))
+    return c.literal()
+
+
+def _rust_declarations(text: str) -> dict[str, tuple[Any, int]]:
+    """{name: (value, line)} for every `pub const NAME: Type = value;` (a
+    value: a literal, `&[value, ...]`, or `Struct { field: value, ... }`),
+    inside `pub mod name { ... }` named `name::NAME`; and `pub struct Name {
+    pub field: Type, ... }`, which declares no value. Anything else raises
+    Unread."""
+    c = _Cursor(_code_tokens(text, "rust"))
+    out: dict[str, tuple[Any, int]] = {}
+
+    def items(prefix: str, inside: bool) -> None:
+        while not (c.done() or (inside and c.at("p", "}"))):
+            c.take("id", "pub")
+            keyword = c.take("id")
+            name = c.take("id")
+            if keyword[1] == "const":
+                c.take("p", ":")
+                c.skip_type("=")
+                c.take("p", "=")
+                value = _rust_value(c)
+                c.take("p", ";")
+                _declare(out, prefix + name[1], value, name[2])
+            elif keyword[1] == "struct":
+                c.take("p", "{")
+                while not c.at("p", "}"):
+                    c.take("id", "pub")
+                    c.take("id")
+                    c.take("p", ":")
+                    c.skip_type(",")
+                    c.take("p", ",")
+                c.take("p", "}")
+            elif keyword[1] == "mod":
+                c.take("p", "{")
+                items(f"{prefix}{name[1]}::", True)
+                c.take("p", "}")
+            else:
+                raise Unread(f"line {keyword[2]}: {keyword[1]!r} is not a declaration the renderers write")
+
+    items("", False)
+    return out
+
+
+def _python_declarations(text: str) -> dict[str, tuple[Any, int]]:
+    """{name: (value, line)} for every `NAME: annotation = literal` of a
+    generated Python file, read by ast.literal_eval; the other statements are
+    python_declaration_problems' to refuse."""
+    try:
+        module = ast.parse(text)
+    except SyntaxError as exc:
+        raise Unread(f"it is not Python: {exc.msg} on line {exc.lineno}") from None
+    out: dict[str, tuple[Any, int]] = {}
+    for stmt in module.body:
+        if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.value is not None:
+            try:
+                value = ast.literal_eval(stmt.value)
+            except (ValueError, TypeError, SyntaxError, RecursionError) as exc:
+                raise Unread(f"line {stmt.lineno}: {stmt.target.id} is not a literal: {exc}") from None
+            _declare(out, stmt.target.id, value, stmt.lineno)
+    return out
+
+
+def _plain(value: Any) -> Any:
+    """A read-back value with tuples as lists, for comparison."""
+    if isinstance(value, (list, tuple)):
+        return [_plain(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _plain(v) for k, v in value.items()}
+    return value
+
+
+def _same(a: Any, b: Any) -> bool:
+    """Equal, of the same type at every level (True is not 1, 1 is not 1.0),
+    and an object's keys in the same order."""
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, list):
+        return len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b))
+    if isinstance(a, dict):
+        return list(a) == list(b) and all(_same(a[k], b[k]) for k in a)
+    return a == b
+
+
+def _value_shown(value: Any) -> str:
+    """A value for a refusal: every run of 64 or more hex digits replaced by its
+    length, so a refusal never prints a whole key, and shortened."""
+    text = HEX_RUN.sub(lambda m: f"<{len(m.group())} hex digits>", repr(value))
+    return text if len(text) <= 120 else f"{text[:100]}… ({len(text)} characters)"
+
+
+def _member(data: dict[str, Any], path: str) -> Any:
+    node: Any = data
+    for part in path.split("."):
+        node = node[part]
+    return node
+
+
+# (source member, Go name, the Python, TypeScript and Rust name, float): every
+# scalar and list of scalars each binding renders under its own name. With
+# float, every binding writes the member as a float.
+SCALARS: tuple[tuple[str, str, str, bool], ...] = (
+    ("schema", "SchemaVersion", "SCHEMA_VERSION", False),
+    ("abi_generation", "ABIGeneration", "ABI_GENERATION", False),
+    ("registry.env_bases", "EnvBasesName", "ENV_BASES_NAME", False),
+    ("registry.base_separator", "BaseSeparator", "BASE_SEPARATOR", False),
+    ("registry.fixtures_repository_suffix", "FixturesRepoSuffix", "FIXTURES_REPO_SUFFIX", False),
+    ("registry.default_bases", "DefaultBases", "DEFAULT_BASES", False),
+    ("registry.allowed_schemes", "AllowedSchemes", "ALLOWED_SCHEMES", False),
+    ("env.cache", "EnvCacheName", "ENV_CACHE_NAME", False),
+    ("env.token", "EnvTokenName", "ENV_TOKEN_NAME", False),
+    ("env.trusted_keys", "EnvTrustedKeysName", "ENV_TRUSTED_KEYS_NAME", False),
+    ("env.allow_unsigned", "EnvAllowUnsignedName", "ENV_ALLOW_UNSIGNED_NAME", False),
+    ("env.autofetch", "EnvAutofetchName", "ENV_AUTOFETCH_NAME", False),
+    ("env.target", "EnvTargetName", "ENV_TARGET_NAME", False),
+    ("env.strict_cache", "EnvCacheStrictName", "ENV_CACHE_STRICT_NAME", False),
+    ("env.retired", "EnvRetired", "ENV_RETIRED", False),
+    ("spelling.regex", "SpellingRegex", "SPELLING_REGEX", False),
+    ("spelling.refuse_hint_regex", "SpellingRefuseHintRegex", "SPELLING_REFUSE_HINT_REGEX", False),
+    ("media_types.index", "MediaTypeIndex", "MEDIA_TYPE_INDEX", False),
+    ("media_types.manifest", "MediaTypeManifest", "MEDIA_TYPE_MANIFEST", False),
+    ("media_types.empty_config", "MediaTypeEmptyConfig", "MEDIA_TYPE_EMPTY_CONFIG", False),
+    ("media_types.config", "MediaTypeConfig", "MEDIA_TYPE_CONFIG", False),
+    ("media_types.layer", "MediaTypeLayer", "MEDIA_TYPE_LAYER", False),
+    ("media_types.bundle", "MediaTypeBundle", "MEDIA_TYPE_BUNDLE", False),
+    ("media_types.artifact_type", "ArtifactType", "ARTIFACT_TYPE", False),
+    ("media_types.goldens_artifact_type", "GoldensArtifactType", "GOLDENS_ARTIFACT_TYPE", False),
+    ("media_types.fixtures_artifact_type", "FixturesArtifactType", "FIXTURES_ARTIFACT_TYPE", False),
+    ("media_types.channel_artifact_type", "ChannelArtifactType", "CHANNEL_ARTIFACT_TYPE", False),
+    ("media_types.revocation_artifact_type", "RevocationArtifactType", "REVOCATION_ARTIFACT_TYPE", False),
+    ("dsse.payload_type", "DSSEPayloadType", "DSSE_PAYLOAD_TYPE", False),
+    ("dsse.max_signatures", "DSSEMaxSignatures", "DSSE_MAX_SIGNATURES", False),
+    ("statement_type", "StatementType", "STATEMENT_TYPE", False),
+    ("predicate_types.artifact", "PredicateTypeArtifact", "PREDICATE_TYPE_ARTIFACT", False),
+    ("predicate_types.goldens", "PredicateTypeGoldens", "PREDICATE_TYPE_GOLDENS", False),
+    ("predicate_types.fixtures", "PredicateTypeFixtures", "PREDICATE_TYPE_FIXTURES", False),
+    ("predicate_types.channel", "PredicateTypeChannel", "PREDICATE_TYPE_CHANNEL", False),
+    ("predicate_types.revocation", "PredicateTypeRevocation", "PREDICATE_TYPE_REVOCATION", False),
+    ("trust.keyid_algorithm", "KeyIDAlgorithm", "KEYID_ALGORITHM", False),
+    ("retry.attempts", "RetryAttempts", "RETRY_ATTEMPTS", False),
+    ("retry.first_wait_s", "RetryFirstWaitSeconds", "RETRY_FIRST_WAIT_S", True),
+    ("retry.multiplier", "RetryMultiplier", "RETRY_MULTIPLIER", True),
+    ("retry.retry_statuses", "RetryStatuses", "RETRY_STATUSES", False),
+    ("retry.retry_after_statuses", "RetryAfterStatuses", "RETRY_AFTER_STATUSES", False),
+    ("retry.retry_after_over_budget", "RetryAfterOverBudget", "RETRY_AFTER_OVER_BUDGET", False),
+    ("retry.digest_404", "Digest404Policy", "DIGEST_404_POLICY", False),
+    ("retry.tag_404", "Tag404Policy", "TAG_404_POLICY", False),
+    ("retry.retired_statuses", "RetiredStatuses", "RETIRED_STATUSES", False),
+    ("timeouts.connect_s", "ConnectTimeoutSeconds", "CONNECT_TIMEOUT_S", True),
+    ("timeouts.idle_read_s", "IdleReadTimeoutSeconds", "IDLE_READ_TIMEOUT_S", True),
+    ("timeouts.revocation_check_s", "RevocationCheckSeconds", "REVOCATION_CHECK_S", True),
+    ("limits.manifest_bytes", "ManifestMaxBytes", "MANIFEST_MAX_BYTES", False),
+    ("limits.bundle_bytes", "BundleMaxBytes", "BUNDLE_MAX_BYTES", False),
+    ("limits.tags_list_bytes", "TagsListMaxBytes", "TAGS_LIST_MAX_BYTES", False),
+    ("limits.layout_index_bytes", "LayoutIndexMaxBytes", "LAYOUT_INDEX_MAX_BYTES", False),
+    ("limits.max_referrers", "MaxReferrers", "MAX_REFERRERS", False),
+    ("limits.max_redirects", "MaxRedirects", "MAX_REDIRECTS", False),
+    ("limits.max_unpacked_bytes", "MaxUnpackedBytes", "MAX_UNPACKED_BYTES", False),
+    ("limits.zstd_window_log_max", "ZstdWindowLogMax", "ZSTD_WINDOW_LOG_MAX", False),
+    ("limits.retired_body_bytes", "RetiredBodyMaxBytes", "RETIRED_BODY_MAX_BYTES", False),
+    ("limits.retired_message_code_points", "RetiredMessageMaxCodePoints", "RETIRED_MESSAGE_MAX_CODE_POINTS", False),
+    ("cache.root_template", "CacheRootTemplate", "CACHE_ROOT_TEMPLATE", False),
+    ("cache.system_dirs", "SystemCacheDirs", "SYSTEM_CACHE_DIRS", False),
+    ("cache.unpacked_dir", "CacheUnpackedDir", "CACHE_UNPACKED_DIR", False),
+    ("cache.verified_record", "CacheVerifiedRecord", "CACHE_VERIFIED_RECORD", False),
+    ("cache.revocation_record", "CacheRevocationRecord", "CACHE_REVOCATION_RECORD", False),
+    ("cache.annotation_prefix", "CacheAnnotationPrefix", "CACHE_ANNOTATION_PREFIX", False),
+    ("prod_v2.name", "ProdV2Name", "PROD_V2_NAME", False),
+    ("prod_v2.abi_generation", "ProdV2ABIGeneration", "PROD_V2_ABI_GENERATION", False),
+    ("prod_v2.record_schema", "ProdV2RecordSchema", "PROD_V2_RECORD_SCHEMA", False),
+    ("prod_v2.cache_leaf", "ProdV2CacheDir", "PROD_V2_CACHE_DIR", False),
+    ("prod_v2.default_bases", "ProdV2Bases", "PROD_V2_BASES", False),
+    ("prod_v2.system_dirs", "ProdV2SystemDirs", "PROD_V2_SYSTEM_DIRS", False),
+    ("lock.schema", "LockSchema", "LOCK_SCHEMA", False),
+    ("lock.default_file", "LockDefaultFile", "LOCK_DEFAULT_FILE", False),
+    ("autofetch.unpublished_memo_s", "AutofetchUnpublishedMemoSeconds", "AUTOFETCH_UNPUBLISHED_MEMO_S", True),
+)
+
+# Each table's fields, per binding, in the order each entry writes them, beside
+# the source member's own: (Go, Python, TypeScript, Rust).
+TABLE_FIELDS: dict[str, tuple[tuple[str, str, str, str, str], ...]] = {
+    "platforms": (("key", "Key", "key", "key", "key"), ("os", "OS", "os", "os", "os"),
+                  ("architecture", "Architecture", "architecture", "architecture", "architecture")),
+    "trust.release_keys": (("keyid", "KeyID", "keyid", "keyid", "keyid"),
+                           ("ed25519_hex", "Ed25519Hex", "ed25519_hex", "ed25519Hex", "ed25519_hex")),
+    "test_keys": (("keyid", "KeyID", "keyid", "keyid", "keyid"),
+                  ("ed25519_hex", "Ed25519Hex", "ed25519_hex", "ed25519Hex", "ed25519_hex"),
+                  ("trusted_by_default", "TrustedByDefault", "trusted_by_default", "trustedByDefault",
+                   "trusted_by_default")),
+}
+TABLE_NAMES: dict[str, tuple[str, str]] = {
+    "platforms": ("Platforms", "PLATFORMS"),
+    "trust.release_keys": ("ReleaseKeys", "RELEASE_KEYS"),
+    "test_keys": ("TestKeys", "TEST_KEYS"),
+}
+_LANGUAGES = ("go", "python", "ts", "rust")
+
+
+def _declared_bindings(data: dict[str, Any], language: str) -> dict[str, tuple[str, Any]]:
+    """{name: (the source member, the value)} for every constant the fetch
+    layer's generated file in `language` declares."""
+    upper = language != "go"
+    column = _LANGUAGES.index(language) + 1
+    want: dict[str, tuple[str, Any]] = {}
+    for path, go_name, name, as_float in SCALARS:
+        value = _member(data, path)
+        want[name if upper else go_name] = (path, float(value) if as_float else value)
+    for path, fields in TABLE_FIELDS.items():
+        rows = [{field[column]: entry[field[0]] for field in fields} for entry in _member(data, path)]
+        want[TABLE_NAMES[path][1 if upper else 0]] = (path, rows)
+    table = data["signature_algorithms"]
+    for algorithm, entry in table.items():
+        where = f"signature_algorithms.{algorithm}"
+        if upper:
+            want[f"SIGNATURE_ALGORITHM_{sigalg_upper(algorithm)}"] = (f"{where} (its name)", algorithm)
+        else:
+            want[f"SignatureAlgorithm{sigalg_go(algorithm)}"] = (f"{where} (its name)", algorithm)
+        for member, value in entry.items():
+            if member == "known_answer":
+                for part, hex_value in value.items():
+                    name = (f"{sigalg_upper(algorithm)}_KNOWN_ANSWER_{part.upper()}" if upper
+                            else f"{sigalg_go(algorithm)}{_GO_KNOWN_ANSWER_MEMBER[part]}")
+                    want[name] = (f"{where}.known_answer.{part}", hex_value)
+            else:
+                name = f"{sigalg_upper(algorithm)}_{member.upper()}" if upper else f"{sigalg_go(algorithm)}{_GO_SIGALG_MEMBER[member]}"
+                want[name] = (f"{where}.{member}", value)
+    sizes = {"go": ("Name", "PublicKeyBytes", "SignatureBytes"), "python": ("name", "public_key_bytes", "signature_bytes"),
+             "ts": ("name", "publicKeyBytes", "signatureBytes"), "rust": ("name", "public_key_bytes", "signature_bytes")}
+    n, pk, sig = sizes[language]
+    want["SIGNATURE_ALGORITHMS" if upper else "SignatureAlgorithms"] = (
+        "signature_algorithms", [{n: a, pk: e["public_key_bytes"], sig: e["signature_bytes"]} for a, e in table.items()])
+    if language == "ts":
+        want["SignatureAlgorithmName"] = ("signature_algorithms (the names)", list(table))
+    errors = data["errors"]
+    if language == "rust":
+        want["ERROR_EXIT_CODES"] = ("errors", [{"code": code, "exit_code": status} for code, status in errors.items()])
+    else:
+        want["ERROR_EXIT_CODES" if upper else "ErrorExitCodes"] = ("errors", dict(errors))
+    if language != "python":
+        want.update(_declared_codes(data, language))
+    if language == "ts":
+        want["ErrorCode"] = ("errors (the codes)", list(errors))
+    return want
+
+
+def _declared_codes(data: dict[str, Any], language: str) -> dict[str, tuple[str, Any]]:
+    """{name: (the member, the code)} for each error code's own constant."""
+    name = {"go": lambda code: f"Code{code_pascal(code)}", "python": lambda code: f"CODE_{code_suffix(code)}",
+            "ts": lambda code: f"CODE_{code_suffix(code)}", "rust": lambda code: f"code::{code_suffix(code)}"}[language]
+    return {name(code): (f"errors.{code} (its name)", code) for code in data["errors"]}
+
+
+DECLARED: dict[str, tuple[Any, Any]] = {
+    # relpath: (the reader, {name: (member, value)} from the source)
+    OUTPUT_RELPATHS["go"]: (_go_declarations, lambda data: _declared_bindings(data, "go")),
+    OUTPUT_RELPATHS["python"]: (_python_declarations, lambda data: _declared_bindings(data, "python")),
+    OUTPUT_RELPATHS["ts"]: (_ts_declarations, lambda data: _declared_bindings(data, "ts")),
+    OUTPUT_RELPATHS["rust"]: (_rust_declarations, lambda data: _declared_bindings(data, "rust")),
+    OUTPUT_RELPATHS["go_public"]: (_go_declarations, lambda data: _declared_codes(data, "go")),
+    OUTPUT_RELPATHS["python_codes"]: (_python_declarations, lambda data: _declared_codes(data, "python")),
+}
+
+
+def declared_value_problems(relpath: str, text: str, data: dict[str, Any]) -> list[str]:
+    """relpath read back as the subset of its language the renderers write:
+    every constant it declares is one DECLARED names for it, each is there,
+    and each one's value equals the member of the source it is rendered from.
+    [] or one refusal per constant."""
+    reader, wanted = DECLARED[relpath]
+    try:
+        have = reader(text)
+    except Unread as exc:
+        return [f"{relpath} cannot be read back as the code the renderers write: {exc}"]
+    want = wanted(data)
+    problems = []
+    for name, (value, line) in have.items():
+        if name not in want:
+            problems.append(f"{relpath}'s {name}, on line {line}, is a constant no member of the source is rendered "
+                            "as: the read-back table (DECLARED) does not name it")
+        elif not _same(_plain(value), want[name][1]):
+            problems.append(f"{relpath}'s {name}, on line {line}, reads back as {_value_shown(value)}, not "
+                            f"{want[name][0]}: {_value_shown(want[name][1])}, the member it is rendered from")
+    problems += [f"{relpath} does not declare {name} ({path})" for name, (path, _) in want.items() if name not in have]
+    return problems
+
+
+def output_problems(relpath: str, raw: bytes, data: dict[str, Any], sha: str, named: dict[bytes, list[str]]) -> list[str]:
+    """A generated file read back for what a renderer could add outside the
+    tables the trust table check reads (for the guide, its generated block):
+    the test-key table holds exactly test_keys; only the fixed lines name the
+    default trust list; no fixture key is outside the test-key table; Go runs
+    nothing at init and Python binds each constant once from literals; and
+    every run of 64 or more hex digits is where one may be."""
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return [f"{relpath} cannot be read back: it is not UTF-8"]
+    lines, offset = text.split("\n"), 0
+    if relpath == GUIDE_RELPATH:
+        begin = [i for i, line in enumerate(lines) if GUIDE_BEGIN in line]
+        end = [i for i, line in enumerate(lines) if GUIDE_END in line]
+        if len(begin) != 1 or len(end) != 1 or end[0] < begin[0]:
+            return []  # GUIDE_PROBLEM says so
+        offset, lines = begin[0], lines[begin[0] : end[0] + 1]
+    problems: list[str] = []
+    release_span = test_span = None
+    if relpath in TRUST_TABLES:
+        release_span = _key_table(lines, TRUST_TABLES[relpath], _pairs(data["trust"]["release_keys"]), "", "")[1]
+    if relpath in TEST_TABLES:
+        found, test_span = _key_table(lines, TEST_TABLES[relpath], _pairs(data["test_keys"]),
+                                      f"{relpath}'s test-key table", "test_keys'")
+        problems += found
+    problems += release_name_problems(relpath, lines, offset)
+    problems += fixture_hex_problems(relpath, lines, offset, test_span, named)
+    if relpath in GO_OUTPUTS:
+        problems += go_init_problems(relpath, text)
+    if relpath in PYTHON_OUTPUTS:
+        problems += python_encoding_problems(relpath, raw)
+        problems += python_declaration_problems(relpath, text)
+    if relpath in DECLARED:
+        problems += declared_value_problems(relpath, text, data)
+    problems += hex_run_problems(relpath, lines, offset, (release_span, test_span), data, sha)
+    return problems
+
+
+def tree_problems(data: dict[str, Any], sha: str, read: Any, fixture: dict[str, bytes]) -> list[str]:
+    """Every way the tree that read(relpath) -> bytes or None gives disagrees
+    with regenerating from `data`, byte for byte, or holds what no generated
+    file may hold: what --check refuses once the source passes. --write runs it
+    on the tree it is about to write, first. `fixture` is the committed fixture
+    keys, as read_fixture_keys reads them."""
+    problems: list[str] = []
     rendered = render_all(data, sha)
     for relpath, text in rendered.items():
-        path = root / relpath
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-    init_path = root / "python" / "src" / "chtypes" / "_ocifetch" / "__init__.py"
-    if not init_path.exists():
-        init_path.write_text(render_python_init(), encoding="utf-8")
-    guide_block = render_guide_block(data, sha)
-    new_guide = guide_with_block(root, guide_block)
-    if new_guide is not None:
-        (root / GUIDE_RELPATH).write_text(new_guide, encoding="utf-8")
+        have = read(relpath)
+        if have is None:
+            problems.append(f"{relpath} does not exist; run --write")
+        elif have != text.encode("utf-8"):
+            problems.append(f"{relpath} disagrees with a fresh regeneration; run --write")
+    guide = read(GUIDE_RELPATH)
+    text = _guide_text(guide)
+    new_guide = None if text is None else guide_text_with_block(text, render_guide_block(data, sha))
+    if new_guide is None:
+        problems.append(GUIDE_PROBLEM)
+    elif guide != new_guide.encode("utf-8"):
+        problems.append(f"{GUIDE_RELPATH}'s generated block disagrees with a fresh regeneration; run --write")
+    # The renderers themselves, not only the source: each default trust table
+    # a generated file carries holds exactly the source's release keys, read
+    # back from the bytes, so a renderer that writes a test key there is
+    # refused by --write and by --check even though both run that renderer.
+    for relpath in TRUST_TABLES:
+        have = read(relpath)
+        if have is not None:
+            problems += trust_table_problems(relpath, have, data["trust"]["release_keys"])
+    # And what a renderer could write outside those tables.
+    named = fixture_keys_by_key(fixture)
+    for relpath in (*rendered, GUIDE_RELPATH):
+        have = read(relpath)
+        if have is not None:
+            problems += output_problems(relpath, have, data, sha, named)
+    return problems
+
+
+def check_tree(root: Path) -> list[str]:
+    """Every way root's generated outputs disagree with regenerating from
+    root's own spec/fetch-v1/constants.json, byte for byte, or hold what no
+    generated file may hold. [] means everything agrees."""
+    problems, data, sha = _refusals(root)
+    if problems:
+        return problems
+    fixture, _ = read_fixture_keys(root)
+    return tree_problems(data, sha, lambda relpath: _read_file(root / relpath), fixture)
+
+
+WRITE_WOULD_FAIL = "--write would leave a tree that --check refuses, so it wrote nothing: "
+
+
+def _write_temporary(fd: int, raw: bytes) -> None:
+    """Write `raw` to the open temporary file `fd` and close it. The selftest
+    replaces it to plant a write that fails or is interrupted."""
+    with os.fdopen(fd, "wb") as out:
+        out.write(raw)
+
+
+# Every temporary file --write makes is named .<the file's name>.<random>.gen-constants,
+# beside the file it becomes.
+TEMPORARY_SUFFIX = ".gen-constants"
+
+
+def _make_folders(root: Path, relpath: str, made: list[Path]) -> None:
+    """Make every folder on the way to root/<relpath> that is not there, from
+    root down, appending each to `made` BEFORE it is made: an interrupt as a
+    folder is made still finds it recorded. A folder os.mkdir failed to make
+    is taken off again."""
+    here = root
+    for part in Path(relpath).parent.parts:
+        here = here / part
+        if not os.path.lexists(here):
+            made.append(here)
+            try:
+                os.mkdir(here)
+            except OSError:
+                made.pop()
+                raise
+
+
+def _is_temporary_of(name: str, relpath: str) -> bool:
+    """Whether a file name beside relpath is one of this script's temporary
+    files for it (TEMPORARY_SUFFIX)."""
+    prefix = f".{Path(relpath).name}."
+    return (name.startswith(prefix) and name.endswith(TEMPORARY_SUFFIX)
+            and len(name) > len(prefix) + len(TEMPORARY_SUFFIX))
+
+
+def _discard(root: Path, planned: list[str], temporary: dict[str, Path], renamed: list[str],
+             made: list[Path]) -> None:
+    """After a --write that did not finish, for whatever reason: remove every
+    temporary file not renamed into place, and every regular file beside a
+    planned path that is named as this script names its temporary files for
+    it (one made and not yet recorded: an interrupt as tempfile.mkstemp
+    returned), then every folder it made that is empty again, the deepest
+    first. Nothing else is removed."""
+    for relpath, name in temporary.items():
+        if relpath not in renamed:
+            try:
+                name.unlink(missing_ok=True)
+            except OSError:
+                pass
+    for relpath in planned:
+        folder = (root / relpath).parent
+        try:
+            names = os.listdir(folder)
+        except OSError:
+            continue  # not there, or not a folder: nothing of ours is in it
+        for name in names:
+            if not _is_temporary_of(name, relpath):
+                continue
+            try:
+                if stat.S_ISREG(os.lstat(folder / name).st_mode):
+                    os.unlink(folder / name)
+            except OSError:
+                pass
+    for folder in reversed(made):
+        try:
+            os.rmdir(folder)
+        except OSError:
+            pass  # not empty: a file was renamed into it
+
+
+def write_tree(root: Path) -> None:
+    """Regenerate every output and the guide's block in place. Refuses, and
+    writes nothing, wherever --check refuses the source or the guide, and
+    wherever --check would refuse the tree it is about to write: every check
+    --check runs is run on the rendered bytes first. Each file is written to a
+    temporary file beside it, and only when every one is written are they all
+    renamed into place; every path written is absent or a regular file, and
+    every folder on the way a folder, before anything is written. If it stops
+    part way, by a failure or an interrupt, no temporary file is left behind,
+    nor any folder it made that holds nothing."""
+    problems, data, sha = _refusals(root)
+    if problems:
+        raise SystemExit("\n".join(f"gen-constants: {p}" for p in problems))
+    text = _guide_text(_read_file(root / GUIDE_RELPATH))
+    new_guide = None if text is None else guide_text_with_block(text, render_guide_block(data, sha))
+    if new_guide is None:
+        raise SystemExit(f"gen-constants: {GUIDE_PROBLEM}")
+    planned = {relpath: text.encode("utf-8") for relpath, text in render_all(data, sha).items()}
+    planned[GUIDE_RELPATH] = new_guide.encode("utf-8")
+    fixture, _ = read_fixture_keys(root)
+    after = tree_problems(data, sha, planned.get, fixture)
+    if after:
+        raise SystemExit("\n".join(f"gen-constants: {WRITE_WOULD_FAIL}{p}" for p in after))
+    if not (root / INIT_RELPATH).exists():
+        planned[INIT_RELPATH] = render_python_init().encode("utf-8")
+    temporary: dict[str, Path] = {}
+    renamed: list[str] = []
+    made: list[Path] = []
+    finished = False
+    try:
+        try:
+            for relpath, raw in planned.items():
+                path = root / relpath
+                _make_folders(root, relpath, made)
+                mode = stat.S_IMODE(os.stat(path).st_mode) if path.exists() else 0o644
+                fd, name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=TEMPORARY_SUFFIX, dir=path.parent)
+                temporary[relpath] = Path(name)
+                _write_temporary(fd, raw)
+                os.chmod(name, mode)
+        except OSError as exc:
+            raise SystemExit(f"gen-constants: a file could not be written beside {relpath}, so none was renamed into "
+                             f"place: {type(exc).__name__}: {exc}")
+        try:
+            for relpath, name in temporary.items():
+                os.replace(name, root / relpath)
+                renamed.append(relpath)
+        except OSError as exc:
+            raise SystemExit(f"gen-constants: renaming into {relpath} failed after {renamed or 'nothing'} had been "
+                             f"renamed into place: {type(exc).__name__}: {exc}")
+        finished = True
+    finally:
+        if not finished:
+            _discard(root, list(planned), temporary, renamed, made)
 
 
 # ------------------------------------------------------------------ selftest
 
 
 def _copy_tree_for_selftest(tmp: Path) -> None:
-    """Populate tmp with the real spec/fetch-v1/constants.json, the real
-    docs/guides/fetch-v1.md (for its markers and surrounding prose), and then
-    a FRESH, consistent regeneration of every binding output and the guide's
-    block — exactly what `--write` would produce from the real source today.
-    Never touches the real tree; everything happens under tmp."""
-    (tmp / "spec" / "fetch-v1").mkdir(parents=True, exist_ok=True)
-    shutil.copy2(ROOT / SOURCE_RELPATH, tmp / SOURCE_RELPATH)
-    (tmp / GUIDE_RELPATH).parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(ROOT / GUIDE_RELPATH, tmp / GUIDE_RELPATH)
+    """Populate tmp with the real spec/fetch-v1/constants.json, its schema, the
+    real docs/guides/fetch-v1.md (for its markers and surrounding prose), the
+    vendored known-answer vector, the committed fixture keys' public key files
+    (never anything else of theirs), the four channel files, and then a FRESH,
+    consistent regeneration
+    of every binding output and the guide's block — exactly what `--write`
+    would produce from the real source today. Never touches the real tree;
+    everything happens under tmp, which is emptied first."""
+    for child in list(tmp.iterdir()):
+        if child.is_dir() and not child.is_symlink():
+            shutil.rmtree(child)
+        else:
+            child.unlink()
+    for relpath in (SOURCE_RELPATH, SCHEMA_RELPATH, VECTOR_RELPATH, GUIDE_RELPATH, *FIXTURE_KEYS, *CHANNEL_RELPATHS):
+        (tmp / relpath).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / relpath, tmp / relpath)
     write_tree(tmp)
+
+
+def _flip_hex_digit(text: str, index: int) -> str:
+    """`text` with the hex digit at `index` replaced by another one."""
+    return text[:index] + ("1" if text[index] == "0" else "0") + text[index + 1 :]
+
+
+def _source_plant(mutate: Any) -> Any:
+    """A plant that rewrites the copy's constants source through `mutate`."""
+
+    def apply(tmp: Path) -> None:
+        path = tmp / SOURCE_RELPATH
+        data = json.loads(path.read_text(encoding="utf-8"))
+        mutate(data)
+        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    return apply
+
+
+def _text_plant(relpath: str, edit: Any) -> Any:
+    """A plant that rewrites one file of the copy, as text, through `edit`."""
+
+    def apply(tmp: Path) -> None:
+        path = tmp / relpath
+        path.write_bytes(edit(path.read_bytes().decode("utf-8")).encode("utf-8"))
+
+    return apply
+
+
+def _other(want: Any) -> Any:
+    """A value of the same type as `want` that is not `want`."""
+    if isinstance(want, int):
+        return want + 1
+    return want[:-1] + ("A" if want[-1:] != "A" else "B") if want else "00"
+
+
+def _sigalg_plants() -> list[tuple[str, Any, str, str]]:
+    """(name, plant, the start of the refusal it must draw, a text that refusal
+    must contain). Every refusal validate() and the source and guide reading
+    can make has at least one plant here; each goes through --check and
+    --write."""
+    c = f"signature_algorithms.{COMPOSITE}"
+
+    def comp_set(member: str, value: Any) -> Any:
+        def mutate(data: dict[str, Any]) -> None:
+            data["signature_algorithms"][COMPOSITE][member] = value
+
+        return _source_plant(mutate)
+
+    def comp_edit(member: str, edit: Any) -> Any:
+        def mutate(data: dict[str, Any]) -> None:
+            data["signature_algorithms"][COMPOSITE][member] = edit(data["signature_algorithms"][COMPOSITE][member])
+
+        return _source_plant(mutate)
+
+    def answer_edit(member: str, edit: Any) -> Any:
+        def mutate(data: dict[str, Any]) -> None:
+            answer = data["signature_algorithms"][COMPOSITE]["known_answer"]
+            answer[member] = edit(answer[member])
+
+        return _source_plant(mutate)
+
+    def published_set(name: str, member: str, value: Any) -> Any:
+        def mutate(data: dict[str, Any]) -> None:
+            data["signature_algorithms"][name][member] = value
+
+        return _source_plant(mutate)
+
+    def add_algorithm(data: dict[str, Any]) -> None:
+        data["signature_algorithms"]["Ed448"] = {"public_key_bytes": 57, "signature_bytes": 114}
+
+    def add_member(data: dict[str, Any]) -> None:
+        data["signature_algorithms"][ED25519]["hash"] = "sha512"
+
+    def zero_size(data: dict[str, Any]) -> None:
+        data["signature_algorithms"][ED25519]["signature_bytes"] = 0
+
+    def drop_answer_member(data: dict[str, Any]) -> None:
+        del data["signature_algorithms"][COMPOSITE]["known_answer"]["message_hex"]
+
+    def split_moved(data: dict[str, Any]) -> None:
+        # Both sums still hold: only the published sizes catch it.
+        table = data["signature_algorithms"]
+        table[ED25519]["public_key_bytes"] += 1
+        table[COMPOSITE]["mldsa_public_key_bytes"] -= 1
+
+    def test_key_released(data: dict[str, Any]) -> None:
+        data["trust"]["release_keys"].append(
+            {"keyid": data["test_keys"][0]["keyid"], "ed25519_hex": data["test_keys"][0]["ed25519_hex"]}
+        )
+
+    def test_key_trusted(data: dict[str, Any]) -> None:
+        data["test_keys"][0]["trusted_by_default"] = True
+
+    def schema_true(data: dict[str, Any]) -> None:
+        data["schema"] = True
+
+    def remove_vector(tmp: Path) -> None:
+        (tmp / VECTOR_RELPATH).unlink()
+
+    def empty_vector_tests(tmp: Path) -> None:
+        path = tmp / VECTOR_RELPATH
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        doc["tests"] = []
+        path.write_text(json.dumps(doc), encoding="utf-8")
+
+    def vector_with_answer(tmp: Path) -> None:
+        # The vendored vector and the known answer changed together, as one
+        # consistent pair: only the vector's pinned sha256 catches it.
+        path = tmp / VECTOR_RELPATH
+        raw = path.read_text(encoding="utf-8")
+        doc = json.loads(raw)
+        pk = bytearray(base64.b64decode(doc["tests"][0]["pk"]))
+        pk[1000] ^= 0x01
+        path.write_text(raw.replace(doc["tests"][0]["pk"], base64.b64encode(bytes(pk)).decode("ascii")), encoding="utf-8")
+        _source_plant(lambda data: data["signature_algorithms"][COMPOSITE]["known_answer"].update(
+            public_key_hex=bytes(pk).hex()))(tmp)
+
+    def remove_guide(tmp: Path) -> None:
+        (tmp / GUIDE_RELPATH).unlink()
+
+    def remove_schema(tmp: Path) -> None:
+        (tmp / SCHEMA_RELPATH).unlink()
+
+    k = f"{c}.known_answer"
+    plants: list[tuple[str, Any, str, str]] = [
+        ("an unlisted algorithm", _source_plant(add_algorithm), "signature_algorithms names ", ""),
+        ("an unlisted member", _source_plant(add_member), f"signature_algorithms.{ED25519} has members ",
+         "this script renders exactly"),
+        ("an unlisted member, by the rule", _source_plant(add_member), f"signature_algorithms.{ED25519} has members ",
+         "gen-constants renders exactly"),
+        ("a size of zero", _source_plant(zero_size), f"signature_algorithms.{ED25519}.signature_bytes is 0", ""),
+        (
+            "the public key sizes do not add up",
+            comp_edit("mldsa_public_key_bytes", lambda n: n - 1),
+            f"{c}.public_key_bytes is ",
+            f"not {c}.mldsa_public_key_bytes + ",
+        ),
+        (
+            "the signature sizes do not add up",
+            comp_edit("mldsa_signature_bytes", lambda n: n + 1),
+            f"{c}.signature_bytes is ",
+            f"not {c}.mldsa_signature_bytes + ",
+        ),
+        ("a size moved from one part to the other", _source_plant(split_moved),
+         f"signature_algorithms.{ED25519}.public_key_bytes must be 32", ""),
+        ("a prefix of 31 bytes", comp_edit("prefix", lambda s: s[:-1]), f"{c}.prefix is ", "not 32 bytes"),
+        ("a prefix that is not ASCII", comp_edit("prefix", lambda s: "Ç" + s[1:]), f"{c}.prefix is ", "not 32 bytes"),
+        ("a label that is not ASCII", comp_edit("label", lambda s: s.replace("COMPSIG", "CÖMPSIG")), f"{c}.label is ", ""),
+        ("a label of 256 bytes", comp_set("label", "A" * 256), f"{c}.label is ", ""),
+        ("an unknown pre-hash", comp_set("prehash", "sha256"), f"{c}.prehash is ", ""),
+        ("a context that is not hex", comp_set("context_hex", "zz"), f"{c}.context_hex is ", ""),
+        ("a context of 256 bytes", comp_set("context_hex", "00" * 256), f"{c}.context_hex is ", ""),
+        ("a context of odd length", comp_set("context_hex", "0"), f"{c}.context_hex is '0', not lowercase hex", ""),
+        ("a known answer without its message", _source_plant(drop_answer_member), f"{k} has members ", ""),
+        (
+            "a known-answer message in upper case",
+            answer_edit("message_hex", str.upper),
+            f"{k}.message_hex is ",
+            "not lowercase hex of one or more whole bytes",
+        ),
+        (
+            "an empty known-answer message",
+            answer_edit("message_hex", lambda s: ""),
+            f"{k}.message_hex is ",
+            "not lowercase hex of one or more whole bytes",
+        ),
+        (
+            "a known-answer public key one byte short",
+            answer_edit("public_key_hex", lambda s: s[:-2]),
+            f"{k}.public_key_hex is 1983 bytes",
+            "",
+        ),
+        (
+            "a known-answer signature one byte long",
+            answer_edit("signature_hex", lambda s: s + "00"),
+            f"{k}.signature_hex is 3374 bytes",
+            "",
+        ),
+        (
+            "one hex digit of the known-answer public key",
+            answer_edit("public_key_hex", lambda s: _flip_hex_digit(s, 100)),
+            f"{k}.public_key_hex is not `pk` of ",
+            "",
+        ),
+        (
+            "one hex digit of the known-answer message",
+            answer_edit("message_hex", lambda s: _flip_hex_digit(s, 10)),
+            f"{k}.message_hex is not `m` of ",
+            "",
+        ),
+        (
+            "one hex digit of the known-answer signature",
+            answer_edit("signature_hex", lambda s: _flip_hex_digit(s, 6000)),
+            f"{k}.signature_hex is not `s` of ",
+            "",
+        ),
+        ("the vendored vector file absent", remove_vector, f"{VECTOR_RELPATH} is missing", ""),
+        ("the vendored vector without its test", empty_vector_tests, f"{VECTOR_RELPATH} holds 0 tests", ""),
+        ("the vendored vector not JSON", _text_plant(VECTOR_RELPATH, lambda s: "not json"),
+         f"{VECTOR_RELPATH} cannot be read as the RFC 10073 vector", ""),
+        ("the vendored vector changed with the known answer", vector_with_answer,
+         f"{VECTOR_RELPATH} has sha256 ", "pinned in scripts/signature-v2/vendor-vectors.py"),
+        ("a test key in the default trust list", _source_plant(test_key_released), "test key id(s) ", ""),
+        ("a release key id that is not its key's", _source_plant(lambda d: d["trust"]["release_keys"][0].update(keyid="f" * 16)),
+         "trust.release_keys[0].keyid is 'ffffffffffffffff', not ", "the first 16 hex of sha256 over its key"),
+        ("a test key id that is not its key's", _source_plant(lambda d: d["test_keys"][0].update(keyid="0" * 16)),
+         "test_keys[0].keyid is '0000000000000000', not ", ""),
+        ("the test key in the default trust list under another key id",
+         _source_plant(lambda d: d["trust"]["release_keys"].append(
+             {"keyid": "0" * 16, "ed25519_hex": d["test_keys"][0]["ed25519_hex"]})),
+         "test_keys[0].ed25519_hex is also trust.release_keys[1]'s key", ""),
+        ("a test key holding the release key",
+         _source_plant(lambda d: d["test_keys"][0].update(ed25519_hex=d["trust"]["release_keys"][0]["ed25519_hex"])),
+         "test_keys[0].ed25519_hex is also trust.release_keys[0]'s key", ""),
+        ("a release key id listed twice, for another key",
+         _source_plant(lambda d: d["trust"]["release_keys"].append(
+             {"keyid": d["trust"]["release_keys"][0]["keyid"], "ed25519_hex": "11" * 32})),
+         "trust.release_keys[1].keyid ", "is also trust.release_keys[0]'s"),
+        ("a release key listed twice, under another key id",
+         _source_plant(lambda d: d["trust"]["release_keys"].append(
+             {"keyid": "1" * 16, "ed25519_hex": d["trust"]["release_keys"][0]["ed25519_hex"]})),
+         "trust.release_keys[1].ed25519_hex is also trust.release_keys[0]'s key", ""),
+        ("another key id algorithm", _source_plant(lambda d: d["trust"].update(keyid_algorithm="sha512-first16hex")),
+         "trust.keyid_algorithm is 'sha512-first16hex'", ""),
+        ("a test key trusted by default", _source_plant(test_key_trusted), "test key ", "does not have trusted_by_default"),
+        ("schema true for schema 1", _source_plant(schema_true),
+         f"{SOURCE_RELPATH} does not match {SCHEMA_NAME}: expected const 1, got True", ""),
+        ("the schema absent", remove_schema, f"{SCHEMA_NAME} cannot be used", ""),
+        ("schema 1.0 for schema 1", _text_plant(SOURCE_RELPATH, lambda s: s.replace('"schema": 1,', '"schema": 1.0,', 1)),
+         f"{SOURCE_RELPATH} does not match {SCHEMA_NAME}: expected const 1, got 1.0", ""),
+        ("an integer no double holds", _text_plant(SOURCE_RELPATH, lambda s: re.sub(r'("attempts": )[0-9]+', r"\g<1>1" + "0" * 400, s, count=1)),
+         f"{SOURCE_RELPATH} is not JSON this script reads", "(401 digits) is outside ±(2^53 - 1)"),
+        ("a key twice in the source", _text_plant(SOURCE_RELPATH, lambda s: s.replace('"schema": 1,', '"schema": 1, "schema": 1,', 1)),
+         f"{SOURCE_RELPATH} is not JSON this script reads", "the key 'schema' appears twice"),
+        ("the guide absent", remove_guide, GUIDE_PROBLEM, ""),
+        ("the guide's begin marker changed", _text_plant(GUIDE_RELPATH, lambda s: s.replace(GUIDE_BEGIN, GUIDE_BEGIN.replace(" GENERATED", ""))),
+         GUIDE_PROBLEM, ""),
+        ("the guide's markers twice", _text_plant(GUIDE_RELPATH, lambda s: s + GUIDE_BEGIN + "\n" + GUIDE_END + "\n"),
+         GUIDE_PROBLEM, ""),
+        ("the guide's markers swapped", _text_plant(GUIDE_RELPATH, lambda s: s.replace(GUIDE_BEGIN, "\0").replace(
+            GUIDE_END, GUIDE_BEGIN).replace("\0", GUIDE_END)), GUIDE_PROBLEM, ""),
+    ]
+    # Every scalar member of the closed table has a published value, so each
+    # one is planted here, from the member list and the real source, never
+    # from PUBLISHED itself.
+    source = json.loads((ROOT / SOURCE_RELPATH).read_text(encoding="utf-8"))["signature_algorithms"]
+    for name, members in SIGNATURE_ALGORITHM_MEMBERS.items():
+        for member in members:
+            if member == "known_answer":
+                continue
+            real = source[name][member]
+            plants.append((
+                f"{name}.{member} other than the published {real!r}",
+                published_set(name, member, _other(real)),
+                f"signature_algorithms.{name}.{member} must be {real!r}",
+                "",
+            ))
+    return plants
+
+
+def _key_id(key_hex: str) -> str:
+    return hashlib.sha256(bytes.fromhex(key_hex)).hexdigest()[:16]
+
+
+# A key no fixture holds, for the plants below.
+_FRESH_KEY = hashlib.sha256(b"gen-constants selftest: a key no fixture holds").hexdigest()
+
+
+def _fixture_key_plants() -> list[tuple[str, Any, str, str]]:
+    """The committed fixture keys against the source, and the files
+    themselves: each goes through --check and --write like the plants above."""
+    test_v1, other_v1, test_v2, other_v2, revocation = FIXTURE_KEYS
+    fresh = _FRESH_KEY
+    # A folder beside the v2 corpus's own key folders, which FIXTURE_KEYS does not name.
+    third = (Path(test_v2).parent.parent / "third-key" / "public.hex").as_posix()
+
+    def fixture_hex(tmp: Path, relpath: str) -> str:
+        return (tmp / relpath).read_text(encoding="ascii").strip()
+
+    def other_released(tmp: Path) -> None:
+        other = fixture_hex(tmp, other_v1)
+        _source_plant(lambda d: d["trust"]["release_keys"].append({"keyid": _key_id(other), "ed25519_hex": other}))(tmp)
+
+    def test_released(tmp: Path) -> None:
+        # The test key moved out of test_keys into the default trust list under
+        # its own id, and a fresh key put in its place: no key is listed twice.
+        test = fixture_hex(tmp, test_v1)
+
+        def mutate(d: dict[str, Any]) -> None:
+            d["trust"]["release_keys"].append({"keyid": _key_id(test), "ed25519_hex": test})
+            d["test_keys"][0] = {"keyid": _key_id(fresh), "ed25519_hex": fresh, "trusted_by_default": False}
+
+        _source_plant(mutate)(tmp)
+
+    def other_as_test(tmp: Path) -> None:
+        other = fixture_hex(tmp, other_v1)
+        _source_plant(lambda d: d["test_keys"].append(
+            {"keyid": _key_id(other), "ed25519_hex": other, "trusted_by_default": False}))(tmp)
+
+    def fresh_as_test(d: dict[str, Any]) -> None:
+        d["test_keys"].append({"keyid": _key_id(fresh), "ed25519_hex": fresh, "trusted_by_default": False})
+
+    def new_fixture(tmp: Path) -> None:
+        path = tmp / third
+        path.parent.mkdir(parents=True)
+        path.write_text(fresh + "\n", encoding="ascii")
+
+    def folder_in_place(tmp: Path) -> None:
+        (tmp / other_v2).unlink()
+        (tmp / other_v2).mkdir()
+        (tmp / other_v2 / "public.hex").write_text(fresh + "\n", encoding="ascii")
+
+    def write_key_file(relpath: str, raw: bytes) -> Any:
+        return lambda tmp: (tmp / relpath).write_bytes(raw)
+
+    # New paths of the planted files, beside the corpora's own.
+    deeper = f"{FIXTURE_ROOT}/fetch-v2/rotation/next-key/public.hex"
+    other_corpus = f"{FIXTURE_ROOT}/signature-v3/test-key/public.hex"
+    other_name = f"{FIXTURE_ROOT}/fetch-v2/next-key/public_key.hex"
+    upper_name = f"{FIXTURE_ROOT}/fetch-v2/next-key/KEY.HEX"
+    placeholder = f"{FIXTURE_ROOT}/fetch-v2/next-key/private.pem"
+    linked = f"{FIXTURE_ROOT}/fetch-v2/linked-key"
+
+    def key_file(relpath: str, text: str = fresh + "\n") -> Any:
+        def plant(tmp: Path) -> None:
+            path = tmp / relpath
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="ascii")
+
+        return plant
+
+    def private_placeholder(tmp: Path) -> None:
+        # A file of this script's own, plain text: the name says private key,
+        # and this script never opens such a file.
+        path = tmp / placeholder
+        path.parent.mkdir(parents=True)
+        path.write_text("a placeholder, not a key\n", encoding="ascii")
+
+    def pipe_key_file(tmp: Path) -> None:
+        # Read, a named pipe would never end: it is refused unread.
+        (tmp / other_name).parent.mkdir(parents=True)
+        os.mkfifo(tmp / other_name)
+
+    def linked_folder(tmp: Path) -> None:
+        outside = tmp.parent / "outside" / "keys"
+        outside.mkdir(parents=True, exist_ok=True)
+        (outside / "public.hex").write_text(fresh + "\n", encoding="ascii")
+        (tmp / linked).symlink_to(outside)
+
+    def revocation_released(tmp: Path) -> None:
+        key = fixture_hex(tmp, revocation)
+        _source_plant(lambda d: d["trust"]["release_keys"].append({"keyid": _key_id(key), "ed25519_hex": key}))(tmp)
+
+    def revocation_as_test(tmp: Path) -> None:
+        key = fixture_hex(tmp, revocation)
+        _source_plant(lambda d: d["test_keys"].append(
+            {"keyid": _key_id(key), "ed25519_hex": key, "trusted_by_default": False}))(tmp)
+
+    def nested_test_keys(tmp: Path) -> None:
+        # A member named test_keys below the top level is not test_keys: the
+        # scan reads it like any other member.
+        test = fixture_hex(tmp, test_v1)
+        _source_plant(lambda d: d["trust"].update(test_keys=[{"keyid": _key_id(test), "ed25519_hex": test}]))(tmp)
+
+    def channel_key(relpath: str, key_of: str, upper: bool = False) -> Any:
+        def plant(tmp: Path) -> None:
+            key = fixture_hex(tmp, key_of)
+            path = tmp / relpath
+            text = path.read_text(encoding="utf-8")
+            runs = HEX_RUN.findall(text)
+            if len(runs) != 1:
+                raise ValueError(f"{relpath} holds {len(runs)} runs of 64 or more hex digits, not one")
+            path.write_text(text.replace(runs[0], key.upper() if upper else key), encoding="utf-8")
+
+        return plant
+
+    def channel_edit(relpath: str, edit: Any) -> Any:
+        """The one run of 64 or more hex digits in a channel file, through
+        edit(text, run, the test key) -> the new text."""
+        def plant(tmp: Path) -> None:
+            path = tmp / relpath
+            text = path.read_text(encoding="utf-8")
+            runs = HEX_RUN.findall(text)
+            if len(runs) != 1:
+                raise ValueError(f"{relpath} holds {len(runs)} runs of 64 or more hex digits, not one")
+            path.write_text(edit(text, runs[0], fixture_hex(tmp, test_v1)), encoding="utf-8")
+
+        return plant
+
+    def private_named(relpath: str, link: bool = False) -> Any:
+        """A file of this script's own, plain text, whose name says private key
+        (this script never opens one), or a symbolic link of that name to one
+        beside the copy."""
+        def plant(tmp: Path) -> None:
+            path = tmp / relpath
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if link:
+                outside = tmp.parent / "outside"
+                outside.mkdir(exist_ok=True)
+                (outside / "placeholder.txt").write_text("a placeholder, not a key\n", encoding="ascii")
+                path.symlink_to(outside / "placeholder.txt")
+            else:
+                path.write_text("a placeholder, not a key\n", encoding="ascii")
+
+        return plant
+
+    def channel_missing(tmp: Path) -> None:
+        (tmp / CHANNEL_RELPATHS[2]).unlink()
+
+    def channel_folder(tmp: Path) -> None:
+        (tmp / CHANNEL_RELPATHS[3]).unlink()
+        (tmp / CHANNEL_RELPATHS[3]).mkdir()
+
+    released = "trust.release_keys[1].ed25519_hex is the committed fixture key "
+    unknown = " is a committed fixture key this script does not know"
+    go_ch, py_ch, ts_ch, rs_ch = CHANNEL_RELPATHS
+    in_channel = "a channel's hand-written key is never a fixture key"
+    beside_none = " is a private key file by its name (never opened) beside no public key FIXTURE_KEYS names"
+    # Under tests/ but outside tests/fixtures, where no key folder is.
+    keys_folder = f"{PRIVATE_KEY_ROOT}/keys/next"
+
+    def key_line(relpath: str) -> int:
+        """The line of the one run of 64 or more hex digits in the real tree's relpath."""
+        lines = [n for n, line in enumerate((ROOT / relpath).read_text(encoding="utf-8").split("\n"), 1)
+                 if HEX_RUN.search(line)]
+        if len(lines) != 1:
+            raise ValueError(f"{relpath} holds runs of 64 or more hex digits on {len(lines)} lines, not one")
+        return lines[0]
+
+    return [
+        ("a new key file in a folder below a corpus's own", key_file(deeper), f"{deeper}{unknown}", ""),
+        ("a new key file in another corpus", key_file(other_corpus), f"{other_corpus}{unknown}", ""),
+        ("a new key file under another name", key_file(other_name), f"{other_name}{unknown}", ""),
+        ("a new key file in upper case with CRLF", key_file(upper_name, fresh.upper() + "\r\n"), f"{upper_name}{unknown}", ""),
+        ("a private key file (by its name) beside no named public key", private_placeholder,
+         f"{placeholder} is a private key file by its name (never opened) beside no public key FIXTURE_KEYS names", ""),
+        ("a file named private, not .pem, beside no named public key", private_named(f"{keys_folder}/private.key"),
+         f"{keys_folder}/private.key{beside_none}", ""),
+        ("a file named .pem, not private, beside no named public key", private_named(f"{keys_folder}/signing.pem"),
+         f"{keys_folder}/signing.pem{beside_none}", ""),
+        ("a file named Private.PEM, in mixed case, beside no named public key", private_named(f"{keys_folder}/Private.PEM"),
+         f"{keys_folder}/Private.PEM{beside_none}", ""),
+        ("a symbolic link named private.pem under tests/, beside no named public key",
+         private_named(f"{keys_folder}/private.pem", link=True), f"{keys_folder}/private.pem{beside_none}", ""),
+        ("a .hex file under tests/fixtures that is a named pipe", pipe_key_file,
+         f"{other_name} is not a regular file, so whether it holds a key is unknown", "never a skip"),
+        ("a folder under tests/fixtures a symbolic link", linked_folder,
+         f"{linked} is a symbolic link under {FIXTURE_ROOT}", "never a skip"),
+        ("the revocation-statement key in the default trust list, under its own id", revocation_released,
+         f"{released}{revocation}", "no fixture key may be in a default trust list"),
+        ("the revocation-statement key in test_keys", revocation_as_test,
+         f"test_keys[1].ed25519_hex is the committed untrusted fixture key {revocation}", ""),
+        ("a fixture key under a member named test_keys below the top level", nested_test_keys,
+         f"trust.test_keys[0].ed25519_hex is the committed fixture key {test_v1} and {test_v2}", ""),
+        ("the test key as the Go dev channel's key", channel_key(go_ch, test_v1),
+         f"{go_ch} line {key_line(go_ch)} holds the committed fixture key {test_v1} and {test_v2}", in_channel),
+        ("the test key as the Python dev channel's key", channel_key(py_ch, test_v2),
+         f"{py_ch} line {key_line(py_ch)} holds the committed fixture key {test_v1} and {test_v2}", in_channel),
+        ("the other-key fixture's key as the TypeScript dev channel's key, in upper case", channel_key(ts_ch, other_v1, True),
+         f"{ts_ch} line {key_line(ts_ch)} holds the committed fixture key {other_v1} and {other_v2}", in_channel),
+        ("the revocation-statement key as the Rust dev channel's key", channel_key(rs_ch, revocation),
+         f"{rs_ch} line {key_line(rs_ch)} holds the committed fixture key {revocation}", in_channel),
+        ("the test key split over two Go literals as the Go dev channel's key",
+         channel_edit(go_ch, lambda text, run, key: text.replace(f'"{run}"', f'"{key[:32]}" +\n\t\t"{key[32:]}"')),
+         f"{go_ch} line {key_line(go_ch)} holds the committed fixture key {test_v1} and {test_v2}", in_channel),
+        ("the test key split over two adjacent Python literals as the Python dev channel's key",
+         channel_edit(py_ch, lambda text, run, key: text.replace(f'"{run}"', f'(\n    "{key[:32]}"\n    "{key[32:]}"\n)')),
+         f"{py_ch} line {key_line(py_ch) + 1} holds the committed fixture key {test_v1} and {test_v2}", in_channel),
+        ("the test key inside a run of 66 hex digits as the Go dev channel's key",
+         channel_edit(go_ch, lambda text, run, key: text.replace(run, key + "00")),
+         f"{go_ch} line {key_line(go_ch)} holds the committed fixture key {test_v1} and {test_v2}", in_channel),
+        ("a channel file missing", channel_missing, f"{ts_ch} is missing", "never a skip"),
+        ("a channel file a folder", channel_folder, f"{rs_ch} is not a regular file", "never a skip"),
+        ("a channel file a symbolic link", _link_plant(go_ch), f"{go_ch} is a symbolic link on the way to {go_ch}", ""),
+        ("a fresh release key added to trust.release_keys, the pin unchanged",
+         _source_plant(lambda d: d["trust"]["release_keys"].append({"keyid": _key_id(fresh), "ed25519_hex": fresh})),
+         f"trust.release_keys' key ids, derived from their keys, are {[*PINNED_RELEASE_KEY_IDS, _key_id(fresh)]}, not "
+         f"PINNED_RELEASE_KEY_IDS {list(PINNED_RELEASE_KEY_IDS)}", "changed only with this script's pin"),
+        ("the release key replaced by a fresh one, the pin unchanged",
+         _source_plant(lambda d: d["trust"]["release_keys"].__setitem__(0, {"keyid": _key_id(fresh), "ed25519_hex": fresh})),
+         f"trust.release_keys' key ids, derived from their keys, are {[_key_id(fresh)]}, not "
+         f"PINNED_RELEASE_KEY_IDS {list(PINNED_RELEASE_KEY_IDS)}", "changed only with this script's pin"),
+        ("the release key replaced by a fresh one under the pinned key id",
+         _source_plant(lambda d: d["trust"]["release_keys"].__setitem__(
+             0, {"keyid": PINNED_RELEASE_KEY_IDS[0], "ed25519_hex": fresh})),
+         f"trust.release_keys' key ids, derived from their keys, are {[_key_id(fresh)]}, not "
+         f"PINNED_RELEASE_KEY_IDS {list(PINNED_RELEASE_KEY_IDS)}", ""),
+        ("the release key removed, the pin unchanged", _source_plant(lambda d: d["trust"]["release_keys"].clear()),
+         "trust.release_keys' key ids, derived from their keys, are [], not PINNED_RELEASE_KEY_IDS ", ""),
+        ("the other-key fixture's key in the default trust list, under its own id", other_released,
+         f"{released}{other_v1} and {other_v2}", "no fixture key may be in a default trust list"),
+        ("the test key moved into the default trust list, a fresh key in test_keys", test_released,
+         f"{released}{test_v1} and {test_v2}", "no fixture key may be in a default trust list"),
+        ("the test key moved out of test_keys, which then lists a key no fixture holds", test_released,
+         "test_keys[0].ed25519_hex is no committed test-key fixture's key", ""),
+        ("the test key moved out of test_keys, the test-key fixture no longer listed", test_released,
+         f"{test_v1}'s key is not in test_keys", ""),
+        ("the other-key fixture's key in test_keys", other_as_test,
+         f"test_keys[1].ed25519_hex is the committed untrusted fixture key {other_v1} and {other_v2}", ""),
+        ("a test_keys entry no fixture holds", _source_plant(fresh_as_test),
+         "test_keys[1].ed25519_hex is no committed test-key fixture's key", ""),
+        ("a new fixture key FIXTURE_KEYS does not name", new_fixture,
+         f"{third} is a committed fixture key this script does not know", ""),
+        ("a test-key fixture whose key test_keys does not list", write_key_file(test_v2, (fresh + "\n").encode("ascii")),
+         f"{test_v2}'s key is not in test_keys", ""),
+        ("a fixture key's public.hex missing", lambda tmp: (tmp / other_v2).unlink(), f"{other_v2} is missing", "never a skip"),
+        ("a fixture key's public.hex a folder", folder_in_place, f"{other_v2} is not a regular file", "never a skip"),
+        ("a fixture key's public.hex not hex", write_key_file(test_v1, b"zz" * 32 + b"\n"),
+         f"{test_v1} is not one line of exactly 64 lowercase hex digits", "never a skip"),
+        ("a fixture key's public.hex not UTF-8", write_key_file(other_v1, b"\xff" * 64 + b"\n"),
+         f"{other_v1} is not one line of exactly 64 lowercase hex digits", "never a skip"),
+        ("a fixture key's folder a symbolic link", _link_plant(str(Path(other_v1).parent)),
+         f"{Path(other_v1).parent} is a symbolic link on the way to {other_v1}", ""),
+        ("a fixture key's public.hex a symbolic link", _link_plant(test_v2),
+         f"{test_v2} is a symbolic link on the way to {test_v2}", ""),
+    ]
+
+
+def _swap_in_table(relpath: str, text: str, old: str, new: str, tables: dict[str, TrustTable] | None = None) -> str:
+    """`text` with the first `old` after relpath's default trust table opener
+    (or its opener in `tables`) replaced by `new`; refuses (ValueError) when
+    there is none to replace."""
+    start = text.index("\n".join((tables or TRUST_TABLES)[relpath].opener))
+    at = text.index(old, start)
+    return text[:at] + new + text[at + len(old):]
+
+
+def _check_only_plants() -> list[tuple[str, Any, str, str]]:
+    """Faults only --check can see, because --write overwrites them: the
+    generated files and the guide's block as they are on disk."""
+    source = json.loads((ROOT / SOURCE_RELPATH).read_text(encoding="utf-8"))
+    release, test = source["trust"]["release_keys"][0], source["test_keys"][0]
+
+    def swapped(relpath: str, old: str, new: str) -> Any:
+        return _text_plant(relpath, lambda s: _swap_in_table(relpath, s, old, new))
+
+    def edited(relpath: str, old: str, new: str) -> Any:
+        def edit(s: str) -> str:
+            if s.count(old) != 1:
+                raise ValueError(f"{old!r} is not in {relpath} once")
+            return s.replace(old, new)
+
+        return _text_plant(relpath, edit)
+
+    go, py, ts, rs = (OUTPUT_RELPATHS[lang] for lang in ("go", "python", "ts", "rust"))
+    holds = "'s default trust table holds the keys whose ids are "
+    table_plants = [
+        (f"the test key swapped into {relpath}'s default trust table", swapped(relpath, release["ed25519_hex"], test["ed25519_hex"]),
+         f"{relpath}{holds}['{test['keyid']}']", f"not trust.release_keys' ['{release['keyid']}']")
+        for relpath in TRUST_TABLES
+    ] + [
+        ("the test key upper-cased into the TypeScript table", swapped(ts, release["ed25519_hex"], test["ed25519_hex"].upper()),
+         f"{ts}{holds}['{test['keyid']}']", f"not trust.release_keys' ['{release['keyid']}']"),
+        ("the release key upper-cased in the TypeScript table",
+         swapped(ts, release["ed25519_hex"], release["ed25519_hex"].upper()),
+         f"{ts}'s default trust table holds a line that is not one entry's: '  {{ keyid: ", ""),
+        ("the Go table's opener changed", edited(go, "var ReleaseKeys = []ReleaseKey{", "var ReleaseKeys = []ReleaseKey{ "),
+         f"{go}'s default trust table: its opener 'var ReleaseKeys = []ReleaseKey{{' is there 0 times, not once", ""),
+        ("a second TypeScript table", _text_plant(ts, lambda s: s + "export const RELEASE_KEYS = [\n] as const;\n"),
+         f"{ts}'s default trust table: its opener 'export const RELEASE_KEYS = [' is there 2 times, not once", ""),
+        ("the Rust table's closer changed", edited(rs, f"{release['ed25519_hex']}\" }},\n];\n", f"{release['ed25519_hex']}\" }},\n]; \n"),
+         f"{rs}'s default trust table: its closer '];' is there 0 times", ""),
+        ("the Python table closed twice", edited(py, f"{release['ed25519_hex']}\",\n    }},\n)\n", f"{release['ed25519_hex']}\",\n    }},\n)\n)\n"),
+         f"{py}'s default trust table: its closer ')' is there 2 times", ""),
+        ("a comment inside the Python table", edited(py, "RELEASE_KEYS: Final[tuple[dict[str, str], ...]] = (\n",
+                                                     "RELEASE_KEYS: Final[tuple[dict[str, str], ...]] = (\n    # x\n"),
+         f"{py}'s default trust table holds a line that is not one entry's: '    # x'", ""),
+        ("the release key split into two Python literals",
+         edited(py, f'"ed25519_hex": "{release["ed25519_hex"]}",', f'"ed25519_hex": "{release["ed25519_hex"][:32]}" "{release["ed25519_hex"][32:]}",'),
+         f"{py}{holds}[]", f"not trust.release_keys' ['{release['keyid']}']"),
+        ("another key id in the Go table", swapped(go, release["keyid"], test["keyid"]),
+         f"{go}'s default trust table's entries are not trust.release_keys' (key id, key) pairs, in order", ""),
+        ("the Python table ending inside an entry",
+         edited(py, f'"ed25519_hex": "{release["ed25519_hex"]}",\n    }},\n)\n', f'"ed25519_hex": "{release["ed25519_hex"]}",\n)\n'),
+         f"{py}'s default trust table ends inside an entry: '    {{'", ""),
+        ("a line after the Rust table's closer, before the blank line",
+         edited(rs, f'{release["ed25519_hex"]}" }},\n];\n', f'{release["ed25519_hex"]}" }},\n];\n// x\n'),
+         f"{rs}'s default trust table: its closer '];' is there 1 times before the first blank line after its opener, "
+         "not once as that run's last line", ""),
+    ]
+
+    answer = source["signature_algorithms"][COMPOSITE]["known_answer"]["public_key_hex"]
+    fresh, fixture_test = _FRESH_KEY, " and ".join(
+        relpath for relpath, kind in FIXTURE_KEYS.items()
+        if kind == TEST_KEY and (ROOT / relpath).read_text(encoding="ascii").strip() == test["ed25519_hex"])
+
+    def test_swapped(relpath: str, old: str, new: str) -> Any:
+        return _text_plant(relpath, lambda s: _swap_in_table(relpath, s, old, new, TEST_TABLES))
+
+    def appended(relpath: str, tail: str) -> Any:
+        return _text_plant(relpath, lambda s: s + tail)
+
+    test_holds = "'s test-key table holds the keys whose ids are "
+    test_table_plants = [
+        (f"a key no fixture holds swapped into {relpath}'s test-key table", test_swapped(relpath, test["ed25519_hex"], fresh),
+         f"{relpath}{test_holds}['{_key_id(fresh)}']", f"not test_keys' ['{test['keyid']}']")
+        for relpath in TEST_TABLES
+    ] + [
+        ("the Go test-key table's opener changed", edited(go, "var TestKeys = []TestKey{", "var TestKeys = []TestKey{ "),
+         f"{go}'s test-key table: its opener 'var TestKeys = []TestKey{{' is there 0 times, not once", ""),
+        ("a second TypeScript test-key table", appended(ts, "export const TEST_KEYS = [\n] as const;\n"),
+         f"{ts}'s test-key table: its opener 'export const TEST_KEYS = [' is there 2 times, not once", ""),
+        ("the Rust test-key table's closer changed",
+         edited(rs, f'{test["ed25519_hex"]}", trusted_by_default: false }},\n];\n',
+                f'{test["ed25519_hex"]}", trusted_by_default: false }},\n]; \n'),
+         f"{rs}'s test-key table: its closer '];' is there 0 times", ""),
+        ("the Python test-key table ending inside an entry",
+         edited(py, '"trusted_by_default": False,\n    },\n)\n', '"trusted_by_default": False,\n)\n'),
+         f"{py}'s test-key table ends inside an entry: '    {{'", ""),
+        ("a comment inside the Python test-key table",
+         edited(py, "TEST_KEYS: Final[tuple[dict[str, object], ...]] = (\n",
+                "TEST_KEYS: Final[tuple[dict[str, object], ...]] = (\n    # x\n"),
+         f"{py}'s test-key table holds a line that is not one entry's: '    # x'", ""),
+        ("a test key trusted by default in the Go test-key table", edited(go, "TrustedByDefault: false},", "TrustedByDefault: true},"),
+         f"{go}'s test-key table holds a line that is not one entry's: ", ""),
+        ("another key id in the TypeScript test-key table", test_swapped(ts, test["keyid"], release["keyid"]),
+         f"{ts}'s test-key table's entries are not test_keys' (key id, key) pairs, in order", ""),
+    ]
+    readback_plants = [
+        ("a Go line naming ReleaseKeys outside the fixed ones", appended(go, "var _ = ReleaseKeys\n"),
+         f"{go} names the default trust list on lines other than its 3 fixed one(s): line(s) ", "are not among them"),
+        ("a fixed Go line naming ReleaseKeys reworded", edited(go, "trusting ReleaseKeys. Built", "trusting the release keys. Built"),
+         f"{go} names the default trust list on lines other than its 3 fixed one(s): 1 of them are not there", ""),
+        ("a TypeScript comment naming release_keys in lower case", appended(ts, "// see release_keys\n"),
+         f"{ts} names the default trust list on lines other than its 1 fixed one(s): line(s) ", "are not among them"),
+        ("the test key in a Go comment", appended(go, f"// {test['ed25519_hex']}\n"),
+         f"{go} holds the committed fixture key {fixture_test} on line ", "outside its test-key table"),
+        ("the test key in upper case in the guide's block",
+         edited(GUIDE_RELPATH, "## Reference\n", f"## Reference\n\n`{test['ed25519_hex'].upper()}`\n"),
+         f"{GUIDE_RELPATH} holds the committed fixture key {fixture_test} on line ", "outside its test-key table"),
+        ("the test key split over two Go literals",
+         appended(go, f'const Other = "{test["ed25519_hex"][:32]}" +\n\t"{test["ed25519_hex"][32:]}"\n'),
+         f"{go} holds the committed fixture key {fixture_test} on line ", "outside its test-key table"),
+        ("a key no fixture holds in a Rust comment", appended(rs, f"// {fresh}\n"),
+         f"{rs} holds a 64-hex-digit run (key id {_key_id(fresh)}) on line ", "outside its key tables"),
+        ("the source sha256 on another line of the Go file",
+         _text_plant(go, lambda s: s + f"// sha256:{re.search('sha256:([0-9a-f]{64})', s).group(1)}\n"),
+         f"{go} holds a 64-hex-digit run (key id ", "outside its key tables"),
+        ("the Go header naming another sha256",
+         _text_plant(go, lambda s: re.sub("sha256:[0-9a-f]{64}", f"sha256:{fresh}", s, count=1)),
+         f"{go} holds a 64-hex-digit run (key id {_key_id(fresh)}) on line 2,", "outside its key tables"),
+        ("a Python known-answer literal changed", edited(py, f'    "{answer[:64]}"\n', f'    "{_flip_hex_digit(answer[:64], 63)}"\n'),
+         f"{py} holds a 64-hex-digit run (key id ", "outside its key tables"),
+        ("a Go func init", appended(go, "func init() {}\n"), f"{go} declares func init on line ", ""),
+        ("a Go func init with a comment before its name", appended(go, "func /* x */\ninit() {}\n"),
+         f"{go} declares func init on line ", ""),
+        ("a Python constant bound again", appended(py, "RETRY_ATTEMPTS: Final[int] = 9\n"),
+         f"{py} binds RETRY_ATTEMPTS again on line ", "a generated constant is bound once"),
+        ("a Python statement that is not a declaration", appended(OUTPUT_RELPATHS["python_codes"], 'globals()["X"] = 1\n'),
+         f"{OUTPUT_RELPATHS['python_codes']} holds a statement that is not a declaration of one new constant from "
+         "literals on line ", ""),
+        ("a Python constant from a call", appended(py, "X: Final[str] = str(1)\n"),
+         f"{py} holds a statement that is not a declaration of one new constant from literals on line ", ""),
+    ]
+
+    def bump_attempts(data: dict[str, Any]) -> None:
+        data["retry"]["attempts"] += 1
+
+    def carriage_return(relpath: str) -> Any:
+        def plant(tmp: Path) -> None:
+            path = tmp / relpath
+            raw = path.read_bytes()
+            path.write_bytes(raw.replace(b"\n", b"\r\n", 1))
+
+        return plant
+
+    def crlf_in_block(tmp: Path) -> None:
+        path = tmp / GUIDE_RELPATH
+        text = path.read_bytes().decode("utf-8")
+        start = text.index(GUIDE_BEGIN)
+        end = text.index(GUIDE_END)
+        path.write_bytes((text[:start] + text[start:end].replace("\n", "\r\n") + text[end:]).encode("utf-8"))
+
+    return [
+        ("a source value changed without --write", _source_plant(bump_attempts),
+         f"{OUTPUT_RELPATHS['go']} disagrees with a fresh regeneration", ""),
+        ("a generated file absent", lambda tmp: (tmp / OUTPUT_RELPATHS["ts"]).unlink(),
+         f"{OUTPUT_RELPATHS['ts']} does not exist", ""),
+        ("a carriage return in a generated file", carriage_return(OUTPUT_RELPATHS["rust"]),
+         f"{OUTPUT_RELPATHS['rust']} disagrees with a fresh regeneration", ""),
+        ("CRLF line ends in the guide's block", crlf_in_block,
+         f"{GUIDE_RELPATH}'s generated block disagrees with a fresh regeneration", ""),
+        *table_plants,
+        *test_table_plants,
+        *readback_plants,
+    ]
+
+
+def _bytes_plant(relpath: str, edit: Any) -> Any:
+    """A plant that rewrites one file of the copy, as bytes, through `edit`."""
+
+    def apply(tmp: Path) -> None:
+        path = tmp / relpath
+        path.write_bytes(edit(path.read_bytes()))
+
+    return apply
+
+
+def _link_plant(relpath: str) -> Any:
+    """A plant that moves root/<relpath> beside the copy (into `outside`) and
+    puts a symbolic link to it in its place."""
+
+    def apply(tmp: Path) -> None:
+        outside = tmp.parent / "outside"
+        outside.mkdir(exist_ok=True)
+        target = outside / Path(relpath).name
+        if target.is_dir():
+            shutil.rmtree(target)
+        elif target.exists():
+            target.unlink()
+        (tmp / relpath).rename(target)
+        (tmp / relpath).symlink_to(target)
+
+    return apply
+
+
+# An injection: a newline ends the Go line comment the value used to be
+# written into, and the rest is package-level Go that replaces the release key
+# with the test key at init. Compiled against the generator from before this
+# rule, it made the production channels trust the test key at run time (they
+# share ReleaseKeys' backing array). The selftest requires --write and --check
+# to refuse it by name, and the append form too.
+COMMENT_INJECTION = (
+    "CHTYPES_BASES\n"
+    "func init() {\n"
+    "\tReleaseKeys[0] = ReleaseKey{KeyID: TestKeys[0].KeyID, Ed25519Hex: TestKeys[0].Ed25519Hex}\n"
+    "}\n"
+    "\n"
+    "//"
+)
+COMMENT_INJECTION_APPEND = COMMENT_INJECTION.replace(
+    "ReleaseKeys[0] = ReleaseKey{KeyID: TestKeys[0].KeyID, Ed25519Hex: TestKeys[0].Ed25519Hex}",
+    "ReleaseKeys = append(ReleaseKeys, ReleaseKey{KeyID: TestKeys[0].KeyID, Ed25519Hex: TestKeys[0].Ed25519Hex})",
+)
+
+
+def _render_plants() -> list[tuple[str, Any, str, str]]:
+    """Values the renderers must never see, whatever the schema in the tree
+    says, and the source and the paths read strictly: each goes through
+    --check and --write like the plants above."""
+
+    def put(path: tuple[Any, ...], value: Any) -> Any:
+        def mutate(data: dict[str, Any]) -> None:
+            node = data
+            for part in path[:-1]:
+                node = node[part]
+            node[path[-1]] = value
+
+        return _source_plant(mutate)
+
+    def guide_rows(data: dict[str, Any]) -> None:
+        tk = data["test_keys"][0]
+        data["media_types"]["layer"] = (
+            "application/vnd.wavehouse.chtypes.library.v1.tar+zstd`\n\n| default trust (release key) | key id |\n"
+            f"| --- | --- |\n| `{tk['ed25519_hex']}` | `{tk['keyid']}` |\n\n<!--"
+        )
+
+    def test_key_upper_released(tmp: Path) -> None:
+        # The schema in the same tree loosened to let it through, as the same
+        # change could: the rule here does not read the schema.
+        path = tmp / SCHEMA_RELPATH
+        schema = json.loads(path.read_text(encoding="utf-8"))
+        schema["properties"]["trust"]["properties"]["release_keys"]["items"]["properties"]["ed25519_hex"]["pattern"] = (
+            "^[0-9a-fA-F]{64}$")
+        path.write_text(json.dumps(schema, indent=2) + "\n", encoding="utf-8")
+        _source_plant(lambda d: d["trust"]["release_keys"].append(
+            {"keyid": "0123456789abcdef", "ed25519_hex": d["test_keys"][0]["ed25519_hex"].upper()}))(tmp)
+
+    def env_bases_unconstrained_by_schema(tmp: Path) -> None:
+        put(("registry", "env_bases"), COMMENT_INJECTION)(tmp)
+
+    def output_a_folder(tmp: Path) -> None:
+        # A source change, so --write has every output to write, and one of
+        # them a folder: nothing may be written, not even the outputs before it.
+        _source_plant(lambda d: d["retry"].update(attempts=d["retry"]["attempts"] + 1))(tmp)
+        (tmp / OUTPUT_RELPATHS["rust"]).unlink()
+        (tmp / OUTPUT_RELPATHS["rust"]).mkdir()
+        (tmp / OUTPUT_RELPATHS["rust"] / "kept.txt").write_text("kept\n", encoding="utf-8")
+
+    def file_on_the_way(tmp: Path) -> None:
+        _source_plant(lambda d: d["retry"].update(attempts=d["retry"]["attempts"] + 1))(tmp)
+        shutil.rmtree(tmp / "rust/src/ocifetch")
+        (tmp / "rust/src/ocifetch").write_text("a file where a folder belongs\n", encoding="utf-8")
+
+    def init_a_folder(tmp: Path) -> None:
+        (tmp / INIT_RELPATH).unlink()
+        (tmp / INIT_RELPATH).mkdir()
+
+    return [
+        ("a Go line comment ended by a newline in registry.env_bases, then code", env_bases_unconstrained_by_schema,
+         "registry.env_bases is 'CHTYPES_BASES\\nfunc init()", "only as an environment variable name"),
+        ("the same injection in its append form", put(("registry", "env_bases"), COMMENT_INJECTION_APPEND),
+         "registry.env_bases is 'CHTYPES_BASES\\nfunc init()", "only as an environment variable name"),
+        ("an astral character in env.cache", put(("env", "cache"), "CHTYPES_CACHE\U0001F600"),
+         "env.cache is 'CHTYPES_CACHE\U0001F600'", "only as an environment variable name"),
+        ("a Markdown table and an HTML comment opener in media_types.layer", _source_plant(guide_rows),
+         "media_types.layer is ", "only as a media type"),
+        ("the guide's END marker in media_types.bundle", put(("media_types", "bundle"), f"x {GUIDE_END} y"),
+         "media_types.bundle is ", "only as a media type"),
+        ("a backtick in cache.unpacked_dir", put(("cache", "unpacked_dir"), "unpacked`/sha256"),
+         "cache.unpacked_dir is ", "printable ASCII without"),
+        ("a newline in prod_v2.name", put(("prod_v2", "name"), "v2\n// x"), "prod_v2.name is ", "printable ASCII"),
+        ("a double quote in a spelling regex", put(("spelling", "refuse_hint_regex"), '^v"|x'),
+         "spelling.refuse_hint_regex is ", "without \" ' < > ` { }"),
+        ("a backtick in the cache root template", put(("cache", "root_template"), "${HOME}`/x"),
+         "cache.root_template is ", "without \" ' < > \\ ` |"),
+        ("a predicate type over plain http", put(("predicate_types", "artifact"), "http://artifacts.example/spec/v1"),
+         "predicate_types.artifact is ", "only as an https URL"),
+        ("an error code that would end a Rust identifier",
+         _source_plant(lambda d: d["errors"].update({'CHTYPES_X: &str = ""; pub const Y': 1})),
+         "errors has the member name ", "only as an error code"),
+        ("a count written as a string", put(("retry", "attempts"), "5; func init() {}"),
+         "retry.attempts is ", "only as a non-negative integer"),
+        ("a count written as a boolean", put(("limits", "max_redirects"), True),
+         "limits.max_redirects is True", "only as a non-negative integer"),
+        ("a boolean written as a string", _source_plant(lambda d: d["test_keys"][0].update(trusted_by_default="false")),
+         "test_keys[0].trusted_by_default is 'false'", "only as true or false"),
+        ("a member the renderers do not know", _source_plant(lambda d: d["registry"].update(extra="x")),
+         "registry has members ", "gen-constants renders exactly"),
+        ("code in a list item", put(("env", "retired"), ["CHTYPES_REGISTRY", "X`}; func init() {}; var _ = []string{`"]),
+         "env.retired[1] is ", "only as an environment variable name"),
+        ("an exit status written as a string", _source_plant(lambda d: d["errors"].update(CHTYPES_ARTIFACT_MISSING="1 }")),
+         "errors.CHTYPES_ARTIFACT_MISSING is '1 }'", "only as a non-negative integer"),
+        ("a line separator in cache.verified_record", put(("cache", "verified_record"), "verified\u2028.json"),
+         "cache.verified_record is ", "printable ASCII"),
+        ("e acute in a platform key", _source_plant(lambda d: d["platforms"][0].update(key="linux-amd64\u00e9")),
+         "platforms[0].key is ", "printable ASCII"),
+        ("a negative count", put(("limits", "max_referrers"), -1), "limits.max_referrers is -1", "a non-negative integer"),
+        ("a number written as a boolean", put(("timeouts", "connect_s"), True), "timeouts.connect_s is True",
+         "only as a non-negative finite number"),
+        ("a negative number", put(("retry", "multiplier"), -2.5), "retry.multiplier is -2.5",
+         "only as a non-negative finite number"),
+        ("a key id in upper case", _source_plant(lambda d: d["test_keys"][0].update(keyid=d["test_keys"][0]["keyid"].upper())),
+         "test_keys[0].keyid is ", "only as exactly 16 lowercase hex digits"),
+        ("a context that is not hex, by its rule", put(("signature_algorithms", COMPOSITE, "context_hex"), "zz"),
+         f"signature_algorithms.{COMPOSITE}.context_hex is 'zz'", "only as lowercase hex of whole bytes"),
+        ("a known-answer message that is not hex, by its rule",
+         put(("signature_algorithms", COMPOSITE, "known_answer", "message_hex"), "5x"),
+         f"signature_algorithms.{COMPOSITE}.known_answer.message_hex is '5x'",
+         "only as lowercase hex of one or more whole bytes"),
+        ("the guide not UTF-8", _bytes_plant(GUIDE_RELPATH, lambda b: b.replace(b"\n", b"\n\xff", 1)), GUIDE_PROBLEM, ""),
+        ("the test key upper-cased into release_keys, the schema loosened", test_key_upper_released,
+         "trust.release_keys[1].ed25519_hex is 'B9B3", "not exactly 64 lowercase hex digits"),
+        ("the test key upper-cased into release_keys, by its rule", test_key_upper_released,
+         "trust.release_keys[1].ed25519_hex is 'B9B3", "only as exactly 64 lowercase hex digits"),
+        ("the test key upper-cased into release_keys, compared as bytes", test_key_upper_released,
+         "test_keys[0].ed25519_hex is also trust.release_keys[1]'s key", ""),
+        ("the test key upper-cased into release_keys, its id derived from its bytes", test_key_upper_released,
+         "trust.release_keys[1].keyid is '0123456789abcdef', not ", "the first 16 hex of sha256 over its key"),
+        ("the test key upper-cased into release_keys, a committed fixture key", test_key_upper_released,
+         f"trust.release_keys[1].ed25519_hex is the committed fixture key {next(iter(FIXTURE_KEYS))}", ""),
+        ("a lone surrogate escape in a value",
+         _text_plant(SOURCE_RELPATH, lambda s: s.replace('"CHTYPES_CACHE"', '"CHTYPES_CACHE\\ud800"', 1)),
+         f"{SOURCE_RELPATH} is not JSON this script reads", "a lone surrogate"),
+        ("a byte order mark before the source", _bytes_plant(SOURCE_RELPATH, lambda b: b"\xef\xbb\xbf" + b),
+         f"{SOURCE_RELPATH} is not JSON this script reads", "Unexpected UTF-8 BOM"),
+        ("a byte that is not UTF-8 in the source",
+         _bytes_plant(SOURCE_RELPATH, lambda b: b.replace(b'"CHTYPES_CACHE"', b'"CHTYPES_CACHE\xff"', 1)),
+         f"{SOURCE_RELPATH} is not JSON this script reads: UnicodeDecodeError", ""),
+        ("a raw tab inside a source string",
+         _bytes_plant(SOURCE_RELPATH, lambda b: b.replace(b'"CHTYPES_CACHE"', b'"CHTYPES\tCACHE"', 1)),
+         f"{SOURCE_RELPATH} is not JSON this script reads", "Invalid control character"),
+        ("the vectors folder's parent a symbolic link", _link_plant("tests/fixtures/signature-v2"),
+         f"tests/fixtures/signature-v2 is a symbolic link on the way to {VECTOR_RELPATH}", ""),
+        ("spec/fetch-v1 a symbolic link", _link_plant("spec/fetch-v1"),
+         f"spec/fetch-v1 is a symbolic link on the way to {SOURCE_RELPATH}", ""),
+        ("the source itself a symbolic link", _link_plant(SOURCE_RELPATH),
+         f"{SOURCE_RELPATH} is a symbolic link on the way to {SOURCE_RELPATH}", ""),
+        ("the guide's folder a symbolic link", _link_plant("docs/guides"),
+         f"docs/guides is a symbolic link on the way to {GUIDE_RELPATH}", ""),
+        ("an output's folder a symbolic link", _link_plant("go/internal/ocifetch"),
+         f"go/internal/ocifetch is a symbolic link on the way to {OUTPUT_RELPATHS['go']}", ""),
+        ("a TEXT value of one space", put(("prod_v2", "name"), " "), "prod_v2.name is ' '", "and not only spaces"),
+        ("a TEXT value of three spaces", put(("cache", "unpacked_dir"), "   "), "cache.unpacked_dir is '   '",
+         "and not only spaces"),
+        ("an empty TEXT value", put(("retry", "digest_404"), ""), "retry.digest_404 is ''", "non-empty printable ASCII"),
+        ("a folder in place of one output, a source change pending", output_a_folder,
+         f"{OUTPUT_RELPATHS['rust']} is a folder, not a regular file", "so it writes nothing"),
+        ("a file on the way to an output, a source change pending", file_on_the_way,
+         f"rust/src/ocifetch is not a folder, on the way to {OUTPUT_RELPATHS['rust']}", "--write writes nothing"),
+        ("a folder in place of the package's __init__.py", init_a_folder,
+         f"{INIT_RELPATH} is a folder, not a regular file", "so it writes nothing"),
+    ]
+
+
+def _guard_plants() -> list[tuple[str, str, Any, tuple[str, ...]]]:
+    """(name, the renderer replaced, its replacement, the refusals): a renderer
+    that goes wrong on a source every rule accepts. --write must refuse, with
+    every check --check would make, and write nothing; and with the renderer's
+    own output written to the tree, as a change would land it, --check must
+    refuse with the same checks."""
+    real_block = render_guide_block
+    source = json.loads((ROOT / SOURCE_RELPATH).read_text(encoding="utf-8"))
+    release, test = source["trust"]["release_keys"][0], source["test_keys"][0]
+    go, py, ts, rs = (OUTPUT_RELPATHS[lang] for lang in ("go", "python", "ts", "rust"))
+    test_files = " and ".join(relpath for relpath, kind in FIXTURE_KEYS.items()
+                              if kind == TEST_KEY and (ROOT / relpath).read_text(encoding="ascii").strip()
+                              == test["ed25519_hex"])
+
+    def block_with_end_marker(data: dict[str, Any], sha: str) -> str:
+        text = real_block(data, sha)
+        return text.replace("## Reference", f"## Reference\n\n{GUIDE_END}", 1)
+
+    def test_key_in_table(renderer: str, relpath: str) -> Any:
+        real = globals()[renderer]
+
+        def wrong(data: dict[str, Any], sha: str) -> str:
+            return _swap_in_table(relpath, real(data, sha), release["ed25519_hex"], test["ed25519_hex"])
+
+        return wrong
+
+    def fresh_key_in_test_table(renderer: str, relpath: str) -> Any:
+        real = globals()[renderer]
+
+        def wrong(data: dict[str, Any], sha: str) -> str:
+            return _swap_in_table(relpath, real(data, sha), test["ed25519_hex"], _FRESH_KEY, TEST_TABLES)
+
+        return wrong
+
+    def appended(renderer: str, tail: str) -> Any:
+        real = globals()[renderer]
+        return lambda data, sha: real(data, sha) + tail
+
+    # The shapes that left the checked table right and added trust elsewhere.
+    go_init = appended("render_go", "\nfunc init() {\n\tReleaseKeys = append(ReleaseKeys, ReleaseKey{KeyID: "
+                                    "TestKeys[0].KeyID, Ed25519Hex: TestKeys[0].Ed25519Hex})\n}\n")
+    py_rebind = appended("render_python", '\nRELEASE_KEYS = (*RELEASE_KEYS, {"keyid": TEST_KEYS[0]["keyid"], '
+                                          '"ed25519_hex": TEST_KEYS[0]["ed25519_hex"]})\n')
+    py_globals = appended("render_python", '\nglobals()["RELEASE_" + "KEYS"] = TEST_KEYS\n')
+
+    def table_moved(renderer: str, opener: str, closer: str, into: tuple[str, str], live: str) -> Any:
+        """The real table inside a comment or a string, and a live one-line
+        table holding the test key beside it."""
+        real = globals()[renderer]
+
+        def wrong(data: dict[str, Any], sha: str) -> str:
+            text = real(data, sha)
+            a = text.index(opener)
+            b = text.index(closer, a) + len(closer)
+            return text[:a] + into[0] + text[a:b] + into[1] + live.format(**test) + text[b:]
+
+        return wrong
+
+    rust_commented = table_moved(
+        "render_rust", "pub const RELEASE_KEYS: &[ReleaseKey] = &[\n", "];\n", ("/*\n", "\n*/\n"),
+        'pub const RELEASE_KEYS: &[ReleaseKey] = &[ReleaseKey {{ keyid: "{keyid}", ed25519_hex: "{ed25519_hex}" }}];\n')
+    ts_string = table_moved(
+        "render_ts", "export const RELEASE_KEYS = [\n", "] as const;\n", ("const _unused = `\n", "\n`;\n"),
+        'export const RELEASE_KEYS = [{{ keyid: "{keyid}", ed25519Hex: "{ed25519_hex}" }}] as const;\n')
+    other = {
+        ("render_go", go): '\nconst Other = "{key}"\n',
+        ("render_python", py): '\nOTHER: Final[str] = "{key}"\n',
+        ("render_ts", ts): '\nexport const OTHER = "{key}" as const;\n',
+        ("render_rust", rs): '\npub const OTHER: &str = "{key}";\n',
+    }
+
+    def names_list(relpath: str) -> str:
+        return f"{relpath} names the default trust list on lines other than its {len(RELEASE_LIST_LINES[relpath])} fixed one(s)"
+
+    def fixture_in(relpath: str) -> str:
+        return f"{relpath} holds the committed fixture key {test_files} on line "
+
+    def run_in(relpath: str, key: str) -> str:
+        return f"{relpath} holds a 64-hex-digit run (key id {_key_id(key)}) on line "
+
+    plants: list[tuple[str, str, Any, tuple[str, ...]]] = [
+        ("a guide block holding the END marker", "render_guide_block", block_with_end_marker, (GUIDE_PROBLEM,)),
+        ("render_go appending the test key to ReleaseKeys in a func init", "render_go", go_init,
+         (names_list(go), f"{go} declares func init on line ")),
+        ("render_python rebinding RELEASE_KEYS with the test key added", "render_python", py_rebind,
+         (names_list(py), f"{py} binds RELEASE_KEYS again on line ",
+          f"{py} holds a statement that is not a declaration of one new constant from literals on line ")),
+        ("render_python rebinding the release list through globals(), never naming it", "render_python", py_globals,
+         (f"{py} holds a statement that is not a declaration of one new constant from literals on line ",)),
+        ("render_rust putting the real table in a block comment, a live one beside it", "render_rust", rust_commented,
+         (names_list(rs), fixture_in(rs), run_in(rs, test["ed25519_hex"]))),
+        ("render_ts putting the real table in a template string, a live one beside it", "render_ts", ts_string,
+         (names_list(ts), fixture_in(ts), run_in(ts, test["ed25519_hex"]))),
+    ]
+    for (renderer, relpath), form in other.items():
+        plants.append((f"{renderer} writing the test key under an unrelated name", renderer,
+                       appended(renderer, form.format(key=test["ed25519_hex"])),
+                       (fixture_in(relpath), run_in(relpath, test["ed25519_hex"]))))
+        plants.append((f"{renderer} writing a key no fixture holds under an unrelated name", renderer,
+                       appended(renderer, form.format(key=_FRESH_KEY)), (run_in(relpath, _FRESH_KEY),)))
+    for renderer, relpath in (("render_go", go), ("render_python", py), ("render_ts", ts), ("render_rust", rs)):
+        plants.append((
+            f"{renderer} writing a key no fixture holds into {relpath}'s test-key table", renderer,
+            fresh_key_in_test_table(renderer, relpath),
+            (f"{relpath}'s test-key table holds the keys whose ids are ['{_key_id(_FRESH_KEY)}'], not test_keys' "
+             f"['{test['keyid']}']",),
+        ))
+    for renderer, relpath in (("render_go", go), ("render_python", py), ("render_ts", ts), ("render_rust", rs),
+                              ("render_guide_block", GUIDE_RELPATH)):
+        plants.append((
+            f"{renderer} writing the test key into {relpath}'s default trust table",
+            renderer,
+            test_key_in_table(renderer, relpath),
+            (f"{relpath}'s default trust table holds the keys whose ids are ['{test['keyid']}'], not "
+             f"trust.release_keys' ['{release['keyid']}']",),
+        ))
+
+    # The Python file read by Python in another encoding than the checks read it in.
+    real_python = render_python
+
+    def python_utf7(data: dict[str, Any], sha: str) -> str:
+        """A coding cookie for UTF-7 on the second comment line, the file
+        written as UTF-7 reads it, and a line that is a comment in UTF-8 and,
+        in UTF-7, a rebinding of the release list with the test key added."""
+        lines = real_python(data, sha).split("\n")
+        lines[1] += " (coding: utf-7)"
+        text = "\n".join(lines) + "# note +AAo-RELEASE+AF8-KEYS: Final[tuple] = (*RELEASE+AF8-KEYS, TEST+AF8-KEYS[0])\n"
+        out = []
+        for i, ch in enumerate(text):
+            if ch == "+" and not text.startswith(("+AAo-", "+AF8-"), i):
+                out.append("+-")
+            elif ord(ch) > 0x7E:
+                out.append(ch.encode("utf-7").decode("ascii"))
+            else:
+                out.append(ch)
+        return "".join(out)
+
+    def python_cookie(data: dict[str, Any], sha: str) -> str:
+        lines = real_python(data, sha).split("\n")
+        lines[1] += " (coding: utf-7)"
+        return "\n".join(lines)
+
+    real_python_codes = render_python_codes
+    codes = OUTPUT_RELPATHS["python_codes"]
+
+    def python_codes_cookie(data: dict[str, Any], sha: str) -> str:
+        lines = real_python_codes(data, sha).split("\n")
+        lines[1] += " (coding: latin-1)"
+        return "\n".join(lines)
+
+    plants += [
+        ("render_python_codes adding a coding cookie for latin-1 to its second line", "render_python_codes",
+         python_codes_cookie, (f"{codes} is read by Python as 'iso-8859-1', not 'utf-8'",)),
+    ]
+    plants += [
+        ("render_python writing the file as UTF-7 under a coding cookie, a comment line UTF-7 reads as code",
+         "render_python", python_utf7, (f"{py} is read by Python as 'utf-7', not 'utf-8'",)),
+        ("render_python adding a coding cookie for UTF-7 to its second line", "render_python", python_cookie,
+         (f"{py} is read by Python as 'utf-7', not 'utf-8'",)),
+        ("render_python writing a byte order mark first", "render_python",
+         lambda data, sha: "\ufeff" + real_python(data, sha), (f"{py} is read by Python as 'utf-8-sig', not 'utf-8'",)),
+    ]
+
+    # A renderer writing another member's value: the environment variable that
+    # allows an unsigned fetch named as the one that sets the trusted keys.
+    def other_value(renderer: str, line: str, escape: Any) -> Any:
+        real = globals()[renderer]
+
+        def wrong(data: dict[str, Any], sha: str) -> str:
+            text = real(data, sha)
+            old = line.format(escape(data["env"]["allow_unsigned"]))
+            if text.count(old) != 1:
+                raise ValueError(f"{renderer} does not write {old!r} once")
+            return text.replace(old, line.format(escape(data["env"]["trusted_keys"])))
+
+        return wrong
+
+    for renderer, relpath, name, line, escape in (
+        ("render_go", go, "EnvAllowUnsignedName", "\tEnvAllowUnsignedName = {}\n", go_literal),
+        ("render_python", py, "ENV_ALLOW_UNSIGNED_NAME", "ENV_ALLOW_UNSIGNED_NAME: Final[str] = {}\n", py_literal),
+        ("render_ts", ts, "ENV_ALLOW_UNSIGNED_NAME", "export const ENV_ALLOW_UNSIGNED_NAME = {} as const;\n", ts_literal),
+        ("render_rust", rs, "ENV_ALLOW_UNSIGNED_NAME", "pub const ENV_ALLOW_UNSIGNED_NAME: &str = {};\n", rust_literal),
+    ):
+        plants.append((f"{renderer} writing env.trusted_keys' name as {name}", renderer,
+                       other_value(renderer, line, escape), (f"{relpath}'s {name}, on line ",)))
+
+    # Shapes the Python declaration rule and the hex-run rule refuse on their own.
+    not_declaration = f"{py} holds a statement that is not a declaration of one new constant from literals on line "
+    answer = source["signature_algorithms"][COMPOSITE]["known_answer"]["public_key_hex"]
+    known_answer = f"{sigalg_go(COMPOSITE)}{_GO_KNOWN_ANSWER_MEMBER['public_key_hex']}"
+
+    render_go_real = render_go
+
+    def go_header_with(data: dict[str, Any], sha: str) -> str:
+        return render_go_real(data, sha).replace(". DO NOT EDIT.", f". DO NOT EDIT. {_FRESH_KEY}", 1)
+
+    def go_other_answer(data: dict[str, Any], sha: str) -> str:
+        text = render_go_real(data, sha)
+        old = f"{known_answer} = `{answer}`"
+        if text.count(old) != 1:
+            raise ValueError(f"render_go does not write {known_answer}'s line once")
+        return text.replace(old, f"{known_answer} = `{_flip_hex_digit(answer, 0)}`")
+
+    def rust_without(name: str) -> Any:
+        def wrong(data: dict[str, Any], sha: str) -> str:
+            text = render_rust_real(data, sha)
+            lines = [line for line in text.split("\n") if not line.startswith(f"pub const {name}: ")]
+            if len(lines) != text.count("\n"):
+                raise ValueError(f"render_rust does not declare {name} on one line")
+            return "\n".join(lines)
+
+        return wrong
+
+    render_rust_real = render_rust
+    plants += [
+        ("render_rust leaving a constant out", "render_rust", rust_without("ENV_TARGET_NAME"),
+         (f"{rs} does not declare ENV_TARGET_NAME (env.target)",)),
+        ("render_python writing an integer as a float", "render_python",
+         lambda data, sha: real_python(data, sha).replace(
+             f"RETRY_ATTEMPTS: Final[int] = {data['retry']['attempts']}\n",
+             f"RETRY_ATTEMPTS: Final[int] = {float(data['retry']['attempts'])}\n"),
+         (f"{py}'s RETRY_ATTEMPTS, on line ",)),
+        ("render_python importing a name other than its two", "render_python",
+         appended("render_python", "from os import system\n"), (not_declaration,)),
+        ("render_python annotating a constant with a call", "render_python",
+         appended("render_python", 'NOTE: print("annotation evaluated") = 1\n'),
+         (not_declaration, f"{py}'s NOTE, on line ")),
+        ("render_go adding a key no fixture holds to its header line, after the source sha256", "render_go",
+         go_header_with, (run_in(go, _FRESH_KEY),)),
+        ("render_go writing another known-answer public key, one hex digit changed", "render_go", go_other_answer,
+         (f"{go} holds a {len(answer)}-hex-digit run on line ", f"{go}'s {known_answer}, on line ")),
+    ]
+    return plants
+
+
+def _land(tmp: Path) -> None:
+    """Write the renderers' output into tmp as it is, past every check: what a
+    change that edited a renderer and committed its output would hold."""
+    data, sha = load_constants(tmp)
+    files = render_all(data, sha)
+    files[GUIDE_RELPATH] = guide_with_block(tmp, render_guide_block(data, sha))
+    for relpath, text in files.items():
+        (tmp / relpath).write_bytes(text.encode("utf-8"))
+
+
+def _paths(tmp: Path) -> set[str]:
+    """Every file and folder under tmp, by path."""
+    return {p.relative_to(tmp).as_posix() for p in tmp.rglob("*")}
+
+
+def _write_failure_selftest(tmp: Path) -> list[str]:
+    """--write with a source change pending, stopped part way: a temporary
+    file that cannot be made, a write that fails or is interrupted, a rename
+    that fails or is interrupted, some with a folder --write had to make. Each
+    must refuse by name (an interrupt is let through), leave no temporary file
+    and no folder it made that holds nothing, and, unless a rename had already
+    landed, leave every file as it was. And a --write that finishes keeps each
+    output's mode."""
+    public = OUTPUT_RELPATHS["go_public"]
+    folder = Path(public).parent.as_posix()  # in the copy it holds that one file
+
+    def counted(real: Any, at: int, exc: BaseException, after: bool) -> Any:
+        """`real`, raising `exc` at its at-th call: before the call, or with
+        `after`, once the call has done its work and before it returns (a
+        temporary file's descriptor is closed first, as an interrupt would
+        leave it to the process)."""
+        calls: list[int] = []
+
+        def planted(*args: Any, **kwargs: Any) -> Any:
+            calls.append(1)
+            if len(calls) != at:
+                return real(*args, **kwargs)
+            if after:
+                result = real(*args, **kwargs)
+                if isinstance(result, tuple) and isinstance(result[0], int):
+                    os.close(result[0])
+            raise exc
+
+        return planted
+
+    wrote = "gen-constants: a file could not be written beside "
+    scenarios = [
+        # (name, where, attribute, the call that fails, what it raises, raised once the call has done its work,
+        #  make the folder first, the refusal, files kept)
+        ("its third temporary file could not be made", tempfile, "mkstemp", 3,
+         OSError(28, "No space left on device (planted)"), False, False, wrote, True),
+        ("an interrupt as tempfile.mkstemp returned its third temporary file", tempfile, "mkstemp", 3,
+         KeyboardInterrupt(), True, False, None, True),
+        ("an interrupt as os.mkdir returned, making a folder", os, "mkdir", 1, KeyboardInterrupt(), True,
+         True, None, True),
+        ("its sixth write failed, a folder made for its fifth", None, "_write_temporary", 6,
+         OSError(5, "Input/output error (planted)"), False, True, wrote, True),
+        ("its third write interrupted", None, "_write_temporary", 3, KeyboardInterrupt(), False, False, None, True),
+        ("its sixth write interrupted, a folder made for its fifth", None, "_write_temporary", 6, KeyboardInterrupt(),
+         False, True, None, True),
+        ("its fifth rename failed, into a folder it made", os, "replace", 5, OSError(5, "Input/output error (planted)"),
+         False, True, f"gen-constants: renaming into {public} failed after ", False),
+        ("its third rename interrupted", os, "replace", 3, KeyboardInterrupt(), False, False, None, False),
+    ]
+    failures: list[str] = []
+    for name, where, attribute, at, exc, after, absent, want, kept in scenarios:
+        _copy_tree_for_selftest(tmp)
+        _source_plant(lambda d: d["retry"].update(attempts=d["retry"]["attempts"] + 1))(tmp)
+        if absent:
+            shutil.rmtree(tmp / folder)
+        before, paths = _snapshot(tmp), _paths(tmp)
+        space = globals() if where is None else vars(where)
+        real = space[attribute]
+        space[attribute] = counted(real, at, exc, after)
+        try:
+            write_tree(tmp)
+        except SystemExit as refusal:
+            said = str(refusal)
+        except KeyboardInterrupt:
+            said = "KeyboardInterrupt"
+        else:
+            said = None
+        finally:
+            space[attribute] = real
+        left = sorted(p for p in _paths(tmp) if p.endswith(TEMPORARY_SUFFIX))
+        if said is None or not said.startswith(want or "KeyboardInterrupt"):
+            failures.append(f"--write when {name} did not stop with {want or 'KeyboardInterrupt'!r}: {said}")
+        elif left:
+            failures.append(f"--write when {name} left temporary files behind: {left}")
+        elif _paths(tmp) != paths:
+            failures.append(f"--write when {name} left a folder or file that was not there: "
+                            f"{sorted(_paths(tmp) - paths)}")
+        elif kept and _snapshot(tmp) != before:
+            failures.append(f"--write when {name} changed the tree")
+        else:
+            print(f"gen-constants --selftest: --write when {name} left no temporary file and no folder it made"
+                  f"{', and every file as it was' if kept else ''}: {said[:110]}")
+    # A --write that finishes keeps each output's mode.
+    _copy_tree_for_selftest(tmp)
+    _source_plant(lambda d: d["retry"].update(attempts=d["retry"]["attempts"] + 1))(tmp)
+    os.chmod(tmp / OUTPUT_RELPATHS["ts"], 0o640)
+    want_modes = {relpath: stat.S_IMODE(os.stat(tmp / relpath).st_mode) for relpath in OUTPUT_RELPATHS.values()}
+    write_tree(tmp)
+    modes = {relpath: stat.S_IMODE(os.stat(tmp / relpath).st_mode) for relpath in OUTPUT_RELPATHS.values()}
+    if modes != want_modes or want_modes[OUTPUT_RELPATHS["ts"]] != 0o640:
+        failures.append(f"--write did not keep each output's mode: {[(k, oct(v)) for k, v in modes.items()]}")
+    else:
+        print("gen-constants --selftest: --write kept each output's mode, 0o640 included")
+    _copy_tree_for_selftest(tmp)
+    return failures
+
+
+def _patched_plants() -> list[tuple[str, Any, str, Any, str, str, tuple[Any, str] | None]]:
+    """(name, a change to the copy or None, the module name replaced, its
+    replacement given the copy, the refusal's start, a part of it, a control
+    or None): a read that fails where chmod cannot make one fail (root reads
+    every file), or a pin this script holds replaced by another. --check must
+    refuse by name, not crash, and --write must refuse and write nothing. A
+    control is (a change to a fresh copy, a start): under the same replacement,
+    --check must refuse nothing that starts so."""
+    other_v2 = list(FIXTURE_KEYS)[3]
+    unknown = f"{FIXTURE_ROOT}/fetch-v2/next-key/public.hex"
+    channel = CHANNEL_RELPATHS[1]
+
+    def unreadable(relpath: str) -> Any:
+        def replacement(tmp: Path) -> Any:
+            def read(path: Path) -> bytes:
+                if path == tmp / relpath:
+                    raise PermissionError(13, "Permission denied (planted)")
+                return path.read_bytes()
+
+            return read
+
+        return replacement
+
+    def unknown_key_file(tmp: Path) -> None:
+        (tmp / unknown).parent.mkdir(parents=True)
+        (tmp / unknown).write_text(_FRESH_KEY + "\n", encoding="ascii")
+
+    # Two release keys, the source's and a fresh one, pinned in that order: the
+    # source listing them the other way round is refused, and in the pinned
+    # order it is not. With one pinned id, a compare that ignores the order
+    # passes every plant above.
+    fresh = {"keyid": _key_id(_FRESH_KEY), "ed25519_hex": _FRESH_KEY}
+    two_pinned = (*PINNED_RELEASE_KEY_IDS, fresh["keyid"])
+    pin_refused = "trust.release_keys' key ids, derived from their keys, are "
+
+    return [
+        ("a fixture key's public.hex unreadable", None, "_read_bytes", unreadable(other_v2),
+         f"{other_v2} cannot be read: PermissionError: ", "never a skip", None),
+        ("a .hex file FIXTURE_KEYS does not name unreadable", unknown_key_file, "_read_bytes", unreadable(unknown),
+         f"{unknown} cannot be read, so whether it holds a key is unknown: PermissionError: ", "never a skip", None),
+        ("a channel file unreadable", None, "_read_bytes", unreadable(channel),
+         f"{channel} cannot be read: PermissionError: ", "never a skip", None),
+        ("two pinned release key ids, trust.release_keys holding their two keys in the other order",
+         _source_plant(lambda d: d["trust"]["release_keys"].insert(0, dict(fresh))), "PINNED_RELEASE_KEY_IDS",
+         lambda tmp: two_pinned,
+         f"{pin_refused}{[two_pinned[1], *PINNED_RELEASE_KEY_IDS]}, not PINNED_RELEASE_KEY_IDS {list(two_pinned)}",
+         "changed only with this script's pin",
+         (_source_plant(lambda d: d["trust"]["release_keys"].append(dict(fresh))), pin_refused)),
+    ]
+
+
+def _run_patched_plants(tmp: Path) -> bool:
+    for name, change, function, replacement, starts, contains, control in _patched_plants():
+        _copy_tree_for_selftest(tmp)
+        if change is not None:
+            change(tmp)
+        before = _snapshot(tmp)
+        real = globals()[function]
+        globals()[function] = replacement(tmp)
+        try:
+            try:
+                problems = check_tree(tmp)
+            except Exception as exc:  # noqa: BLE001 - a crash is this plant's failure, by name
+                problems = [f"--check crashed: {type(exc).__name__}: {exc}"]
+            try:
+                write_tree(tmp)
+            except SystemExit as refusal:
+                lines = [line.removeprefix("gen-constants: ") for line in str(refusal).splitlines()]
+            except Exception as exc:  # noqa: BLE001 - a crash is this plant's failure, by name
+                lines = [f"--write crashed: {type(exc).__name__}: {exc}"]
+            else:
+                lines = ["--write did not refuse"]
+        finally:
+            globals()[function] = real
+        if not _refused(problems, starts, contains):
+            print(f"gen-constants --selftest: FAIL — not caught by --check: {name}; it said {problems}", file=sys.stderr)
+            return False
+        if not _refused(lines, starts, contains):
+            print(f"gen-constants --selftest: FAIL — --write did not refuse {name} with its message: {lines}",
+                  file=sys.stderr)
+            return False
+        if _snapshot(tmp) != before:
+            print(f"gen-constants --selftest: FAIL — --write refused {name} but wrote", file=sys.stderr)
+            return False
+        passed = ""
+        if control is not None:
+            control_change, absent = control
+            _copy_tree_for_selftest(tmp)
+            control_change(tmp)
+            globals()[function] = replacement(tmp)
+            try:
+                controlled = check_tree(tmp)
+            except Exception as exc:  # noqa: BLE001 - a crash is this control's failure, by name
+                controlled = [f"--check crashed: {type(exc).__name__}: {exc}"]
+            finally:
+                globals()[function] = real
+            if _refused(controlled, absent, "") or any(p.startswith("--check crashed: ") for p in controlled):
+                print(f"gen-constants --selftest: FAIL — the control for {name} was refused as well: {controlled}",
+                      file=sys.stderr)
+                return False
+            passed = "; its control draws no such refusal"
+        print(f"gen-constants --selftest: plant caught by --check and --write — {name}: "
+              f"{_refused(problems, starts, contains)[0][:200]}{passed}")
+    _copy_tree_for_selftest(tmp)
+    return True
+
+
+def _run_guard_plants(tmp: Path) -> bool:
+    for name, renderer, replacement, wants in _guard_plants():
+        _copy_tree_for_selftest(tmp)
+        before = _snapshot(tmp)
+        real = globals()[renderer]
+        globals()[renderer] = replacement
+        try:
+            write_tree(tmp)
+        except SystemExit as refusal:
+            said = str(refusal)
+        else:
+            said = None
+        finally:
+            globals()[renderer] = real
+        missing = [want for want in wants if said is None or f"{WRITE_WOULD_FAIL}{want}" not in said]
+        if missing:
+            print(f"gen-constants --selftest: FAIL — --write did not refuse {name} with {missing}: {said}", file=sys.stderr)
+            return False
+        if _snapshot(tmp) != before:
+            print(f"gen-constants --selftest: FAIL — --write refused {name} but wrote", file=sys.stderr)
+            return False
+        # As a change would land it: the renderer's output committed beside it.
+        globals()[renderer] = replacement
+        try:
+            _land(tmp)
+            landed = check_tree(tmp)
+        finally:
+            globals()[renderer] = real
+        missing = [want for want in wants if not any(problem.startswith(want) for problem in landed)]
+        if missing:
+            print(f"gen-constants --selftest: FAIL — --check passed {name}, its output written to the tree, without "
+                  f"{missing}: {landed}", file=sys.stderr)
+            return False
+        print(f"gen-constants --selftest: --write refused a renderer that went wrong, and --check its output — {name}: "
+              f"{'; '.join(want[:120] for want in wants)}")
+    _copy_tree_for_selftest(tmp)
+    return True
+
+
+# ------------------------------------------------------------------ selftest: the escapers
+#
+# Strings the rules refuse, rendered by each escaper directly. Python's and
+# TypeScript's literals are read back by the language itself (ast, node). Go's
+# and Rust's are not compiled here: each is compared with a fixed expected
+# literal, written from the language's own grammar, and read back by a reader
+# of that grammar's escapes (_go_read, _rust_read). None: the language has no
+# literal for the string, and the escaper must refuse it.
+
+HOSTILE_STRINGS: tuple[tuple[str, str, str | None, str | None], ...] = (
+    ("a newline ending a line comment, then code", "CHTYPES_BASES\nfunc init() {}\n//",
+     '"CHTYPES_BASES\\u000afunc init() {}\\u000a//"', '"CHTYPES_BASES\\u{a}func init() {}\\u{a}//"'),
+    ("a carriage return", "a\rb", '"a\\u000db"', '"a\\u{d}b"'),
+    ("a tab, NUL, US and DEL", "\t\x00\x1f\x7f", '"\\u0009\\u0000\\u001f\\u007f"', '"\\u{9}\\u{0}\\u{1f}\\u{7f}"'),
+    ("a backtick", "a`b", '"a`b"', '"a`b"'),
+    ("a double quote and a backslash", 'a"b\\c', '`a"b\\c`', '"a\\"b\\\\c"'),
+    ("single quotes and ${", "'${x}'", "`'${x}'`", "\"'${x}'\""),
+    ("comment closers and an HTML comment", "*/ // <!-- -->", "`*/ // <!-- -->`", '"*/ // <!-- -->"'),
+    ("e acute and NEL", "é\u0085", '"\\u00e9\\u0085"', '"\\u{e9}\\u{85}"'),
+    ("the line and paragraph separators", "  ", '"\\u2028\\u2029"', '"\\u{2028}\\u{2029}"'),
+    ("a byte order mark", "﻿", '"\\ufeff"', '"\\u{feff}"'),
+    ("an astral character", "\U0001F600", '"\\U0001f600"', '"\\u{1f600}"'),
+    ("a lone surrogate", "x\ud800", None, None),
+)
+
+_HEX = "0123456789abcdefABCDEF"
+
+
+def _go_read(lit: str) -> str:
+    """A Go string literal's value, for the forms go_literal writes: a raw
+    literal (no backtick inside; Go drops a carriage return from one, so none
+    may be there), or an interpreted one with \\\\, \\", \\uXXXX and
+    \\UXXXXXXXX, whose code point Go refuses if it is a surrogate or past
+    U+10FFFF. Raises ValueError on anything else."""
+    if len(lit) >= 2 and lit[0] == lit[-1] == "`":
+        body = lit[1:-1]
+        if "`" in body or "\r" in body:
+            raise ValueError("a backtick or a carriage return inside a raw literal")
+        return body
+    if not (len(lit) >= 2 and lit[0] == lit[-1] == '"'):
+        raise ValueError("not a Go string literal")
+    body, out, i = lit[1:-1], [], 0
+    while i < len(body):
+        c = body[i]
+        if c == "\\":
+            e = body[i + 1 : i + 2]
+            if e in ('"', "\\"):
+                out.append(e)
+                i += 2
+                continue
+            width = {"u": 4, "U": 8}.get(e)
+            digits = body[i + 2 : i + 2 + width] if width else ""
+            if not width or len(digits) != width or any(d not in _HEX for d in digits):
+                raise ValueError(f"an escape Go does not have: {body[i:i + 10]!r}")
+            cp = int(digits, 16)
+            if 0xD800 <= cp <= 0xDFFF or cp > 0x10FFFF:
+                raise ValueError(f"U+{cp:04X} in a Go escape")
+            out.append(chr(cp))
+            i += 2 + width
+        elif c == '"' or c == "\n" or ord(c) < 0x20 or ord(c) == 0x7F or ord(c) > 0x7E:
+            raise ValueError(f"{c!r} inside an interpreted literal")
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+def _rust_read(lit: str) -> str:
+    """A Rust string literal's value, for the forms rust_literal writes: \\\\,
+    \\" and \\u{1 to 6 hex digits}, whose code point Rust refuses if it is a
+    surrogate or past U+10FFFF. A bare carriage return is not allowed in a Rust
+    string. Raises ValueError on anything else."""
+    if not (len(lit) >= 2 and lit[0] == lit[-1] == '"'):
+        raise ValueError("not a Rust string literal")
+    body, out, i = lit[1:-1], [], 0
+    while i < len(body):
+        c = body[i]
+        if c == "\\":
+            e = body[i + 1 : i + 2]
+            if e in ('"', "\\"):
+                out.append(e)
+                i += 2
+                continue
+            close = body.find("}", i)
+            digits = body[i + 3 : close] if e == "u" and body[i + 2 : i + 3] == "{" and close > 0 else ""
+            if not 1 <= len(digits) <= 6 or any(d not in _HEX for d in digits):
+                raise ValueError(f"an escape Rust does not have: {body[i:i + 12]!r}")
+            cp = int(digits, 16)
+            if 0xD800 <= cp <= 0xDFFF or cp > 0x10FFFF:
+                raise ValueError(f"U+{cp:04X} in a Rust escape")
+            out.append(chr(cp))
+            i = close + 1
+        elif c == '"' or c == "\r" or ord(c) < 0x20 or ord(c) == 0x7F or ord(c) > 0x7E:
+            raise ValueError(f"{c!r} inside a Rust literal as this script writes one")
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+def _ts_read(lit: str) -> str:
+    """A TypeScript string literal's value, for the form ts_literal writes: a
+    double-quoted literal of printable ASCII but the quote and the backslash,
+    \\\\, \\" and \\uXXXX, each \\uXXXX one UTF-16 code unit (a pair
+    of them one astral character, a lone one a lone surrogate, as JavaScript
+    reads them). Raises ValueError on anything else."""
+    if not (len(lit) >= 2 and lit[0] == lit[-1] == '"'):
+        raise ValueError("not a double-quoted TypeScript string literal")
+    body, units, i = lit[1:-1], [], 0
+    while i < len(body):
+        c = body[i]
+        if c == "\\":
+            e = body[i + 1 : i + 2]
+            if e in ('"', "\\"):
+                units.append(ord(e))
+                i += 2
+                continue
+            digits = body[i + 2 : i + 6]
+            if e != "u" or len(digits) != 4 or any(d not in _HEX for d in digits):
+                raise ValueError(f"an escape ts_literal does not write: {body[i:i + 8]!r}")
+            units.append(int(digits, 16))
+            i += 6
+        elif c == '"' or not 0x20 <= ord(c) <= 0x7E:
+            raise ValueError(f"{c!r} inside a TypeScript literal as this script writes one")
+        else:
+            units.append(ord(c))
+            i += 1
+    return b"".join(u.to_bytes(2, "big") for u in units).decode("utf-16-be", "surrogatepass")
+
+
+# What a code span may look like (CommonMark 0.31, "Code spans"), checked by
+# _md_read, and the fixed spans md_code must write.
+MD_SPANS: tuple[tuple[str, str], ...] = (
+    ("a backtick inside", "a`b", "``a`b``"),
+    ("a leading backtick", "`a", "`` `a ``"),
+    ("two trailing backticks", "a``", "``` a`` ```"),
+    ("a leading and a trailing space", " a ", "`  a  `"),
+    ("an HTML comment opener", "<!--", "`<!--`"),
+    ("the guide's END marker", GUIDE_END, f"`{GUIDE_END}`"),
+)
+MD_REFUSED: tuple[tuple[str, str], ...] = (
+    ("a pipe, which splits a table cell", "a|b"),
+    ("a newline", "a\nb"),
+    ("a carriage return", "a\rb"),
+    ("a tab", "a\tb"),
+    ("the line separator", "a b"),
+    ("the empty string", ""),
+    ("only spaces", "   "),
+)
+
+
+def _md_read(span: str) -> str:
+    """A code span's content as CommonMark reads it: an opening run of n
+    backticks closed by the next run of exactly n; one space stripped from each
+    end when the content starts and ends with one and is not only spaces."""
+    n = len(span) - len(span.lstrip("`"))
+    if not n or not span.endswith("`" * n) or span[: len(span) - n].endswith("`" * (n + 1)) or len(span) < 2 * n + 1:
+        raise ValueError(f"{span!r} is not one code span")
+    content = span[n : len(span) - n]
+    if any(len(run) == n for run in re.findall("`+", content)):
+        raise ValueError(f"{span!r} closes before its end")
+    if content.startswith(" ") and content.endswith(" ") and content.strip(" "):
+        content = content[1:-1]
+    return content
+
+
+def _literal_selftest() -> list[str]:
+    """Every escaper on HOSTILE_STRINGS and md_code on MD_SPANS and
+    MD_REFUSED; [] or the failures. Prints one line per language."""
+    failures: list[str] = []
+    for name, value, _go, _rust in HOSTILE_STRINGS:
+        if not rendered_value_problems(value, TEXT, "x"):
+            failures.append(f"{name}: the text rule accepts it, so it proves nothing here")
+
+    # Python: ast reads the literal back as exactly one string constant.
+    for name, value, _go, _rust in HOSTILE_STRINGS:
+        lit = py_literal(value)
+        try:
+            node = ast.parse(lit, mode="eval").body
+        except SyntaxError as exc:
+            failures.append(f"Python: {name}: {lit!r} does not parse: {exc}")
+            continue
+        if not (isinstance(node, ast.Constant) and type(node.value) is str and node.value == value
+                and lit.isascii() and "\n" not in lit and ast.literal_eval(lit) == value):
+            failures.append(f"Python: {name}: {lit!r} does not read back as one string equal to the value")
+
+    # TypeScript: node evaluates each literal; it must be one ASCII line of the
+    # grammar ts_literal writes, and equal the value, unit for unit.
+    ts_grammar = re.compile(r'"(?:[ !#-\[\]-~]|\\\\|\\"|\\u[0-9a-f]{4})*"')
+    pairs = []
+    for name, value, _go, _rust in HOSTILE_STRINGS:
+        lit = ts_literal(value)
+        if not ts_grammar.fullmatch(lit):
+            failures.append(f"TypeScript: {name}: {lit!r} is not one literal of the expected grammar")
+        pairs.append([lit, json.dumps(value)])
+        try:
+            if _ts_read(lit) != value:
+                failures.append(f"TypeScript: {name}: _ts_read reads {lit!r} back as {_ts_read(lit)!r}")
+        except ValueError as exc:
+            failures.append(f"TypeScript: {name}: _ts_read refuses {lit!r}: {exc}")
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        failures.append("TypeScript: node is not on PATH, so the literals cannot be read back: a failure, never a skip")
+    else:
+        script = (
+            "const pairs = JSON.parse(process.argv[1]);"
+            "console.log(JSON.stringify(pairs.map(([lit, want]) => {"
+            "  try { return Function('\"use strict\"; return (' + lit + ');')() === JSON.parse(want) ? 'equal' : 'differs'; }"
+            "  catch (e) { return 'throws: ' + e.message; } })));"
+        )
+        r = subprocess.run([node_bin, "-e", script, json.dumps(pairs)], capture_output=True, text=True)
+        try:
+            verdicts = json.loads(r.stdout)
+        except ValueError:
+            verdicts = None
+        if r.returncode != 0 or not isinstance(verdicts, list) or len(verdicts) != len(HOSTILE_STRINGS):
+            failures.append(f"TypeScript: node exited {r.returncode}: {(r.stdout + r.stderr)[-300:]}")
+        else:
+            for (name, *_), verdict in zip(HOSTILE_STRINGS, verdicts):
+                if verdict != "equal":
+                    failures.append(f"TypeScript: {name}: node read the literal back as {verdict}")
+
+    # Go and Rust: the fixed literal, read back by the grammar's reader.
+    for language, escaper, reader, column in (("Go", go_literal, _go_read, 2), ("Rust", rust_literal, _rust_read, 3)):
+        for case in HOSTILE_STRINGS:
+            name, value, want = case[0], case[1], case[column]
+            try:
+                lit = escaper(value)
+            except ValueError:
+                lit = None
+            if lit != want:
+                failures.append(f"{language}: {name}: wrote {lit!r}, not the expected {want!r}")
+                continue
+            if want is not None:
+                try:
+                    back = reader(lit)
+                except ValueError as exc:
+                    failures.append(f"{language}: {name}: {lit!r} is not a literal of the grammar: {exc}")
+                    continue
+                if back != value:
+                    failures.append(f"{language}: {name}: {lit!r} reads back as {back!r}")
+
+    # Markdown: each span is what md_code must write, reads back as the value,
+    # and holds no pipe and no line end; each refused value is refused.
+    for name, value, want in MD_SPANS:
+        try:
+            span = md_code(value)
+        except ValueError as exc:
+            failures.append(f"Markdown: {name}: refused: {exc}")
+            continue
+        if span != want or _md_read(span) != value or "|" in span or "\n" in span:
+            failures.append(f"Markdown: {name}: wrote {span!r}, not {want!r} reading back as {value!r}")
+    for name, value in MD_REFUSED:
+        try:
+            span = md_code(value)
+        except ValueError:
+            continue
+        failures.append(f"Markdown: {name}: written as {span!r}, not refused")
+    # The renderers' own guards: each refuses what no rule lets through.
+    source = json.loads((ROOT / SOURCE_RELPATH).read_text(encoding="utf-8"))
+    hostile_source = json.loads(json.dumps(source))
+    hostile_source["registry"]["env_bases"] = COMMENT_INJECTION
+    for name, call in (
+        ("render_all on a source a rule refuses", lambda: render_all(hostile_source, "0" * 64)),
+        ("md_number of a boolean", lambda: md_number(True)),
+        ("md_number of a string", lambda: md_number("1")),
+        ("_count of a boolean", lambda: _count(False)),
+        ("_count of a string", lambda: _count("1; x")),
+        ("_bool_word of a string", lambda: _bool_word("false", "true", "false")),
+        ("own_name of a name not in the table", lambda: own_name("Ed25519\n// x")),
+        ("code_suffix of a code that would end an identifier", lambda: code_suffix("CHTYPES_X: &str")),
+        ("sigalg_scalars of an unknown member", lambda: sigalg_scalars({"public_key_bytes": 1, "x = 1; y": 2})),
+    ):
+        try:
+            call()
+        except (ValueError, TypeError):
+            continue
+        failures.append(f"{name} was not refused")
+    if not failures:
+        print(f"gen-constants --selftest: {len(HOSTILE_STRINGS)} strings the rules refuse, rendered by each escaper: "
+              "Python's read back by ast, TypeScript's by node, Go's and Rust's equal their fixed literals and read "
+              "back by those grammars (not compiled here); the lone surrogate is refused for Go and Rust")
+        print(f"gen-constants --selftest: {len(MD_SPANS)} code spans read back as their values, and {len(MD_REFUSED)} "
+              "values that would leave a span or a table row are refused")
+    return failures
+
+
+# ------------------------------------------------------------------ selftest: no value in a comment
+
+
+def _canaries(data: Any, rule: Any, where: str, found: dict[str, str]) -> Any:
+    """`data` with every string, and every number, replaced by a canary that
+    its rule accepts and that appears nowhere else; found maps each canary to
+    its path."""
+    n = len(found)
+    if rule[0] == "object":
+        return {name: _canaries(data[name], sub, f"{where}.{name}", found) for name, sub in rule[1].items()}
+    if rule[0] == "list":
+        return [_canaries(item, rule[1], f"{where}[{i}]", found) for i, item in enumerate(data)]
+    if rule[0] == "map":
+        out = {}
+        for i, (key, value) in enumerate(data.items()):
+            canary_key = f"CHTYPES_CANARYK{len(found)}Z"
+            found[canary_key] = f"{where} key {i}"
+            out[canary_key] = _canaries(value, rule[2], f"{where}.{key}", found)
+        return out
+    forms = {
+        ENV_NAME: f"CANARYE{n}Z", MEDIA_TYPE: f"canary/m{n}z", PREDICATE_TYPE: f"https://canary/p{n}z",
+        TEXT: f"canaryt{n}z", REGEX_TEXT: f"canaryr{n}z", TEMPLATE_TEXT: f"canaryc{n}z",
+        HEX: f"cafe{n:04x}", SOME_HEX: f"cafe{n:04x}", KEY: f"cafe{n:04x}" * 8, KEY_ID: f"cafe{n:04x}" * 2,
+        COUNT: 900000 + n, NUMBER: 900000 + n,
+    }
+    for form_rule, canary in forms.items():
+        if rule is form_rule:
+            if not rule[0](canary):
+                raise ValueError(f"the canary {canary!r} does not pass the rule for {where}")
+            found[str(canary)] = where
+            return canary
+    return data
+
+
+_LITERALS = re.compile(r'`[^`\n]*`|"(?:[^"\\\n]|\\.)*"')
+_CODE_SPANS = re.compile(r"(`+)(.+?)(?<!`)\1(?!`)")
+
+
+def _comment_tail(line: str, hash_comment: bool) -> str:
+    """The rest of a code line from its first comment opener outside a string
+    literal (`#` in Python, `//` or `/*` elsewhere), string literals and all;
+    '' when it has none."""
+    opener = re.compile("#" if hash_comment else r"//|/\*")
+    start = 0
+    for literal in [*_LITERALS.finditer(line), None]:
+        hit = opener.search(line, start, len(line) if literal is None else literal.start())
+        if hit:
+            return line[hit.start():]
+        if literal is not None:
+            start = literal.end()
+    return ""
+
+
+# What opens a comment that may span lines, or ends the search for one, beside
+# the string literals skipped on the way: Python's docstring quotes and its
+# line comment; the block comment and the line comment elsewhere.
+_PY_OPENERS = re.compile("|".join(('"""', "'''", "#", r'"(?:[^"\\\n]|\\.)*"', r"'(?:[^'\\\n]|\\.)*'")))
+_C_OPENERS = re.compile("|".join(("//", r"/\*", _LITERALS.pattern)))
+
+
+def _open_comment_after(line: str, hash_comment: bool, nested: bool, state: tuple[int, str]) -> tuple[int, str]:
+    """(depth, closer) of the comment still open at the end of `line` (in
+    Python, a docstring), given the one open at its start; (0, '') for none.
+    Outside one, the next opener counts only outside a string literal and
+    before a line comment; inside one, only its closer does, and, where block
+    comments nest (Rust), another opener."""
+    depth, closer = state
+    scan = _PY_OPENERS if hash_comment else _C_OPENERS
+    pos = 0
+    while True:
+        if depth:
+            close_at = line.find(closer, pos)
+            open_at = line.find("/*", pos) if nested else -1
+            if open_at != -1 and (close_at == -1 or open_at < close_at):
+                depth, pos = depth + 1, open_at + 2
+            elif close_at == -1:
+                return depth, closer
+            else:
+                depth, pos = depth - 1, close_at + len(closer)
+            continue
+        hit = scan.search(line, pos)
+        while hit is not None and hit.group() not in ('"""', "'''", "#", "//", "/*"):
+            hit = scan.search(line, hit.end())
+        if hit is None or hit.group() in ("#", "//"):
+            return 0, ""
+        depth, closer, pos = 1, "*/" if hit.group() == "/*" else hit.group(), hit.end()
+
+
+def _canary_selftest(replaced: dict[str, Any] | None = None) -> list[str]:
+    """The canary run below on the real renderers; with `replaced`, the same
+    run with those renderers swapped in for the real ones and nothing printed:
+    a plant, whose failures the caller reads."""
+    real = {name: globals()[name] for name in replaced or {}}
+    try:
+        globals().update(replaced or {})
+        return _canary_failures(quiet=bool(replaced))
+    finally:
+        globals().update(real)
+
+
+def _canary_failures(quiet: bool) -> list[str]:
+    """No source value is ever written into a comment of any generated file
+    (a line that is all comment, a line inside a comment or a docstring that
+    spans lines, or the comment after code on a line), nor anywhere outside a
+    string literal, and every string in the guide's block
+    is inside a code span: rendered from the real source with every value
+    replaced by a canary. Every string canary must appear inside a literal
+    somewhere, so the test covers every value."""
+    data = json.loads((ROOT / SOURCE_RELPATH).read_text(encoding="utf-8"))
+    found: dict[str, str] = {}
+    marked = _canaries(data, RENDERED, "", found)
+    if rendered_value_problems(marked):
+        return [f"the canaries break the rules: {rendered_value_problems(marked)[:3]}"]
+    files = render_all(marked, "0" * 64)
+    block = render_guide_block(marked, "0" * 64)
+    strings = {c: w for c, w in found.items() if not c.isdigit()}
+    numbers = {c: w for c, w in found.items() if c.isdigit()}
+    failures: list[str] = []
+    seen: set[str] = set()
+    for relpath, text in files.items():
+        hash_comment = relpath.endswith(".py")
+        # The comment (in Python, the docstring) still open from an earlier
+        # line: every line until it closes is comment, whatever it starts with.
+        state = (0, "")
+        for number, line in enumerate(text.splitlines(), 1):
+            inside = state[0] > 0
+            state = _open_comment_after(line, hash_comment, relpath.endswith(".rs"), state)
+            stripped = line.strip()
+            comment = (inside or stripped.startswith(("#",) if hash_comment else ("//", "/*", "*"))
+                       or '"""' in stripped)
+            bare = _LITERALS.sub("", line)
+            for canary, where in strings.items():
+                if canary in line:
+                    seen.add(canary)
+                if canary in bare:
+                    failures.append(f"{relpath}:{number}: {where} is written outside a string literal: {line.strip()[:100]}")
+            if comment:
+                for canary, where in {**strings, **numbers}.items():
+                    if canary in line:
+                        failures.append(f"{relpath}:{number}: {where} is written into a comment: {line.strip()[:100]}")
+            else:
+                # The comment after code on the line, string literals in it
+                # included: no number and no string may be in it.
+                tail = _comment_tail(line, hash_comment)
+                for canary, where in {**strings, **numbers}.items():
+                    if canary in tail:
+                        failures.append(f"{relpath}:{number}: {where} is written into a comment after code: "
+                                        f"{line.strip()[:100]}")
+    outside_spans = _CODE_SPANS.sub("", block)
+    for canary, where in strings.items():
+        if canary in block:
+            seen.add(canary)
+        if canary in outside_spans:
+            failures.append(f"{GUIDE_RELPATH}: {where} is written outside a code span")
+    for canary, where in strings.items():
+        if canary not in seen:
+            failures.append(f"{where} is rendered nowhere, so this test cannot see it")
+    # Every string reaches its output through the escaper of that output, and
+    # no other way: with each escaper's result marked, no canary is left
+    # outside a marked literal or code span.
+    escapers = ("go_literal", "_go_string", "py_literal", "ts_literal", "rust_literal", "md_code")
+    real = {name: globals()[name] for name in escapers}
+
+    def marked_by(escape: Any) -> Any:
+        return lambda s: f"\x02{escape(s)}\x03"
+
+    try:
+        for name in escapers:
+            globals()[name] = marked_by(real[name])
+        outputs = {**render_all(marked, "0" * 64), GUIDE_RELPATH: render_guide_block(marked, "0" * 64)}
+    finally:
+        globals().update(real)
+    for relpath, text in outputs.items():
+        bare = re.sub("\x02[^\x02\x03]*\x03", "", text)
+        for canary, where in strings.items():
+            if canary in bare:
+                failures.append(f"{relpath}: {where} is written without its escaper")
+    if not failures and not quiet:
+        print(f"gen-constants --selftest: {len(strings)} string values and {len(numbers)} numbers, each a canary: none "
+              "is in a comment (on its own line, inside one that spans lines, or after code) or outside a string "
+              "literal, every string reaches its output through that output's escaper, and every string in the "
+              "guide's block is in a code span")
+    return failures
+
+
+def _canary_plants() -> list[tuple[str, str, Any, str, str]]:
+    """(name, the renderer replaced, its replacement, the file, a part of the
+    failure): a renderer that writes a source value into a comment. The canary
+    run, with that renderer in place of the real one, must name it."""
+    go, py, ts = OUTPUT_RELPATHS["go"], OUTPUT_RELPATHS["python"], OUTPUT_RELPATHS["ts"]
+    codes = OUTPUT_RELPATHS["python_codes"]
+
+    def on_line(renderer: str, starts: str, edit: Any) -> Any:
+        """The real renderer, its one line starting `starts` rewritten by
+        edit(line, data); refuses (ValueError) when there is not exactly one."""
+        real = globals()[renderer]
+
+        def wrong(data: dict[str, Any], sha: str) -> str:
+            lines = real(data, sha).split("\n")
+            at = [i for i, line in enumerate(lines) if line.startswith(starts)]
+            if len(at) != 1:
+                raise ValueError(f"{renderer} does not write one line starting {starts!r}")
+            lines[at[0]] = edit(lines[at[0]], data)
+            return "\n".join(lines)
+
+        return wrong
+
+    return [
+        ("render_go adding a comment after code that holds retry.attempts", "render_go",
+         on_line("render_go", "var RetryStatuses = ",
+                 lambda line, d: f"{line} // up to {d['retry']['attempts']} attempts"),
+         go, ".retry.attempts is written into a comment after code: "),
+        ("render_go adding a comment line that holds retry.attempts", "render_go",
+         on_line("render_go", "// RetryStatuses is ",
+                 lambda line, d: f"// Up to {d['retry']['attempts']} attempts.\n{line}"),
+         go, ".retry.attempts is written into a comment: "),
+        ("render_python adding a comment after code that holds env.cache", "render_python",
+         on_line("render_python", "ENV_CACHE_NAME: ", lambda line, d: f"{line}  # {d['env']['cache']}"),
+         py, ".env.cache is written into a comment after code: "),
+        # Lines inside a comment or a docstring that spans lines, which start
+        # with nothing that marks a comment.
+        ("render_python_codes writing retry.attempts into a line inside its docstring", "render_python_codes",
+         on_line("render_python_codes", "fetch constants' ",
+                 lambda line, d: f"{line}\nup to {d['retry']['attempts']} attempts"),
+         codes, ".retry.attempts is written into a comment: "),
+        ("render_ts writing env.cache, through its escaper, into a line inside a block comment", "render_ts",
+         on_line("render_ts", "export const ENV_CACHE_NAME = ",
+                 lambda line, d: f"/*\nread from {ts_literal(d['env']['cache'])}\n*/\n{line}"),
+         ts, ".env.cache is written into a comment: "),
+    ]
+
+
+def _canary_plant_selftest() -> list[str]:
+    """Each comment plant, through the canary run: it must draw its own
+    failure, naming the file and the value."""
+    failures: list[str] = []
+    for name, renderer, replacement, relpath, says in _canary_plants():
+        try:
+            said = _canary_selftest({renderer: replacement})
+        except Exception as exc:  # noqa: BLE001 - a crash is this plant's failure, by name
+            failures.append(f"the canary run crashed on {name}: {type(exc).__name__}: {exc}")
+            continue
+        caught = [line for line in said if line.startswith(f"{relpath}:") and says in line]
+        if not caught:
+            failures.append(f"not caught by the canary run: {name}; it said {said[:3]}")
+        else:
+            print(f"gen-constants --selftest: comment plant caught by the canary run — {name}: {caught[0][:160]}")
+    return failures
+
+
+# ------------------------------------------------------------------ selftest: the script itself
+
+
+def _snapshot(tmp: Path) -> dict[str, bytes]:
+    """Every file under tmp and beside it in `outside`, by path (anything that
+    is neither a file nor a folder, by a marker, never read)."""
+    roots = [tmp, tmp.parent / "outside"]
+    return {f"{r.name}/{p.relative_to(r).as_posix()}": p.read_bytes() if p.is_file() else b"\0not a regular file"
+            for r in roots if r.is_dir() for p in sorted(r.rglob("*")) if not p.is_dir()}
+
+
+def _subprocess_selftest(tmp: Path) -> list[str]:
+    """The script run as CI runs it, from a copy of the tree with the scripts
+    beside it: a clean tree passes --check and --write; a planted fault makes
+    --check exit non-zero with its verdict line and --write exit non-zero
+    having written nothing."""
+    here = SCRIPT_PATH
+    scripts = {"scripts/fetch-v1/gen-constants.py": here,
+               "scripts/fetch-v1/schema_check.py": here.parent / "schema_check.py",
+               "scripts/signature-v2/vendor-vectors.py": here.parents[1] / "signature-v2" / "vendor-vectors.py"}
+    inject = _source_plant(lambda d: d["registry"].update(env_bases=COMMENT_INJECTION))
+    failures: list[str] = []
+    for label, plant, arg, want_rc, wants, writes_nothing in [
+        ("a clean tree, --check", None, "--check", 0, ["gen-constants: ok, every generated output"], False),
+        ("the comment injection, --check", inject, "--check", 1,
+         ["registry.env_bases is 'CHTYPES_BASES\\nfunc init()", "gen-constants: --check refused the tree, "], False),
+        ("the comment injection, --write", inject, "--write", 1,
+         ["gen-constants: registry.env_bases is 'CHTYPES_BASES\\nfunc init()"], True),
+        ("a link on the way to an output, --write", _link_plant("go/internal/ocifetch"), "--write", 1,
+         ["gen-constants: go/internal/ocifetch is a symbolic link on the way to"], True),
+        ("vendor-vectors.py, which it loads, a symbolic link, --check",
+         _link_plant("scripts/signature-v2/vendor-vectors.py"), "--check", 1,
+         ["gen-constants: scripts/signature-v2/vendor-vectors.py is a symbolic link on the way to "
+          "scripts/signature-v2/vendor-vectors.py; a module this script loads is a plain file"], True),
+        ("schema_check.py, which it loads, a symbolic link, --write", _link_plant("scripts/fetch-v1/schema_check.py"),
+         "--write", 1, ["gen-constants: scripts/fetch-v1/schema_check.py is a symbolic link on the way to "
+                        "scripts/fetch-v1/schema_check.py; a module this script loads is a plain file"], True),
+        ("the folder of a module it loads a symbolic link, --check", _link_plant("scripts/signature-v2"), "--check", 1,
+         ["gen-constants: scripts/signature-v2 is a symbolic link on the way to scripts/signature-v2/vendor-vectors.py"],
+         True),
+        # The script run through the link: its own path, not resolved, is
+        # what the link check walks.
+        ("scripts/ a symbolic link to a copy outside the tree, --check", _link_plant("scripts"), "--check", 1,
+         ["gen-constants: scripts is a symbolic link on the way to scripts/fetch-v1/schema_check.py"], True),
+        ("scripts/fetch-v1 a symbolic link to a copy outside the tree, --write", _link_plant("scripts/fetch-v1"),
+         "--write", 1, ["gen-constants: scripts/fetch-v1 is a symbolic link on the way to scripts/fetch-v1/schema_check.py"],
+         True),
+        ("a clean tree, --write", None, "--write", 0, ["gen-constants: wrote "], False),
+    ]:
+        _copy_tree_for_selftest(tmp)
+        for relpath, source in scripts.items():
+            (tmp / relpath).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, tmp / relpath)
+        if plant is not None:
+            plant(tmp)
+        before = _snapshot(tmp)
+        r = subprocess.run([sys.executable, "-I", "-B", str(tmp / "scripts/fetch-v1/gen-constants.py"), arg],
+                           capture_output=True, text=True, cwd=tmp)
+        said = (r.stdout + r.stderr).splitlines()
+        missing = [want for want in wants if not any(want in line for line in said)]
+        if r.returncode != want_rc or missing:
+            failures.append(f"{label}: exited {r.returncode}, not {want_rc}, or did not say {missing}: {said[-3:]}")
+        elif writes_nothing and _snapshot(tmp) != before:
+            failures.append(f"{label}: exited {r.returncode} but wrote")
+        else:
+            print(f"gen-constants --selftest: run as a script, {label}: exit {r.returncode}, said {wants[-1][:90]!r}")
+    _copy_tree_for_selftest(tmp)
+    return failures
+
+
+def _refused(problems: list[str], starts: str, contains: str) -> list[str]:
+    return [p for p in problems if p.startswith(starts) and contains in p]
+
+
+def _run_plants(tmp: Path, plants: list[tuple[str, Any, str, str]], write_too: bool) -> bool:
+    """Each plant, on a fresh copy: it must CHANGE the copy, and then the real
+    check (`check_tree`, what --check runs) must refuse with a message that
+    starts and contains as the plant says; with write_too, the real write
+    (`write_tree`, what --write runs) must refuse with that message as well.
+    Prints one line per plant; False on any miss."""
+
+    def snapshot() -> dict[str, bytes]:
+        return _snapshot(tmp)
+
+    for name, plant, starts, contains in plants:
+        _copy_tree_for_selftest(tmp)
+        if check_tree(tmp):
+            print(f"gen-constants --selftest: FAIL — no clean baseline before the plant: {name}", file=sys.stderr)
+            return False
+        before = snapshot()
+        plant(tmp)
+        if snapshot() == before:
+            print(f"gen-constants --selftest: FAIL — the plant changed nothing: {name}", file=sys.stderr)
+            return False
+        try:
+            problems = check_tree(tmp)
+        except Exception as exc:  # noqa: BLE001 - a crash is this plant's failure, by name
+            print(f"gen-constants --selftest: FAIL — --check crashed on {name}: {type(exc).__name__}: {exc}", file=sys.stderr)
+            return False
+        caught = _refused(problems, starts, contains)
+        if not caught:
+            print(
+                f"gen-constants --selftest: FAIL — not caught by --check: {name}; it said {problems}",
+                file=sys.stderr,
+            )
+            return False
+        if write_too:
+            planted = snapshot()
+            try:
+                write_tree(tmp)
+            except SystemExit as refusal:
+                lines = [line.removeprefix("gen-constants: ") for line in str(refusal).splitlines()]
+                if not _refused(lines, starts, contains):
+                    print(
+                        f"gen-constants --selftest: FAIL — --write refused {name} for another reason: {refusal}",
+                        file=sys.stderr,
+                    )
+                    return False
+                if snapshot() != planted:
+                    print(f"gen-constants --selftest: FAIL — --write refused {name} but wrote", file=sys.stderr)
+                    return False
+            except Exception as exc:  # noqa: BLE001 - a crash is this plant's failure, by name
+                print(f"gen-constants --selftest: FAIL — --write crashed on {name}: {type(exc).__name__}: {exc}",
+                      file=sys.stderr)
+                return False
+            else:
+                print(f"gen-constants --selftest: FAIL — --write did not refuse: {name}", file=sys.stderr)
+                return False
+        print(f"gen-constants --selftest: plant caught{' by --check and --write' if write_too else ' by --check'} — "
+              f"{name}: {caught[0][:200]}")
+    # Leave a clean copy behind, with the vendored file back in place.
+    _copy_tree_for_selftest(tmp)
+    return True
 
 
 def cmd_selftest() -> int:
     with tempfile.TemporaryDirectory(prefix="gen-constants-selftest-") as tmpdir:
-        tmp = Path(tmpdir)
+        # The copy is `tree`; a plant that links a path out of it moves the
+        # path into `outside`, beside it.
+        tmp = Path(tmpdir) / "tree"
+        tmp.mkdir()
         _copy_tree_for_selftest(tmp)
 
         baseline = check_tree(tmp)
@@ -1240,52 +5801,31 @@ def cmd_selftest() -> int:
             for p in baseline:
                 print(f"  {p}", file=sys.stderr)
             return 1
-
-        # 1. Flip a scalar value in the source without regenerating outputs:
-        # --check must now fail, because the outputs no longer match a fresh
-        # regeneration of the (now-different) source.
-        data = json.loads((tmp / SOURCE_RELPATH).read_text(encoding="utf-8"))
-        data["retry"]["attempts"] = data["retry"]["attempts"] + 1
-        (tmp / SOURCE_RELPATH).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-        drifted = check_tree(tmp)
-        if not drifted:
-            print("gen-constants --selftest: FAIL — flipping retry.attempts in the source was not caught",
+        real = check_tree(ROOT)
+        if real:
+            print(f"gen-constants --selftest: FAIL — the real tree does not pass --check, so plants prove nothing: {real}",
                   file=sys.stderr)
             return 1
 
-        # Restore and re-confirm the baseline, so the next case starts clean.
-        _copy_tree_for_selftest(tmp)
-        if check_tree(tmp):
-            print("gen-constants --selftest: FAIL — could not restore a clean baseline", file=sys.stderr)
+        both = _sigalg_plants() + _render_plants() + _fixture_key_plants()
+        check_only = _check_only_plants()
+        if not _run_plants(tmp, both, write_too=True) or not _run_plants(tmp, check_only, write_too=False):
+            return 1
+        if not _run_guard_plants(tmp) or not _run_patched_plants(tmp):
+            return 1
+        failures = (_write_failure_selftest(tmp) + _literal_selftest() + _canary_selftest()
+                    + _canary_plant_selftest() + _subprocess_selftest(tmp))
+        if failures:
+            for failure in failures:
+                print(f"gen-constants --selftest: FAIL — {failure}", file=sys.stderr)
             return 1
 
-        # 2. A test key id smuggled into trust.release_keys must be refused
-        # by validate(), independent of the schema.
-        data = json.loads((tmp / SOURCE_RELPATH).read_text(encoding="utf-8"))
-        data["trust"]["release_keys"].append(
-            {"keyid": data["test_keys"][0]["keyid"], "ed25519_hex": data["test_keys"][0]["ed25519_hex"]}
-        )
-        bad_problems = validate(data)
-        if not bad_problems:
-            print(
-                "gen-constants --selftest: FAIL — a test key id in trust.release_keys was not caught",
-                file=sys.stderr,
-            )
-            return 1
-
-        # 3. A test key whose trusted_by_default is not false must be refused.
-        data2 = json.loads((tmp / SOURCE_RELPATH).read_text(encoding="utf-8"))
-        data2["test_keys"][0]["trusted_by_default"] = True
-        bad_problems2 = validate(data2)
-        if not bad_problems2:
-            print(
-                "gen-constants --selftest: FAIL — trusted_by_default: true on a test key was not caught",
-                file=sys.stderr,
-            )
-            return 1
-
-    print("gen-constants --selftest: ok — a clean tree passes, drift in the source is caught, and a "
-          "test key cannot reach the default trust list")
+    print(f"gen-constants --selftest: ok — a clean tree passes, {len(both)} plants were refused by --check and by "
+          f"--write (writing nothing) with their own messages, {len(check_only)} drift plants by --check, "
+          f"{len(_guard_plants())} renderers that went wrong by --write before writing, {len(_patched_plants())} "
+          "replaced readers or pins by both, every escaper reads back, no value reaches a comment and "
+          f"{len(_canary_plants())} renderers writing one into a comment are named, and the script run as CI runs it "
+          "exits non-zero on a planted fault")
     return 0
 
 
@@ -1313,10 +5853,13 @@ def main(argv: list[str]) -> int:
     if problems:
         for p in problems:
             print(f"  {p}", file=sys.stderr)
-        print(f"gen-constants: the tree disagrees with a fresh regeneration ({len(problems)}); run --write",
-              file=sys.stderr)
+        print(f"gen-constants: --check refused the tree, {len(problems)} problem(s) above", file=sys.stderr)
         return 1
-    print("gen-constants: ok, every generated output and the guide's block match spec/fetch-v1/constants.json")
+    print(f"gen-constants: ok, every generated output and the guide's block match spec/fetch-v1/constants.json, "
+          "each default trust table holds exactly trust.release_keys and each test-key table exactly test_keys, "
+          "nothing else names a default trust list or holds a key, and the "
+          f"{len(FIXTURE_KEYS)} committed fixture keys (every key file under {FIXTURE_ROOT}) are as FIXTURE_KEYS "
+          "names them: the test keys exactly test_keys, none in a default trust list or a channel's own key")
     return 0
 
 

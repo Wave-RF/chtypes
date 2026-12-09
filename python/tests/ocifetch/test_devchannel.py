@@ -19,6 +19,7 @@ import chtypes._ocifetch._http as http_module
 from chtypes._abi2._decls import CHS_ABI_FINGERPRINT
 from chtypes._ocifetch import _channel
 from chtypes._ocifetch import _constants as C
+from chtypes._ocifetch._dsse import release_trusted_keys
 from chtypes._ocifetch._ensure import (
     Options,
     Request,
@@ -102,6 +103,59 @@ def test_the_dev_channel_pins_the_staging_base_and_key_alone() -> None:
     release = {k["ed25519_hex"] for k in C.RELEASE_KEYS}
     assert not release & {k.public_key.hex() for k in trust}, "the release key is trusted"
     assert _channel.channel_name() == "v2-dev" and _channel.abi() == 2
+
+
+# Written by hand, apart from every constant: a release key changes only with
+# these pins and scripts/fetch-v1/gen-constants.py's PINNED_RELEASE_KEY_IDS.
+STAGING_KEY_IDS = ["824345f9bcf8e5bf"]
+RELEASE_KEY_IDS = ["deb275922dbff76e"]
+
+
+def _key_id(key: bytes) -> str:
+    return hashlib.sha256(key).hexdigest()[:16]
+
+
+def test_the_default_trust_is_the_pinned_keys() -> None:
+    """The trust each channel's fetch path uses by default, against the key ids
+    above: the dev channel trusts the staging key alone; the release list, the
+    v1 contract and the production-v2 channel exactly the release key. Each
+    channel is read as the fetch layer reads it at run time (its own key list,
+    and the trust `Options().resolved_trusted_keys()` gives a call with no
+    options); each id is derived from the key's bytes as well as read from the
+    list; and each whole list is compared, so a key appended at load fails."""
+    assert [k["keyid"] for k in C.RELEASE_KEYS] == RELEASE_KEY_IDS
+    assert [_key_id(bytes.fromhex(k["ed25519_hex"])) for k in C.RELEASE_KEYS] == RELEASE_KEY_IDS
+    release = release_trusted_keys()
+    assert [k.keyid for k in release] == RELEASE_KEY_IDS
+    assert [_key_id(k.public_key) for k in release] == RELEASE_KEY_IDS
+    for name, use, want in (
+        ("the dev channel", _channel.use_dev_channel_for_tests, STAGING_KEY_IDS),
+        ("the v1 contract", _channel.use_fetch_v1_for_tests, RELEASE_KEY_IDS),
+        ("the production-v2 channel", _channel.use_prod_v2_for_tests, RELEASE_KEY_IDS),
+    ):
+        restore = use()
+        try:
+            keys = _channel.active().keys
+            trust = Options().resolved_trusted_keys()
+        finally:
+            restore()
+        assert [k["keyid"] for k in keys] == want, f"{name}'s key list, as declared"
+        assert [_key_id(bytes.fromhex(k["ed25519_hex"])) for k in keys] == want, (
+            f"{name}'s key list, derived from its keys"
+        )
+        assert [k.keyid for k in trust] == want, (
+            f"{name}'s trust for a call with no options, as declared"
+        )
+        assert [_key_id(k.public_key) for k in trust] == want, (
+            f"{name}'s trust for a call with no options, derived from its keys"
+        )
+    # The production-v2 channel trusts exactly the release list, key for key.
+    restore = _channel.use_prod_v2_for_tests()
+    try:
+        prod = [(k["keyid"], k["ed25519_hex"]) for k in _channel.active().keys]
+    finally:
+        restore()
+    assert prod == [(k["keyid"], k["ed25519_hex"]) for k in C.RELEASE_KEYS]
 
 
 def test_the_dev_channel_ignores_every_override_naming_each_once(
