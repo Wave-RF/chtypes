@@ -84,6 +84,99 @@ fn the_dev_channel_pins_the_staging_base_and_key() {
     }
 }
 
+/// Written by hand, apart from every constant: a release key changes only with
+/// these pins and scripts/fetch-v1/gen-constants.py's PINNED_RELEASE_KEY_IDS.
+const STAGING_KEY_IDS: &[&str] = &["824345f9bcf8e5bf"];
+const RELEASE_KEY_IDS: &[&str] = &["deb275922dbff76e"];
+
+/// sha256-first16hex over a key's raw bytes, derived here, apart from the
+/// fetch layer's own.
+fn key_id_of(key: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    hex(&Sha256::digest(key)[..8])
+}
+
+/// A channel the test reads: its name, the seam that selects it, and the key
+/// ids it must trust, exactly.
+type PinnedChannel = (
+    &'static str,
+    fn() -> channel::ChannelGuard,
+    &'static [&'static str],
+);
+
+fn key_bytes(key_hex: &str) -> Vec<u8> {
+    (0..key_hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&key_hex[i..i + 2], 16).expect("a key is hex"))
+        .collect()
+}
+
+/// The trust each channel's fetch path uses by default, against the key ids
+/// above: the dev channel trusts the staging key alone; the release list, the
+/// v1 contract and the production-v2 channel exactly the release key. Each
+/// channel is read as the fetch layer reads it at run time (its own key list,
+/// and the trust `dsse::trusted_keys` gives a call with no list); each id is
+/// derived from the key's bytes as well as read from the list; and each whole
+/// list is compared, so a key added at build or at load fails.
+#[test]
+fn the_default_trust_is_the_pinned_keys() {
+    let release = ocifetch::constants::RELEASE_KEYS;
+    let declared: Vec<&str> = release.iter().map(|k| k.keyid).collect();
+    assert_eq!(declared, RELEASE_KEY_IDS, "the release list, as declared");
+    let derived: Vec<String> = release
+        .iter()
+        .map(|k| key_id_of(&key_bytes(k.ed25519_hex)))
+        .collect();
+    assert_eq!(
+        derived, RELEASE_KEY_IDS,
+        "the release list, derived from its keys"
+    );
+    let channels: [PinnedChannel; 3] = [
+        (
+            "the dev channel",
+            channel::use_dev_channel_for_tests,
+            STAGING_KEY_IDS,
+        ),
+        (
+            "the v1 contract",
+            channel::use_fetch_v1_for_tests,
+            RELEASE_KEY_IDS,
+        ),
+        (
+            "the production-v2 channel",
+            channel::use_prod_v2_for_tests,
+            RELEASE_KEY_IDS,
+        ),
+    ];
+    for (name, select, want) in channels {
+        let _channel = select();
+        let keys = channel::active().keys;
+        let declared: Vec<&str> = keys.iter().map(|(id, _)| *id).collect();
+        assert_eq!(declared, want, "{name}'s key list, as declared");
+        let derived: Vec<String> = keys.iter().map(|(_, h)| key_id_of(&key_bytes(h))).collect();
+        assert_eq!(derived, want, "{name}'s key list, derived from its keys");
+        let trust = dsse::trusted_keys(None).expect("the default trust");
+        let declared: Vec<&str> = trust.iter().map(|k| k.keyid.as_str()).collect();
+        assert_eq!(
+            declared, want,
+            "{name}'s trust for a call with no list, as declared"
+        );
+        let derived: Vec<String> = trust.iter().map(|k| key_id_of(&k.key)).collect();
+        assert_eq!(
+            derived, want,
+            "{name}'s trust for a call with no list, derived from its keys"
+        );
+    }
+    // The production-v2 channel trusts exactly the release list, key for key.
+    let _prod = channel::use_prod_v2_for_tests();
+    let release: Vec<(&str, &str)> = release.iter().map(|k| (k.keyid, k.ed25519_hex)).collect();
+    assert_eq!(
+        channel::active().keys.to_vec(),
+        release,
+        "the production-v2 channel's key list is not the release list"
+    );
+}
+
 /// r6: no override. Every base, trust and unsigned option is ignored, and
 /// each is named exactly once per process, however many calls see it.
 #[test]
