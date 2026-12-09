@@ -91,6 +91,12 @@
       "heading": "On 26.3, a `-0.0` read by a CHECK, DEFAULT or MATERIALIZED expression can be stored as `+0.0` before the expression runs",
       "note": "no check is written for this entry: the divergence needs a MergeTree-family table whose existing data parts store that column sparsely, on a 26.3 server, which a check here cannot set up, and the checker that drove this register is retired. Retirement: on the artifact producer's measured re-run against the library build that ships the fix, never on CI.",
       "checks": []
+    },
+    {
+      "id": "negative-zero-263-filtered-batch-drops-row",
+      "heading": "On 26.3, a filtered batch preview drops a row whose float column holds `-0.0` when the filter reads that column",
+      "note": "no check is written for this entry: the divergence is on 26.3 only, and the checker that drove this register is retired. Retirement: on the artifact producer's measured re-run against the library build that ships the fix, never on CI.",
+      "checks": []
     }
   ]
 }
