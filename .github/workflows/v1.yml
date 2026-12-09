@@ -251,6 +251,11 @@ jobs:
         uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
         with:
           toolchain: ${{ matrix.toolchain == 'stable' && '1.100.1' || matrix.toolchain }}
+      - name: the Rust toolchain that runs is this leg's pin (release, commit or rust-version, host), with no override, cargo config or toolchain file
+        if: steps.runner_file.outputs.exists == 'true' && matrix.binding == 'rust'
+        env:
+          RUST_LEG: ${{ matrix.toolchain }}
+        run: scripts/assert-rust-toolchain.sh "$RUST_LEG"
 
       - name: install dependencies (the last step with network access)
         if: steps.runner_file.outputs.exists == 'true'
@@ -431,6 +436,9 @@ jobs:
         uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
         with:
           toolchain: "1.100.1"
+      - name: the Rust toolchain that runs is the pinned one (release, commit, host), with no override, cargo config or toolchain file
+        if: steps.runners.outputs.rust == 'true'
+        run: scripts/assert-rust-toolchain.sh stable
       - name: install dependencies for the bindings that have a runner
         run: |
           [ "${{ steps.runners.outputs.go }}" = true ] && (cd go && go mod download)
@@ -887,6 +895,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
         with:
           toolchain: "1.100.1"
+      - name: the Rust toolchain that runs is the pinned one (release, commit, host), with no override, cargo config or toolchain file
+        run: scripts/assert-rust-toolchain.sh stable
       # Derived, printed and asserted, never assumed: `announce` names the
       # major each binding is tested at, and `assert-layer` refuses unless the
       # binding's compiled-in generated layer is that major's.
@@ -1128,6 +1138,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
         with:
           toolchain: "1.100.1"
+      - name: the Rust toolchain that runs is the pinned one (release, commit, host), with no override, cargo config or toolchain file
+        run: scripts/assert-rust-toolchain.sh stable
       # Derived, printed and asserted, never assumed: `announce` names the
       # major each binding is tested at, and `assert-layer` refuses unless the
       # binding's compiled-in generated layer is that major's.
@@ -1489,6 +1501,11 @@ jobs:
         uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
         with:
           toolchain: ${{ matrix.toolchain == 'stable' && '1.100.1' || matrix.toolchain }}
+      - name: the Rust toolchain that runs is this leg's pin (release, commit or rust-version, host), with no override, cargo config or toolchain file
+        if: steps.gate.outputs.run == 'true' && matrix.binding == 'rust'
+        env:
+          RUST_LEG: ${{ matrix.toolchain }}
+        run: scripts/assert-rust-toolchain.sh "$RUST_LEG"
       - name: install dependencies
         if: steps.gate.outputs.run == 'true'
         run: |

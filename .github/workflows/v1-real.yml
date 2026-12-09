@@ -109,6 +109,9 @@ jobs:
         uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
         with:
           toolchain: "1.100.1"
+      - name: the Rust toolchain that runs is the pinned one (release, commit, host), with no override, cargo config or toolchain file
+        if: matrix.binding == 'rust'
+        run: scripts/assert-rust-toolchain.sh stable
       - name: what this leg runs against
         run: |
           echo "registry: $CHTYPES_ARTIFACTS_URL  line: $CHPLAY_LINE  version: $VERSION  binding: ${{ matrix.binding }}  platform: ${{ matrix.platform }}"
@@ -335,6 +338,9 @@ jobs:
         uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
         with:
           toolchain: "1.100.1"
+      - name: the Rust toolchain that runs is the pinned one (release, commit, host), with no override, cargo config or toolchain file
+        if: matrix.binding == 'rust'
+        run: scripts/assert-rust-toolchain.sh stable
       - name: install the binding's dependencies
         run: |
           case "${{ matrix.binding }}" in

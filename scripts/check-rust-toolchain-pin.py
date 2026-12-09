@@ -102,7 +102,7 @@ RUN_RULES = (
     (re.compile(r"\brustup\b"), "uses rustup, which installs or selects a toolchain"),
     (re.compile(r"RUSTUP_TOOLCHAIN"), "names RUSTUP_TOOLCHAIN, which overrides the installed toolchain"),
     (re.compile(r"\b(cargo|rustc|rustdoc)\s+[\"']?\+"), "overrides the toolchain with +<toolchain>"),
-    (re.compile(r"\brust-toolchain(\.toml)?\b(?!-)"), "names a toolchain file, which overrides the installed toolchain"),
+    (re.compile(r"\b(?<!assert-)rust-toolchain(\.toml)?\b(?!-)"), "names a toolchain file, which overrides the installed toolchain"),
 )
 
 

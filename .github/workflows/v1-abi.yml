@@ -393,6 +393,11 @@ jobs:
         uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
         with:
           toolchain: ${{ matrix.toolchain == 'msrv' && steps.msrv.outputs.version || matrix.toolchain == 'stable' && '1.100.1' || matrix.toolchain }}
+      - name: the Rust toolchain that runs is this leg's pin (release, commit or rust-version, host), with no override, cargo config or toolchain file
+        if: matrix.binding == 'rust'
+        env:
+          RUST_LEG: ${{ matrix.toolchain }}
+        run: scripts/assert-rust-toolchain.sh "$RUST_LEG"
 
       - name: run every ABI case through the binding against the stubs, and upload the report
         id: run
@@ -598,6 +603,8 @@ jobs:
         with:
           toolchain: "1.100.1"
           components: clippy, rustfmt
+      - name: the Rust toolchain that runs is the pinned one (release, commit, host), with no override, cargo config or toolchain file
+        run: scripts/assert-rust-toolchain.sh stable
       # Two steps, selftest first — the same shape as v1-abi-linked above and
       # ci.yml's check-linked-build.sh — so scripts/check-selftests-wired.py
       # sees this script's own --selftest actually invoked. The lane that
