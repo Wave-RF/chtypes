@@ -60,6 +60,8 @@ Not covered:
     toolchain never compiles into a consumer's build;
   - encodings outside ENCODINGS: UTF-16, XOR or other obfuscation, a key split
     across files, data compressed inside another format (a PNG, a PDF stream);
+  - a decimal key array with a number between its elements, such as one inside
+    a comment there, which is read as one more element;
   - `active` reached by `getattr`, through `importlib`, or through a module
     re-exporting it under another name;
   - the bytes of a fixture PRIVATE key inside a file of another name: this
@@ -121,10 +123,13 @@ ENCODINGS, per key K, in every member:
                       a split line
   0x-bytes            K among the bytes of the member's `0x..` and `\x..`
                       tokens, read in order
-  decimal-bytes       K inside a run of decimal integers 0-255, separated by
-                      commas or by whitespace alone (Go's `%v`), each with or
-                      without a Rust `u8`/`_u8` suffix; a value over 255 splits
-                      the run
+  decimal-bytes       K among the member's decimal integers 0-255 read in
+                      order, whatever separates them (commas, whitespace alone
+                      as Go's `%v` prints, a line break, a comment inside an
+                      array), each with or without a Rust `u8`/`_u8` suffix;
+                      a sentence's closing period does not end a run, a number
+                      inside a word or a dotted number (`1.5`) is not read,
+                      and a value over 255 splits the run
   base64, base64url   for each byte alignment of K inside a larger blob, the
                       run of characters that depends on K alone (so padded,
                       unpadded, PEM, SPKI and JWK forms are all found)
@@ -440,7 +445,7 @@ GUARDS = (
     "source-test-constraint", "source-outputs",
     "allowlist-reason", "allowlist-anchor", "allowlist-range", "allowlist-path", "allowlist-name",
     "tar-irregular", "zip-unreadable", "go-outside", "go-list-failed", "usage-only", "gate-sha",
-    "key-symlink", "ci-plant-changed", "decimal-split",
+    "key-symlink", "ci-plant-changed", "decimal-split", "decimal-period", "decimal-gaps",
 )
 DISABLED: set[str] = set()
 
@@ -593,15 +598,47 @@ NOT_HEX = re.compile(rb"[^0-9a-fA-F]+")
 NOT_B64 = re.compile(rb"[^A-Za-z0-9+/]+")
 NOT_B64URL = re.compile(rb"[^A-Za-z0-9_-]+")
 BYTE_TOKEN = re.compile(rb"0[xX]([0-9a-fA-F]{1,2})(?![0-9a-fA-F])|\\x([0-9a-fA-F]{2})")
-# A run of 16 or more decimal integers of up to three digits, each with an
-# optional Rust `u8`/`_u8` suffix, separated by a comma or by whitespace alone
-# (Go's `%v` of a byte slice: `[185 179 …]`). Exactly one separator form
-# matches between two elements, so a run that falls short fails fast.
-DECIMAL_RUN = re.compile(
-    rb"(?<![0-9A-Za-z_.])\d{1,3}(?:_?u8)?"
-    rb"(?:(?:\s*,\s*|\s+)\d{1,3}(?:_?u8)?(?![0-9A-Za-z_.])){15,}")
-# An element's own digits: never the `8` of a `u8` suffix.
-DECIMAL_TOKEN = re.compile(rb"(?<![0-9A-Za-z_])\d{1,3}")
+# A decimal integer read as one element of a byte run, with an optional Rust
+# `u8`/`_u8` suffix (its digits are group 1, never the `8` of `u8`): never
+# part of a word, a longer token or a dotted number (`1.5`, `1.2.3`), while a
+# sentence's closing period, or one before the number (`v.185`), is allowed.
+DECIMAL_TOKEN = re.compile(rb"(?<![0-9A-Za-z_])(?<!\d\.)(\d+)(?:_?u8)?(?![0-9A-Za-z_]|\.\d)")
+# The selftest's deletions only: an element with no period on either side, and
+# a run whose elements are separated by a comma or by whitespace alone.
+DECIMAL_TOKEN_NO_PERIOD = re.compile(rb"(?<![0-9A-Za-z_.])(\d+)(?:_?u8)?(?![0-9A-Za-z_.])")
+DECIMAL_SEPARATOR = re.compile(rb"\s*,\s*|\s+")
+
+
+def decimal_runs(data: bytes, shortest: int) -> list[tuple[bytes, list[int]]]:
+    """The member's decimal integers read in order as bytes, whatever lies
+    between them (a comma, whitespace, a line break, a comment inside an
+    array), cut at each value over 255: (a run's bytes, each byte's offset),
+    for each run of at least `shortest` bytes. One linear pass per member,
+    as the 0x leg reads its tokens."""
+    token = DECIMAL_TOKEN if on("decimal-period") else DECIMAL_TOKEN_NO_PERIOD
+    runs: list[tuple[bytes, list[int]]] = []
+    run, offs = bytearray(), []
+    end = -1
+    for t in token.finditer(data):
+        if not on("decimal-gaps") and end >= 0 and not DECIMAL_SEPARATOR.fullmatch(data, end, t.start()):
+            if len(run) >= shortest:
+                runs.append((bytes(run), offs))
+            run, offs = bytearray(), []
+        end = t.end()
+        digits = t.group(1).lstrip(b"0") or b"0"
+        if len(digits) > 3 or int(digits) > 255:
+            if not on("decimal-split"):
+                run, offs = bytearray(), []
+                break  # the guard deleted: a run holding a value over 255 is read not at all
+            if len(run) >= shortest:
+                runs.append((bytes(run), offs))
+            run, offs = bytearray(), []
+            continue
+        run.append(int(digits))
+        offs.append(t.start())
+    if len(run) >= shortest:
+        runs.append((bytes(run), offs))
+    return runs
 
 
 def offset_in_order(data: bytes, char: re.Pattern[bytes], k: int) -> int:
@@ -620,6 +657,7 @@ def scan_keys(data: bytes, needles: list[Needles]) -> list[tuple[int, str, str]]
     b64s: bytes | None = None
     b64u: bytes | None = None
     tokens: tuple[bytes, list[int]] | None = None
+    runs: list[tuple[bytes, list[int]]] | None = None
     for n in needles:
         kid = n.key.keyid
         found_hex = False
@@ -679,26 +717,12 @@ def scan_keys(data: bytes, needles: list[Needles]) -> list[tuple[int, str, str]]
             if i >= 0:
                 out.append((tokens[1][i], "0x-bytes", kid))
         if on("key-decimal"):
-            for m in DECIMAL_RUN.finditer(data):
-                toks = list(DECIMAL_TOKEN.finditer(m.group(0)))
-                # Split the run at a value over 255: only byte runs count.
-                seg, segoff = bytearray(), []
-                done = False
-                for t in toks + [None]:
-                    v = int(t.group(0)) if t is not None else 256
-                    if v <= 255 and t is not None:
-                        seg.append(v)
-                        segoff.append(m.start() + t.start())
-                        continue
-                    if t is not None and not on("decimal-split"):
-                        break  # the guard deleted: a run holding a value over 255 is read not at all
-                    i = bytes(seg).find(n.key.raw)
-                    if i >= 0:
-                        out.append((segoff[i], "decimal-bytes", kid))
-                        done = True
-                        break
-                    seg, segoff = bytearray(), []
-                if done:
+            if runs is None:
+                runs = decimal_runs(data, min(len(x.key.raw) for x in needles))
+            for vals, offs in runs:
+                i = vals.find(n.key.raw)
+                if i >= 0:
+                    out.append((offs[i], "decimal-bytes", kid))
                     break
     return out
 
@@ -1775,6 +1799,13 @@ def plants() -> list[Plant]:
     dec_u8_first = ", ".join(f"{b}u8" if i == 0 else str(b) for i, b in enumerate(K_TEST)).encode()
     dec_u8_under = ", ".join(f"{b}_u8" for b in K_TEST).encode()
     dec_spaced = " ".join(str(b) for b in K_TEST).encode()
+
+    def dec_comment(sep: bytes) -> bytes:
+        """The test key as a decimal array, `sep` (holding a comment) after
+        its 16th element."""
+        half = [str(b).encode() for b in K_TEST]
+        return b"[" + b", ".join(half[:16]) + sep + b", ".join(half[16:]) + b"]\n"
+
     std = base64.b64encode(b"\x00" + K_TEST)
     url = base64.urlsafe_b64encode(b"\x00\x00" + K_TEST).rstrip(b"=")
     pem = b"-----BEGIN PUBLIC KEY-----\n" + b"\n".join(
@@ -1793,6 +1824,15 @@ def plants() -> list[Plant]:
              "key-decimal"),
             ("decimal bytes inside a run split by values over 255", b"[300, " + dec + b", 400]\n", dec,
              "decimal-bytes", "decimal-split"),
+            ("decimal bytes in prose, the last one ending a sentence", b"The key bytes are " + dec + b".\n",
+             dec + b".", "decimal-bytes", "decimal-period"),
+            ("decimal bytes after a period", b"v." + dec + b"\n", b"v." + dec, "decimal-bytes", "decimal-period"),
+            ("decimal bytes, a // comment inside the array", dec_comment(b", // half\n"),
+             dec_comment(b", // half\n"), "decimal-bytes", "decimal-gaps"),
+            ("decimal bytes, a /* */ comment inside the array", dec_comment(b", /* half */ "),
+             dec_comment(b", /* half */ "), "decimal-bytes", "decimal-gaps"),
+            ("decimal bytes, a # comment inside the list", dec_comment(b",  # half\n    "),
+             dec_comment(b",  # half\n    "), "decimal-bytes", "decimal-gaps"),
             ("base64 at offset 1", b"x = '" + std + b"'\n", std, "base64", "key-base64"),
             ("base64url unpadded at offset 2", b"x = '" + url + b"'\n", url, "base64url", "key-base64"),
             ("base64 wrapped (PEM)", pem, pem, "base64-in-order", "key-base64-in-order"),
