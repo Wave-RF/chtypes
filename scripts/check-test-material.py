@@ -1803,17 +1803,23 @@ def selftest() -> int:
         # The gate.
         sha = "a" * 40
         rec = status_record(sha)
-        for res, st, want, name in (
-                ("success", rec, "PASS", ""), ("failure", rec, "FAIL", "job-result-failure"),
-                ("skipped", "", "FAIL", "job-result-skipped"), ("", "", "FAIL", "job-result-empty"),
-                ("success", "", "FAIL", "status-record-missing"),
-                ("success", status_record("b" * 40), "FAIL", "status-record-not-for-this-commit-or-malformed"),
-                ("success", rec + " ", "FAIL", "status-record-not-for-this-commit-or-malformed"),
+        for res, st, kind, want, name in (
+                ("success", rec, "this commit's", "PASS", ""), ("failure", rec, "this commit's", "FAIL", "job-result-failure"),
+                ("skipped", "", "no", "FAIL", "job-result-skipped"), ("", "", "no", "FAIL", "job-result-empty"),
+                ("success", "", "no", "FAIL", "status-record-missing"),
+                ("success", status_record("b" * 40), "another commit's", "FAIL", "status-record-not-for-this-commit-or-malformed"),
+                ("success", rec + " ", "a malformed", "FAIL", "status-record-not-for-this-commit-or-malformed"),
         ):
             r = run_gate([f"packages={res}"], st, sha)
-            expect(r.verdict == want and name in r.output(), f"gate {res}/{st!r}: want {want} {name}, got {r.output()}")
-        expect(run_gate(["packages=success", "packages=success"], rec, sha).verdict == "REFUSED", "gate: a repeated job result is refused")
-        expect(run_gate(["other=success"], rec, sha).verdict == "REFUSED", "gate: an unknown job is refused")
+            ok = r.verdict == want and name in r.output()
+            expect(ok, f"gate {res}/{st!r}: want {want} {name}, got {r.output()}")
+            if ok:
+                print(f"selftest: gate ok — packages={res or '(empty)'} with {kind} status record: {want}{' ' + name if name else ''}")
+        for results, what in ((["packages=success", "packages=success"], "a repeated job result"), (["other=success"], "an unknown job")):
+            ok = run_gate(results, rec, sha).verdict == "REFUSED"
+            expect(ok, f"gate: {what} is refused")
+            if ok:
+                print(f"selftest: gate ok — {what}: REFUSED")
         DISABLED.add("gate-result")
         mutant("gate-result", run_gate(["packages=failure"], rec, sha).verdict == "PASS", "gate: a failed packages job")
         DISABLED.discard("gate-result")
