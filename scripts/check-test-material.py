@@ -107,12 +107,15 @@ THE PACKAGES, and what "shipped" means for each:
            - go.mod;
            - every other non-test source file (GO_SOURCE_EXTS) found by
              walking go/ the way `./...` does (testdata/, folders starting
-             with `_` or `.`, and nested modules skipped), so a file only
-             another build configuration compiles (a tag of the consumer's
-             own, cgo off, `-race`) is read too. Such a `.go` file FAILs by
-             name as well: what it embeds or imports is never listed, so the
-             check cannot read it. A file no consumer compiles belongs under
-             testdata/ or a folder starting with `_`;
+             with `_` or `.`, and nested modules skipped), and every one
+             directly in the folder of a package any listing names, inside
+             go/, wherever that folder is (a `_…` or testdata/ folder, a
+             nested module), so a file only another build configuration
+             compiles (a tag of the consumer's own, cgo off, `-race`) is read
+             too. Such a `.go` file FAILs by name as well: what it embeds or
+             imports is never listed, so the check cannot read it. A file no
+             consumer compiles belongs under testdata/ or a folder starting
+             with `_`, in a package no listed package imports;
            - every file the floor's `chtypes_testseams` listing compiles that
              no untagged listing does and that is not a test seam, wherever
              it lies;
@@ -247,7 +250,8 @@ one where a single package cannot load, a nested module imported from inside
 and from outside the tree, a `/v2` module's nested module, a module at another
 path replaced by a folder inside and outside the tree, a module under the
 module's path from the module cache, a vendor/ folder holding a clean copy of
-a nested module, the folders the walk skips, a file the seams tag
+a nested module, the folders the walk skips, a file only a race build
+compiles in a `_fixtures` package a shipped file imports, a file the seams tag
 merely enables and a `_fixtures` package only it imports, tagged files that
 must pass and a missing seams file; every refusal path (a tar member that is
 neither a file, a folder nor a link, a zip member the reader cannot
@@ -486,7 +490,7 @@ GUARDS = (
     "key-base64-in-order", "key-raw", "key-id", "key-id-in-order", "switch", "hook",
     "import", "nested", "unread-compressed", "empty", "missing-format", "key-floor",
     "go-control", "go-union", "go-ports", "go-port-list", "go-list-e", "go-walk", "go-seam-expr", "go-tag-read",
-    "go-census-read", "go-nested-module", "go-nested-replace", "go-mod-readonly", "go-unlisted",
+    "go-census-read", "go-nested-module", "go-nested-replace", "go-mod-readonly", "go-listed-dirs", "go-unlisted",
     "gate-result", "gate-record",
     "source-test-constraint", "source-outputs",
     "allowlist-reason", "allowlist-anchor", "allowlist-range", "allowlist-path", "allowlist-name",
@@ -1169,6 +1173,22 @@ def go_walk(go_dir: str) -> set[str]:
     return out
 
 
+def go_listed_dir_files(dirs: set[str], real_root: str) -> set[str]:
+    """Every non-test source file directly in the folder of a package a
+    listing names, for each such folder inside go/ (`dirs` are realpaths),
+    whatever the walk skips there: a `_…` or testdata/ folder, a nested
+    module. A folder outside go/ is not read: its listed files are refused."""
+    out: set[str] = set()
+    for d in sorted(dirs):
+        if d != real_root and not d.startswith(real_root + os.sep):
+            continue
+        for name in os.listdir(d):
+            if (name.endswith(GO_SOURCE_EXTS) and not name.endswith("_test.go")
+                    and not os.path.isdir(os.path.join(d, name))):
+                out.add(os.path.normpath(os.path.join(d, name)))
+    return out
+
+
 GO_EXPR_TOKEN = re.compile(r"\s*(\(|\)|&&|\|\||!|[A-Za-z0-9_.]+)")
 
 
@@ -1255,6 +1275,7 @@ def read_go_package(go_dir: str, problems: list[str]) -> Package | None:
     tagged: set[str] = set()
     not_clean: list[GoListing] = []
     packages: set[str] = set()
+    listed_dirs: set[str] = set()  # the folder of every package any listing names
     for i, ls in enumerate(listings):
         if not ls.clean:
             # A port that does not list cleanly is one a consumer's build
@@ -1266,6 +1287,7 @@ def read_go_package(go_dir: str, problems: list[str]) -> Package | None:
             if i < len(configs):
                 not_clean.append(ls)
         nested |= {p["Module"].get("Path", "") for p in ls.pkgs if not p["Module"].get("Main")}
+        listed_dirs |= {os.path.realpath(p["Dir"]) for p in ls.pkgs if p.get("Dir")}
         if i >= len(configs):
             tagged |= go_files(ls.pkgs, GO_COMPILED_FIELDS)
             continue
@@ -1281,10 +1303,13 @@ def read_go_package(go_dir: str, problems: list[str]) -> Package | None:
         + f"; {len(packages)} packages, {len(compiled)} files compiled in their union")
     tag_only = tagged - compiled
     seams = {f for f in tag_only if is_seam(f)}
-    # Read beyond the listing: every non-test file the walk finds, and every
-    # file the tagged listing compiles that is not a seam (a package only such
-    # a file imports included, wherever it lies), less what is compiled.
+    # Read beyond the listing: every non-test file the walk finds and every
+    # one in a listed package's folder, and every file the tagged listing
+    # compiles that is not a seam (a package only such a file imports
+    # included, wherever it lies), less what is compiled.
     walked = go_walk(go_dir) if on("go-walk") else set()
+    if on("go-listed-dirs"):
+        walked |= go_listed_dir_files(listed_dirs, real_root)
     tag_read = tag_only - seams if on("go-tag-read") else set()
     extra = (walked | tag_read) - compiled - seams
     rel = lambda p: os.path.relpath(p, real_root)  # noqa: E731
@@ -2119,14 +2144,21 @@ def plants() -> list[Plant]:
             ("Go: a windows-only file holding the key", b"//go:build windows\n\npackage p\n\nconst k = \"" + th.encode() + b"\"\n",
              th.encode(), "FAIL", (f"p/zz.go:5 key hex {kt}",), ()),
             # Only a build that sets a tag of its own compiles this file: the
-            # listing names it on no port, and the walk reads it.
+            # listing names it on no port, and the walk reads it (as does the
+            # rule that reads a listed package's folder).
             ("Go: a file only a tag no port sets compiles, holding the key",
              b"//go:build chtypes_extra\n\npackage p\n\nconst k = \"" + th.encode() + b"\"\n",
-             th.encode(), "FAIL", (f"p/zz.go:5 key hex {kt}",), ("go-walk",)),
+             th.encode(), "FAIL", (f"p/zz.go:5 key hex {kt}",), ()),
             ("Go: a test-seams file holding the key passes", b"//go:build chtypes_testseams\n\npackage p\n\nconst k2 = \"" + th.encode() + b"\"\n",
              th.encode(), "PASS", ("p/seams.go, p/zz.go",), ()),
     ):
         P.append(Plant(label, "go", {"p/zz.go": content}, needle, exp, names, guards))
+    # A whole package only that tag compiles: no listing names its folder, so
+    # the walk alone reads it.
+    P.append(Plant("Go: a package only a tag no port sets compiles, holding the key", "go",
+                   {"internal/extra/e.go": b"//go:build chtypes_extra\n\npackage extra\n\nconst k = \""
+                                           + th.encode() + b"\"\n"},
+                   th.encode(), "FAIL", (f"internal/extra/e.go:5 key hex {kt}",), ("go-walk",)))
     # A file only a `-race` build compiles, embedding a file: no listing
     # names either, so the .go file FAILs by name, whatever it embeds.
     P.append(Plant("Go: a file only a race build compiles, embedding a file", "go",
@@ -2134,6 +2166,24 @@ def plants() -> list[Plant]:
                     "p/zz.bin": b"no key here\n"},
                    b"//go:build race", "FAIL", ("p/zz_race.go go-file not-compiled-by-any-listing -",),
                    ("go-unlisted",)))
+    # The same inside a package in a folder the walk skips (`_fixtures/`),
+    # which a shipped file imports: the folder of every listed package is
+    # read, so a file there that only a race build compiles is read too, and
+    # FAILs by name.
+    fx_uses = {"p/uses.go": b"package p\n\nimport \"example.com/selftest/_fixtures\"\n\nvar _ = fixtures.K\n",
+               "_fixtures/keys.go": b"package fixtures\n\nconst K = 1\n"}
+    P.append(Plant("Go: a race-only file holding the key, in a `_fixtures` package a shipped file imports", "go",
+                   dict(fx_uses, **{"_fixtures/zz_race.go": b"//go:build race\n\npackage fixtures\n\nconst R = \""
+                                                           + th.encode() + b"\"\n"}),
+                   th.encode(), "FAIL", (f"_fixtures/zz_race.go:5 key hex {kt}",
+                                         "_fixtures/zz_race.go go-file not-compiled-by-any-listing -"),
+                   ("go-listed-dirs",)))
+    P.append(Plant("Go: a race-only file embedding a file, in a `_fixtures` package a shipped file imports", "go",
+                   dict(fx_uses, **{"_fixtures/zz_race.go": b"//go:build race\n\npackage fixtures\n\nimport _ \"embed\"\n\n"
+                                                           b"//go:embed k.hex\nvar k string\n",
+                                    "_fixtures/k.hex": th.encode() + b"\n"}),
+                   b"//go:embed k.hex", "FAIL", ("_fixtures/zz_race.go go-file not-compiled-by-any-listing -",),
+                   ("go-listed-dirs",)))
     # A file only a darwin build embeds: no walk reads a .txt, so only the
     # darwin listing names it.
     P.append(Plant("Go: a file embedded only on darwin holding the key", "go",
@@ -2155,17 +2205,24 @@ def plants() -> list[Plant]:
     # A file the seams tag merely enables, importing a package in a folder the
     # walk skips: the tagged listing compiles both, so both are read. Under
     # `|| windows`, and under a tag no platform sets (only the tagged listing
-    # compiles that one).
+    # compiles that one; its package's folder is read as well, so two rules
+    # read `_fixtures/keys.go`).
     fixtures = {"_fixtures/keys.go": b"package fixtures\n\nconst K = \"" + th.encode() + b"\"\n"}
     for label, expr, guards in (
             ("Go: a `_fixtures` package only a `chtypes_testseams || windows` file imports", b"windows", ()),
-            ("Go: a `_fixtures` package only a `chtypes_testseams || chtypes_extra` file imports", b"chtypes_extra",
-             ("go-tag-read",)),
+            ("Go: a `_fixtures` package only a `chtypes_testseams || chtypes_extra` file imports", b"chtypes_extra", ()),
     ):
         P.append(Plant(label, "go", dict(fixtures, **{
             "p/zz.go": b"//go:build chtypes_testseams || " + expr + b"\n\npackage p\n\n"
                        b"import \"example.com/selftest/_fixtures\"\n\nvar _ = fixtures.K\n"}),
             th.encode(), "FAIL", (f"_fixtures/keys.go:3 key hex {kt}",), guards))
+    # What only such a file embeds: no walk reads a .txt, so only the tagged
+    # listing names it.
+    P.append(Plant("Go: a file embedded only by a `chtypes_testseams || chtypes_extra` file, holding the key", "go",
+                   {"p/zz.go": b"//go:build chtypes_testseams || chtypes_extra\n\npackage p\n\nimport _ \"embed\"\n\n"
+                               b"//go:embed zz.txt\nvar zz string\n",
+                    "p/zz.txt": th.encode() + b"\n"},
+                   th.encode(), "FAIL", (f"p/zz.txt:1 key hex {kt}",), ("go-tag-read",)))
     P.append(Plant("Go: a conjunction with the test-seams tag passes", "go",
                    {"p/zz.go": b"//go:build linux && (chtypes_testseams && !windows)\n\npackage p\n\n"
                                b"// see UseDevChannelForTests\n"},
@@ -2528,18 +2585,19 @@ def selftest() -> int:
         # tagged files' reading deleted, the file only they import is named
         # and not read, and the run is refused; with the census check deleted
         # as well, it passes. The unlisted-file rule would FAIL the importing
-        # file by name and outrank the refusal, so it is off here.
+        # file by name and outrank the refusal, and the listed-folder rule
+        # would read the file, so both are off here.
         p = next(p for p in all_plants
                  if p.label == "Go: a `_fixtures` package only a `chtypes_testseams || chtypes_extra` file imports")
         path = build_pkg(os.path.join(pk, "census-read"), "go", plant_files(p), "plant-go")
-        DISABLED.update({"go-tag-read", "go-unlisted"})
+        DISABLED.update({"go-tag-read", "go-unlisted", "go-listed-dirs"})
         r = check_one(root, "go", path)
         said = "the census names _fixtures/keys.go as read, but it was not read"
         expect(r.verdict == "REFUSED" and said in r.output(),
                f"census-read: with the tagged files unread, want REFUSED naming {said!r}, got {r.output()}")
         DISABLED.add("go-census-read")
         rm = check_one(root, "go", path)
-        DISABLED.difference_update({"go-tag-read", "go-census-read", "go-unlisted"})
+        DISABLED.difference_update({"go-tag-read", "go-census-read", "go-unlisted", "go-listed-dirs"})
         started += 2
         mutant("go-census-read", rm.verdict == "PASS", "a census line naming a file as read that was not read")
 
