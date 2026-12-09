@@ -132,7 +132,7 @@ func TestRealBinarySpeaksTheDevChannel(t *testing.T) {
 	// The second plant is a real build of this command with the seams tag:
 	// the guard must name the tag in its build settings, so a real binary
 	// built that way can never pass.
-	tagged := filepath.Join(t.TempDir(), exe("chtypes-tagged"))
+	tagged := filepath.Join(t.TempDir(), exe("tagged-cli"))
 	taggedBuild := exec.CommandContext(t.Context(), "go", "build", "-tags="+seams.tag, "-o", tagged, ".")
 	taggedBuild.Env = withoutGOFLAGS(os.Environ())
 	if out, err := taggedBuild.CombinedOutput(); err != nil {
