@@ -85,6 +85,12 @@
       "heading": "Some inserts that exceed the server's partition limit, or hit a check that depends on how rows are grouped into blocks, are accepted",
       "note": "no check is written for this entry: most of its rows need chs_preview_insert, async_insert=1 or per-call block settings, which a check here does not drive, and the checker that drove this register is retired. Retirement: each row on the artifact producer's measured re-run against the library build that ships its fix, and the entry with its last row, never on CI.",
       "checks": []
+    },
+    {
+      "id": "negative-zero-263-parts-over-accept",
+      "heading": "On 26.3, a `-0.0` read by a CHECK, DEFAULT or MATERIALIZED expression can be stored as `+0.0` before the expression runs",
+      "note": "no check is written for this entry: the divergence needs a MergeTree-family table whose existing data parts store that column sparsely, on a 26.3 server, which a check here cannot set up, and the checker that drove this register is retired. Retirement: on the artifact producer's measured re-run against the library build that ships the fix, never on CI.",
+      "checks": []
     }
   ]
 }
