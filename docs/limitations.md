@@ -421,24 +421,24 @@ The same holds for a `DEFAULT` expression. An empty table, a table whose parts d
 
 **Fix**: the 2.0.0 library declines such a row when the answer depends on the zero's sign.
 
-### On 26.3, a filtered batch preview drops a row whose float column holds `-0.0` when the filter reads that column
+### On 26.3, a filtered batch preview declines a row whose float column holds `-0.0` when the filter reads that column
 
-**On `26.3`: a row the server stores is missing from the preview, in build 2.0.0-dev.15, through `chs_preview_batch` with a filter.** A row whose non-Nullable `Float32` or `Float64` column holds `-0.0` is dropped from a batch preview whose filter reads that column, even a filter that every value passes, such as `v >= -1e300`. A `26.3` server running `INSERT INTO t SELECT * FROM input(…) WHERE <filter>` keeps the row, and so does `chs_preview_insert`.
+**On `26.3`: a row the server stores is declined, in build 2.0.0-dev.15, through `chs_preview_batch` with a filter and through `chs_filter_eval_block`.** A row whose non-Nullable `Float32` or `Float64` column holds `-0.0` is declined by a batch preview whose filter reads that column, even a filter that every value passes, such as `v >= -1e300`: the preview returns every row, and that row's verdict is `d`, a decline with the reason `float-negative-zero-sparse-default`, instead of an answer. A filtered export leaves the row out and counts it in `rows_cut`. `chs_filter_eval_block` over a parsed block declines it too. A `26.3` server running `INSERT INTO t SELECT * FROM input(…) WHERE <filter>` keeps the row, and so does `chs_preview_insert`.
 
 The table is `(id UInt32, v Float64, f Float32) ENGINE = MergeTree ORDER BY id`, at `async_insert=0`, with a `JSONEachRow` body of three rows: `{"id":0,"v":-0.0,"f":-0.0}`, `{"id":1,"v":0.0,"f":0.0}` and `{"id":2,"v":1.5,"f":-1.5}`.
 
-| filter            | ids a `26.3` server stores | ids `chs_preview_batch` keeps | ids `chs_preview_insert` keeps |
-| ----------------- | -------------------------- | ----------------------------- | ------------------------------ |
-| `v >= -1e300`     | 0, 1, 2                    | 1, 2                          | 0, 1, 2                        |
-| `f >= -1e30`      | 0, 1, 2                    | 1, 2                          | 0, 1, 2                        |
-| `v = 0`, `v <= 0` | 0, 1                       | 1                             | 0, 1                           |
-| `id >= 0`         | 0, 1, 2                    | 0, 1, 2                       | 0, 1, 2                        |
+| filter            | ids a `26.3` server stores | `chs_preview_batch`    | ids `chs_preview_insert` keeps |
+| ----------------- | -------------------------- | ---------------------- | ------------------------------ |
+| `v >= -1e300`     | 0, 1, 2                    | keeps 1, 2; declines 0 | 0, 1, 2                        |
+| `f >= -1e30`      | 0, 1, 2                    | keeps 1, 2; declines 0 | 0, 1, 2                        |
+| `v = 0`, `v <= 0` | 0, 1                       | keeps 1; declines 0    | 0, 1                           |
+| `id >= 0`         | 0, 1, 2                    | keeps 0, 1, 2          | 0, 1, 2                        |
 
-A filter that does not read the float column keeps the row. On `26.8`, `26.9` and `26.10`, in these cells, both calls keep the row as the server does. Other types (`BFloat16`, `Nullable`, elements of a `Tuple` or an `Array`), other body formats, and `async_insert=1` have not been measured.
+A filter that does not read the float column, and a `Nullable(Float64)` column, are answered as the server answers. On `26.8`, `26.9` and `26.10`, in these cells, both calls keep the row as the server does. Other types (`BFloat16`, elements of a `Tuple` or an `Array`), other body formats, and `async_insert=1` have not been measured.
 
-**Measured**: by the artifact producer, against the published 2.0.0-dev.15 packages fetched as a consumer fetches them, on `26.3`, `26.8`, `26.9` and `26.10`.
+**Measured**: by the artifact producer, against the published 2.0.0-dev.15 packages fetched as a consumer fetches them, on `26.3`, `26.8`, `26.9` and `26.10`; and on darwin-arm64 through the Go binding, against the same packages, on `26.3` and `26.8`.
 
-**Fix**: the 2.0.0 library keeps such a row.
+**Fix**: the 2.0.0 library answers such a row as the server does.
 
 ### A filter that the server refuses only when it reads the body in parallel segments is accepted
 

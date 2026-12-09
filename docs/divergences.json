@@ -93,8 +93,8 @@
       "checks": []
     },
     {
-      "id": "negative-zero-263-filtered-batch-drops-row",
-      "heading": "On 26.3, a filtered batch preview drops a row whose float column holds `-0.0` when the filter reads that column",
+      "id": "negative-zero-263-filtered-batch-declines-row",
+      "heading": "On 26.3, a filtered batch preview declines a row whose float column holds `-0.0` when the filter reads that column",
       "note": "no check is written for this entry: the divergence is on 26.3 only, and the checker that drove this register is retired. Retirement: on the artifact producer's measured re-run against the library build that ships the fix, never on CI.",
       "checks": []
     },
