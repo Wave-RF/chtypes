@@ -29,7 +29,10 @@ section can show another; --write-sources writes it. The folder itself,
 SHA256SUMS and SOURCES.md must be plain (no symbolic link, and no folder where
 a file belongs), and so must every folder on the way to the vectors folder from
 the repository root (with --dir, when the folder lies in the repository as
-written; a folder elsewhere is checked from itself down). The exit code is the
+written; a folder elsewhere is checked from itself down). vendor-vectors.py is
+loaded as a module only when no component from the repository root down to it,
+the file included, is a symbolic link; otherwise the pins cannot be read, which
+fails the check. The exit code is the
 verdict: 0 only when the check passed (or, for --selftest, when every planted
 fault was caught with its own message, and the script run on a planted copy
 exited non-zero with its verdict). Standard library only.
@@ -55,8 +58,28 @@ LINE = re.compile(r"([0-9a-f]{64})  (.+)")
 NAME = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*")
 
 
+def linked_module_component(vendor_script):
+    """The first of scripts/, scripts/signature-v2/ and vendor-vectors.py itself,
+    below the repository root the script sits in, that is a symbolic link, as a
+    path relative to that root; or None."""
+    vendor_script = Path(vendor_script)
+    root = vendor_script.parents[2]
+    here = root
+    for part in vendor_script.relative_to(root).parts:
+        here = here / part
+        if here.is_symlink():
+            return here.relative_to(root).as_posix()
+    return None
+
+
 def load_vendor(vendor_script=VENDOR_SCRIPT):
-    """vendor-vectors.py, loaded as a module."""
+    """vendor-vectors.py, loaded as a module. No component from the repository
+    root down to it, the file included, may be a symbolic link: a module that
+    is not a plain file in the tree is never run."""
+    linked = linked_module_component(vendor_script)
+    if linked:
+        raise ValueError(f"{linked} is a symbolic link on the way to scripts/signature-v2/vendor-vectors.py; a module "
+                         "this script loads is a plain file in the tree, so it was not loaded")
     spec = importlib.util.spec_from_file_location("vendor_vectors", vendor_script)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -446,10 +469,26 @@ def selftest(source, root=None):
             (root / relpath).symlink_to(outside)
         return plant
 
+    def module_linked(relpath):
+        # vendor-vectors.py, or a folder on the way to it, moved out of the copy
+        # and linked back: the module still loads the same through the link.
+        def plant(_d, script):
+            root = script.parents[2]
+            outside = root.parent / ("outside-" + Path(relpath).name)
+            (root / relpath).rename(outside)
+            (root / relpath).symlink_to(outside)
+        return plant
+
+    module_refused = "vendor-vectors.py: the pinned sums cannot be read: ValueError: "
     plants += (
         ("tests/fixtures/signature-v2 a symbolic link", linked_up("tests/fixtures/signature-v2"),
          "tests/fixtures/signature-v2 is a symbolic link on the way to the vectors folder"),
         ("tests/ a symbolic link", linked_up("tests"), "tests is a symbolic link on the way to the vectors folder"),
+        ("vendor-vectors.py, which it loads, a symbolic link", module_linked("scripts/signature-v2/vendor-vectors.py"),
+         f"{module_refused}scripts/signature-v2/vendor-vectors.py is a symbolic link on the way to "
+         "scripts/signature-v2/vendor-vectors.py; a module this script loads is a plain file"),
+        ("scripts/ a symbolic link, on the way to the module it loads", module_linked("scripts"),
+         f"{module_refused}scripts is a symbolic link on the way to scripts/signature-v2/vendor-vectors.py"),
     )
 
     def copy_of(tmp):
@@ -469,7 +508,9 @@ def selftest(source, root=None):
             repo, work, script = copy_of(tmp)
             def on_the_way():
                 parts = Path(VECTORS_RELPATH).parts
-                return tuple((repo.joinpath(*parts[:i])).is_symlink() for i in range(1, len(parts) + 1))
+                vectors = tuple((repo.joinpath(*parts[:i])).is_symlink() for i in range(1, len(parts) + 1))
+                module = tuple(p.is_symlink() for p in (repo / "scripts", script.parent, script))
+                return vectors + module
 
             before = (snapshot(work), script.read_bytes(), on_the_way())
             plant(work, script)
@@ -527,6 +568,8 @@ def selftest(source, root=None):
         ("--write-sources over a wrong SOURCES.md", sources_comment, ["--write-sources"], 0, "check-vectors: ok, "),
         ("--write-sources through a linked folder", linked_up("tests/fixtures/signature-v2"), ["--write-sources"], 1,
          "check-vectors: FAIL tests/fixtures/signature-v2 is a symbolic link on the way to SOURCES.md"),
+        ("vendor-vectors.py, which it loads, a symbolic link", module_linked("scripts/signature-v2/vendor-vectors.py"),
+         [], 1, f"check-vectors: FAIL {module_refused}scripts/signature-v2/vendor-vectors.py is a symbolic link"),
     ):
         with tempfile.TemporaryDirectory() as tmp:
             repo, work, script = copy_of(tmp)
