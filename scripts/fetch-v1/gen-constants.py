@@ -2543,7 +2543,7 @@ def _link_plant(relpath: str) -> Any:
     return apply
 
 
-# The reviewed injection: a newline ends the Go line comment the value used to
+# An injection: a newline ends the Go line comment the value used to
 # be written into, and the rest is package-level Go that adds the test key to
 # the default trust list at init.
 COMMENT_INJECTION = (
