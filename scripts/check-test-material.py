@@ -1026,12 +1026,15 @@ def requires_seams_tag(expr: str) -> bool:
 
     def implies(t: list[str]) -> bool:
         while len(t) >= 2 and t[0] == "(":
-            depth = 0
+            # The token that closes the opening parenthesis; an unbalanced
+            # one closes at the end.
+            depth, close = 0, len(t) - 1
             for j, x in enumerate(t):
                 depth += (x == "(") - (x == ")")
                 if depth == 0:
+                    close = j
                     break
-            if j != len(t) - 1:
+            if close != len(t) - 1:
                 break
             t = t[1:-1]
         parts: list[list[str]] = [[]]
