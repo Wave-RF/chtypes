@@ -2232,9 +2232,11 @@ def selftest() -> int:
         # The CI plants: green on clean packages, red when a control already fails.
         r = run_ci_plants(root, controls)
         expect(r.verdict == "PASS", f"ci-plants on clean packages: {r.output()}")
-        # CI's Go problem matcher annotates any `<path>.go: <message>` line as
-        # an error, in a green run too.
-        expect(not re.search(r"\.go:\s", r.output()), f"ci-plants: a line shaped `<path>.go: …`: {r.output()}")
+        # CI's Go problem matcher annotates any `<path>.go: <message>` or
+        # `<path>.go:<line>:<column>: <message>` line as an error, in a green
+        # run too; one number (`<path>.go:<line>: `) is refused as well.
+        expect(not re.search(r"\.go:(\d+:(\d+:)?)?\s", r.output()),
+               f"ci-plants: a line shaped `<path>.go:[<line>:[<column>:]] …`: {r.output()}")
         dirty = dict(controls)
         dirty["npm"] = build_pkg(os.path.join(pk, "dirty"), "npm", dict(CLEAN["npm"], **{"package/dist/k.js": K_TEST.hex().encode()}), "d")
         r = run_ci_plants(root, dirty)
