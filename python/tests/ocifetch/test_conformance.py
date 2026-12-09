@@ -40,12 +40,17 @@ import pytest
 
 import chtypes._ocifetch._ensure as _ensure_module
 import chtypes._ocifetch._http as _http_module
+from _fetch_seams import (
+    fixture_trusted_keys,
+    reset_revocation_memo_for_tests,
+    use_own_fingerprint_for_tests,
+    use_prod_v2_for_tests,
+)
 from chtypes.__main__ import _published_tags
 from chtypes._ocifetch import _channel
 from chtypes._ocifetch import _constants as C
 from chtypes._ocifetch._dsse import (
     TrustedKey,
-    fixture_trusted_keys,
     release_trusted_keys,
     verify_bundle,
 )
@@ -55,7 +60,6 @@ from chtypes._ocifetch._ensure import (
     check_installed,
     ensure,
     fetch_signed,
-    reset_revocation_memo_for_tests,
     resolve_installed,
 )
 from chtypes._ocifetch._errors import ArtifactMissingError, FetchError
@@ -671,7 +675,7 @@ def _run_case(
     # The dev channel's alias step (docs/guides/fetch-v1.md §3), under the
     # case's fixture fingerprint; a null one leaves the v1 contract as it is.
     restore_alias = (
-        _channel.use_own_fingerprint_for_tests(req["own_fingerprint"])
+        use_own_fingerprint_for_tests(req["own_fingerprint"])
         if req["own_fingerprint"] is not None
         else None
     )
@@ -892,7 +896,7 @@ def test_conformance(
     # are that contract's specification. The ABI v2 dev channel narrows it, and
     # its own rules (r5, r6) are test_devchannel.py. The prod-v2 corpus runs
     # under the production generation-2 channel.
-    restore = _channel.use_prod_v2_for_tests() if corpus.name == "prod-v2" else None
+    restore = use_prod_v2_for_tests() if corpus.name == "prod-v2" else None
     try:
         _run_corpus(
             corpus,
@@ -1571,7 +1575,7 @@ def test_plant_last_open_is_judged(
         return warnings
 
     monkeypatch.setattr(sys.modules[__name__], "check_installed", last_check_answers_ok)
-    restore = _channel.use_prod_v2_for_tests()
+    restore = use_prod_v2_for_tests()
     try:
         run = _planted_run(
             short,

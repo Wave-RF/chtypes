@@ -11,7 +11,7 @@ import { UsageError } from '../src/abi2/errors.js';
 import { withEnvironment } from '../src/env.js';
 import { RELEASE_KEYS } from '../src/ocifetch/constants.gen.js';
 import type { FetchV1Options } from '../src/ocifetch/index.js';
-import { useDevChannelForTests, useFetchV1ForTests } from '../src/ocifetch/channel.js';
+import { useDevChannelForTests, useFetchV1ForTests } from './support/active.js';
 
 // This file tests the v1 fetch contract that the ABI v2 dev channel narrows
 // (src/ocifetch/channel.ts): its fixtures name their own registry and key, and

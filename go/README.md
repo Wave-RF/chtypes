@@ -139,7 +139,9 @@ if errors.Is(err, context.DeadlineExceeded) {
 
 ## Tests
 
-`go test ./...`. Every test that needs the ABI v2 test stub (`CHTYPES_ABI2_STUBS`, the `v2/` directory `scripts/abi-v1/build-stubs.sh --out DIR` writes) skips loudly by name without it.
+`go test -tags chtypes_testseams ./...`, and `go vet -tags chtypes_testseams ./...`. The tag compiles in the fetch layer's test-only channel selectors (`internal/ocifetch/seams.go`), which this module's own tests use. A build without it, which is every consumer's, has none of them. A plain `go test ./...` therefore fails to compile, by design. Pass the tag on the command line, never through `GOFLAGS`, and never to `go build` or `go install`: a `GOFLAGS` tag reaches every go command, including a build that should be a consumer's. In an editor, give gopls `"buildFlags": ["-tags=chtypes_testseams"]`. `go/.golangci.yml` names the tag itself.
+
+Every test that needs the ABI v2 test stub (`CHTYPES_ABI2_STUBS`, the `v2/` directory `scripts/abi-v1/build-stubs.sh --out DIR` writes) skips loudly by name without it.
 
 ## Documentation
 

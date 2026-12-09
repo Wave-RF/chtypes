@@ -76,7 +76,23 @@ jobs:
           scripts/release-channel.sh gate go "$TAG" "$RELEASE_DRY_RUN"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: { go-version-file: go/go.mod }
-      - run: cd go && go build ./... && go vet ./...
+      - run: cd go && go build ./... && go vet -tags chtypes_testseams ./...
+      # The built-package check (scripts/check-test-material.py) on Go's
+      # equivalent of the uploaded file. Go uploads no file: the module proxy
+      # serves a zip of the tagged commit's go/ tree, test source included by
+      # design, and a consumer's build compiles only part of it. So what ships
+      # is the tagged commit's compiled file set: every file `go list -deps`
+      # names on linux/amd64, linux/arm64 and darwin/arm64, with no tag and
+      # with chtypes_linked, embedded files included, less the files only the
+      # test-seams tag compiles. That is what the check reads, from this
+      # checkout of the tag, before any step below writes into go/.
+      - name: no fixture key or test switch in the files a consumer's build compiles (Go's equivalent of the uploaded file)
+        run: |
+          rc=0
+          scripts/check-test-material.py --only go --go go > "$RUNNER_TEMP/tm-release.log" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/tm-release.log"
+          v="$(grep '^VERDICT: ' "$RUNNER_TEMP/tm-release.log" | tail -n 1 || true)"
+          [ "$rc" -eq 0 ] && [ "$v" = "VERDICT: PASS" ] || { echo "::error::check-test-material exited $rc with '$v'"; exit 1; }
       - name: the toolchain reads the same module path, and the module verifies
         run: |
           mod="$(cd go && go list -m)"
@@ -110,7 +126,7 @@ jobs:
           	}
           }
           EOF
-          out="$(cd go && RELEASE_VERSION="$version" go test ./internal/ocifetch -count=1 -run '^TestReleaseUserAgentMatchesTag$' -v)"
+          out="$(cd go && RELEASE_VERSION="$version" go test -tags chtypes_testseams ./internal/ocifetch -count=1 -run '^TestReleaseUserAgentMatchesTag$' -v)"
           printf '%s\n' "$out"
           grep -q -- '--- PASS: TestReleaseUserAgentMatchesTag' <<<"$out" || { echo "::error::the User-Agent assertion did not run and pass"; exit 1; }
           rm go/internal/ocifetch/zz_release_useragent_test.go

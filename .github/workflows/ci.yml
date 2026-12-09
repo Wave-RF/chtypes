@@ -94,6 +94,14 @@ env:
 jobs:
   checks:
     name: "checks — repository scripts and their selftests (no network, no artifact)"
+    # The built-package gate rides on this required check (THE GATE in
+    # scripts/check-test-material.py's header): this job waits for `packages`
+    # and runs whatever its result, and its last step reads that result and
+    # the status record `packages` writes only when every one of its steps
+    # passed. A plain `needs:` would not do: a required job skipped because
+    # its dependency failed reads as passing.
+    needs: [packages]
+    if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -150,6 +158,18 @@ jobs:
         run: scripts/check-reserved-test-names.sh --selftest
       - name: go/chtypes never declares an identifier in the artifact producer's reserved Truth range
         run: scripts/check-reserved-test-names.sh
+      # The built-package check's own selftest, offline, on synthetic packages
+      # of every format and a synthetic Go module (so it runs after setup-go):
+      # every plant must change its package and flip the verdict, and every
+      # guard, deleted in turn, must turn one of its plants red. The check
+      # itself runs in the `packages` job below, on the real packages.
+      - name: "selftest — the built-package check catches every planted key, encoding, switch, hook, import and private key name in every format, and each guard deleted turns a plant red"
+        run: |
+          rc=0
+          scripts/check-test-material.py --selftest > "$RUNNER_TEMP/tm-selftest.log" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/tm-selftest.log"
+          v="$(grep '^VERDICT: ' "$RUNNER_TEMP/tm-selftest.log" | tail -n 1 || true)"
+          [ "$rc" -eq 0 ] && [ "$v" = "VERDICT: PASS" ] || { echo "::error::check-test-material --selftest exited $rc with '$v'"; exit 1; }
       # .github/workflows/policy-merge.yml enqueues a pull request to merge
       # itself once every condition holds, and scripts/policy-merge-check.py
       # is its whole decision (chtypes#280 generalized this from the old
@@ -308,6 +328,133 @@ jobs:
       - name: support-v2 — docs/support-v2.md and lines.json against the active channel's newest signed document
         if: steps.support-v2.outputs.touched == 'true'
         run: uv run scripts/support-v2/gen.py --check
+      # THE GATE: the `packages` job's result and its status record. A failed,
+      # canceled or skipped `packages` job writes no record, and a record for
+      # another commit is refused, so this step is red unless every step of
+      # `packages` passed on this commit.
+      - name: "packages — the built packages hold no fixture key and no test switch (the job's result and its status record)"
+        env:
+          PACKAGES_RESULT: ${{ needs.packages.result }}
+          PACKAGES_STATUS: ${{ needs.packages.outputs.status }}
+        run: |
+          rc=0
+          scripts/check-test-material.py --gate --job-result "packages=$PACKAGES_RESULT" --status "$PACKAGES_STATUS" --sha "$GITHUB_SHA" > "$RUNNER_TEMP/tm-gate.log" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/tm-gate.log"
+          v="$(grep '^VERDICT: ' "$RUNNER_TEMP/tm-gate.log" | tail -n 1 || true)"
+          [ "$rc" -eq 0 ] && [ "$v" = "VERDICT: PASS" ] || { echo "::error::check-test-material --gate exited $rc with '$v'"; exit 1; }
+
+  # The built-package check (scripts/check-test-material.py; its header is the
+  # threat model). This builds what each registry would serve, from this
+  # commit, as each release workflow builds it: the wheel and the sdist (`uv
+  # build`), the npm tarball (`pnpm pack`; `pnpm publish` packs the same
+  # bytes), the crate (`cargo package`, the file `cargo publish` uploads; its
+  # verify step builds the crate unpacked from that file, which the rust job's
+  # build of the repository does not: it proves the trimmed crate, `include`
+  # and all, still compiles), and Go's compiled file set on every platform and
+  # tag a consumer builds. It reads every file of each for a fixture key in any
+  # encoding the check knows, a test-channel switch, a test hook not on its
+  # binding's allowlist, and a private key's name. Then the source rules, and
+  # the CI plants: a test key planted into a copy of each real package, and a
+  # switch into a copy of go/, must each fail where the package itself passed.
+  #
+  # Every step reads the check's exit status AND its last line, `VERDICT: …`.
+  #
+  # continue-on-error, deliberately: the set of required check names is a
+  # branch protection setting, and this job reaches it through `checks`, which
+  # needs this job, runs whatever its result, and passes only on its result
+  # and the status record the last step below writes (THE GATE). No secret, no
+  # repository variable.
+  packages:
+    name: "packages — no fixture key or test switch in any built package"
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    continue-on-error: true
+    outputs:
+      status: ${{ steps.record.outputs.status }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go/go.mod
+          cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: ts/package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: ts/pnpm-lock.yaml
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
+        with:
+          toolchain: "1.100.1"
+      - name: the Rust toolchain that runs is the pinned one (release, commit, host), with no override, cargo config or toolchain file
+        run: scripts/assert-rust-toolchain.sh stable
+      - name: build the wheel and the sdist
+        run: |
+          mkdir -p "$RUNNER_TEMP/tm-pkgs/python"
+          cd python && uv build --out-dir "$RUNNER_TEMP/tm-pkgs/python"
+      - name: build and pack the npm tarball
+        run: |
+          mkdir -p "$RUNNER_TEMP/tm-pkgs/npm"
+          cd ts && pnpm install --frozen-lockfile && pnpm build && pnpm pack --pack-destination "$RUNNER_TEMP/tm-pkgs/npm"
+      - name: package the crate, and build the packaged crate (cargo package verify)
+        run: |
+          (cd rust && cargo package --locked)
+          mkdir -p "$RUNNER_TEMP/tm-pkgs/crate"
+          cp rust/target/package/*.crate "$RUNNER_TEMP/tm-pkgs/crate/"
+      - name: exactly one package of each format was built
+        id: pkgs
+        run: |
+          shopt -s nullglob
+          d="$RUNNER_TEMP/tm-pkgs"
+          whl=("$d"/python/*.whl); sdist=("$d"/python/*.tar.gz); npm=("$d"/npm/*.tgz); crate=("$d"/crate/*.crate)
+          ls -l "$d"/*/
+          if [ "${#whl[@]}" -ne 1 ] || [ "${#sdist[@]}" -ne 1 ] || [ "${#npm[@]}" -ne 1 ] || [ "${#crate[@]}" -ne 1 ]; then
+            echo "::error::wanted one wheel, one sdist, one npm tarball and one crate in $d"
+            exit 1
+          fi
+          { echo "wheel=${whl[0]}"; echo "sdist=${sdist[0]}"; echo "npm=${npm[0]}"; echo "crate=${crate[0]}"; } >> "$GITHUB_OUTPUT"
+      - name: no fixture key, test switch, test hook or private key name in the wheel, the sdist, the npm tarball, the crate or Go's compiled file set
+        env:
+          TM_WHEEL: ${{ steps.pkgs.outputs.wheel }}
+          TM_SDIST: ${{ steps.pkgs.outputs.sdist }}
+          TM_NPM: ${{ steps.pkgs.outputs.npm }}
+          TM_CRATE: ${{ steps.pkgs.outputs.crate }}
+        run: |
+          rc=0
+          scripts/check-test-material.py --wheel "$TM_WHEEL" --sdist "$TM_SDIST" --npm "$TM_NPM" --crate "$TM_CRATE" --go go > "$RUNNER_TEMP/tm-packages.log" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/tm-packages.log"
+          v="$(grep '^VERDICT: ' "$RUNNER_TEMP/tm-packages.log" | tail -n 1 || true)"
+          [ "$rc" -eq 0 ] && [ "$v" = "VERDICT: PASS" ] || { echo "::error::check-test-material exited $rc with '$v'"; exit 1; }
+      - name: the source rules — no Go test file under the test-seams tag, and every generated test-only output on no shipped path
+        run: |
+          rc=0
+          scripts/check-test-material.py --source > "$RUNNER_TEMP/tm-source.log" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/tm-source.log"
+          v="$(grep '^VERDICT: ' "$RUNNER_TEMP/tm-source.log" | tail -n 1 || true)"
+          [ "$rc" -eq 0 ] && [ "$v" = "VERDICT: PASS" ] || { echo "::error::check-test-material --source exited $rc with '$v'"; exit 1; }
+      - name: the CI plants — a test key planted into a copy of each real package, and a switch into a copy of go/, each fail
+        env:
+          TM_WHEEL: ${{ steps.pkgs.outputs.wheel }}
+          TM_SDIST: ${{ steps.pkgs.outputs.sdist }}
+          TM_NPM: ${{ steps.pkgs.outputs.npm }}
+          TM_CRATE: ${{ steps.pkgs.outputs.crate }}
+        run: |
+          rc=0
+          scripts/check-test-material.py --ci-plants --wheel "$TM_WHEEL" --sdist "$TM_SDIST" --npm "$TM_NPM" --crate "$TM_CRATE" --go go > "$RUNNER_TEMP/tm-plants.log" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/tm-plants.log"
+          v="$(grep '^VERDICT: ' "$RUNNER_TEMP/tm-plants.log" | tail -n 1 || true)"
+          [ "$rc" -eq 0 ] && [ "$v" = "VERDICT: PASS" ] || { echo "::error::check-test-material --ci-plants exited $rc with '$v'"; exit 1; }
+      # Runs only when every step above passed: its record is what `checks`
+      # reads (THE GATE).
+      - name: the status record the required checks job reads
+        id: record
+        run: |
+          status="$(scripts/check-test-material.py --write-status "$GITHUB_SHA")"
+          echo "$status"
+          echo "status=$status" >> "$GITHUB_OUTPUT"
 
   go:
     name: "go — build, vet, standalone check (no artifacts)"
@@ -320,7 +467,7 @@ jobs:
           go-version-file: go/go.mod
           cache: false          # the module is stdlib-only: there is no go.sum to cache
       - name: build and vet, dlopen-only
-        run: cd go && go build ./... && go vet ./...
+        run: cd go && go build ./... && go vet -tags chtypes_testseams ./...
       # The standalone check below runs from a bare copy of go/, which has no
       # tests/fixtures, so the shared-fixture tests skip there by design. They
       # run here, in the full tree, under CHTYPES_REQUIRE_FIXTURES=1 (the
@@ -328,7 +475,7 @@ jobs:
       # test did not pass: a -run filter that matches nothing exits 0.
       - name: the shared fixture tests, in the full tree
         run: |
-          (cd go && go test -count=1 -v -run '^(TestInsertProjectionFixture|TestInsertOutputAbsentUnlessAccepted)$' ./chtypes/) | tee "$RUNNER_TEMP/fixture-tests.log"
+          (cd go && go test -tags chtypes_testseams -count=1 -v -run '^(TestInsertProjectionFixture|TestInsertOutputAbsentUnlessAccepted)$' ./chtypes/) | tee "$RUNNER_TEMP/fixture-tests.log"
           grep -q -- '^--- PASS: TestInsertProjectionFixture ' "$RUNNER_TEMP/fixture-tests.log" || { echo "::error::TestInsertProjectionFixture did not pass in the full tree"; exit 1; }
           grep -q -- '^--- PASS: TestInsertOutputAbsentUnlessAccepted ' "$RUNNER_TEMP/fixture-tests.log" || { echo "::error::TestInsertOutputAbsentUnlessAccepted did not pass in the full tree"; exit 1; }
       - name: the ABI major this job tests, derived and asserted against the Go binding's compiled-in identity
@@ -336,7 +483,7 @@ jobs:
           python3 scripts/abi-v1/majors.py announce go --what "build, vet, standalone"
           python3 scripts/abi-v1/majors.py assert-layer go
           dir="$(python3 scripts/abi-v1/majors.py layer-dir go)"
-          (cd go && go test -count=1 -v -run '^TestABIIdentity$' "./${dir#go/}/") > "$RUNNER_TEMP/abi-identity.log"
+          (cd go && go test -tags chtypes_testseams -count=1 -v -run '^TestABIIdentity$' "./${dir#go/}/") > "$RUNNER_TEMP/abi-identity.log"
           cat "$RUNNER_TEMP/abi-identity.log"
           python3 scripts/abi-v1/majors.py assert-identity go "$RUNNER_TEMP/abi-identity.log"
       # Selftest first, same rule as everywhere else in this job: needs no
@@ -357,7 +504,7 @@ jobs:
       - name: the default trust is the pinned keys, by name
         run: |
           rc=0
-          (cd go && go test -count=1 -v -run '^TestDefaultTrustIsThePinnedKeys$' ./internal/ocifetch/) > "$RUNNER_TEMP/default-trust.log" 2>&1 || rc=$?
+          (cd go && go test -tags chtypes_testseams -count=1 -v -run '^TestDefaultTrustIsThePinnedKeys$' ./internal/ocifetch/) > "$RUNNER_TEMP/default-trust.log" 2>&1 || rc=$?
           cat "$RUNNER_TEMP/default-trust.log"
           [ "$rc" -eq 0 ] || { echo "::error::go test exited $rc on TestDefaultTrustIsThePinnedKeys"; exit 1; }
           grep -q -- '^--- PASS: TestDefaultTrustIsThePinnedKeys (' "$RUNNER_TEMP/default-trust.log" || { echo "::error::TestDefaultTrustIsThePinnedKeys did not pass by name"; exit 1; }

@@ -18,14 +18,14 @@ from pathlib import Path
 import pytest
 
 import chtypes.registry as registry_module
+from _fetch_seams import reset_revocation_memo_for_tests, use_prod_v2_for_tests
 from chtypes import FetchOptions, Registry
-from chtypes._ocifetch import _channel, _revocation
 from chtypes._ocifetch import _constants as C
+from chtypes._ocifetch import _revocation
 from chtypes._ocifetch._ensure import (
     Options,
     Resolved,
     check_installed,
-    reset_revocation_memo_for_tests,
 )
 from chtypes._ocifetch._errors import ArtifactRevokedError, SourceUnreachableError
 from chtypes._ocifetch._http import RetiredHttpError, RevokedHttpError, gone_error
@@ -41,7 +41,7 @@ URL = "https://registry.example/v2/chtypes/v2/manifests/26.13"
 @pytest.fixture
 def prod_v2() -> Iterator[None]:
     """The production generation-2 contract, over the autouse v1 one."""
-    restore = _channel.use_prod_v2_for_tests()
+    restore = use_prod_v2_for_tests()
     reset_revocation_memo_for_tests()
     try:
         yield
@@ -286,10 +286,21 @@ def test_allow_revoked_never_pins_a_lock(prod_v2: None) -> None:
     assert Options(allow_revoked=True).resolved_allow_revoked()
 
 
-def test_reset_is_test_only(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
-    with pytest.raises(RuntimeError, match="test-only"):
-        reset_revocation_memo_for_tests()
+def test_reset_is_test_only() -> None:
+    """The memo reset is the suite's own (tests/_fetch_seams.py): no shipped
+    module has one, and the suite's empties the memo the checks keep."""
+    import chtypes._ocifetch
+    import chtypes._ocifetch._ensure
+
+    for module in (chtypes._ocifetch, chtypes._ocifetch._ensure, _revocation):
+        for name in ("reset_revocation_memo_for_tests", "reset_memo_for_tests"):
+            assert not hasattr(module, name), f"{module.__name__}.{name} ships"
+    assert reset_revocation_memo_for_tests.__module__ == "_fetch_seams"
+    with _revocation._memo_lock:
+        _revocation._memo["sha256:" + "0" * 64] = _revocation._MemoEntry()
+    reset_revocation_memo_for_tests()
+    with _revocation._memo_lock:
+        assert _revocation._memo == {}
 
 
 def _stored_cache(tmp_path: Path) -> tuple[Path, str]:

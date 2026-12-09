@@ -138,15 +138,6 @@ def trusted_keys_from_hex(items: Sequence[str], where: str) -> tuple[TrustedKey,
     return tuple(keys)
 
 
-def fixture_trusted_keys() -> tuple[TrustedKey, ...]:
-    """The fixture test key(s) — trusted ONLY when a conformance case opts in
-    (`request.trust == "test"`); never part of the default trust list."""
-    return tuple(
-        TrustedKey(keyid=k["keyid"], public_key=_hex_to_bytes(k["ed25519_hex"]))
-        for k in C.TEST_KEYS
-    )
-
-
 def pae_encode(payload_type: str, payload: bytes) -> bytes:
     """DSSE's Pre-Authentication Encoding (secure-systems-lab/dsse):
     `"DSSEv1" SP LEN(type) SP type SP LEN(body) SP body`, all as raw bytes

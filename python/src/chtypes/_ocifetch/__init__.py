@@ -14,8 +14,9 @@ and `prune` and the registry's in-use `hold` (§1, "In use"). Every other module
 `_channel` says which fetch contract the process speaks: a 2.0.0-dev SDK speaks
 the ABI v2 dev channel (spec/abi-v2/docs.md, rules r5 and r6), the v1 contract
 narrowed to the staging base and key, with no override, no pinning, schema-2
-records and a `v2-dev` cache. The v1 contract stays here, reachable only from a
-test run, because the fetch-v1 conformance cases specify it.
+records and a `v2-dev` cache. The v1 contract's rules stay here, because the
+fetch-v1 conformance cases specify them and the production channel shares them;
+nothing here selects another contract.
 """
 
 from __future__ import annotations
@@ -29,7 +30,6 @@ from chtypes._ocifetch._ensure import (
     ensure,
     fetch_signed,
     list_installed,
-    reset_revocation_memo_for_tests,
     resolve_installed,
     verify_installed,
 )
@@ -51,7 +51,6 @@ __all__ = [
     "hold",
     "list_installed",
     "prune",
-    "reset_revocation_memo_for_tests",
     "resolve",
     "resolve_each",
     "resolve_installed",
