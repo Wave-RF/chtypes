@@ -722,7 +722,8 @@ jobs:
             # the loop goes on: `set -e` must not stop the others.
             if ! jq '.toolchain = "registry" | .results |= map(select(.transport == "registry"))' "$raw" > "$out" \
                || ! n=$(jq '.results | length' "$out") \
-               || ! pass=$(jq '[.results[] | select(.verdict == "pass")] | length' "$out"); then
+               || ! pass=$(jq '[.results[] | select(.verdict == "pass")] | length' "$out") \
+               || ! [[ "$n" =~ ^[0-9]+$ && "$pass" =~ ^[0-9]+$ ]]; then
               echo "::error::v1-network ($b): the runner's report is malformed (exit $rc)" >&2
               rm -f "$out"
               failed=1; return

@@ -109,6 +109,7 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -883,11 +884,31 @@ def selftest() -> None:
         assert done.returncode == 0 and last.startswith("v1-parity: pass ("), \
             f"the real command line on the green set: rc {done.returncode}, last {last!r}\n{done.stdout}{done.stderr}"
         failing = tmp / "plant-status-nonzero"
+        assert failing.is_dir(), f"the command-line check's failing plant {failing} is gone; it would fail for another reason"
         done, last = cli(failing)
         assert done.returncode == 1 and last.startswith("v1-parity: FAIL ("), \
             f"the real command line on a failing plant: rc {done.returncode}, last {last!r}\n{done.stdout}{done.stderr}"
         done, last = cli(green, jobs={CONFORMANCE_JOB: gh_canceled, NETWORK_JOB: "success"})
         assert done.returncode == 1 and last.startswith("v1-parity: FAIL ("), (done.returncode, last)
+        # A repeated or unknown --job-result is refused before anything is judged.
+        rep_cmd_jobs = [("--job-result", f"{CONFORMANCE_JOB}=failure"), ("--job-result", f"{CONFORMANCE_JOB}=success"),
+                        ("--job-result", f"{NETWORK_JOB}=success")]
+        cmd = [sys.executable, str(Path(__file__).resolve()), "--reports-dir", str(green), "--cases", str(cases_path),
+               "--v2-cases", str(v2_cases_path), "--enrolled-dir", str(enrolled_dir), "--base-ref", "HEAD"]
+        done = subprocess.run(cmd + [x for pair in rep_cmd_jobs for x in pair], capture_output=True, text=True, timeout=120)
+        assert done.returncode == 2 and "is given twice" in done.stderr, ("repeated --job-result", done.returncode, done.stderr)
+        done = subprocess.run(cmd + ["--job-result", f"{CONFORMANCE_JOB}=success", "--job-result", f"{NETWORK_JOB}=success",
+                                     "--job-result", "v1-other=failure"], capture_output=True, text=True, timeout=120)
+        assert done.returncode == 2 and "not one of" in done.stderr, ("unknown --job-result", done.returncode, done.stderr)
+        # A record naming another leg with an unencodable character still ends in the verdict line.
+        surr = tmp / "cli-surrogate"
+        shutil.copytree(green, surr)
+        rec_path = surr / conf_leg.status
+        rec = json.loads(rec_path.read_text(encoding="utf-8"))
+        rec["toolchain"] = "x\ud800"
+        rec_path.write_text(json.dumps(rec), encoding="utf-8")
+        done, last = cli(surr)
+        assert done.returncode == 1 and last.startswith("v1-parity: FAIL ("), ("surrogate in a record", done.returncode, last, done.stderr[-400:])
         # an unexpected error still ends in a FAIL verdict line, and exit 1
         crash = tmp / "plant-crash"
         shutil.copytree(green, crash)
@@ -1004,6 +1025,13 @@ def main() -> int:
         if not sep or not name:
             print(f"parity.py: --job-result {item!r} is not NAME=RESULT", file=sys.stderr)
             return 2
+        if name not in REQUIRED_JOBS:
+            print(f"parity.py: --job-result names {name!r}, not one of {list(REQUIRED_JOBS)}", file=sys.stderr)
+            return 2
+        if name in job_results:
+            print(f"parity.py: --job-result {name!r} is given twice; a later one must not replace the first",
+                  file=sys.stderr)
+            return 2
         job_results[name] = result
 
     # The last line printed is always the verdict: the evaluation and the
@@ -1015,6 +1043,9 @@ def main() -> int:
     except Exception as e:  # noqa: BLE001 — any failure must end in a FAIL verdict line
         print(f"v1-parity: FAIL (internal error: {type(e).__name__}: {e})")
         return 1
+    # Text read from an uploaded file may hold characters no stream can encode
+    # (a lone surrogate): escape them, so printing can never raise past the verdict.
+    out = out.encode("utf-8", "backslashreplace").decode("utf-8")
     body, _, verdict = out.rpartition("\n")
     try:
         summary = os.environ.get("GITHUB_STEP_SUMMARY")
