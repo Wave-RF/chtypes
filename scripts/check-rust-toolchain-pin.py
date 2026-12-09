@@ -132,7 +132,7 @@ fail. Those are this check's:
     `${{ matrix.KEY }}` filled in, and the scripts/ file that text names, must
     name cargo, rustc or rustdoc on a leg whose `binding` is rust and on no
     other. A step whose run names cargo directly, with no `if:`, uses it on
-    every leg and is refused. A shared step that routes by
+    every leg and is refused unless every leg's binding is rust. A shared step that routes by
     binding therefore names cargo only through a script named for the leg, or
     sits in a job that installs Rust on every leg. SCRIPT_EXEMPT names the one
     step this does not apply to, with its reason.
@@ -237,7 +237,7 @@ SWITCHES = (
     (re.compile(r"\brustup\b"), "uses rustup, which installs or selects a toolchain"),
     (re.compile(r"RUSTUP_TOOLCHAIN"), "names RUSTUP_TOOLCHAIN, which overrides the installed toolchain"),
     (re.compile(r"\b(cargo|rustc|rustdoc)[\s\"'\\$]+\+"), "overrides the toolchain with a +<toolchain> argument"),
-    (re.compile(r"(^|[\s;&|(])(export\s+)?(RUST|CARGO)[A-Za-z0-9_]*="),
+    (re.compile(r"(^|[\s;&|(\"'])(export\s+)?(RUST|CARGO)[A-Za-z0-9_]*="),
      "sets a name starting RUST or CARGO, which cargo, rustc and rustup read for the compiler, its flags and the toolchain"),
     (re.compile(r"\bcargo\b[^\n]*\s--config\b"), "gives cargo --config, which sets any cargo config key, the compiler and [env] among them"),
     (re.compile(r"(?<![\w-])rust-toolchain(\.toml)?(?![\w.-])"),
@@ -1498,6 +1498,12 @@ def selftest():
              after("- run: cd rust && cargo --config 'build.rustc=\"/opt/other/rustc\"' build --locked"),
              "jobs.rust.steps[3]: a step after the assertion gives cargo --config", "ci.yml"),
             ("a RUSTC_WRAPPER line for GITHUB_ENV after the assertion", after('- run: echo RUSTC_WRAPPER=sccache >> "$GITHUB_ENV"'),
+             "jobs.rust.steps[3]: a step after the assertion sets a name starting RUST or CARGO", "ci.yml"),
+            ("a quoted CARGO_HOME line for GITHUB_ENV after the assertion",
+             after('- run: echo "CARGO_HOME=$GITHUB_WORKSPACE/.cargo-home" >> "$GITHUB_ENV"'),
+             "jobs.rust.steps[3]: a step after the assertion sets a name starting RUST or CARGO", "ci.yml"),
+            ("a single-quoted RUSTC_BOOTSTRAP line for GITHUB_ENV after the assertion",
+             after("- run: printf 'RUSTC_BOOTSTRAP=1\\n' >> \"$GITHUB_ENV\""),
              "jobs.rust.steps[3]: a step after the assertion sets a name starting RUST or CARGO", "ci.yml"),
             ("a toolchain file written after the assertion", after("- run: echo nightly > rust/rust-toolchain"),
              "jobs.rust.steps[3]: a step after the assertion names a toolchain file", "ci.yml"),
