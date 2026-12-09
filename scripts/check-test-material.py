@@ -1,0 +1,1942 @@
+#!/usr/bin/env python3
+r"""scripts/check-test-material.py — no fixture key and no test-channel switch in
+any package this repository publishes, read from the built packages themselves.
+
+    scripts/check-test-material.py --wheel W --sdist S --npm T --crate C --go go
+                                     every format, one census, one verdict
+    scripts/check-test-material.py --only wheel --wheel W [--only sdist --sdist S]
+                                     the named formats only (the release workflows)
+    scripts/check-test-material.py --source
+                                     the source rules (SOURCE RULES), no package
+    scripts/check-test-material.py --selftest
+                                     every guard planted on synthetic packages,
+                                     offline, and each guard deleted in turn
+    scripts/check-test-material.py --ci-plants --wheel W --sdist S --npm T --crate C --go go
+                                     a test key planted into a copy of each REAL
+                                     package, and a switch into a copy of go/:
+                                     each must fail where its control passes
+    scripts/check-test-material.py --write-status SHA
+    scripts/check-test-material.py --gate --job-result packages=R --status REC --sha SHA
+                                     the packages job's status record, and the
+                                     required check's reading of it (THE GATE)
+
+    --sums FILE   with a package check: write the sha256 of each package file,
+                  computed over the bytes the check read, in sha256sum's format
+
+The script is Python standard library only. It needs `go` on PATH for the Go
+format and for the selftest.
+
+WHAT THE CHECK IS FOR. It catches these accidents before a package reaches a
+registry:
+
+  - a renderer, or a hand edit, writing a fixture key (a test key or an
+    untrusted one, of any length) into a shipped file, in any encoding below;
+  - a test module, helper or key table moved or copied into shipped code: into
+    a package's files, or for Go into a file a consumer's build compiles;
+  - a packaging change that starts shipping test files: an sdist without its
+    allowlist, a crate `include` widened, npm `files` or the TypeScript build
+    taking `test/`;
+  - a test-channel switch, a test hook or a test-runner gate re-added under a
+    known name (SWITCHES), or any `…ForTests`/`…_for_tests` name that is not on
+    its binding's closed allowlist (HOOK_ALLOWLIST);
+  - a shipped Python module that imports `active` from `_channel` by name, or
+    keeps a reference to `_channel.active`, which the tests' channel patch
+    cannot then reach;
+  - a private key file packaged, matched by its name;
+  - in the release workflows, a published file that differs from the one this
+    check read.
+
+Not covered:
+
+  - a deliberate edit of this script, its lists, its key floor, its allowlist
+    or the workflow steps that run it: that is the pull request process's job,
+    and scripts/ and .github/ are protected paths;
+  - a channel switch with no seam-shaped name, such as a new environment
+    variable read in shipped code: each binding's run-time default-trust test
+    covers the trust its channels use;
+  - a Go build with `-tags chtypes_testseams`, which is a deliberate opt-in
+    (every selector behind it still refuses outside a test binary);
+  - Go `_test.go` files and `testdata/` in the module zip, which the Go
+    toolchain never compiles into a consumer's build;
+  - encodings outside ENCODINGS: UTF-16, XOR or other obfuscation, a key split
+    across files, data compressed inside another format (a PNG, a PDF stream);
+  - `active` reached by `getattr`, through `importlib`, or through a module
+    re-exporting it under another name;
+  - the bytes of a fixture PRIVATE key inside a file of another name: this
+    script never opens a private key, so it does not know them;
+  - the composite signature algorithm's known answer, which ships in the
+    constants until hybrid keys are wired in: it is not a fixture key class
+    yet, and adding one to the key set is one entry, since every match here is
+    length-generic;
+  - run-time behavior, such as which keys a channel trusts.
+
+THE PACKAGES, and what "shipped" means for each:
+
+  wheel  every member of the .whl (a zip): pip installs all of them.
+  sdist  every member of the .tar.gz: anyone building from it receives them.
+  npm    every member of the `pnpm pack` tarball (`package/…`): the registry
+         serves exactly that tarball.
+  crate  every member of the `cargo package` .crate: crates.io serves exactly
+         that file, and docs.rs builds from it.
+  go     Go has no package file: the module zip is the whole go/ tree, test
+         source included by design, and the Go toolchain compiles only part of
+         it. So shipped means COMPILED: every file `go list -deps` names for the
+         module's own packages on linux/amd64, linux/arm64 and darwin/arm64,
+         each with no tag and with `chtypes_linked` (Go, C, header, assembly,
+         syso and embedded files), plus go.mod, plus every non-test file no
+         listed platform compiles (it compiles on some other platform), less
+         the test seams: the files compiled only when `chtypes_testseams` is
+         set. The tag control: at least one such file must exist, and the
+         listing must place every one of them outside every untagged build,
+         or the run is REFUSED.
+
+Every member is read as bytes; nothing is parsed as a language except a
+shipped `.py` file for the import rule (Python's own `ast`; a file it cannot
+parse is REFUSED). A member that is itself an archive (zip, gzip, tar) is also
+opened, one level deep; an archive inside that, or a member compressed in a
+format this script does not open (bzip2, xz, zstd, lz4, 7z, rar, lzip, compress,
+lzo, or a zip method the standard library lacks), is REFUSED, never skipped.
+
+THE KEY SET. Every file under tests/fixtures named `public.hex` or
+`key.pub.hex`, found by name and decoded (lowercase hex only), plus
+spec/fetch-v1/constants.json `test_keys[].ed25519_hex`. A key is class `test`
+when constants.json lists it, else `untrusted`. Keys are printed by their key
+id (the first 16 hex digits of sha256 over the key's bytes), never whole.
+Below KEY_FILES_FLOOR files or DISTINCT_KEYS_FLOOR distinct keys the run is
+REFUSED, so a moved fixture folder fails loudly instead of passing on an empty
+set. Release and staging keys are never in the set: they must ship.
+
+ENCODINGS, per key K, in every member:
+
+  hex                 hex(K), any case
+  hex-digits-in-order hex(K) among the member's hex digits read in order, every
+                      other character dropped: a chunked literal, a separator,
+                      a split line
+  0x-bytes            K among the bytes of the member's `0x..` and `\x..`
+                      tokens, read in order
+  decimal-bytes       K inside a comma-separated run of decimal integers 0-255
+  base64, base64url   for each byte alignment of K inside a larger blob, the
+                      run of characters that depends on K alone (so padded,
+                      unpadded, PEM, SPKI and JWK forms are all found)
+  base64-in-order     the same runs among the member's base64 characters read
+                      in order (a wrapped line, a split literal)
+  raw                 the bytes of K
+  keyid               K's key id, any case
+  keyid-in-order      K's key id among the member's hex digits read in order
+
+NAMES.
+
+  name    a member named `private*`, `*.pem` or `*.key`, in any case, is a hit
+          by its name and is never read; the same for a link's target.
+  switch  SWITCHES, the closed list per binding: the test-channel switches,
+          the gated hooks, the test-runner gates and the test-key table names.
+          Matched as whole words, case-sensitive, comments included. The union
+          applies to every package, so one binding's name is caught in any.
+  hook    any other identifier ending `ForTest`, `ForTests`, `ForTesting`,
+          `_for_test`, `_for_tests` or `_for_testing` (the last three in any
+          case) that is not on its own binding's HOOK_ALLOWLIST. Each allowed
+          hook carries the reason it stays and the file:line that shows it
+          touches no trust, channel, revocation or verification path; a hook
+          that touches one moves out of the package instead.
+  import  in a shipped `.py` or `.pyi` file: `from …_channel import active` in
+          any form (aliased, parenthesized, several names, `*`), and any
+          `_channel.active` that is not called on the spot, the module bound
+          under any name.
+
+VERDICT. A census header lists the keys by id and class, then one census line
+per package (format, file name, sha256, file count, hits), and one `HIT` line
+per finding:
+
+  HIT <format>:<package> <member>:<line> <key|switch|hook|import|name> <what> <key id or ->
+
+  exit 0  VERDICT: PASS      every requested format read, every package over 0
+                             files, the key floor met, the Go tag control
+                             proven, and no hit
+  exit 1  VERDICT: FAIL      any hit (a refusal is printed too, but a hit is a
+                             finding and decides the verdict)
+  exit 2  VERDICT: REFUSED   no hit, but a missing, unreadable, empty or
+                             unknown package, a key set below its floor or
+                             malformed, a failed `go list`, a failed tag
+                             control, or a usage error
+
+The last line is always the verdict, and the exit status always matches it.
+An unexpected error is REFUSED, with its traceback.
+
+SOURCE RULES (`--source`), the same exit contract:
+
+  - no Go `_test.go` file has a build constraint naming chtypes_testseams: a
+    tagged test file would be skipped silently by an untagged run, where today
+    an untagged run of a test that uses a seam fails to compile, loudly;
+  - each generated test-only output (TEST_ONLY_OUTPUTS) exists, and sits on no
+    path a package ships, by each format's own packaging configuration: the
+    wheel's `src/`, the sdist's `only-include`, npm `files` and the TypeScript
+    sources, the crate's `include`, and Go's non-test files. A configuration
+    this script cannot read is taken as shipping the path.
+
+THE GATE. The `packages` job in ci.yml is not a required check itself. Its
+last step runs only when every step before it passed, and writes a status
+record (`--write-status`) naming the commit. The required `checks` job runs
+after it whatever its result (`if: always()`), and its gate step
+(`--gate`) passes only on the job result `success` AND a record that names
+this commit: a missing record (the job failed, was canceled or was skipped),
+a record for another commit, or a malformed one is FAIL. A plain `needs:`
+would not do, because a required job skipped after its dependency failed reads
+as passing.
+
+SELFTEST. On a fabricated repository root with its own keys (three classes
+and one 1,984-byte key) and synthetic packages of every format: a control that
+passes; a key plant, a switch plant and an empty package per format; a plant
+per key class, per encoding and per name rule; nested archives, an archive two
+levels deep and a member compressed with xz; every hook and import rule form;
+Go's untagged, linked-only, darwin-only and windows-only files, a tagged file
+that must pass and a missing seams file; the source rules; the gate; the CI
+plants; and `--sums`. Each plant must change its target (its package's sha256
+differs from the control's, the needle is in the planted bytes and not in the
+control's) and flip the verdict. Then every guard is deleted in turn and at
+least one of its plants must go red. Last, the script runs itself as CI runs
+it, on a control, a plant and an empty package, and its exit status and last
+line must agree.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import base64
+import gzip
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import traceback
+import zipfile
+import zlib
+from dataclasses import dataclass, field
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python < 3.11: the source rules refuse instead
+    tomllib = None  # type: ignore[assignment]
+
+# The repository root, from this script's own path as it was run (never
+# resolved through a link).
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+FORMATS = ("wheel", "sdist", "npm", "crate", "go")
+BINDING = {"wheel": "python", "sdist": "python", "npm": "ts", "crate": "rust", "go": "go"}
+
+KEY_DIR = os.path.join("tests", "fixtures")
+KEY_FILE_NAMES = ("public.hex", "key.pub.hex")
+CONSTANTS = os.path.join("spec", "fetch-v1", "constants.json")
+# Measured on the tree this script was written against: 5 key files, 3
+# distinct keys (one test key, two untrusted ones).
+KEY_FILES_FLOOR = 5
+DISTINCT_KEYS_FLOOR = 3
+
+# A name that says private key. Matched on the base name, in any case, and
+# never opened.
+PRIVATE_NAME = re.compile(r"^(?:private.*|.*\.pem|.*\.key)$", re.IGNORECASE)
+
+# The closed list, per binding: the test-channel switches, the gated hooks, the
+# test-runner gates and the test-key table names, as they stood in shipped
+# code before they moved out of it.
+SWITCHES: dict[str, tuple[str, ...]] = {
+    "go": (
+        # switches
+        "UseFetchV1ForTests", "UseProdV2ForTests", "AllowOverridesForTests",
+        "UseOwnFingerprintForTests", "UseDevChannelForTests",
+        # gated hook
+        "ResetRevocationMemoForTests",
+        # gates
+        "testOnly", "testing.Testing",
+        # test-key table
+        "TestKeys", "TestKey",
+    ),
+    "python": (
+        "use_fetch_v1_for_tests", "use_prod_v2_for_tests", "allow_overrides_for_tests",
+        "use_own_fingerprint_for_tests", "use_dev_channel_for_tests",
+        "reset_revocation_memo_for_tests", "reset_memo_for_tests",
+        "_forget_warnings_for_tests", "_restore_warnings_for_tests", "fixture_trusted_keys",
+        "_test_only", "PYTEST_CURRENT_TEST", "_pytest",
+        "TEST_KEYS",
+    ),
+    "ts": (
+        "useFetchV1ForTests", "useProdV2ForTests", "allowOverridesForTests",
+        "useOwnFingerprintForTests", "useDevChannelForTests",
+        "captureIgnoredForTests", "resetRevocationMemoForTests", "setRevocationCheckDeadlineForTests",
+        "testOnly", "inTestRunner", "VITEST_WORKER_ID", "VITEST",
+        "TEST_KEYS",
+    ),
+    "rust": (
+        "use_fetch_v1_for_tests", "use_prod_v2_for_tests", "allow_overrides_for_tests",
+        "use_own_fingerprint_for_tests", "use_dev_channel_for_tests",
+        "ChannelGuard", "TEST_CHANNEL",
+        "TEST_KEYS", "TestKey",
+    ),
+}
+
+# The ungated test hooks that stay in shipped code, per binding: (why it
+# stays, the file:line that shows it touches no trust, channel, revocation or
+# verification path). Not listed, so they must move: Go's
+# ResetRevocationMemoForTests, Python's memo and warnings resets, TypeScript's
+# captureIgnoredForTests, resetRevocationMemoForTests and
+# setRevocationCheckDeadlineForTests, and Rust's reset_revocation_memo_for_tests
+# (rust/src/ocifetch/revocation.rs:794-799 clears the revocation memo) and
+# DEADLINE_FOR_TESTS (revocation.rs:807-823 shortens the revocation check's
+# deadline in check_deadline): each touches the revocation path or a channel.
+HOOK_ALLOWLIST: dict[str, dict[str, tuple[str, str]]] = {
+    "go": {},
+    "python": {
+        "_reset_for_tests": (
+            "forgets the process setup record (image zone, default settings) and its latch",
+            "python/src/chtypes/_setup.py:144-151 (assigns _state, _latched, _replaceable only)"),
+    },
+    "ts": {
+        "resetSetupForTests": (
+            "forgets the process setup record (image zone, default settings), its latch and unlock",
+            "ts/src/setup.ts:109-113 (assigns recorded, latched, replaceable only)"),
+        "onFetchWaitForTests": (
+            "an observer called with the request when a caller starts waiting on a fetch already started",
+            "ts/src/registry.ts:185-188 (a WeakMap of callbacks), called at :369 after the fetch is started or "
+            "joined, its return value discarded"),
+        "finalizersForTest": (
+            "counts handles a finalizer freed",
+            "ts/src/abi2/handles.ts:104-110 (two counters a finalizer increments before it frees the handle)"),
+        "asyncCallsForTest": (
+            "an observer of each native call's return, and a drain of calls in flight",
+            "ts/src/cancel.ts:89-98, called at :152 after the call returned"),
+    },
+    "rust": {},
+}
+
+HOOK_NAME = re.compile(
+    rb"(?<![A-Za-z0-9_])[A-Za-z0-9_]*"
+    rb"(?:ForTest(?:s|ing)?|_[Ff][Oo][Rr]_[Tt][Ee][Ss][Tt](?:[Ss]|[Ii][Nn][Gg])?)"
+    rb"(?![A-Za-z0-9_])")
+
+# Go: the platforms and tag sets a consumer builds, and the seams tag.
+GO_PLATFORMS = (("linux", "amd64"), ("linux", "arm64"), ("darwin", "arm64"))
+GO_TAG_SETS = ("", "chtypes_linked")
+SEAMS_TAG = "chtypes_testseams"
+GO_COMPILED_FIELDS = ("GoFiles", "CgoFiles", "CFiles", "CXXFiles", "MFiles", "HFiles", "FFiles",
+                      "SFiles", "SwigFiles", "SwigCXXFiles", "SysoFiles", "EmbedFiles")
+GO_IGNORED_FIELDS = ("IgnoredGoFiles", "IgnoredOtherFiles")
+
+# The generated test-only outputs (written by scripts/fetch-v1/gen-constants.py):
+# each holds the fixture test-key table and must sit on no shipped path.
+TEST_ONLY_OUTPUTS = (
+    "go/internal/ocifetch/testkeys_gen_test.go",
+    "go/cmd/chtypes/testkeys_gen_test.go",
+    "python/tests/_fixture_keys.py",
+    "ts/test/support/fixture-keys.gen.ts",
+    "rust/tests/unit/fixture_keys.rs",
+)
+
+# The packages job's status record, and the stages its steps ran.
+STATUS_STAGES = "packages,source,plants"
+
+ARCHIVE_SIZE_CAP = 512 * 1024 * 1024
+UNREAD_COMPRESSED = (
+    (re.compile(rb"^BZh[1-9]1AY&SY"), "bzip2"),
+    (re.compile(rb"^\xfd7zXZ\x00"), "xz"),
+    (re.compile(rb"^\x28\xb5\x2f\xfd"), "zstd"),
+    (re.compile(rb"^\x04\x22\x4d\x18"), "lz4"),
+    (re.compile(rb"^7z\xbc\xaf\x27\x1c"), "7z"),
+    (re.compile(rb"^Rar!\x1a\x07"), "rar"),
+    (re.compile(rb"^LZIP"), "lzip"),
+    (re.compile(rb"^\x1f\x9d"), "compress"),
+    (re.compile(rb"^\x89LZO\x00"), "lzo"),
+)
+
+# Each guard family by name. The selftest deletes each in turn (DISABLED) and
+# requires one of its plants to go red; nothing outside the selftest sets it.
+GUARDS = (
+    "name", "key-hex", "key-hex-in-order", "key-0x", "key-decimal", "key-base64",
+    "key-base64-in-order", "key-raw", "key-id", "key-id-in-order", "switch", "hook",
+    "import", "nested", "unread-compressed", "empty", "missing-format", "key-floor",
+    "go-control", "go-union", "go-ignored", "gate-result", "gate-record",
+    "source-test-constraint", "source-outputs",
+)
+DISABLED: set[str] = set()
+
+
+def on(guard: str) -> bool:
+    assert guard in GUARDS, guard
+    return guard not in DISABLED
+
+
+# ---------------------------------------------------------------- reading files
+
+
+def private_name(path: str) -> bool:
+    return PRIVATE_NAME.match(os.path.basename(path.rstrip("/"))) is not None
+
+
+def read_public(path: str) -> bytes:
+    """Read a file this script may read. A name that says private key is
+    refused here, whatever the caller meant."""
+    if private_name(path):
+        raise PermissionError(f"refusing to open {path}: its name says private key")
+    with open(path, "rb") as f:
+        return f.read()
+
+
+def sha256_file_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+# ---------------------------------------------------------------- the key set
+
+
+@dataclass(frozen=True)
+class Key:
+    raw: bytes
+    keyid: str
+    cls: str
+    sources: tuple[str, ...]
+
+
+@dataclass
+class Needles:
+    key: Key
+    hex: bytes
+    keyid: bytes
+    b64: tuple[bytes, ...]
+    b64url: tuple[bytes, ...]
+
+
+def keyid_of(raw: bytes) -> str:
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
+def load_keys(root: str, problems: list[str]) -> list[Key]:
+    found: dict[bytes, list[str]] = {}
+    files = 0
+    base = os.path.join(root, KEY_DIR)
+    if not os.path.isdir(base):
+        problems.append(f"keys: {KEY_DIR} is not a folder")
+    for dirpath, dirnames, filenames in os.walk(base):
+        dirnames.sort()
+        for name in sorted(filenames):
+            if name not in KEY_FILE_NAMES:
+                continue
+            path = os.path.join(dirpath, name)
+            rel = os.path.relpath(path, root)
+            if os.path.islink(path):
+                problems.append(f"keys: {rel} is a symbolic link")
+                continue
+            try:
+                text = read_public(path).decode("ascii").strip()
+            except (OSError, UnicodeDecodeError) as e:
+                problems.append(f"keys: {rel} cannot be read as ASCII ({e.__class__.__name__})")
+                continue
+            if not re.fullmatch(r"(?:[0-9a-f]{2}){16,}", text):
+                problems.append(f"keys: {rel} is not lowercase hex of at least 16 bytes")
+                continue
+            files += 1
+            found.setdefault(bytes.fromhex(text), []).append(rel)
+    test_raw: set[bytes] = set()
+    cpath = os.path.join(root, CONSTANTS)
+    try:
+        doc = json.loads(read_public(cpath))
+        entries = doc["test_keys"]
+        if not isinstance(entries, list) or not entries:
+            raise ValueError("test_keys is not a non-empty list")
+        for i, e in enumerate(entries):
+            h = e["ed25519_hex"]
+            if not isinstance(h, str) or not re.fullmatch(r"(?:[0-9a-f]{2}){16,}", h):
+                raise ValueError(f"test_keys[{i}].ed25519_hex is not lowercase hex")
+            raw = bytes.fromhex(h)
+            test_raw.add(raw)
+            found.setdefault(raw, []).append(f"{CONSTANTS} test_keys[{i}]")
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        problems.append(f"keys: {CONSTANTS} test_keys cannot be read ({e})")
+    keys = [Key(raw, keyid_of(raw), "test" if raw in test_raw else "untrusted", tuple(src))
+            for raw, src in found.items()]
+    keys.sort(key=lambda k: (k.cls != "test", k.keyid))
+    if on("key-floor"):
+        if files < KEY_FILES_FLOOR:
+            problems.append(f"keys: {files} key files under {KEY_DIR}, below the floor of {KEY_FILES_FLOOR}")
+        if len(keys) < DISTINCT_KEYS_FLOOR:
+            problems.append(f"keys: {len(keys)} distinct keys, below the floor of {DISTINCT_KEYS_FLOOR}")
+    return keys
+
+
+def b64_cores(raw: bytes, urlsafe: bool) -> tuple[bytes, ...]:
+    """For each byte alignment of `raw` inside a larger blob, the base64 run
+    that depends on `raw` alone: the encoding of its bytes that start a fresh
+    3-byte group, whole groups only."""
+    out = []
+    for start in (0, 1, 2):
+        n = (len(raw) - start) // 3
+        if n <= 0:
+            continue
+        chunk = raw[start:start + 3 * n]
+        enc = base64.urlsafe_b64encode(chunk) if urlsafe else base64.b64encode(chunk)
+        out.append(enc)
+    return tuple(out)
+
+
+def needles_of(keys: list[Key]) -> list[Needles]:
+    return [Needles(k, k.raw.hex().encode(), k.keyid.encode(), b64_cores(k.raw, False), b64_cores(k.raw, True))
+            for k in keys]
+
+
+# ---------------------------------------------------------------- findings
+
+
+@dataclass(frozen=True)
+class Hit:
+    package: str
+    member: str
+    line: int
+    kind: str
+    what: str
+    keyid: str
+
+    def text(self) -> str:
+        where = f"{self.member}:{self.line}" if self.line else self.member
+        return f"HIT {self.package} {where} {self.kind} {self.what} {self.keyid}"
+
+
+def line_of(data: bytes, offset: int) -> int:
+    return data.count(b"\n", 0, max(offset, 0)) + 1
+
+
+HEX_CHAR = re.compile(rb"[0-9a-fA-F]")
+NOT_HEX = re.compile(rb"[^0-9a-fA-F]+")
+NOT_B64 = re.compile(rb"[^A-Za-z0-9+/]+")
+NOT_B64URL = re.compile(rb"[^A-Za-z0-9_-]+")
+BYTE_TOKEN = re.compile(rb"0[xX]([0-9a-fA-F]{1,2})(?![0-9a-fA-F])|\\x([0-9a-fA-F]{2})")
+DECIMAL_RUN = re.compile(rb"(?<![0-9A-Za-z_.])\d{1,3}(?:_?u8)?(?:\s*,\s*\d{1,3}(?:_?u8)?(?![0-9A-Za-z_.])){15,}")
+DECIMAL_TOKEN = re.compile(rb"\d{1,3}")
+
+
+def offset_in_order(data: bytes, char: re.Pattern[bytes], k: int) -> int:
+    """The offset in `data` of the k-th character matching `char`."""
+    for i, m in enumerate(char.finditer(data)):
+        if i == k:
+            return m.start()
+    return 0
+
+
+def scan_keys(data: bytes, needles: list[Needles]) -> list[tuple[int, str, str]]:
+    """(offset, encoding, keyid) for each key found in `data`."""
+    out: list[tuple[int, str, str]] = []
+    lower = data.lower()
+    digits: bytes | None = None
+    b64s: bytes | None = None
+    b64u: bytes | None = None
+    tokens: tuple[bytes, list[int]] | None = None
+    for n in needles:
+        kid = n.key.keyid
+        found_hex = False
+        if on("key-hex"):
+            i = lower.find(n.hex)
+            if i >= 0:
+                out.append((i, "hex", kid))
+                found_hex = True
+        if not found_hex and on("key-hex-in-order"):
+            if digits is None:
+                digits = NOT_HEX.sub(b"", data).lower()
+            i = digits.find(n.hex)
+            if i >= 0:
+                out.append((offset_in_order(data, HEX_CHAR, i), "hex-digits-in-order", kid))
+        found_id = False
+        if on("key-id"):
+            i = lower.find(n.keyid)
+            if i >= 0:
+                out.append((i, "keyid", kid))
+                found_id = True
+        if not found_id and on("key-id-in-order"):
+            if digits is None:
+                digits = NOT_HEX.sub(b"", data).lower()
+            i = digits.find(n.keyid)
+            if i >= 0:
+                out.append((offset_in_order(data, HEX_CHAR, i), "keyid-in-order", kid))
+        if on("key-raw"):
+            i = data.find(n.key.raw)
+            if i >= 0:
+                out.append((i, "raw", kid))
+        found_b64 = False
+        if on("key-base64"):
+            for label, cores in (("base64", n.b64), ("base64url", n.b64url)):
+                hit = min((i for i in (data.find(c) for c in cores) if i >= 0), default=-1)
+                if hit >= 0:
+                    out.append((hit, label, kid))
+                    found_b64 = True
+                    break
+        if not found_b64 and on("key-base64-in-order"):
+            if b64s is None:
+                b64s = NOT_B64.sub(b"", data)
+                b64u = NOT_B64URL.sub(b"", data)
+            assert b64u is not None
+            for stream, cores, alphabet in ((b64s, n.b64, rb"[A-Za-z0-9+/]"), (b64u, n.b64url, rb"[A-Za-z0-9_-]")):
+                hit = min((i for i in (stream.find(c) for c in cores) if i >= 0), default=-1)
+                if hit >= 0:
+                    out.append((offset_in_order(data, re.compile(alphabet), hit), "base64-in-order", kid))
+                    break
+        if on("key-0x"):
+            if tokens is None:
+                vals, offs = bytearray(), []
+                for m in BYTE_TOKEN.finditer(data):
+                    vals.append(int(m.group(1) or m.group(2), 16))
+                    offs.append(m.start())
+                tokens = (bytes(vals), offs)
+            i = tokens[0].find(n.key.raw)
+            if i >= 0:
+                out.append((tokens[1][i], "0x-bytes", kid))
+        if on("key-decimal"):
+            for m in DECIMAL_RUN.finditer(data):
+                toks = list(DECIMAL_TOKEN.finditer(m.group(0)))
+                # Split the run at a value over 255: only byte runs count.
+                seg, segoff = bytearray(), []
+                done = False
+                for t in toks + [None]:
+                    v = int(t.group(0)) if t is not None else 256
+                    if v <= 255 and t is not None:
+                        seg.append(v)
+                        segoff.append(m.start() + t.start())
+                        continue
+                    i = bytes(seg).find(n.key.raw)
+                    if i >= 0:
+                        out.append((segoff[i], "decimal-bytes", kid))
+                        done = True
+                        break
+                    seg, segoff = bytearray(), []
+                if done:
+                    break
+    return out
+
+
+def switch_pattern() -> re.Pattern[bytes]:
+    names = sorted({n for names in SWITCHES.values() for n in names}, key=len, reverse=True)
+    return re.compile(rb"(?<![A-Za-z0-9_])(?:" + b"|".join(re.escape(n.encode()) for n in names) + rb")(?![A-Za-z0-9_])")
+
+
+SWITCH_RE = switch_pattern()
+SWITCH_NAMES = {n for names in SWITCHES.values() for n in names}
+
+
+def scan_names(data: bytes, binding: str) -> list[tuple[int, str, str]]:
+    out: list[tuple[int, str, str]] = []
+    seen: set[str] = set()
+    if on("switch"):
+        for m in SWITCH_RE.finditer(data):
+            name = m.group(0).decode()
+            if name not in seen:
+                seen.add(name)
+                out.append((m.start(), "switch", name))
+    if on("hook"):
+        allowed = HOOK_ALLOWLIST.get(binding, {})
+        for m in HOOK_NAME.finditer(data):
+            name = m.group(0).decode()
+            if name in seen or name in SWITCH_NAMES or name in allowed:
+                continue
+            seen.add(name)
+            out.append((m.start(), "hook", name))
+    return out
+
+
+def scan_python_imports(member: str, data: bytes, problems: list[str], pkg: str) -> list[tuple[int, str]]:
+    """(line, what) for each `from …_channel import active`, or a reference to
+    `_channel.active` that is not called on the spot."""
+    if not on("import"):
+        return []
+    try:
+        tree = ast.parse(data, filename=member)
+    except (SyntaxError, ValueError) as e:
+        problems.append(f"{pkg}: {member} cannot be parsed as Python ({e.__class__.__name__}: {e})")
+        return []
+    called = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
+    # The names the `_channel` module itself is bound to in this file.
+    module_names = {"_channel"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            module_names |= {a.asname for a in node.names if a.name == "_channel" and a.asname}
+        elif isinstance(node, ast.Import):
+            module_names |= {a.asname for a in node.names
+                             if a.asname and a.name.split(".")[-1] == "_channel"}
+    out = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module and node.module.split(".")[-1] == "_channel":
+            for alias in node.names:
+                if alias.name in ("active", "*"):
+                    spelled = f"from {'.' * node.level}{node.module} import {alias.name}"
+                    if alias.asname:
+                        spelled += f" as {alias.asname}"
+                    out.append((node.lineno, spelled.replace(" ", "_")))
+        elif isinstance(node, ast.Attribute) and node.attr == "active" and id(node) not in called:
+            v = node.value
+            if (isinstance(v, ast.Name) and v.id in module_names) or (isinstance(v, ast.Attribute) and v.attr == "_channel"):
+                out.append((node.lineno, "_channel.active_kept_uncalled"))
+    return out
+
+
+# ---------------------------------------------------------------- packages
+
+
+@dataclass
+class Member:
+    name: str
+    data: bytes | None  # None: not read (a name that says private key)
+    top: bool = True
+
+
+@dataclass
+class Package:
+    fmt: str
+    label: str
+    sha256: str = ""
+    members: list[Member] = field(default_factory=list)
+    census_extra: list[str] = field(default_factory=list)
+
+
+def sniff(data: bytes) -> str | None:
+    if data.startswith(b"PK\x03\x04") or data.startswith(b"PK\x05\x06"):
+        return "zip"
+    if data.startswith(b"\x1f\x8b"):
+        return "gzip"
+    if len(data) >= 262 and data[257:262] == b"ustar":
+        return "tar"
+    if on("unread-compressed"):
+        for pat, kind in UNREAD_COMPRESSED:
+            if pat.match(data):
+                return "unread:" + kind
+    return None
+
+
+def gunzip(data: bytes, where: str, problems: list[str]) -> bytes | None:
+    try:
+        with gzip.GzipFile(fileobj=io.BytesIO(data)) as g:
+            out = g.read(ARCHIVE_SIZE_CAP + 1)
+    except (OSError, EOFError, zlib.error) as e:
+        problems.append(f"{where}: not a readable gzip stream ({e.__class__.__name__}: {e})")
+        return None
+    if len(out) > ARCHIVE_SIZE_CAP:
+        problems.append(f"{where}: decompresses past {ARCHIVE_SIZE_CAP} bytes")
+        return None
+    return out
+
+
+def zip_members(data: bytes, prefix: str, where: str, problems: list[str]) -> list[tuple[str, bytes | None]]:
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(data))
+    except (zipfile.BadZipFile, OSError) as e:
+        problems.append(f"{where}: not a readable zip ({e})")
+        return []
+    out: list[tuple[str, bytes | None]] = []
+    for info in zf.infolist():
+        if info.is_dir():
+            continue
+        name = prefix + info.filename
+        if private_name(info.filename):
+            out.append((name, None))
+            continue
+        try:
+            out.append((name, zf.read(info)))
+        except (zipfile.BadZipFile, RuntimeError, NotImplementedError, EOFError, OSError, zlib.error) as e:
+            problems.append(f"{where}: member {info.filename} cannot be read ({e.__class__.__name__}: {e})")
+    return out
+
+
+LINK_SEP = " -> "
+
+
+def member_names(member: str) -> list[str]:
+    """Each name a member carries: its own, an inner member's, a link's target."""
+    return [n for seg in member.split("!") for n in seg.split(LINK_SEP) if n]
+
+
+def tar_members(data: bytes, prefix: str, where: str, problems: list[str]) -> list[tuple[str, bytes | None]]:
+    try:
+        tf = tarfile.open(fileobj=io.BytesIO(data), mode="r:")
+        infos = tf.getmembers()
+    except (tarfile.TarError, OSError, EOFError) as e:
+        problems.append(f"{where}: not a readable tar ({e})")
+        return []
+    out: list[tuple[str, bytes | None]] = []
+    for ti in infos:
+        name = prefix + ti.name
+        if ti.isdir():
+            continue
+        if ti.issym() or ti.islnk():
+            # A link carries no bytes of its own: its name and its target are
+            # what a consumer receives.
+            name = f"{name}{LINK_SEP}{ti.linkname}"
+            if private_name(ti.name) or private_name(ti.linkname):
+                out.append((name, None))
+            else:
+                out.append((name, ti.linkname.encode("utf-8", "surrogateescape")))
+            continue
+        if not ti.isreg():
+            problems.append(f"{where}: member {ti.name} is neither a file, a folder nor a link")
+            continue
+        if private_name(ti.name):
+            out.append((name, None))
+            continue
+        f = tf.extractfile(ti)
+        if f is None:
+            problems.append(f"{where}: member {ti.name} cannot be read")
+            continue
+        out.append((name, f.read()))
+    return out
+
+
+def open_archive(kind: str, data: bytes, prefix: str, where: str, problems: list[str]) -> list[tuple[str, bytes | None]] | None:
+    """The members of an archive `data` of `kind`, or None when it is not one."""
+    if kind == "zip":
+        return zip_members(data, prefix, where, problems)
+    if kind == "tar":
+        return tar_members(data, prefix, where, problems)
+    if kind == "gzip":
+        inner = gunzip(data, where, problems)
+        if inner is None:
+            return []
+        if sniff(inner) == "tar":
+            return tar_members(inner, prefix, where, problems)
+        return [(prefix.rstrip("!") + "!", inner)]
+    return None
+
+
+def expand(members: list[tuple[str, bytes | None]], pkgname: str, problems: list[str]) -> list[Member]:
+    """Top-level members, and the members of each that is an archive, one
+    level deep."""
+    out: list[Member] = []
+    for name, data in members:
+        out.append(Member(name, data, True))
+        if data is None:
+            continue
+        kind = sniff(data)
+        if kind is None:
+            continue
+        if kind.startswith("unread:"):
+            problems.append(f"{pkgname}: member {name} is compressed with {kind[7:]}, which this check does not open")
+            continue
+        if not on("nested"):
+            continue
+        inner = open_archive(kind, data, name + "!", f"{pkgname}: member {name}", problems) or []
+        for iname, idata in inner:
+            out.append(Member(iname, idata, False))
+            if idata is None:
+                continue
+            ikind = sniff(idata)
+            if ikind is not None:
+                if ikind.startswith("unread:"):
+                    problems.append(f"{pkgname}: member {iname} is compressed with {ikind[7:]}, which this check does not open")
+                else:
+                    problems.append(f"{pkgname}: member {iname} is an archive two levels deep, which this check does not open")
+    return out
+
+
+def read_archive_package(fmt: str, path: str, problems: list[str]) -> Package | None:
+    label = f"{fmt}:{os.path.basename(path)}"
+    if private_name(path):
+        problems.append(f"{label}: the package's own name says private key")
+        return None
+    try:
+        data = read_public(path)
+    except OSError as e:
+        problems.append(f"{label}: cannot be read ({e.__class__.__name__}: {e})")
+        return None
+    pkg = Package(fmt, label, sha256_file_bytes(data))
+    want = "zip" if fmt == "wheel" else "gzip"
+    kind = sniff(data)
+    if kind != want:
+        problems.append(f"{label}: is not a {want} file (a {fmt} must be)")
+        return pkg
+    if fmt == "wheel":
+        top = zip_members(data, "", label, problems)
+    else:
+        inner = gunzip(data, label, problems)
+        if inner is None:
+            return pkg
+        if sniff(inner) != "tar":
+            problems.append(f"{label}: the gzip stream does not hold a tar")
+            return pkg
+        top = tar_members(inner, "", label, problems)
+    pkg.members = expand(top, label, problems)
+    return pkg
+
+
+# ---------------------------------------------------------------- Go
+
+
+def go_list(go_dir: str, goos: str, goarch: str, tags: str, problems: list[str]) -> list[dict] | None:
+    fields = ",".join(("ImportPath", "Name", "Dir", "Module") + GO_COMPILED_FIELDS + GO_IGNORED_FIELDS)
+    cmd = ["go", "list", "-deps", f"-json={fields}", f"-tags={tags}", "./..."]
+    env = dict(os.environ, GOOS=goos, GOARCH=goarch, CGO_ENABLED="1", GOFLAGS="", GOWORK="off")
+    try:
+        p = subprocess.run(cmd, cwd=go_dir, env=env, capture_output=True, text=True, timeout=600)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        problems.append(f"go: `go list` could not run for {goos}/{goarch} tags=[{tags}] ({e.__class__.__name__}: {e})")
+        return None
+    if p.returncode != 0:
+        err = " | ".join(p.stderr.strip().splitlines()[:5])
+        problems.append(f"go: `go list` exited {p.returncode} for {goos}/{goarch} tags=[{tags}]: {err}")
+        return None
+    dec = json.JSONDecoder()
+    s, i, out = p.stdout, 0, []
+    try:
+        while True:
+            while i < len(s) and s[i].isspace():
+                i += 1
+            if i >= len(s):
+                break
+            obj, i = dec.raw_decode(s, i)
+            out.append(obj)
+    except json.JSONDecodeError as e:
+        problems.append(f"go: `go list` printed JSON this check cannot read for {goos}/{goarch} ({e})")
+        return None
+    return [o for o in out if (o.get("Module") or {}).get("Main")]
+
+
+def go_files(pkgs: list[dict], fields: tuple[str, ...]) -> set[str]:
+    out = set()
+    for p in pkgs:
+        for f in fields:
+            for name in p.get(f) or ():
+                out.add(os.path.normpath(os.path.join(os.path.realpath(p["Dir"]), name)))
+    return out
+
+
+def read_go_package(go_dir: str, problems: list[str]) -> Package | None:
+    label = f"go:{os.path.basename(os.path.normpath(go_dir))}"
+    pkg = Package("go", label)
+    if not os.path.isfile(os.path.join(go_dir, "go.mod")):
+        problems.append(f"{label}: {go_dir} holds no go.mod")
+        return pkg
+    if shutil.which("go") is None:
+        problems.append(f"{label}: `go` is not on PATH")
+        return pkg
+    real_root = os.path.realpath(go_dir)
+    compiled: set[str] = set()
+    ignored: set[str] = set()
+    listed_any = False
+    for goos, goarch in GO_PLATFORMS:
+        for tags in GO_TAG_SETS:
+            if not on("go-union") and (goos, goarch, tags) != (GO_PLATFORMS[0] + (GO_TAG_SETS[0],)):
+                continue
+            pkgs = go_list(go_dir, goos, goarch, tags, problems)
+            if pkgs is None:
+                continue
+            listed_any = listed_any or bool(pkgs)
+            files = go_files(pkgs, GO_COMPILED_FIELDS)
+            pkg.census_extra.append(f"census: go {goos}/{goarch} tags=[{tags}] {len(pkgs)} packages, {len(files)} files compiled")
+            compiled |= files
+            ignored |= {f for f in go_files(pkgs, GO_IGNORED_FIELDS) if not f.endswith("_test.go")}
+    tagged: set[str] = set()
+    for tags in (SEAMS_TAG, "chtypes_linked," + SEAMS_TAG):
+        pkgs = go_list(go_dir, "linux", "amd64", tags, problems)
+        if pkgs is not None:
+            tagged |= go_files(pkgs, GO_COMPILED_FIELDS)
+    seams = tagged - compiled
+    extra = ignored - compiled - seams if on("go-ignored") else set()
+    rel = lambda p: os.path.relpath(p, real_root)  # noqa: E731
+    pkg.census_extra.append(
+        "census: go test seams (compiled only with -tags " + SEAMS_TAG + ", excluded): "
+        + (", ".join(sorted(rel(p) for p in seams)) if seams else "none"))
+    pkg.census_extra.append(
+        f"census: go {len(extra)} non-test files no listed platform compiles, read anyway"
+        + (": " + ", ".join(sorted(rel(p) for p in extra)) if extra else ""))
+    if on("go-control") and not seams:
+        problems.append(f"{label}: no non-test file is compiled only with -tags {SEAMS_TAG}, so the tag "
+                        "control has nothing to prove (the test seams file is missing, or the tag no longer "
+                        "selects it)")
+    if not listed_any and on("empty"):
+        problems.append(f"{label}: `go list ./...` named no package of the module")
+    top: list[tuple[str, bytes | None]] = []
+    for path in sorted(compiled | extra):
+        if not os.path.realpath(path).startswith(real_root + os.sep):
+            problems.append(f"{label}: {path} lies outside {go_dir}")
+            continue
+        r = rel(path)
+        if private_name(r):
+            top.append((r, None))
+            continue
+        try:
+            top.append((r, read_public(path)))
+        except OSError as e:
+            problems.append(f"{label}: {r} cannot be read ({e.__class__.__name__})")
+    if top:
+        top.append(("go.mod", read_public(os.path.join(go_dir, "go.mod"))))
+    pkg.members = expand(top, label, problems)
+    return pkg
+
+
+# ---------------------------------------------------------------- the run
+
+
+@dataclass
+class Result:
+    lines: list[str]
+    hits: list[Hit]
+    problems: list[str]
+    sums: list[tuple[str, str]]
+
+    @property
+    def verdict(self) -> str:
+        if self.hits:
+            return "FAIL"
+        if self.problems:
+            return "REFUSED"
+        return "PASS"
+
+    @property
+    def code(self) -> int:
+        return {"PASS": 0, "FAIL": 1, "REFUSED": 2}[self.verdict]
+
+    def output(self) -> str:
+        body = list(self.lines)
+        body += [h.text() for h in self.hits]
+        body += [f"REFUSED {p}" for p in self.problems]
+        body.append(f"VERDICT: {self.verdict}")
+        return "\n".join(body) + "\n"
+
+
+def scan_package(pkg: Package, needles: list[Needles], problems: list[str]) -> list[Hit]:
+    hits: list[Hit] = []
+    seen: set[tuple[str, str, str, str]] = set()
+    binding = BINDING[pkg.fmt]
+
+    def add(member: str, data: bytes | None, off: int, kind: str, what: str, kid: str, line: int | None = None) -> None:
+        k = (member, kind, what, kid)
+        if k in seen:
+            return
+        seen.add(k)
+        ln = line if line is not None else (line_of(data, off) if data is not None else 0)
+        hits.append(Hit(pkg.label, member, ln, kind, what, kid))
+
+    for m in pkg.members:
+        if on("name") and any(private_name(n) for n in member_names(m.name)):
+            add(m.name, None, 0, "name", "private-key-name", "-")
+        if m.data is None:
+            continue
+        for off, enc, kid in sorted(scan_keys(m.data, needles)):
+            add(m.name, m.data, off, "key", enc, kid)
+        for off, kind, name in scan_names(m.data, binding):
+            add(m.name, m.data, off, kind, name, "-")
+        if m.name.endswith((".py", ".pyi")):
+            for line, what in scan_python_imports(m.name, m.data, problems, pkg.label):
+                add(m.name, m.data, 0, "import", what, "-", line)
+    return hits
+
+
+def run_check(root: str, paths: dict[str, str], only: list[str] | None) -> Result:
+    problems: list[str] = []
+    lines: list[str] = []
+    hits: list[Hit] = []
+    sums: list[tuple[str, str]] = []
+    keys = load_keys(root, problems)
+    needles = needles_of(keys)
+    lines.append(f"keys: {len(keys)} distinct fixture keys from {root}")
+    for k in keys:
+        lines.append(f"key {k.keyid} {len(k.raw)} bytes class={k.cls} from {', '.join(k.sources)}")
+    wanted = list(only) if only else list(FORMATS)
+    for fmt in FORMATS:
+        if fmt not in wanted and paths.get(fmt):
+            problems.append(f"usage: --{fmt} given, but --only does not name {fmt}")
+    for fmt in wanted:
+        path = paths.get(fmt)
+        if not path:
+            if on("missing-format"):
+                problems.append(f"{fmt}: no package given (--{fmt})")
+            continue
+        if fmt == "go":
+            pkg = read_go_package(path, problems)
+        else:
+            pkg = read_archive_package(fmt, path, problems)
+        if pkg is None:
+            continue
+        lines.extend(pkg.census_extra)
+        top = sum(1 for m in pkg.members if m.top)
+        inner = len(pkg.members) - top
+        if top == 0 and on("empty"):
+            problems.append(f"{pkg.label}: holds no file")
+        phits = scan_package(pkg, needles, problems)
+        hits.extend(phits)
+        sha = f" sha256={pkg.sha256}" if pkg.sha256 else ""
+        lines.append(f"census: {pkg.label}{sha} {top} files"
+                     + (f" (+{inner} inside archives)" if inner else "") + f" {len(phits)} hits")
+        if pkg.sha256:
+            sums.append((pkg.sha256, os.path.basename(path)))
+    return Result(lines, hits, problems, sums)
+
+
+# ---------------------------------------------------------------- source rules
+
+
+GO_BUILD_LINE = re.compile(r"^//go:build\s+(.*)$")
+
+
+def go_constraint(text: str) -> str | None:
+    for line in text.splitlines():
+        s = line.strip()
+        m = GO_BUILD_LINE.match(s)
+        if m:
+            return m.group(1)
+        if s.startswith("package "):
+            return None
+    return None
+
+
+def path_under(rel: str, entry: str) -> bool:
+    entry = entry.strip("/")
+    return rel == entry or rel.startswith(entry + "/")
+
+
+def glob_shipped(rel: str, pattern: str) -> bool:
+    """Whether a crate `include` pattern takes `rel`. A pattern this does not
+    read is taken as taking it."""
+    p = pattern.lstrip("/")
+    if p.endswith("/**"):
+        return path_under(rel, p[:-3])
+    if not any(c in p for c in "*?[!"):
+        return path_under(rel, p)
+    rx = re.escape(p).replace(r"\*\*/", "(?:.*/)?").replace(r"\*\*", ".*").replace(r"\*", "[^/]*").replace(r"\?", "[^/]")
+    if "[" in p or "!" in p:
+        return True
+    return re.fullmatch(rx, rel) is not None
+
+
+def shipped_by(root: str, path: str, problems: list[str]) -> list[str]:
+    """The formats whose packaging configuration ships repository path `path`."""
+    out = []
+    if path.startswith("go/") and path.endswith(".go") and not path.endswith("_test.go") and "/testdata/" not in path:
+        out.append("go")
+    if path.startswith("python/"):
+        rel = path[len("python/"):]
+        if path_under(rel, "src"):
+            out.append("wheel")
+        only = None
+        try:
+            with open(os.path.join(root, "python", "pyproject.toml"), "rb") as f:
+                cfg = tomllib.load(f) if tomllib else None
+            if cfg is not None:
+                only = cfg.get("tool", {}).get("hatch", {}).get("build", {}).get("targets", {}).get("sdist", {}).get("only-include")
+        except (OSError, ValueError) as e:
+            problems.append(f"source: python/pyproject.toml cannot be read ({e})")
+        if not isinstance(only, list) or not all(isinstance(e, str) for e in only) or any(path_under(rel, e) for e in only):
+            out.append("sdist")
+    if path.startswith("ts/"):
+        rel = path[len("ts/"):]
+        try:
+            with open(os.path.join(root, "ts", "package.json"), "rb") as f:
+                files = json.load(f).get("files")
+        except (OSError, ValueError) as e:
+            problems.append(f"source: ts/package.json cannot be read ({e})")
+            files = None
+        if (not isinstance(files, list) or not all(isinstance(e, str) for e in files)
+                or any(any(c in e for c in "*?[!") or path_under(rel, e) for e in files)
+                or path_under(rel, "src")):
+            out.append("npm")
+    if path.startswith("rust/"):
+        rel = path[len("rust/"):]
+        include = None
+        try:
+            with open(os.path.join(root, "rust", "Cargo.toml"), "rb") as f:
+                cfg = tomllib.load(f) if tomllib else None
+            if cfg is not None:
+                include = cfg.get("package", {}).get("include")
+        except (OSError, ValueError) as e:
+            problems.append(f"source: rust/Cargo.toml cannot be read ({e})")
+        if not isinstance(include, list) or not all(isinstance(e, str) for e in include) or any(glob_shipped(rel, e) for e in include):
+            out.append("crate")
+    return out
+
+
+def run_source(root: str) -> Result:
+    problems: list[str] = []
+    hits: list[Hit] = []
+    lines: list[str] = []
+    if tomllib is None:
+        problems.append("source: Python 3.11 or later is needed to read the packaging configuration")
+    go_root = os.path.join(root, "go")
+    tested = 0
+    for dirpath, dirnames, filenames in os.walk(go_root):
+        dirnames.sort()
+        for name in sorted(filenames):
+            if not name.endswith("_test.go"):
+                continue
+            tested += 1
+            path = os.path.join(dirpath, name)
+            rel = os.path.relpath(path, root)
+            try:
+                c = go_constraint(read_public(path).decode("utf-8", "replace"))
+            except OSError as e:
+                problems.append(f"source: {rel} cannot be read ({e.__class__.__name__})")
+                continue
+            if on("source-test-constraint") and c is not None and re.search(r"(?<![A-Za-z0-9_])" + SEAMS_TAG + r"(?![A-Za-z0-9_])", c):
+                hits.append(Hit("source", rel, 1, "switch", "test-file-under-" + SEAMS_TAG, "-"))
+    lines.append(f"census: source {tested} Go test files read for their build constraint")
+    if tested == 0 and on("empty"):
+        problems.append("source: no Go test file under go/")
+    for out in TEST_ONLY_OUTPUTS:
+        if not os.path.isfile(os.path.join(root, out)):
+            problems.append(f"source: the generated test-only output {out} does not exist")
+        formats = shipped_by(root, out, problems) if on("source-outputs") else []
+        lines.append(f"census: source {out} shipped by: {', '.join(formats) if formats else 'none'}")
+        for fmt in formats:
+            hits.append(Hit("source", out, 0, "key", f"test-only-output-shipped-by-{fmt}", "-"))
+    return Result(lines, hits, problems, [])
+
+
+# ---------------------------------------------------------------- the gate
+
+
+def status_record(sha: str) -> str:
+    return f"check-test-material/packages v1 PASS sha={sha} stages={STATUS_STAGES}"
+
+
+def run_gate(results: list[str], status: str, sha: str) -> Result:
+    lines: list[str] = []
+    hits: list[Hit] = []
+    problems: list[str] = []
+    jobs: dict[str, str] = {}
+    for r in results:
+        name, sep, value = r.partition("=")
+        if not sep or name != "packages":
+            problems.append(f"gate: --job-result {r!r} does not name the packages job")
+        elif name in jobs:
+            problems.append(f"gate: --job-result names {name} twice")
+        else:
+            jobs[name] = value
+    if "packages" not in jobs:
+        problems.append("gate: no --job-result for the packages job")
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        problems.append(f"gate: --sha {sha!r} is not a commit")
+    if problems:
+        return Result(lines, hits, problems, [])
+    result = jobs["packages"]
+    lines.append(f"gate: the packages job's result: {result or '(empty)'}")
+    lines.append(f"gate: the packages job's status record: {status or '(missing)'}")
+    if on("gate-result") and result != "success":
+        hits.append(Hit("gate", "packages", 0, "gate", f"job-result-{result or 'empty'}", "-"))
+    if on("gate-record"):
+        if not status:
+            hits.append(Hit("gate", "packages", 0, "gate", "status-record-missing", "-"))
+        elif status != status_record(sha):
+            hits.append(Hit("gate", "packages", 0, "gate", "status-record-not-for-this-commit-or-malformed", "-"))
+    return Result(lines, hits, problems, [])
+
+
+# ---------------------------------------------------------------- CI plants
+
+
+PLANT_MEMBER = "zz-test-material-plant/test-key.hex"
+
+
+def add_member(fmt: str, src: str, dst: str, name: str, payload: bytes) -> None:
+    """Copy package `src` to `dst` with one more member `name` holding
+    `payload`: under the package's own top folder for a tar."""
+    data = read_public(src)
+    if fmt == "wheel":
+        shutil.copyfile(src, dst)
+        with zipfile.ZipFile(dst, "a") as zf:
+            zf.writestr(name, payload)
+        return
+    raw = gzip.decompress(data)
+    tin = tarfile.open(fileobj=io.BytesIO(raw), mode="r:")
+    top = next((t.name.split("/")[0] for t in tin.getmembers() if "/" in t.name), "package")
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tout:
+        for t in tin.getmembers():
+            tout.addfile(t, tin.extractfile(t) if t.isreg() else None)
+        ti = tarfile.TarInfo(f"{top}/{name}")
+        ti.size = len(payload)
+        ti.mtime = 0
+        tout.addfile(ti, io.BytesIO(payload))
+    with open(dst, "wb") as f:
+        f.write(gzip.compress(buf.getvalue(), mtime=0))
+
+
+def self_run(root: str | None, args: list[str]) -> tuple[int, str]:
+    cmd = [sys.executable, os.path.abspath(__file__)] + (["--root", root] if root else []) + args
+    p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    return p.returncode, p.stdout
+
+
+def last_verdict(out: str) -> str:
+    v = [ln for ln in out.splitlines() if ln.startswith("VERDICT: ")]
+    return v[-1] if v else ""
+
+
+def run_ci_plants(root: str | None, paths: dict[str, str]) -> Result:
+    """A test key planted into a copy of each real package, and a switch into a
+    copy of go/: each control must pass and each plant must fail."""
+    problems: list[str] = []
+    lines: list[str] = []
+    hits: list[Hit] = []
+    r = root or ROOT
+    keys = load_keys(r, problems)
+    test = next((k for k in keys if k.cls == "test"), None)
+    if test is None:
+        problems.append("plants: no test key in the key set")
+        return Result(lines, hits, problems, [])
+    payload = test.raw.hex().encode() + b"\n"
+    with tempfile.TemporaryDirectory(prefix="tm-plants-") as tmp:
+        for fmt in FORMATS:
+            src = paths.get(fmt)
+            if not src:
+                problems.append(f"plants: no --{fmt} given")
+                continue
+            rc0, out0 = self_run(root, ["--only", fmt, f"--{fmt}", src])
+            if rc0 != 0 or last_verdict(out0) != "VERDICT: PASS":
+                hits.append(Hit("plants", fmt, 0, "plant", f"control-did-not-pass-rc{rc0}", "-"))
+                lines.append(out0.rstrip())
+                continue
+            if fmt == "go":
+                dst = os.path.join(tmp, "go")
+                shutil.copytree(src, dst, symlinks=True)
+                os.makedirs(os.path.join(dst, "zz_test_material_plant"))
+                plant = os.path.join(dst, "zz_test_material_plant", "plant.go")
+                needle = b"UseFetchV1ForTests"
+                with open(plant, "wb") as f:
+                    f.write(b"// Package zzplant is a planted defect: it names " + needle + b".\npackage zzplant\n")
+                member = "zz_test_material_plant/plant.go"
+                changed = needle in read_public(plant) and not os.path.exists(os.path.join(src, "zz_test_material_plant"))
+            else:
+                dst = os.path.join(tmp, f"planted-{os.path.basename(src)}")
+                add_member(fmt, src, dst, PLANT_MEMBER, payload)
+                member = PLANT_MEMBER
+                a, b = read_public(src), read_public(dst)
+                changed = hashlib.sha256(a).digest() != hashlib.sha256(b).digest() and payload not in a
+            if not changed:
+                hits.append(Hit("plants", fmt, 0, "plant", "the-plant-changed-nothing", "-"))
+                continue
+            rc1, out1 = self_run(root, ["--only", fmt, f"--{fmt}", dst])
+            named = any(ln.startswith("HIT ") and member in ln for ln in out1.splitlines())
+            ok = rc1 == 1 and last_verdict(out1) == "VERDICT: FAIL" and named
+            lines.append(f"plant: {fmt} control rc={rc0} {last_verdict(out0)}; planted {member}: rc={rc1} "
+                         f"{last_verdict(out1)}, named={'yes' if named else 'no'}")
+            if not ok:
+                hits.append(Hit("plants", fmt, 0, "plant", f"plant-not-caught-rc{rc1}", "-"))
+                lines.append(out1.rstrip())
+    return Result(lines, hits, problems, [])
+
+
+# ---------------------------------------------------------------- selftest
+
+
+SELFTEST_FAILURES: list[str] = []
+MUTANT_RED: dict[str, str] = {}
+
+
+def expect(cond: bool, what: str) -> None:
+    if not cond:
+        SELFTEST_FAILURES.append(what)
+
+
+def mutant(guard: str, red: bool, plant: str) -> None:
+    """Record that deleting `guard` turned `plant` red (or failed to)."""
+    if red:
+        MUTANT_RED.setdefault(guard, plant)
+    else:
+        SELFTEST_FAILURES.append(f"mutant {guard}: deleting it left the plant '{plant}' green")
+
+
+def det_bytes(label: str, n: int) -> bytes:
+    out = b""
+    i = 0
+    while len(out) < n:
+        out += hashlib.sha256(f"{label}/{i}".encode()).digest()
+        i += 1
+    return out[:n]
+
+
+K_TEST = det_bytes("selftest test key", 32)
+K_OTHER = det_bytes("selftest other key", 32)
+K_REVOKE = det_bytes("selftest revocation key", 32)
+K_LONG = det_bytes("selftest composite key", 1984)
+
+
+def make_root(base: str) -> str:
+    root = os.path.join(base, "root")
+
+    def put(rel: str, data: bytes) -> None:
+        p = os.path.join(root, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "wb") as f:
+            f.write(data)
+
+    for v in ("fetch-v1", "fetch-v2"):
+        put(f"tests/fixtures/{v}/test-key/public.hex", K_TEST.hex().encode() + b"\n")
+        put(f"tests/fixtures/{v}/test-key/private.pem", b"never opened\n")
+        put(f"tests/fixtures/{v}/other-key/public.hex", K_OTHER.hex().encode() + b"\n")
+        put(f"tests/fixtures/{v}/other-key/private.pem", b"never opened\n")
+    put("tests/fixtures/revocation-statement/key.pub.hex", K_REVOKE.hex().encode() + b"\n")
+    # A fabricated folder, named in parts: no such path exists in this repository.
+    put(os.path.join("tests", "fixtures", "selftest-long", "key.pub.hex"), K_LONG.hex().encode() + b"\n")
+    put(CONSTANTS, json.dumps({"test_keys": [{"keyid": keyid_of(K_TEST), "ed25519_hex": K_TEST.hex(),
+                                              "trusted_by_default": False}]}).encode())
+    return root
+
+
+def tar_bytes(files: dict[str, bytes], links: dict[str, str] | None = None) -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as t:
+        for name, data in files.items():
+            ti = tarfile.TarInfo(name)
+            ti.size = len(data)
+            ti.mtime = 0
+            t.addfile(ti, io.BytesIO(data))
+        for name, target in (links or {}).items():
+            ti = tarfile.TarInfo(name)
+            ti.type = tarfile.SYMTYPE
+            ti.linkname = target
+            t.addfile(ti)
+    return buf.getvalue()
+
+
+def zip_bytes(files: dict[str, bytes]) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, data in files.items():
+            z.writestr(zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0)), data)
+    return buf.getvalue()
+
+
+DECOY = det_bytes("selftest release key", 32).hex().encode()
+CLEAN: dict[str, dict[str, bytes]] = {
+    "wheel": {
+        "chtypes/__init__.py": b"from chtypes._ocifetch import _channel\n\ndef f():\n    return _channel.active()\n",
+        "chtypes/_setup.py": b"def _reset_for_tests() -> None:\n    pass\n",
+        "chtypes/_constants.py": b"RELEASE_KEYS = ('" + DECOY + b"',)\n",
+        "chtypes-0.0.0.dist-info/METADATA": b"Name: chtypes\n",
+    },
+    "sdist": {
+        "chtypes-0.0.0/pyproject.toml": b"[project]\nname = 'chtypes'\n",
+        "chtypes-0.0.0/src/chtypes/__init__.py": b"from . import _channel\nx = _channel.active()\n",
+        "chtypes-0.0.0/src/chtypes/_ocifetch/_channel.py": b"def active():\n    return None\n",
+    },
+    "npm": {
+        "package/package.json": b'{"name": "@x/chtypes", "files": ["dist"]}\n',
+        "package/dist/index.js": b"export function resetSetupForTests() {}\nexport const k = '" + DECOY + b"';\n",
+        "package/dist/index.d.ts": b"export declare function resetSetupForTests(): void;\n",
+    },
+    "crate": {
+        "chtypes-0.0.0/Cargo.toml": b"[package]\nname = \"chtypes\"\n",
+        "chtypes-0.0.0/src/lib.rs": b"pub const RELEASE: &str = \"" + DECOY + b"\";\n",
+    },
+}
+GO_CLEAN = {
+    "go.mod": b"module example.com/selftest\n\ngo 1.21\n",
+    "p/p.go": b"package p\n\nconst Release = \"" + DECOY + b"\"\n",
+    "p/linked.go": b"//go:build chtypes_linked\n\npackage p\n\nconst Linked = 1\n",
+    "p/seams.go": (b"//go:build chtypes_testseams\n\npackage p\n\n// UseFetchV1ForTests is a seam.\n"
+                   b"const seamKey = \"" + K_TEST.hex().encode() + b"\"\n"),
+    "p/p_test.go": b"package p\n\nconst testKey = \"" + K_TEST.hex().encode() + b"\"\n",
+}
+
+
+def build_pkg(base: str, fmt: str, files: dict[str, bytes], name: str, links: dict[str, str] | None = None) -> str:
+    os.makedirs(base, exist_ok=True)
+    if fmt == "go":
+        d = os.path.join(base, name)
+        for rel, data in files.items():
+            p = os.path.join(d, rel)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "wb") as f:
+                f.write(data)
+        os.makedirs(d, exist_ok=True)
+        return d
+    ext = {"wheel": ".whl", "sdist": ".tar.gz", "npm": ".tgz", "crate": ".crate"}[fmt]
+    path = os.path.join(base, name + ext)
+    data = zip_bytes(files) if fmt == "wheel" else gzip.compress(tar_bytes(files, links), mtime=0)
+    with open(path, "wb") as f:
+        f.write(data)
+    return path
+
+
+GO_EXCLUDED_BY_DESIGN = ("p/seams.go", "p/p_test.go")
+
+
+def tree_bytes(path: str, exclude: tuple[str, ...] = ()) -> bytes:
+    if os.path.isdir(path):
+        out = b""
+        for d, dns, ns in os.walk(path):
+            dns.sort()
+            for n in sorted(ns):
+                rel = os.path.relpath(os.path.join(d, n), path)
+                if rel in exclude:
+                    continue
+                out += rel.encode() + b"\0" + read_public(os.path.join(d, n)) + b"\0"
+        return out
+    return read_public(path)
+
+
+def all_member_bytes(path: str, exclude: tuple[str, ...] = ()) -> bytes:
+    """Every byte a needle could be found in: the package file, and its members."""
+    if os.path.isdir(path):
+        return tree_bytes(path, exclude)
+    data = read_public(path)
+    probs: list[str] = []
+    if data.startswith(b"PK"):
+        ms = zip_members(data, "", "x", probs)
+    else:
+        ms = tar_members(gzip.decompress(data), "", "x", probs)
+    out = data
+    for n, d in ms:
+        out += n.encode() + b"\0" + (d or b"") + b"\0"
+        if d is not None and sniff(d) in ("zip", "gzip", "tar"):
+            for n2, d2 in open_archive(sniff(d) or "", d, "", "x", probs) or []:
+                out += n2.encode() + b"\0" + (d2 or b"") + b"\0"
+    return out
+
+
+@dataclass
+class Plant:
+    label: str
+    fmt: str
+    add: dict[str, bytes]
+    needle: bytes
+    expect: str           # FAIL or REFUSED or PASS
+    names: tuple[str, ...]  # substrings each required in the output (HIT or REFUSED lines)
+    guards: tuple[str, ...] = ()
+    drop: tuple[str, ...] = ()
+    links: dict[str, str] | None = None
+    replace_all: bool = False
+
+
+def plants() -> list[Plant]:
+    kt, ko, kr, kl = (keyid_of(k) for k in (K_TEST, K_OTHER, K_REVOKE, K_LONG))
+    th = K_TEST.hex()
+    P: list[Plant] = []
+
+    # One key plant and one switch plant per format.
+    sample = {"wheel": "chtypes/zz.py", "sdist": "chtypes-0.0.0/src/chtypes/zz.py", "npm": "package/dist/zz.js",
+              "crate": "chtypes-0.0.0/src/zz.rs", "go": "p/zz.go"}
+    for fmt in FORMATS:
+        m = sample[fmt]
+        pre = b"package p\n\n" if fmt == "go" else b""
+        com = b"# " if m.endswith(".py") else b"// "
+        P.append(Plant(f"{fmt}: the test key in hex", fmt, {m: pre + com + b"k = " + th.encode() + b"\n"},
+                       th.encode(), "FAIL", (f" {m}:", f" key hex {kt}"), ("key-hex",)))
+        P.append(Plant(f"{fmt}: a switch name", fmt, {m: pre + com + b"see UseDevChannelForTests\n"},
+                       b"UseDevChannelForTests", "FAIL", (" switch UseDevChannelForTests -",), ("switch",)))
+    # One plant per key class, and the 1,984-byte key.
+    w = "chtypes/k.txt"
+    P.append(Plant("an untrusted key (other-key)", "wheel", {w: K_OTHER.hex().encode()}, K_OTHER.hex().encode(),
+                   "FAIL", (f" key hex {ko}",), ("key-hex",)))
+    P.append(Plant("an untrusted key (revocation)", "wheel", {w: K_REVOKE.hex().encode()}, K_REVOKE.hex().encode(),
+                   "FAIL", (f" key hex {kr}",), ("key-hex",)))
+    P.append(Plant("a 1,984-byte key", "wheel", {w: K_LONG.hex().encode()}, K_LONG.hex().encode(),
+                   "FAIL", (f" key hex {kl}",), ("key-hex",)))
+    # One plant per encoding.
+    up = th.upper().encode()
+    split = ('"' + '" "'.join(th[i:i + 8] for i in range(0, 64, 8)) + '"\n').encode()
+    xs = ", ".join(f"0x{b:02x}" for b in K_TEST).encode()
+    esc = "".join(f"\\x{b:02X}" for b in K_TEST).encode()
+    dec = ", ".join(str(b) for b in K_TEST).encode()
+    std = base64.b64encode(b"\x00" + K_TEST)
+    url = base64.urlsafe_b64encode(b"\x00\x00" + K_TEST).rstrip(b"=")
+    pem = b"-----BEGIN PUBLIC KEY-----\n" + b"\n".join(
+        [base64.b64encode(b"\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00" + K_TEST)[i:i + 20]
+         for i in range(0, 60, 20)]) + b"\n-----END PUBLIC KEY-----\n"
+    for label, content, needle, enc, guard in (
+            ("hex, uppercase", b"K = '" + up + b"'\n", up, "hex", "key-hex"),
+            ("hex digits split over literals", split, split, "hex-digits-in-order", "key-hex-in-order"),
+            ("0x bytes", b"[" + xs + b"]\n", xs, "0x-bytes", "key-0x"),
+            ("\\x escapes", b"b'" + esc + b"'\n", esc, "0x-bytes", "key-0x"),
+            ("decimal bytes", b"[" + dec + b"]\n", dec, "decimal-bytes", "key-decimal"),
+            ("base64 at offset 1", b"x = '" + std + b"'\n", std, "base64", "key-base64"),
+            ("base64url unpadded at offset 2", b"x = '" + url + b"'\n", url, "base64url", "key-base64"),
+            ("base64 wrapped (PEM)", pem, pem, "base64-in-order", "key-base64-in-order"),
+            ("raw bytes", b"\x00\x01" + K_TEST + b"\xff", K_TEST, "raw", "key-raw"),
+            ("the key id", b"id = '" + kt.encode() + b"'\n", kt.encode(), "keyid", "key-id"),
+            ("the key id, uppercase", b"id = '" + kt.upper().encode() + b"'\n", kt.upper().encode(), "keyid", "key-id"),
+            ("the key id split", b"'" + kt[:8].encode() + b"' + '" + kt[8:].encode() + b"'\n",
+             kt[8:].encode(), "keyid-in-order", "key-id-in-order"),
+    ):
+        P.append(Plant(f"encoding: {label}", "wheel", {"chtypes/enc.bin": content}, needle, "FAIL",
+                       (f" key {enc} {kt}",), (guard,)))
+    # Names that say private key, never read.
+    for name in ("chtypes/private.pem", "chtypes/keys/PRIVATE_key.txt", "chtypes/signer.key"):
+        P.append(Plant(f"name: {name}", "wheel", {name: b"anything"}, name.encode(), "FAIL",
+                       (f" {name} name private-key-name",), ("name",)))
+    P.append(Plant("name: a link to a private key", "crate", {}, b"private.pem", "FAIL",
+                   (" name private-key-name",), ("name",),
+                   links={"chtypes-0.0.0/src/signer": "../../tests/fixtures/test-key/private.pem"}))
+    # Nested archives: one level opened, two refused, an unread compressor refused.
+    inner_zip = zip_bytes({"deep/k.txt": th.encode()})
+    inner_tgz = gzip.compress(tar_bytes({"deep/k.txt": b"see allowOverridesForTests"}), mtime=0)
+    two_deep = zip_bytes({"a.zip": zip_bytes({"b.txt": b"x"})})
+    P.append(Plant("nested: a zip member holding the key", "npm", {"package/dist/blob.zip": inner_zip},
+                   th.encode(), "FAIL", (f"package/dist/blob.zip!deep/k.txt:1 key hex {kt}",), ("nested",)))
+    P.append(Plant("nested: a tar.gz member holding a switch", "sdist", {"chtypes-0.0.0/data.tar.gz": inner_tgz},
+                   b"allowOverridesForTests", "FAIL", ("data.tar.gz!deep/k.txt:1 switch allowOverridesForTests",),
+                   ("nested",)))
+    P.append(Plant("nested: an archive two levels deep", "wheel", {"chtypes/two.zip": two_deep}, b"a.zip",
+                   "REFUSED", ("two levels deep",), ("nested",)))
+    P.append(Plant("nested: an xz member", "crate", {"chtypes-0.0.0/data.xz": b"\xfd7zXZ\x00" + b"\x00" * 40},
+                   b"\xfd7zXZ", "REFUSED", ("compressed with xz",), ("unread-compressed",)))
+    # Hooks: a new name, an allowlisted name in its own binding, and in another.
+    P.append(Plant("hook: an unlisted ForTests name", "npm", {"package/dist/zz.js": b"export function primeCacheForTests() {}\n"},
+                   b"primeCacheForTests", "FAIL", (" hook primeCacheForTests -",), ("hook",)))
+    P.append(Plant("hook: an unlisted _FOR_TESTS name", "crate", {"chtypes-0.0.0/src/zz.rs": b"static DEADLINE_FOR_TESTS: u8 = 0;\n"},
+                   b"DEADLINE_FOR_TESTS", "FAIL", (" hook DEADLINE_FOR_TESTS -",), ("hook",)))
+    P.append(Plant("hook: an unlisted ForTesting name", "go", {"p/zz.go": b"package p\n\nfunc resetForTesting() {}\n"},
+                   b"resetForTesting", "FAIL", (" hook resetForTesting -",), ("hook",)))
+    P.append(Plant("hook: another binding's allowed name", "wheel", {"chtypes/zz.py": b"def resetSetupForTests(): pass\n"},
+                   b"resetSetupForTests", "FAIL", (" hook resetSetupForTests -",), ("hook",)))
+    # The import rule, every form.
+    for label, src, what in (
+            ("plain", b"from chtypes._ocifetch._channel import active\n", "from_chtypes._ocifetch._channel_import_active"),
+            ("relative, aliased", b"from ._channel import active as current\n", "from_._channel_import_active_as_current"),
+            ("parenthesized, several names", b"from ._channel import (\n    Channel,\n    active,\n)\n",
+             "from_._channel_import_active"),
+            ("several names on one line", b"from ._channel import Channel, active\n", "from_._channel_import_active"),
+            ("a backslash continuation", b"from ._channel import Channel, \\\n    active\n", "from_._channel_import_active"),
+            ("a star import", b"from ._channel import *\n", "from_._channel_import_*"),
+            ("a kept reference", b"from . import _channel\n_active = _channel.active\n", "_channel.active_kept_uncalled"),
+            ("a kept reference through an alias", b"from chtypes._ocifetch import _channel as _ch\nf = _ch.active\n",
+             "_channel.active_kept_uncalled"),
+    ):
+        P.append(Plant(f"import: {label}", "wheel", {"chtypes/_ocifetch/zz.py": src}, src, "FAIL",
+                       (f" import {what} -",), ("import",)))
+    P.append(Plant("import: a file Python cannot parse", "sdist", {"chtypes-0.0.0/src/chtypes/bad.py": b"def (:\n"},
+                   b"def (:", "REFUSED", ("cannot be parsed as Python",), ("import",)))
+    # Go: which files count.
+    for label, content, needle, exp, names, guards in (
+            ("Go: a darwin-only file holding the key", b"//go:build darwin\n\npackage p\n\nconst k = \"" + th.encode() + b"\"\n",
+             th.encode(), "FAIL", (f"p/zz.go:5 key hex {kt}",), ("go-union",)),
+            ("Go: a linked-only file holding the key", b"//go:build chtypes_linked && linux\n\npackage p\n\nconst k = \"" + th.encode() + b"\"\n",
+             th.encode(), "FAIL", (f"p/zz.go:5 key hex {kt}",), ("go-union",)),
+            ("Go: a windows-only file holding the key", b"//go:build windows\n\npackage p\n\nconst k = \"" + th.encode() + b"\"\n",
+             th.encode(), "FAIL", (f"p/zz.go:5 key hex {kt}",), ("go-ignored",)),
+            ("Go: a test-seams file holding the key passes", b"//go:build chtypes_testseams\n\npackage p\n\nconst k2 = \"" + th.encode() + b"\"\n",
+             th.encode(), "PASS", ("p/seams.go, p/zz.go",), ()),
+    ):
+        P.append(Plant(label, "go", {"p/zz.go": content}, needle, exp, names, guards))
+    P.append(Plant("Go: no test-seams file", "go", {}, b"", "REFUSED",
+                   ("tag control has nothing to prove",), ("go-control",), drop=("p/seams.go",)))
+    # Empty packages.
+    for fmt in FORMATS:
+        P.append(Plant(f"{fmt}: an empty package", fmt, {}, b"", "REFUSED",
+                       ("holds no file" if fmt != "go" else "named no package",), ("empty",), replace_all=True))
+    return P
+
+
+def plant_files(p: Plant) -> dict[str, bytes]:
+    base = dict(GO_CLEAN if p.fmt == "go" else CLEAN[p.fmt])
+    if p.replace_all:
+        base = {"go.mod": GO_CLEAN["go.mod"]} if p.fmt == "go" else {}
+    for d in p.drop:
+        base.pop(d, None)
+    base.update(p.add)
+    return base
+
+
+def check_one(root: str, fmt: str, path: str) -> Result:
+    return run_check(root, {fmt: path}, [fmt])
+
+
+def selftest() -> int:
+    SELFTEST_FAILURES.clear()
+    MUTANT_RED.clear()
+    started = 0
+    with tempfile.TemporaryDirectory(prefix="tm-selftest-") as tmp:
+        root = make_root(tmp)
+        # The key set: three classes and the long key, by id only; private
+        # files beside them are never opened.
+        probs: list[str] = []
+        keys = load_keys(root, probs)
+        expect(not probs, f"keys: the fabricated root refused: {probs}")
+        expect({k.keyid for k in keys} == {keyid_of(k) for k in (K_TEST, K_OTHER, K_REVOKE, K_LONG)}, "keys: the set")
+        expect([k.cls for k in keys if k.raw == K_TEST] == ["test"], "keys: the test key's class")
+        try:
+            read_public(os.path.join(root, "tests/fixtures/fetch-v1/test-key/private.pem"))
+            expect(False, "read_public opened a private.pem")
+        except PermissionError:
+            pass
+        # Below the floor, and a malformed key file.
+        low = os.path.join(tmp, "low")
+        shutil.copytree(root, low)
+        shutil.rmtree(os.path.join(low, "tests/fixtures/fetch-v2"))
+        probs = []
+        load_keys(low, probs)
+        expect(probs == [f"keys: 4 key files under {KEY_DIR}, below the floor of {KEY_FILES_FLOOR}"],
+               f"keys: a set of four key files is refused by the key-files floor: {probs}")
+        DISABLED.add("key-floor")
+        probs = []
+        load_keys(low, probs)
+        mutant("key-floor", not any("below the floor" in p for p in probs), "a key set below the floor")
+        DISABLED.discard("key-floor")
+        # Enough files, too few distinct keys: every key file holds one key.
+        same = os.path.join(tmp, "same")
+        shutil.copytree(root, same)
+        for dirpath, _, names in os.walk(os.path.join(same, KEY_DIR)):
+            for n in names:
+                if n in KEY_FILE_NAMES:
+                    with open(os.path.join(dirpath, n), "w") as f:
+                        f.write(K_TEST.hex() + "\n")
+        probs = []
+        load_keys(same, probs)
+        expect(probs == [f"keys: 1 distinct keys, below the floor of {DISTINCT_KEYS_FLOOR}"],
+               f"keys: a set of one distinct key is refused by the distinct-keys floor: {probs}")
+        DISABLED.add("key-floor")
+        probs = []
+        load_keys(same, probs)
+        mutant("key-floor", not probs, "one distinct key in six key files")
+        DISABLED.discard("key-floor")
+        with open(os.path.join(low, "tests/fixtures/revocation-statement/key.pub.hex"), "w") as f:
+            f.write("NOT HEX\n")
+        probs = []
+        load_keys(low, probs)
+        expect(any("not lowercase hex" in p for p in probs), "keys: a malformed key file is refused")
+
+        # Controls: every format passes, with more than 0 files.
+        pk = os.path.join(tmp, "pkgs")
+        controls = {fmt: build_pkg(pk, fmt, GO_CLEAN if fmt == "go" else CLEAN[fmt], f"control-{fmt}") for fmt in FORMATS}
+        for fmt, path in controls.items():
+            r = check_one(root, fmt, path)
+            started += 1
+            expect(r.verdict == "PASS", f"control {fmt}: {r.verdict}\n{r.output()}")
+            expect(any(ln.startswith(f"census: {fmt}:") and " 0 files" not in ln for ln in r.lines), f"control {fmt}: census")
+        go_out = check_one(root, "go", controls["go"]).output()
+        expect("census: go test seams (compiled only with -tags chtypes_testseams, excluded): p/seams.go" in go_out,
+               "control go: the seams file is excluded by the tag control")
+        # All five at once, and a missing format.
+        r = run_check(root, controls, None)
+        expect(r.verdict == "PASS", f"all five: {r.verdict}\n{r.output()}")
+        partial = dict(controls)
+        partial.pop("crate")
+        r = run_check(root, partial, None)
+        expect(r.verdict == "REFUSED" and any("crate: no package given" in p for p in r.problems), "a missing format is refused")
+        DISABLED.add("missing-format")
+        r = run_check(root, partial, None)
+        mutant("missing-format", r.verdict == "PASS", "a missing format")
+        DISABLED.discard("missing-format")
+
+        # The plants, and each guard deleted in turn.
+        all_plants = plants()
+        by_guard: dict[str, list[Plant]] = {}
+        for i, p in enumerate(all_plants):
+            path = build_pkg(os.path.join(pk, f"p{i}"), p.fmt, plant_files(p), f"plant-{p.fmt}", p.links)
+            control = controls[p.fmt]
+            tb_p = all_member_bytes(path)
+            # The Go control holds the test key in its test file and its
+            # seams file by design: those are what the tag control excludes.
+            tb_c = all_member_bytes(control, exclude=GO_EXCLUDED_BY_DESIGN if p.fmt == "go" else ())
+            if p.expect != "PASS" or p.add:
+                expect(hashlib.sha256(tree_bytes(path)).digest() != hashlib.sha256(tree_bytes(control)).digest(),
+                       f"plant {p.label}: the package did not change")
+            if p.needle:
+                expect(p.needle in tb_p, f"plant {p.label}: the needle is not in the planted package")
+                expect(p.needle not in tb_c or p.expect == "PASS" or p.drop, f"plant {p.label}: the needle is already in the control")
+            r = check_one(root, p.fmt, path)
+            started += 1
+            out = r.output()
+            ok = r.verdict == p.expect and all(n in out for n in p.names)
+            expect(ok, f"plant {p.label}: want {p.expect} naming {p.names}, got {r.verdict}\n{out}")
+            # A FAIL plant fails for its own reason alone: no refusal hides
+            # behind the hit (a hit decides the verdict over a refusal).
+            expect(p.expect != "FAIL" or not r.problems, f"plant {p.label}: refused as well: {r.problems}")
+            for g in p.guards:
+                by_guard.setdefault(g, []).append(p)
+            p_path = path
+            for g in p.guards:
+                DISABLED.add(g)
+                rm = check_one(root, p.fmt, p_path)
+                DISABLED.discard(g)
+                outm = rm.output()
+                red = not (rm.verdict == p.expect and all(n in outm for n in p.names))
+                if red:
+                    MUTANT_RED.setdefault(g, p.label)
+        for g, ps in by_guard.items():
+            if g not in MUTANT_RED:
+                SELFTEST_FAILURES.append(f"mutant {g}: deleting it left every plant of it green: {[p.label for p in ps]}")
+
+        # The source rules.
+        src = os.path.join(tmp, "src")
+
+        def sput(rel: str, data: bytes) -> None:
+            pth = os.path.join(src, rel)
+            os.makedirs(os.path.dirname(pth), exist_ok=True)
+            with open(pth, "wb") as f:
+                f.write(data)
+
+        sput("go/p/p_test.go", b"package p\n")
+        sput("python/pyproject.toml", b"[tool.hatch.build.targets.sdist]\nonly-include = [\"src/chtypes\", \"README.md\"]\n")
+        sput("ts/package.json", b'{"files": ["dist", "README.md"]}\n')
+        sput("rust/Cargo.toml", b"[package]\nname = \"x\"\ninclude = [\"src/**\", \"Cargo.toml\"]\n")
+        for out in TEST_ONLY_OUTPUTS:
+            sput(out, b"// generated\n" if not out.endswith(".go") else b"package p\n")
+        r = run_source(src)
+        expect(r.verdict == "PASS", f"source control: {r.verdict}\n{r.output()}")
+        sput("go/p/seam_test.go", b"//go:build chtypes_testseams\n\npackage p\n")
+        r = run_source(src)
+        expect(r.verdict == "FAIL" and "test-file-under-chtypes_testseams" in r.output(), "source: a tagged test file fails")
+        DISABLED.add("source-test-constraint")
+        mutant("source-test-constraint", run_source(src).verdict == "PASS", "source: a tagged test file")
+        DISABLED.discard("source-test-constraint")
+        os.remove(os.path.join(src, "go/p/seam_test.go"))
+        sput("rust/Cargo.toml", b"[package]\nname = \"x\"\n")
+        r = run_source(src)
+        expect(r.verdict == "FAIL" and "rust/tests/unit/fixture_keys.rs" in r.output() and "shipped-by-crate" in r.output(),
+               f"source: a crate with no include ships tests/\n{r.output()}")
+        sput("rust/Cargo.toml", b"[package]\nname = \"x\"\ninclude = [\"src/**\", \"tests/**\"]\n")
+        r = run_source(src)
+        expect(r.verdict == "FAIL" and "shipped-by-crate" in r.output(), "source: a widened crate include fails")
+        DISABLED.add("source-outputs")
+        mutant("source-outputs", run_source(src).verdict == "PASS", "source: a widened crate include")
+        DISABLED.discard("source-outputs")
+        sput("rust/Cargo.toml", b"[package]\nname = \"x\"\ninclude = [\"src/**\", \"Cargo.toml\"]\n")
+        sput("python/pyproject.toml", b"[project]\nname = \"x\"\n")
+        r = run_source(src)
+        expect(r.verdict == "FAIL" and "shipped-by-sdist" in r.output(), "source: an sdist with no allowlist ships tests/")
+        sput("python/pyproject.toml", b"[tool.hatch.build.targets.sdist]\nonly-include = [\"src/chtypes\"]\n")
+        sput("ts/package.json", b'{"files": ["dist", "test"]}\n')
+        r = run_source(src)
+        expect(r.verdict == "FAIL" and "shipped-by-npm" in r.output(), "source: npm files taking test/ fails")
+        sput("ts/package.json", b'{"files": ["dist"]}\n')
+        os.remove(os.path.join(src, TEST_ONLY_OUTPUTS[3]))
+        r = run_source(src)
+        expect(r.verdict == "REFUSED", "source: a missing test-only output is refused")
+
+        # The gate.
+        sha = "a" * 40
+        rec = status_record(sha)
+        for res, st, want, name in (
+                ("success", rec, "PASS", ""), ("failure", rec, "FAIL", "job-result-failure"),
+                ("skipped", "", "FAIL", "job-result-skipped"), ("", "", "FAIL", "job-result-empty"),
+                ("success", "", "FAIL", "status-record-missing"),
+                ("success", status_record("b" * 40), "FAIL", "status-record-not-for-this-commit-or-malformed"),
+                ("success", rec + " ", "FAIL", "status-record-not-for-this-commit-or-malformed"),
+        ):
+            r = run_gate([f"packages={res}"], st, sha)
+            expect(r.verdict == want and name in r.output(), f"gate {res}/{st!r}: want {want} {name}, got {r.output()}")
+        expect(run_gate(["packages=success", "packages=success"], rec, sha).verdict == "REFUSED", "gate: a repeated job result is refused")
+        expect(run_gate(["other=success"], rec, sha).verdict == "REFUSED", "gate: an unknown job is refused")
+        DISABLED.add("gate-result")
+        mutant("gate-result", run_gate(["packages=failure"], rec, sha).verdict == "PASS", "gate: a failed packages job")
+        DISABLED.discard("gate-result")
+        DISABLED.add("gate-record")
+        mutant("gate-record", run_gate(["packages=success"], "", sha).verdict == "PASS", "gate: a missing status record")
+        DISABLED.discard("gate-record")
+
+        # --sums: the sha256 of the bytes read.
+        r = run_check(root, {"wheel": controls["wheel"]}, ["wheel"])
+        expect(r.sums == [(hashlib.sha256(read_public(controls["wheel"])).hexdigest(), os.path.basename(controls["wheel"]))],
+               "sums: the wheel's sha256")
+
+        # A hit and a refusal in one run: the hit decides the verdict (FAIL,
+        # exit 1), and the refusal is printed too.
+        both = build_pkg(os.path.join(pk, "both"), "npm", dict(CLEAN["npm"], **{
+            "package/dist/k.js": K_TEST.hex().encode(), "package/dist/x.xz": b"\xfd7zXZ\x00" + b"\x00" * 40}), "both")
+        r = check_one(root, "npm", both)
+        expect(r.verdict == "FAIL" and r.code == 1 and "REFUSED npm:both.tgz: member package/dist/x.xz is compressed with xz"
+               in r.output() and f"key hex {keyid_of(K_TEST)}" in r.output(), f"a hit and a refusal: {r.output()}")
+
+        # As CI runs it: the exit status and the last line agree.
+        for args, rc_want, v_want in (
+                (["--only", "npm", "--npm", controls["npm"]], 0, "VERDICT: PASS"),
+                (["--only", "npm", "--npm", both], 1, "VERDICT: FAIL"),
+                (["--only", "npm", "--npm", build_pkg(os.path.join(pk, "ci"), "npm",
+                                                      dict(CLEAN["npm"], **{"package/dist/k.js": K_TEST.hex().encode()}), "k")],
+                 1, "VERDICT: FAIL"),
+                (["--only", "crate", "--crate", build_pkg(os.path.join(pk, "ci"), "crate", {}, "empty")], 2, "VERDICT: REFUSED"),
+                (["--wheel", controls["wheel"]], 2, "VERDICT: REFUSED"),
+                (["--only", "wheel"], 2, "VERDICT: REFUSED"),
+                (["--no-such-flag"], 2, "VERDICT: REFUSED"),
+        ):
+            rc, out = self_run(root, args)
+            expect(rc == rc_want and out.rstrip().splitlines()[-1] == v_want, f"as CI runs it {args}: rc={rc}\n{out}")
+        # The CI plants: green on clean packages, red when a control already fails.
+        r = run_ci_plants(root, controls)
+        expect(r.verdict == "PASS", f"ci-plants on clean packages: {r.output()}")
+        dirty = dict(controls)
+        dirty["npm"] = build_pkg(os.path.join(pk, "dirty"), "npm", dict(CLEAN["npm"], **{"package/dist/k.js": K_TEST.hex().encode()}), "d")
+        r = run_ci_plants(root, dirty)
+        expect(r.verdict == "FAIL" and "control-did-not-pass" in r.output(), "ci-plants: a failing control is not a plant")
+
+    expect(not DISABLED, f"a guard was left deleted: {sorted(DISABLED)}")
+    for g in GUARDS:
+        expect(g in MUTANT_RED, f"mutant {g}: never deleted, or no plant of it went red")
+    for f in SELFTEST_FAILURES:
+        print(f"selftest FAILED: {f}")
+    plants_n = len(plants())
+    print(f"selftest: {plants_n} plants, {len(GUARDS)} guard families, {started} package checks run")
+    if SELFTEST_FAILURES:
+        print(f"selftest: {len(SELFTEST_FAILURES)} failure(s)")
+        print("VERDICT: FAIL")
+        return 1
+    for p in plants():
+        print(f"selftest: plant ok — {p.label} ({p.expect})")
+    for g in GUARDS:
+        print(f"selftest: guard {g} deleted — red: {MUTANT_RED[g]}")
+    print("VERDICT: PASS")
+    return 0
+
+
+# ---------------------------------------------------------------- main
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:  # type: ignore[override]
+        self.print_usage(sys.stderr)
+        print(f"{self.prog}: {message}", file=sys.stderr)
+        sys.stderr.flush()
+        print("VERDICT: REFUSED", flush=True)
+        sys.exit(2)
+
+
+def main(argv: list[str]) -> int:
+    ap = Parser(prog="check-test-material.py", description="No fixture key and no test switch in any built package.")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--selftest", action="store_true")
+    mode.add_argument("--source", action="store_true")
+    mode.add_argument("--gate", action="store_true")
+    mode.add_argument("--write-status", metavar="SHA")
+    mode.add_argument("--ci-plants", action="store_true")
+    for fmt in FORMATS:
+        ap.add_argument(f"--{fmt}", metavar="PATH")
+    ap.add_argument("--only", action="append", choices=FORMATS)
+    ap.add_argument("--sums", metavar="FILE")
+    ap.add_argument("--root", metavar="DIR", help="the repository root the key set is read from (default: this script's)")
+    ap.add_argument("--job-result", action="append", default=[])
+    ap.add_argument("--status", default="")
+    ap.add_argument("--sha", default="")
+    a = ap.parse_args(argv)
+    if a.selftest:
+        return selftest()
+    if a.write_status is not None:
+        if not re.fullmatch(r"[0-9a-f]{40}", a.write_status):
+            print(f"--write-status {a.write_status!r} is not a commit\nVERDICT: REFUSED")
+            return 2
+        print(status_record(a.write_status))
+        return 0
+    if a.gate:
+        r = run_gate(a.job_result, a.status, a.sha)
+    elif a.source:
+        r = run_source(a.root or ROOT)
+    else:
+        paths = {fmt: getattr(a, fmt) for fmt in FORMATS if getattr(a, fmt)}
+        if a.ci_plants:
+            r = run_ci_plants(a.root, paths)
+        else:
+            r = run_check(a.root or ROOT, paths, a.only)
+            if a.sums and r.sums:
+                with open(a.sums, "w") as f:
+                    for sha, name in r.sums:
+                        f.write(f"{sha}  {name}\n")
+    sys.stdout.write(r.output())
+    return r.code
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except SystemExit:
+        raise
+    except BaseException:  # noqa: BLE001 - an unexpected error is a refusal, never a pass
+        traceback.print_exc()
+        sys.stderr.flush()
+        print("VERDICT: REFUSED", flush=True)
+        sys.exit(2)
