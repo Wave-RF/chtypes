@@ -85,12 +85,16 @@ THE PACKAGES, and what "shipped" means for each:
          source included by design, and the Go toolchain compiles only part of
          it. So shipped means what a consumer's build can compile, the union
          of:
-           - every file `go list -e -deps ./...` names (Go, C, header,
-             assembly, syso and embedded files) for the module's own
-             packages, and for the packages of a nested module (one whose
-             path lies under the module's) that they import, on every port
-             `go tool dist list` names, each with no tag and with
-             `chtypes_linked`, cgo on. So a file only one port compiles is
+           - every file `go list -e -mod=readonly -deps ./...` names (Go, C,
+             header, assembly, syso and embedded files) for the module's own
+             packages, and for the packages they import of a nested module:
+             a module replaced by a folder (a `replace` with no version),
+             whatever its path, or one whose path lies under the module's
+             path less its major-version suffix (`/v2`), the path a consumer
+             fetches a module in a folder of go/ by; on every port `go tool
+             dist list` names, each with no tag and with `chtypes_linked`,
+             cgo on. `-mod=readonly` keeps a vendor/ folder from standing in
+             for the modules it copies. So a file only one port compiles is
              read, and with it what only that file embeds or imports, from a
              `_…` or `testdata/` folder too. A port that does not list
              cleanly (a package it needs has no file for that port) is one a
@@ -240,7 +244,10 @@ windows-only files, a file only darwin embeds, a windows-only package, what
 only a windows file embeds or imports (from `_fixtures/` and `testdata/`), a
 file only a tag of its own compiles, a port that does not list cleanly and
 one where a single package cannot load, a nested module imported from inside
-and from outside the tree, the folders the walk skips, a file the seams tag
+and from outside the tree, a `/v2` module's nested module, a module at another
+path replaced by a folder inside and outside the tree, a module under the
+module's path from the module cache, a vendor/ folder holding a clean copy of
+a nested module, the folders the walk skips, a file the seams tag
 merely enables and a `_fixtures` package only it imports, tagged files that
 must pass and a missing seams file; every refusal path (a tar member that is
 neither a file, a folder nor a link, a zip member the reader cannot
@@ -262,6 +269,7 @@ from __future__ import annotations
 import argparse
 import ast
 import base64
+import contextlib
 import gzip
 import hashlib
 import io
@@ -276,7 +284,7 @@ import tempfile
 import traceback
 import zipfile
 import zlib
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
@@ -478,7 +486,7 @@ GUARDS = (
     "key-base64-in-order", "key-raw", "key-id", "key-id-in-order", "switch", "hook",
     "import", "nested", "unread-compressed", "empty", "missing-format", "key-floor",
     "go-control", "go-union", "go-ports", "go-port-list", "go-list-e", "go-walk", "go-seam-expr", "go-tag-read",
-    "go-census-read", "go-nested-module", "go-unlisted",
+    "go-census-read", "go-nested-module", "go-nested-replace", "go-mod-readonly", "go-unlisted",
     "gate-result", "gate-record",
     "source-test-constraint", "source-outputs",
     "allowlist-reason", "allowlist-anchor", "allowlist-range", "allowlist-path", "allowlist-name",
@@ -1076,7 +1084,10 @@ def go_list(go_dir: str, goos: str, goarch: str, tags: str) -> GoListing:
     imports it with DepsErrors; both are collected, never raised."""
     ls = GoListing(goos, goarch, tags)
     fields = ",".join(("ImportPath", "Name", "Dir", "Module", "Error", "DepsErrors") + GO_COMPILED_FIELDS)
-    cmd = ["go", "list"] + (["-e"] if on("go-list-e") else []) + ["-deps", f"-json={fields}", f"-tags={tags}", "./..."]
+    # -mod=readonly: a vendor/ folder never stands in for the modules it
+    # copies (the go command would read it by default).
+    cmd = (["go", "list"] + (["-e"] if on("go-list-e") else []) + (["-mod=readonly"] if on("go-mod-readonly") else [])
+           + ["-deps", f"-json={fields}", f"-tags={tags}", "./..."])
     env = go_env(GOOS=goos, GOARCH=goarch, CGO_ENABLED="1")
     try:
         p = subprocess.run(cmd, cwd=go_dir, env=env, capture_output=True, text=True, timeout=600)
@@ -1105,17 +1116,25 @@ def go_list(go_dir: str, goos: str, goarch: str, tags: str) -> GoListing:
             text = f"{o.get('ImportPath', '?')}: {(e or {}).get('Err', e)}"
             if text not in ls.errors:
                 ls.errors.append(text)
-    # The module's own packages, and those of a module whose path lies under
-    # its path (a nested module): a consumer's build compiles a nested module
-    # this module imports, from that module's own copy.
+    # The module's own packages, and those of a nested module it imports,
+    # which a consumer's build compiles from that module's own copy: a module
+    # replaced by a folder (a `replace` with no version, which the go command
+    # accepts only for a folder path), whatever its path; and a module whose
+    # path lies under the module's path less its major-version suffix, since
+    # a module in go/<dir> of a `/v2` module is fetched as `<path>/<dir>`.
+    # Either one's files outside go/ are refused below.
     mains = {o["Module"].get("Path") for o in out if (o.get("Module") or {}).get("Main")}
+    bases = {re.sub(r"/v[0-9]+$", "", m) for m in mains if m}
 
     def ours(o: dict) -> bool:
         mod = o.get("Module") or {}
         if mod.get("Main"):
             return True
+        rep = mod.get("Replace") or {}
+        if on("go-nested-replace") and rep.get("Path") and not rep.get("Version"):
+            return True
         path = mod.get("Path") or ""
-        return on("go-nested-module") and any(m and (path == m or path.startswith(m + "/")) for m in mains)
+        return on("go-nested-module") and any(path == b or path.startswith(b + "/") for b in bases)
 
     ls.pkgs = [o for o in out if ours(o)]
     return ls
@@ -1919,6 +1938,31 @@ class Plant:
     fifos: tuple[str, ...] = ()
     zip_methods: dict[str, int] | None = None
     outside: dict[str, bytes] | None = None
+    # Environment variables set while the plant is checked; `{beside}` is the
+    # folder that holds the Go module and its `outside` files.
+    env: dict[str, str] | None = None
+
+
+@contextlib.contextmanager
+def plant_env(p: Plant, path: str) -> Iterator[None]:
+    env = {k: v.replace("{beside}", os.path.dirname(path)) for k, v in (p.env or {}).items()}
+    old = {k: os.environ.get(k) for k in env}
+    os.environ.update(env)
+    try:
+        yield
+    finally:
+        for k, v in old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+def go_h1(files: dict[str, bytes]) -> str:
+    """The go command's `h1:` hash of a set of files (its dirhash Hash1), for
+    a go.sum line."""
+    summary = "".join(f"{hashlib.sha256(d).hexdigest()}  {n}\n" for n, d in sorted(files.items()))
+    return "h1:" + base64.b64encode(hashlib.sha256(summary.encode()).digest()).decode()
 
 
 def plants() -> list[Plant]:
@@ -2174,6 +2218,8 @@ def plants() -> list[Plant]:
                                                       "module's packages, so read: none", " 0 hits"), ()))
     # A nested module that a shipped file imports: a consumer compiles it, so
     # its packages are read; one whose files lie outside the tree is refused.
+    # Both rules read these two: the module is replaced by a folder, and its
+    # path lies under the module's.
     nested_mod = (b"module example.com/selftest\n\ngo 1.21\n\nrequire example.com/selftest/fixtures v0.0.0\n\n"
                   b"replace example.com/selftest/fixtures => ")
     uses = {"p/uses.go": b"package p\n\nimport \"example.com/selftest/fixtures\"\n\nvar UsesK = fixtures.K\n"}
@@ -2183,12 +2229,61 @@ def plants() -> list[Plant]:
                    dict(uses, **fixture_mod, **{"go.mod": nested_mod + b"./fixtures\n"}),
                    th.encode(), "FAIL", (f"fixtures/keys.go:3 key hex {kt}",
                                          "census: go nested modules in the tree: fixtures; imported by the module's "
-                                         "packages, so read: example.com/selftest/fixtures"), ("go-nested-module",)))
+                                         "packages, so read: example.com/selftest/fixtures"), ()))
     P.append(Plant("Go: a nested module a shipped file imports, outside the tree", "go",
                    dict(uses, **{"go.mod": nested_mod + b"../fixtures-out\n"}),
-                   b"../fixtures-out", "REFUSED", ("fixtures-out/keys.go lies outside",),
-                   ("go-nested-module", "go-outside"),
+                   b"../fixtures-out", "REFUSED", ("fixtures-out/keys.go lies outside",), ("go-outside",),
                    outside={"fixtures-out/" + k.split("/", 1)[1]: v for k, v in fixture_mod.items()}))
+    # A `/v2` module's nested module, at the path a consumer fetches it by
+    # (`<path less /v2>/fixtures`), replaced by its folder: both rules read it.
+    v2_mod = b"module example.com/selftest/v2\n\ngo 1.21\n\nrequire example.com/selftest/fixtures v0.0.0\n"
+    P.append(Plant("Go: a /v2 module's nested module, at the path a consumer fetches it by, holding the key", "go",
+                   dict(uses, **fixture_mod,
+                        **{"go.mod": v2_mod + b"\nreplace example.com/selftest/fixtures => ./fixtures\n"}),
+                   th.encode(), "FAIL", (f"fixtures/keys.go:3 key hex {kt}",
+                                         "packages, so read: example.com/selftest/fixtures"), ()))
+    # A module replaced by a folder, at a path outside the module's: only the
+    # replacement rule reads it, from inside the tree and from outside.
+    other_mod = (b"module example.com/selftest\n\ngo 1.21\n\nrequire example.com/other v0.0.0\n\n"
+                 b"replace example.com/other => ")
+    other = {"p/uses.go": b"package p\n\nimport \"example.com/other\"\n\nvar UsesK = fixtures.K\n",
+             "fixtures/go.mod": b"module example.com/other\n\ngo 1.21\n",
+             "fixtures/keys.go": fixture_mod["fixtures/keys.go"]}
+    P.append(Plant("Go: a module at another path, replaced by a folder in the tree, holding the key", "go",
+                   dict(other, **{"go.mod": other_mod + b"./fixtures\n"}),
+                   th.encode(), "FAIL", (f"fixtures/keys.go:3 key hex {kt}", "packages, so read: example.com/other"),
+                   ("go-nested-replace",)))
+    P.append(Plant("Go: a module at another path, replaced by a folder outside the tree", "go",
+                   {"p/uses.go": other["p/uses.go"], "go.mod": other_mod + b"../fixtures-out\n"},
+                   b"../fixtures-out", "REFUSED", ("fixtures-out/keys.go lies outside",),
+                   ("go-nested-replace", "go-outside"),
+                   outside={"fixtures-out/go.mod": other["fixtures/go.mod"],
+                            "fixtures-out/keys.go": other["fixtures/keys.go"]}))
+    # A module under a `/v2` module's path less `/v2`, not replaced: the go
+    # command reads it from its module cache (written here beside the module,
+    # read offline), outside the tree, so the path rule alone reads it and the
+    # run is refused.
+    dep = "example.com/selftest/fixtures"
+    dep_files = {"go.mod": fixture_mod["fixtures/go.mod"], "keys.go": fixture_mod["fixtures/keys.go"]}
+    zip_h1 = go_h1({f"{dep}@v0.0.0/{n}": d for n, d in dep_files.items()})
+    dl = f"modcache/cache/download/{dep}/@v/v0.0.0"
+    cache = {f"{dl}.mod": dep_files["go.mod"], f"{dl}.info": b'{"Version":"v0.0.0","Time":"2020-01-01T00:00:00Z"}\n',
+             f"{dl}.ziphash": zip_h1.encode(), **{f"modcache/{dep}@v0.0.0/{n}": d for n, d in dep_files.items()}}
+    P.append(Plant("Go: a module under a /v2 module's path less /v2, from the module cache", "go",
+                   dict(uses, **{"go.mod": v2_mod, "go.sum": f"{dep} v0.0.0 {zip_h1}\n{dep} v0.0.0/go.mod "
+                                                             f"{go_h1({'go.mod': dep_files['go.mod']})}\n".encode()}),
+                   b"require example.com/selftest/fixtures", "REFUSED", (f"modcache/{dep}@v0.0.0/keys.go lies outside",),
+                   ("go-nested-module",), outside=cache, env={"GOMODCACHE": "{beside}/modcache", "GOPROXY": "off"}))
+    # A vendor/ folder holding a clean copy of a nested module: the listing
+    # reads the module's own folder, not the copy.
+    P.append(Plant("Go: a vendor/ folder holding a clean copy of a nested module that holds the key", "go",
+                   dict(uses, **fixture_mod, **{
+                       "go.mod": nested_mod + b"./fixtures\n",
+                       "vendor/modules.txt": b"# example.com/selftest/fixtures v0.0.0 => ./fixtures\n"
+                                             b"## explicit; go 1.21\nexample.com/selftest/fixtures\n"
+                                             b"# example.com/selftest/fixtures => ./fixtures\n",
+                       "vendor/example.com/selftest/fixtures/keys.go": b"package fixtures\n\nconst K = \"clean\"\n"}),
+                   th.encode(), "FAIL", (f" fixtures/keys.go:3 key hex {kt}",), ("go-mod-readonly",)))
     P.append(Plant("Go: a compiled file that links outside the module", "go", {}, b"p/zz.go", "REFUSED",
                    ("p/zz.go lies outside",), ("go-outside",), links={"p/zz.go": "../../zz-outside.go"},
                    outside={"zz-outside.go": b"package p\n\nconst Outside = 1\n"}))
@@ -2404,7 +2499,8 @@ def selftest() -> int:
             for d in p.drop:
                 expect(d in member_paths(control) and d not in member_paths(path),
                        f"plant {p.label}: {d} is not in the control, or is still in the planted package")
-            r = check_one(root, p.fmt, path)
+            with plant_env(p, path):
+                r = check_one(root, p.fmt, path)
             started += 1
             out = r.output()
             ok = r.verdict == p.expect and all(n in out for n in p.names)
@@ -2417,7 +2513,8 @@ def selftest() -> int:
             p_path = path
             for g in p.guards:
                 DISABLED.add(g)
-                rm = check_one(root, p.fmt, p_path)
+                with plant_env(p, p_path):
+                    rm = check_one(root, p.fmt, p_path)
                 DISABLED.discard(g)
                 outm = rm.output()
                 red = not (rm.verdict == p.expect and all(n in outm for n in p.names))
