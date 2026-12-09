@@ -59,9 +59,6 @@ Not covered:
   - Go `_test.go` files and `testdata/` in the module zip, which the Go
     toolchain never compiles into a consumer's build (a `testdata/` package
     that shipped code imports is read);
-  - for Go, what a file only a configuration outside the listing compiles (a
-    tag of the consumer's own, cgo off, `-race`) embeds, or imports from a
-    folder the walk skips: the walk reads that file, but not those;
   - encodings outside ENCODINGS: UTF-16, XOR or other obfuscation, a key split
     across files, data compressed inside another format (a PNG, a PDF stream);
   - a decimal key array with a number between its elements, such as one inside
@@ -108,7 +105,10 @@ THE PACKAGES, and what "shipped" means for each:
              walking go/ the way `./...` does (testdata/, folders starting
              with `_` or `.`, and nested modules skipped), so a file only
              another build configuration compiles (a tag of the consumer's
-             own, cgo off) is read too;
+             own, cgo off, `-race`) is read too. Such a `.go` file FAILs by
+             name as well: what it embeds or imports is never listed, so the
+             check cannot read it. A file no consumer compiles belongs under
+             testdata/ or a folder starting with `_`;
            - every file the floor's `chtypes_testseams` listing compiles that
              no untagged listing does and that is not a test seam, wherever
              it lies;
@@ -478,7 +478,7 @@ GUARDS = (
     "key-base64-in-order", "key-raw", "key-id", "key-id-in-order", "switch", "hook",
     "import", "nested", "unread-compressed", "empty", "missing-format", "key-floor",
     "go-control", "go-union", "go-ports", "go-port-list", "go-list-e", "go-walk", "go-seam-expr", "go-tag-read",
-    "go-census-read", "go-nested-module",
+    "go-census-read", "go-nested-module", "go-unlisted",
     "gate-result", "gate-record",
     "source-test-constraint", "source-outputs",
     "allowlist-reason", "allowlist-anchor", "allowlist-range", "allowlist-path", "allowlist-name",
@@ -846,6 +846,7 @@ class Package:
     sha256: str = ""
     members: list[Member] = field(default_factory=list)
     census_extra: list[str] = field(default_factory=list)
+    flagged: list[tuple[str, str]] = field(default_factory=list)  # (member, what): a FAIL by name
 
 
 def sniff(data: bytes) -> str | None:
@@ -1278,6 +1279,10 @@ def read_go_package(go_dir: str, problems: list[str]) -> Package | None:
     pkg.census_extra.append(
         f"census: go {len(extra)} non-test files no listing compiles, read anyway"
         + (": " + ", ".join(sorted(rel(p) for p in extra)) if extra else ""))
+    # A .go file no listing compiles: what it embeds or imports is never
+    # listed, so it cannot be read. It FAILs by name.
+    if on("go-unlisted"):
+        pkg.flagged += [(rel(p), "not-compiled-by-any-listing") for p in sorted(extra) if p.endswith(".go")]
     in_tree = sorted(os.path.relpath(d, go_dir) for d, _, names in os.walk(go_dir)
                      if "go.mod" in names and os.path.realpath(d) != real_root)
     pkg.census_extra.append(
@@ -1358,6 +1363,8 @@ def scan_package(pkg: Package, needles: list[Needles], problems: list[str]) -> l
         ln = line if line is not None else (line_of(data, off) if data is not None else 0)
         hits.append(Hit(pkg.label, member, ln, kind, what, kid))
 
+    for member, what in pkg.flagged:
+        add(member, None, 0, "go-file", what, "-")
     for m in pkg.members:
         if on("name") and any(private_name(n) for n in member_names(m.name)):
             add(m.name, None, 0, "name", "private-key-name", "-")
@@ -2076,6 +2083,13 @@ def plants() -> list[Plant]:
              th.encode(), "PASS", ("p/seams.go, p/zz.go",), ()),
     ):
         P.append(Plant(label, "go", {"p/zz.go": content}, needle, exp, names, guards))
+    # A file only a `-race` build compiles, embedding a file: no listing
+    # names either, so the .go file FAILs by name, whatever it embeds.
+    P.append(Plant("Go: a file only a race build compiles, embedding a file", "go",
+                   {"p/zz_race.go": b"//go:build race\n\npackage p\n\nimport _ \"embed\"\n\n//go:embed zz.bin\nvar zz []byte\n",
+                    "p/zz.bin": b"no key here\n"},
+                   b"//go:build race", "FAIL", ("p/zz_race.go go-file not-compiled-by-any-listing -",),
+                   ("go-unlisted",)))
     # A file only a darwin build embeds: no walk reads a .txt, so only the
     # darwin listing names it.
     P.append(Plant("Go: a file embedded only on darwin holding the key", "go",
@@ -2416,18 +2430,19 @@ def selftest() -> int:
         # The census names as read only files that were read: with the
         # tagged files' reading deleted, the file only they import is named
         # and not read, and the run is refused; with the census check deleted
-        # as well, it passes.
+        # as well, it passes. The unlisted-file rule would FAIL the importing
+        # file by name and outrank the refusal, so it is off here.
         p = next(p for p in all_plants
                  if p.label == "Go: a `_fixtures` package only a `chtypes_testseams || chtypes_extra` file imports")
         path = build_pkg(os.path.join(pk, "census-read"), "go", plant_files(p), "plant-go")
-        DISABLED.add("go-tag-read")
+        DISABLED.update({"go-tag-read", "go-unlisted"})
         r = check_one(root, "go", path)
         said = "the census names _fixtures/keys.go as read, but it was not read"
         expect(r.verdict == "REFUSED" and said in r.output(),
                f"census-read: with the tagged files unread, want REFUSED naming {said!r}, got {r.output()}")
         DISABLED.add("go-census-read")
         rm = check_one(root, "go", path)
-        DISABLED.difference_update({"go-tag-read", "go-census-read"})
+        DISABLED.difference_update({"go-tag-read", "go-census-read", "go-unlisted"})
         started += 2
         mutant("go-census-read", rm.verdict == "PASS", "a census line naming a file as read that was not read")
 
