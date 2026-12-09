@@ -181,11 +181,12 @@ part way at each stage, by a failure and by an interrupt; hostile strings are
 rendered by each escaper and read back (Python by ast, TypeScript by `node`,
 which must be on PATH; Go and Rust against fixed literals and a reader of their
 literal grammar, not compiled here); every value is replaced by a canary to
-prove none reaches a comment (a line of its own, or the comment after code) or
-leaves a literal or a code span, and renderers that write a value into a
-comment are planted to prove that run names each one; and the script itself is
-run on a planted copy, as CI runs it (and through a symbolic link at
-scripts/), and must exit non-zero with its verdict line.
+prove none reaches a comment (a line of its own, a line inside a comment or a
+docstring that spans lines, or the comment after code) or leaves a literal or
+a code span, and renderers that write a value into a comment are planted to
+prove that run names each one; and the script itself is run on a planted copy,
+as CI runs it (and through a symbolic link at scripts/), and must exit
+non-zero with its verdict line.
 """
 
 from __future__ import annotations
@@ -5453,6 +5454,41 @@ def _comment_tail(line: str, hash_comment: bool) -> str:
     return ""
 
 
+# What opens a comment that may span lines, or ends the search for one, beside
+# the string literals skipped on the way: Python's docstring quotes and its
+# line comment; the block comment and the line comment elsewhere.
+_PY_OPENERS = re.compile("|".join(('"""', "'''", "#", r'"(?:[^"\\\n]|\\.)*"', r"'(?:[^'\\\n]|\\.)*'")))
+_C_OPENERS = re.compile("|".join(("//", r"/\*", _LITERALS.pattern)))
+
+
+def _open_comment_after(line: str, hash_comment: bool, nested: bool, state: tuple[int, str]) -> tuple[int, str]:
+    """(depth, closer) of the comment still open at the end of `line` (in
+    Python, a docstring), given the one open at its start; (0, '') for none.
+    Outside one, the next opener counts only outside a string literal and
+    before a line comment; inside one, only its closer does, and, where block
+    comments nest (Rust), another opener."""
+    depth, closer = state
+    scan = _PY_OPENERS if hash_comment else _C_OPENERS
+    pos = 0
+    while True:
+        if depth:
+            close_at = line.find(closer, pos)
+            open_at = line.find("/*", pos) if nested else -1
+            if open_at != -1 and (close_at == -1 or open_at < close_at):
+                depth, pos = depth + 1, open_at + 2
+            elif close_at == -1:
+                return depth, closer
+            else:
+                depth, pos = depth - 1, close_at + len(closer)
+            continue
+        hit = scan.search(line, pos)
+        while hit is not None and hit.group() not in ('"""', "'''", "#", "//", "/*"):
+            hit = scan.search(line, hit.end())
+        if hit is None or hit.group() in ("#", "//"):
+            return 0, ""
+        depth, closer, pos = 1, "*/" if hit.group() == "/*" else hit.group(), hit.end()
+
+
 def _canary_selftest(replaced: dict[str, Any] | None = None) -> list[str]:
     """The canary run below on the real renderers; with `replaced`, the same
     run with those renderers swapped in for the real ones and nothing printed:
@@ -5467,8 +5503,9 @@ def _canary_selftest(replaced: dict[str, Any] | None = None) -> list[str]:
 
 def _canary_failures(quiet: bool) -> list[str]:
     """No source value is ever written into a comment of any generated file
-    (a line that is all comment, or the comment after code on a line), nor
-    anywhere outside a string literal, and every string in the guide's block
+    (a line that is all comment, a line inside a comment or a docstring that
+    spans lines, or the comment after code on a line), nor anywhere outside a
+    string literal, and every string in the guide's block
     is inside a code span: rendered from the real source with every value
     replaced by a canary. Every string canary must appear inside a literal
     somewhere, so the test covers every value."""
@@ -5485,17 +5522,23 @@ def _canary_failures(quiet: bool) -> list[str]:
     seen: set[str] = set()
     for relpath, text in files.items():
         hash_comment = relpath.endswith(".py")
+        # The comment (in Python, the docstring) still open from an earlier
+        # line: every line until it closes is comment, whatever it starts with.
+        state = (0, "")
         for number, line in enumerate(text.splitlines(), 1):
+            inside = state[0] > 0
+            state = _open_comment_after(line, hash_comment, relpath.endswith(".rs"), state)
             stripped = line.strip()
-            comment = stripped.startswith(("#",) if hash_comment else ("//", "/*", "*")) or '"""' in stripped
+            comment = (inside or stripped.startswith(("#",) if hash_comment else ("//", "/*", "*"))
+                       or '"""' in stripped)
             bare = _LITERALS.sub("", line)
             for canary, where in strings.items():
                 if canary in line:
                     seen.add(canary)
-                if canary in bare or (comment and canary in line):
+                if canary in bare:
                     failures.append(f"{relpath}:{number}: {where} is written outside a string literal: {line.strip()[:100]}")
             if comment:
-                for canary, where in numbers.items():
+                for canary, where in {**strings, **numbers}.items():
                     if canary in line:
                         failures.append(f"{relpath}:{number}: {where} is written into a comment: {line.strip()[:100]}")
             else:
@@ -5537,8 +5580,9 @@ def _canary_failures(quiet: bool) -> list[str]:
                 failures.append(f"{relpath}: {where} is written without its escaper")
     if not failures and not quiet:
         print(f"gen-constants --selftest: {len(strings)} string values and {len(numbers)} numbers, each a canary: none "
-              "is in a comment (on its own line or after code) or outside a string literal, every string reaches its "
-              "output through that output's escaper, and every string in the guide's block is in a code span")
+              "is in a comment (on its own line, inside one that spans lines, or after code) or outside a string "
+              "literal, every string reaches its output through that output's escaper, and every string in the "
+              "guide's block is in a code span")
     return failures
 
 
@@ -5546,7 +5590,8 @@ def _canary_plants() -> list[tuple[str, str, Any, str, str]]:
     """(name, the renderer replaced, its replacement, the file, a part of the
     failure): a renderer that writes a source value into a comment. The canary
     run, with that renderer in place of the real one, must name it."""
-    go, py = OUTPUT_RELPATHS["go"], OUTPUT_RELPATHS["python"]
+    go, py, ts = OUTPUT_RELPATHS["go"], OUTPUT_RELPATHS["python"], OUTPUT_RELPATHS["ts"]
+    codes = OUTPUT_RELPATHS["python_codes"]
 
     def on_line(renderer: str, starts: str, edit: Any) -> Any:
         """The real renderer, its one line starting `starts` rewritten by
@@ -5575,6 +5620,16 @@ def _canary_plants() -> list[tuple[str, str, Any, str, str]]:
         ("render_python adding a comment after code that holds env.cache", "render_python",
          on_line("render_python", "ENV_CACHE_NAME: ", lambda line, d: f"{line}  # {d['env']['cache']}"),
          py, ".env.cache is written into a comment after code: "),
+        # Lines inside a comment or a docstring that spans lines, which start
+        # with nothing that marks a comment.
+        ("render_python_codes writing retry.attempts into a line inside its docstring", "render_python_codes",
+         on_line("render_python_codes", "fetch constants' ",
+                 lambda line, d: f"{line}\nup to {d['retry']['attempts']} attempts"),
+         codes, ".retry.attempts is written into a comment: "),
+        ("render_ts writing env.cache, through its escaper, into a line inside a block comment", "render_ts",
+         on_line("render_ts", "export const ENV_CACHE_NAME = ",
+                 lambda line, d: f"/*\nread from {ts_literal(d['env']['cache'])}\n*/\n{line}"),
+         ts, ".env.cache is written into a comment: "),
     ]
 
 
