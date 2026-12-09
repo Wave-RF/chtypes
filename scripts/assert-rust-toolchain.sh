@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/usr/bin/env -S bash -p
 # assert-rust-toolchain.sh — the Rust toolchain a CI job is about to use is the
 # one its install step pinned, read off the tools themselves rather than off the
 # workflow's text.
@@ -14,6 +14,19 @@
 #   scripts/assert-rust-toolchain.sh --selftest  plant each failure with fake cargo, rustc, rustdoc,
 #                                                rustup and cargo-audit, and require each one's own message
 #
+# WHAT THE TWO CHECKS ARE FOR. This step and scripts/check-rust-toolchain-pin.py
+# catch accidental toolchain drift: a workflow edit, a cache step, a new script,
+# a relabelled leg. They are not a defense against a deliberate workflow edit.
+# Anyone who can edit a workflow can delete the check, so a deliberate edit is
+# the pull-request process's to catch. Not covered:
+#   - deliberate shell startup tricks beyond what `bash -p` stops;
+#   - a folder reached through a symbolic link whose physical parents hold a cargo config;
+#   - shims or proxies placed on purpose;
+#   - a switch after the assertion through text these rules do not read;
+#   - caches;
+#   - what the runner image holds;
+#   - a script's own choice of toolchain.
+#
 # WHY. scripts/check-rust-toolchain-pin.py reads the workflows, but which
 # toolchain runs is settled at run time: the environment, PATH, a rustup
 # directory override, a .cargo/config, a toolchain file, another installer. A
@@ -25,7 +38,11 @@
 # workflow's or job's defaults.run, a step's own shell, and BASH_ENV, ENV,
 # SHELLOPTS and BASHOPTS as env keys. A shell that never runs this file, or a
 # BASH_ENV file that runs first and exits or unsets itself, leaves nothing
-# here to fail.
+# here to fail. The first line runs this file under `bash -p`: bash then reads
+# no BASH_ENV or ENV file, imports no function from the environment (an
+# exported `command` or `compgen` would answer the checks below), and ignores
+# SHELLOPTS and BASHOPTS. Workflows run it by its name, so by that line, which
+# the static check holds; `env -S` splits the line's arguments.
 #
 # It fails, with one line per reason, unless all of these hold:
 #   - The leg is stable, msrv or rust-version itself, and the runner's host
@@ -37,9 +54,19 @@
 #     ENV_ALLOWED below. Cargo, rustc and rustup read many such names: the
 #     compiler and its wrappers, flags, RUSTC_BOOTSTRAP, aliases, a target's
 #     runner, the toolchain itself. An allowed name in FLAGS_NAMES still fails
-#     when its value holds -Z or --sysroot.
-#   - cargo, rustc, rustdoc and rustup, as PATH finds them, are exactly
-#     ${CARGO_HOME:-$HOME/.cargo}/bin/<tool>: the proxies the install put there.
+#     when its value holds -Z or --sysroot. An allowed name, when set, holds
+#     the value its source gives it: CARGO_HOME is $HOME/.cargo,
+#     CARGO_INCREMENTAL 0, CARGO_TERM_COLOR always, and RUST_LEG the leg this
+#     step asserts.
+#   - cargo, rustc, rustdoc and rustup, as PATH finds them, are all in one
+#     folder: ${CARGO_HOME:-$HOME/.cargo}/bin, where the install puts rustup's
+#     proxies, or, on macOS (`uname -s` is Darwin) only, BREW_RUSTUP, Homebrew's
+#     rustup, which macOS runners put first on PATH. There cargo, rustc and
+#     rustdoc are each rustup's own proxy: the same file as that folder's rustup
+#     (a link to it, or the same bytes); in BREW_RUSTUP, Homebrew's wrapper,
+#     whose text is rustup's wrapper with the program it runs named for the
+#     tool, and that program the same file as the one rustup's wrapper runs. A
+#     shim that forwards some calls is neither.
 #   - `rustup override list` exits 0 and prints exactly `no overrides`, the
 #     text rustup prints when its settings hold no directory override (measured
 #     with rustup 1.29.3, which otherwise prints one `<folder><TAB><toolchain>`
@@ -81,12 +108,9 @@
 # `cargo-audit-audit`); the last word of the output must be exactly X.Y.Z. It
 # fails if the binary is missing, not executable, fails or prints nothing.
 #
-# What it does not see: a toolchain switch in a later step (a run that calls
-# rustup, or writes GITHUB_ENV, GITHUB_PATH or a toolchain file, after this
-# step; the static check refuses the plain spellings of those in a workflow's
-# run text), caches, what the runner image holds beyond the tools above, and
-# the toolchain a script picks for itself (scripts/api-surface.py installs a
-# dated nightly for its own use).
+# A toolchain switch in a later step is the static check's to refuse, in the
+# spellings it reads; scripts/api-surface.py installs a dated nightly for its
+# own use (see "Not covered" above).
 #
 # The pins. Raising the stable pin changes STABLE_VERSION and both commits here,
 # and every workflow's toolchain input, in one change; the static check reads
@@ -106,7 +130,9 @@ STABLE_CARGO_COMMIT=3acc79c0c841844675bc53a605922dbfc441e750
 #   CARGO_HOME, CARGO_INCREMENTAL, CARGO_TERM_COLOR
 #             dtolnay/rust-toolchain writes each to GITHUB_ENV, so every later
 #             step has them: CARGO_HOME as ${CARGO_HOME:-$HOME/.cargo}, and
-#             CARGO_INCREMENTAL=0 and CARGO_TERM_COLOR=always when unset.
+#             CARGO_INCREMENTAL=0 and CARGO_TERM_COLOR=always when unset (the
+#             pinned commit's steps, as a run's log prints them). It keeps a
+#             value set before it, so check_values holds each to that one.
 #   RUST_LEG  the assertion step's own env on a matrix leg: the leg it asserts.
 # Any other such name, whether a runner image, an action or a workflow set it,
 # fails here; adding one is a change to this list with the reason it cannot
@@ -115,6 +141,8 @@ ENV_ALLOWED="CARGO_HOME CARGO_INCREMENTAL CARGO_TERM_COLOR RUST_LEG"
 # Flags that reach every rustc or rustdoc cargo runs: if one is ever allowed
 # above, it still fails when it holds -Z (an unstable option) or --sysroot.
 FLAGS_NAMES="RUSTFLAGS RUSTDOCFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_ENCODED_RUSTDOCFLAGS"
+# The folder Homebrew's rustup keeps its proxies in, accepted on macOS only.
+BREW_RUSTUP=/opt/homebrew/opt/rustup/bin
 # A config line that may set a key this step refuses (matched without regard to case).
 CONFIG_WORDS='rustc|rustdoc|include|\\|(^|[^a-z0-9_-])env([^a-z0-9_-]|$)'
 
@@ -199,15 +227,74 @@ check_env() {
   done <<<"$names"
 }
 
-# check_paths: each tool PATH finds is the proxy in ${CARGO_HOME:-$HOME/.cargo}/bin.
+# check_values <leg>: each allowed name, when set, holds the value its source gives it.
+check_values() {
+  if [ -n "${CARGO_HOME+set}" ] && [ "$CARGO_HOME" != "${HOME:-}/.cargo" ]; then
+    fail "CARGO_HOME is '$(show "$CARGO_HOME")', not ${HOME:-}/.cargo: the install step keeps a CARGO_HOME set before it, and cargo and rustup take their proxies and config from there"
+  fi
+  if [ -n "${CARGO_INCREMENTAL+set}" ] && [ "$CARGO_INCREMENTAL" != 0 ]; then
+    fail "CARGO_INCREMENTAL is '$(show "$CARGO_INCREMENTAL")', not 0, the value the install step writes"
+  fi
+  if [ -n "${CARGO_TERM_COLOR+set}" ] && [ "$CARGO_TERM_COLOR" != always ]; then
+    fail "CARGO_TERM_COLOR is '$(show "$CARGO_TERM_COLOR")', not always, the value the install step writes"
+  fi
+  if [ -n "${RUST_LEG+set}" ] && [ "$RUST_LEG" != "$1" ]; then
+    fail "RUST_LEG is '$(show "$RUST_LEG")', not '$(show "$1")', the leg this step asserts"
+  fi
+}
+
+# same_file <a> <b>: one file (a link to it, or the same inode), or the same bytes.
+same_file() { [ "$1" -ef "$2" ] || cmp -s -- "$1" "$2"; }
+
+# is_proxy <folder> <tool>: the tool there is rustup's own proxy (see the header).
+# For a wrapper, the program it runs is the text after its `exec "`: the tool's
+# wrapper is rustup's with <that folder>/<tool> in place of <that folder>/rustup,
+# and that file is the same as rustup's. A wrapper that runs anything not named
+# rustup, or holds no such text, names a path that is no file, and fails there.
+is_proxy() {
+  local d=$1 t=$2 r w target pre post
+  if same_file "$d/$t" "$d/rustup"; then return 0; fi
+  [ "$d" = "$BREW_RUSTUP" ] || return 1
+  r="$(<"$d/rustup")" || return 1
+  w="$(<"$d/$t")" || return 1
+  target="${r#*exec \"}"
+  target="${target%%\"*}"
+  pre="${r%%"\"$target\""*}"
+  post="${r#*"\"$target\""}"
+  [ "$w" = "$pre\"${target%/rustup}/$t\"$post" ] || return 1
+  same_file "${target%/rustup}/$t" "$target"
+}
+
+# check_paths: cargo, rustc, rustdoc and rustup, as PATH finds them, are all in
+# one accepted folder, and each of the first three is rustup's proxy there.
 check_paths() {
-  local bin t at
-  bin="${CARGO_HOME:-${HOME:-}/.cargo}"
-  bin="${bin%/}/bin"
+  local home brew="" t at d dirs="" where="" n=0
+  home="${CARGO_HOME:-${HOME:-}/.cargo}"
+  home="${home%/}/bin"
+  if [ "$(uname -s 2>/dev/null || true)" = Darwin ]; then brew=$BREW_RUSTUP; fi
   for t in cargo rustc rustdoc rustup; do
     at="$(command -v "$t" 2>/dev/null)" || continue # not on PATH: its own line, below
-    if [ "$at" != "$bin/$t" ]; then
-      fail "$t on PATH is $(show "$at"), not $bin/$t, the proxy the install step put there"
+    if [ "$at" = "$home/$t" ]; then
+      d=$home
+    elif [ -n "$brew" ] && [ "$at" = "$brew/$t" ]; then
+      d=$brew
+    else
+      fail "$t on PATH is $(show "$at"), not $home/$t, the proxy the install step put there${brew:+, nor $brew/$t, the Homebrew rustup on macOS}"
+      continue
+    fi
+    where="$where${where:+, }$t in $d"
+    case $'\n'"$dirs" in *$'\n'"$d"$'\n'*) ;; *) dirs="$dirs$d"$'\n' n=$((n + 1)) ;; esac
+  done
+  if [ "$n" -gt 1 ]; then
+    fail "cargo, rustc, rustdoc and rustup on PATH are not all in one folder ($where): each is rustup's proxy in the same folder"
+    return 0
+  fi
+  [ "$n" -eq 1 ] && [ -e "${dirs%$'\n'}/rustup" ] || return 0 # no rustup there: its own line, below
+  d="${dirs%$'\n'}"
+  PROXY_DIR=$d
+  for t in cargo rustc rustdoc; do
+    if [ -e "$d/$t" ] && ! is_proxy "$d" "$t"; then
+      fail "$d/$t is not rustup's proxy: not the same file as $d/rustup${brew:+ (nor, there, the Homebrew wrapper for it)}, so it can run another toolchain than the one rustup names"
     fi
   done
 }
@@ -403,7 +490,7 @@ check_below() {
 
 assert() {
   local leg="${1:-}"
-  HOST="" MSRV="" RHOME="" LEG=""
+  HOST="" MSRV="" RHOME="" LEG="" PROXY_DIR=""
   case "$leg" in
     stable) LEG=stable ;;
     msrv) LEG=msrv ;;
@@ -425,6 +512,7 @@ assert() {
   fi
 
   check_env
+  check_values "$leg"
 
   local t
   if ! command -v rustup >/dev/null 2>&1; then
@@ -451,7 +539,7 @@ assert() {
   fi
   local what="release $STABLE_VERSION, rustc and rustdoc at ${STABLE_RUSTC_COMMIT:0:9}, cargo at ${STABLE_CARGO_COMMIT:0:9}"
   if [ "$LEG" = msrv ]; then what="release $MSRV.<patch> from $RHOME/toolchains/$MSRV-$HOST"; fi
-  echo "assert-rust-toolchain: ok; $LEG leg: cargo, rustc and rustdoc on PATH and rustup's agree on $what, host $HOST; each tool is the proxy in ${CARGO_HOME:-${HOME:-}/.cargo}/bin; no rustup override; neither BASH_ENV nor ENV, and no RUST or CARGO name but $ENV_ALLOWED, is set; no cargo config from $PWD, ${TMPDIR:-/tmp} or ${RUNNER_TEMP:-(no RUNNER_TEMP)} up, in ${CARGO_HOME:-${HOME:-}/.cargo} or below $PWD names rustc, rustdoc, env or include; no linked .cargo; no toolchain file"
+  echo "assert-rust-toolchain: ok; $LEG leg: cargo, rustc and rustdoc on PATH and rustup's agree on $what, host $HOST; each tool is rustup's proxy in $PROXY_DIR; no rustup override; neither BASH_ENV nor ENV, and no RUST or CARGO name but $ENV_ALLOWED, is set, each allowed one at its source's value; no cargo config from $PWD, ${TMPDIR:-/tmp} or ${RUNNER_TEMP:-(no RUNNER_TEMP)} up, in ${CARGO_HOME:-${HOME:-}/.cargo} or below $PWD names rustc, rustdoc, env or include; no linked .cargo; no toolchain file"
 }
 
 # ------------------------------------------------------------------ selftest
@@ -483,31 +571,28 @@ fake_toolchain() {
 
 # world <dir>: a repository holding a copy of this script, a home with the
 # stable pin and an msrv toolchain installed (stable the default), rustup's
-# proxies, a temporary folder, and a folder holding find, the one other
-# program this script runs.
+# proxies (one program, linked under each tool's name, that acts by the name
+# it is run as, as rustup's own does), a temporary folder, and a folder
+# holding the other programs this script runs: find, cmp, uname (one that
+# says Linux) and, for its first line, bash.
 world() {
   local w=$1 h="$1/home" t
   mkdir -p "$w/repo/scripts" "$w/repo/rust" "$h/.cargo/bin" "$w/sys" "$w/tmp"
   cp "$SELF" "$w/repo/scripts/assert-rust-toolchain.sh"
+  chmod +x "$w/repo/scripts/assert-rust-toolchain.sh"
   printf '[package]\nname = "planted"\nrust-version = "%s"\n' "$FAKE_MSRV" >"$w/repo/rust/Cargo.toml"
   fake_toolchain "$h" "$STABLE_VERSION-$FAKE_HOST" "$STABLE_VERSION" "$STABLE_RUSTC_COMMIT" "$STABLE_CARGO_COMMIT" "$FAKE_HOST"
   fake_toolchain "$h" "$FAKE_MSRV-$FAKE_HOST" "$FAKE_MSRV.1" "$OTHER_COMMIT" "$OTHER_COMMIT" "$FAKE_HOST"
   echo "$STABLE_VERSION-$FAKE_HOST" >"$h/.rustup/default"
-  for t in cargo rustc rustdoc; do
-    cat >"$h/.cargo/bin/$t" <<EOF
-#!/bin/sh
-tc="\$RUSTUP_TOOLCHAIN"
-[ -n "\$tc" ] || read -r tc <"$h/.rustup/default"
-exec "$h/.rustup/toolchains/\$tc/bin/$t" "\$@"
-EOF
-    chmod +x "$h/.cargo/bin/$t"
-  done
   # rustup's `override list` prints the overrides file's lines, as rustup
   # prints one line per override, or its own `no overrides`.
   cat >"$h/.cargo/bin/rustup" <<EOF
 #!/bin/sh
 tc="\$RUSTUP_TOOLCHAIN"
 [ -n "\$tc" ] || read -r tc <"$h/.rustup/default"
+case "\${0##*/}" in
+  cargo | rustc | rustdoc) exec "$h/.rustup/toolchains/\$tc/bin/\${0##*/}" "\$@" ;;
+esac
 case "\$1" in
   show) [ "\$2" = home ] && { echo "$h/.rustup"; exit 0; } ;;
   override) [ "\$2" = list ] && {
@@ -525,14 +610,62 @@ echo "fake rustup cannot: \$*" >&2
 exit 1
 EOF
   chmod +x "$h/.cargo/bin/rustup"
+  for t in cargo rustc rustdoc; do ln "$h/.cargo/bin/rustup" "$h/.cargo/bin/$t"; done
   ln -s "$(command -v find)" "$w/sys/find"
+  ln -s "$(command -v cmp)" "$w/sys/cmp"
+  ln -s "$BASH" "$w/sys/bash"
+  uname_says "$w" Linux
+}
+
+# uname_says <world> <system>: the world's uname reports that system.
+uname_says() {
+  printf '#!/bin/sh\necho %s\n' "$2" >"$1/sys/uname" && chmod +x "$1/sys/uname"
+}
+
+# edit_copy <world> <sed program> <line>: edit the world's copy of this
+# script in place; fails unless the copy then holds that line.
+edit_copy() {
+  local f="$1/repo/scripts/assert-rust-toolchain.sh" line
+  sed "$2" "$f" >"$1/edited" && cat "$1/edited" >"$f"
+  while IFS= read -r line; do
+    if [ "$line" = "$3" ]; then return 0; fi
+  done <"$f"
+  echo "selftest: the copy does not hold '$3' after the edit" >&2
+  return 1
+}
+
+# brew_world <world>: Homebrew's rustup as it installs it, inside the world:
+# in brew/bin a wrapper per tool that runs brew/libexec/bin/<tool>, a link to
+# the rustup there (a copy of the world's); the copy's BREW_RUSTUP names
+# brew/bin, which the plant puts first on PATH. uname still says Linux.
+brew_world() {
+  local w=$1 b="$1/brew" t
+  mkdir -p "$b/bin" "$b/libexec/bin"
+  cp "$w/home/.cargo/bin/rustup" "$b/libexec/bin/rustup"
+  for t in cargo rustc rustdoc rustup; do
+    if [ "$t" != rustup ]; then ln -s rustup "$b/libexec/bin/$t"; fi
+    printf '#!/bin/bash\nRUSTUP_OVERRIDE_UNIX_FALLBACK_SETTINGS="%s" exec "%s"  "$@"\n' "$b/settings.toml" "$b/libexec/bin/$t" >"$b/bin/$t"
+    chmod +x "$b/bin/$t"
+  done
+  edit_copy "$w" "s|^BREW_RUSTUP=.*|BREW_RUSTUP=$b/bin|" "BREW_RUSTUP=$b/bin"
+}
+
+# forwarder <file> <home> <tool>: a shim that hands -vV to the pinned
+# toolchain's tool, so every report agrees, and runs the msrv toolchain's for
+# anything else.
+forwarder() {
+  local tcs="$2/.rustup/toolchains"
+  # shellcheck disable=SC2016 # the shim's own text
+  printf '#!/bin/sh\ncase "$1" in -vV) exec "%s" "$@" ;; esac\nexec "%s" "$@"\n' \
+    "$tcs/$STABLE_VERSION-$FAKE_HOST/bin/$3" "$tcs/$FAKE_MSRV-$FAKE_HOST/bin/$3" >"$1"
+  chmod +x "$1"
 }
 
 # allow_in_copy <world> <name>: the world's copy accepts one more environment
 # name; fails unless the copy's ENV_ALLOWED line now starts with it.
 allow_in_copy() {
   local f="$1/repo/scripts/assert-rust-toolchain.sh" line
-  sed "s/^ENV_ALLOWED=\"/ENV_ALLOWED=\"$2 /" "$f" >"$1/edited" && mv "$1/edited" "$f"
+  sed "s/^ENV_ALLOWED=\"/ENV_ALLOWED=\"$2 /" "$f" >"$1/edited" && cat "$1/edited" >"$f"
   while IFS= read -r line; do
     case "$line" in "ENV_ALLOWED=\"$2 "*) return 0 ;; esac
   done <"$f"
@@ -541,13 +674,14 @@ allow_in_copy() {
 }
 
 # run_in <world> <leg> [NAME=value ...]: the copy, run as a CI step would run it
-# but with nothing from this shell's environment; sets OUT and RC.
+# (by its name, so by its first line, under bash -p) but with nothing from
+# this shell's environment; sets OUT and RC.
 run_in() {
   local w=$1 leg=$2
   shift 2
   set +e
   OUT="$(cd "$w/repo" && env -i PATH="$w/home/.cargo/bin:$w/sys" HOME="$w/home" CARGO_HOME="$w/home/.cargo" \
-    RUNNER_OS=Linux RUNNER_ARCH=X64 TMPDIR="$w/tmp" "$@" "$BASH" "$w/repo/scripts/assert-rust-toolchain.sh" ${leg:+"$leg"} 2>&1)"
+    RUNNER_OS=Linux RUNNER_ARCH=X64 TMPDIR="$w/tmp" "$@" "$w/repo/scripts/assert-rust-toolchain.sh" ${leg:+"$leg"} 2>&1)"
   RC=$?
   set -e
 }
@@ -563,6 +697,8 @@ var-RUSTC_BOOTSTRAP var-CARGO_ALIAS_B var-CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_
 var-RUSTUP_HOME var-lowercase shell-BASH_ENV shell-ENV flags-allowed-Z flags-allowed-sysroot
 no-rustup no-cargo cargo-vv-fails rustup-which-fails rustup-override rustup-override-list-fails
 path-proxy-elsewhere path-rustup-elsewhere
+startup-exits func-command func-compgen cargo-home-elsewhere value-CARGO_INCREMENTAL value-CARGO_TERM_COLOR value-RUST_LEG
+homebrew-on-linux folders-mixed cargo-not-proxy homebrew-wrapper-elsewhere homebrew-libexec-not-proxy homebrew-wrappers-in-cargo-home
 cargo-release cargo-commit cargo-host rustc-release rustc-commit rustc-commit-tail rustc-host rustdoc-release path-shim
 config-here-rustc config-here-legacy-name config-above-legacy-name config-above-env config-cargo-home-wrapper
 config-cargo-home-legacy-name config-below-legacy-name
@@ -598,6 +734,75 @@ plant() {
       EXTRA=(cargo_build_rustc=planted) NEEDLE="FAIL cargo_build_rustc is set: a name starting RUST or CARGO that is not in ENV_ALLOWED"
       ;;
     var-*) EXTRA=("${1#var-}=planted") NEEDLE="FAIL ${1#var-} is set: a name starting RUST or CARGO that is not in ENV_ALLOWED" ;;
+    startup-exits)
+      # A startup file that prints the ok line for this script and exits: bash -p never reads it.
+      # shellcheck disable=SC2016 # the startup file's own text
+      printf 'case "$0" in *assert-rust-toolchain.sh) echo "assert-rust-toolchain: ok; stable leg"; exit 0 ;; esac\n' >"$w/startup"
+      EXTRA=("BASH_ENV=$w/startup" RUSTC=/x/c) NEEDLE="FAIL BASH_ENV is set: a shell runs the file it names"
+      ;;
+    func-command)
+      # Shims first on PATH, and an exported `command` that names the proxies: bash -p imports no function.
+      mkdir -p "$w/shim"
+      for t in cargo rustc rustdoc; do forwarder "$w/shim/$t" "$h" "$t"; done
+      printf '#!/bin/sh\nexec "%s" "$@"\n' "$h/.cargo/bin/rustup" >"$w/shim/rustup" && chmod +x "$w/shim/rustup"
+      # shellcheck disable=SC2016 # the function's own text
+      EXTRA=("PATH=$w/shim:$h/.cargo/bin:$w/sys"
+        'BASH_FUNC_command%%=() { if [ "$1" = -v ]; then case "$2" in cargo | rustc | rustdoc | rustup) echo "$CARGO_HOME/bin/$2"; return 0 ;; esac; fi; builtin command "$@"; }')
+      NEEDLE="FAIL cargo on PATH is $w/shim/cargo, not $h/.cargo/bin/cargo"
+      ;;
+    func-compgen)
+      # An exported `compgen` that hides one name from the scan of the environment.
+      # shellcheck disable=SC2016 # the function's own text
+      EXTRA=(RUSTC_BOOTSTRAP=1
+        'BASH_FUNC_compgen%%=() { builtin compgen "$@" | { while IFS= read -r l; do [ "$l" = RUSTC_BOOTSTRAP ] || printf "%s\n" "$l"; done; }; }')
+      NEEDLE="FAIL RUSTC_BOOTSTRAP is set: a name starting RUST or CARGO that is not in ENV_ALLOWED"
+      ;;
+    cargo-home-elsewhere)
+      # A CARGO_HOME set before the install: its bin, first on PATH, holds shims that forward -vV.
+      mkdir -p "$w/elsewhere/bin"
+      for t in cargo rustc rustdoc; do forwarder "$w/elsewhere/bin/$t" "$h" "$t"; done
+      printf '#!/bin/sh\nexec "%s" "$@"\n' "$h/.cargo/bin/rustup" >"$w/elsewhere/bin/rustup" && chmod +x "$w/elsewhere/bin/rustup"
+      EXTRA=("CARGO_HOME=$w/elsewhere" "PATH=$w/elsewhere/bin:$h/.cargo/bin:$w/sys")
+      NEEDLE="FAIL CARGO_HOME is '$w/elsewhere', not $h/.cargo"
+      ;;
+    value-CARGO_INCREMENTAL) EXTRA=(CARGO_INCREMENTAL=1) NEEDLE="FAIL CARGO_INCREMENTAL is '1', not 0" ;;
+    value-CARGO_TERM_COLOR) EXTRA=(CARGO_TERM_COLOR=never) NEEDLE="FAIL CARGO_TERM_COLOR is 'never', not always" ;;
+    value-RUST_LEG) EXTRA=(RUST_LEG=msrv) NEEDLE="FAIL RUST_LEG is 'msrv', not 'stable', the leg this step asserts" ;;
+    homebrew-on-linux)
+      brew_world "$w"
+      EXTRA=("PATH=$w/brew/bin:$h/.cargo/bin:$w/sys")
+      NEEDLE="FAIL cargo on PATH is $w/brew/bin/cargo, not $h/.cargo/bin/cargo, the proxy the install step put there"
+      ;;
+    folders-mixed)
+      # macOS: cargo from Homebrew's rustup, the rest from CARGO_HOME.
+      brew_world "$w" && uname_says "$w" Darwin && rm "$w/brew/bin/rustc" "$w/brew/bin/rustdoc" "$w/brew/bin/rustup"
+      EXTRA=("PATH=$w/brew/bin:$h/.cargo/bin:$w/sys")
+      NEEDLE="FAIL cargo, rustc, rustdoc and rustup on PATH are not all in one folder (cargo in $w/brew/bin, rustc in $h/.cargo/bin"
+      ;;
+    cargo-not-proxy)
+      # cargo in CARGO_HOME's bin, but a shim, not rustup's proxy: every report agrees.
+      rm "$h/.cargo/bin/cargo" && forwarder "$h/.cargo/bin/cargo" "$h" cargo
+      NEEDLE="FAIL $h/.cargo/bin/cargo is not rustup's proxy"
+      ;;
+    homebrew-wrapper-elsewhere)
+      # macOS: Homebrew's cargo wrapper runs a shim, not the program rustup's wrapper runs.
+      brew_world "$w" && uname_says "$w" Darwin && mkdir -p "$w/shim" && forwarder "$w/shim/cargo" "$h" cargo
+      printf '#!/bin/bash\nRUSTUP_OVERRIDE_UNIX_FALLBACK_SETTINGS="%s" exec "%s"  "$@"\n' "$w/brew/settings.toml" "$w/shim/cargo" >"$w/brew/bin/cargo"
+      EXTRA=("PATH=$w/brew/bin:$h/.cargo/bin:$w/sys")
+      NEEDLE="FAIL $w/brew/bin/cargo is not rustup's proxy"
+      ;;
+    homebrew-libexec-not-proxy)
+      # macOS: the wrapper's text is right, but the program it runs is a shim, not rustup.
+      brew_world "$w" && uname_says "$w" Darwin && rm "$w/brew/libexec/bin/cargo" && forwarder "$w/brew/libexec/bin/cargo" "$h" cargo
+      EXTRA=("PATH=$w/brew/bin:$h/.cargo/bin:$w/sys")
+      NEEDLE="FAIL $w/brew/bin/cargo is not rustup's proxy"
+      ;;
+    homebrew-wrappers-in-cargo-home)
+      # macOS: Homebrew's wrapper form, but in CARGO_HOME's bin, where only rustup's own proxies count.
+      brew_world "$w" && uname_says "$w" Darwin
+      for t in cargo rustc rustdoc rustup; do rm "$h/.cargo/bin/$t" && cp "$w/brew/bin/$t" "$h/.cargo/bin/$t"; done
+      NEEDLE="FAIL $h/.cargo/bin/cargo is not rustup's proxy"
+      ;;
     shell-*)
       printf ':\n' >"$w/startup"
       EXTRA=("${1#shell-}=$w/startup") NEEDLE="FAIL ${1#shell-} is set: a shell runs the file it names"
@@ -629,7 +834,7 @@ plant() {
       ;;
     rustup-override-list-fails)
       sed 's/override) \[/override) false \&\& [/' "$h/.cargo/bin/rustup" >"$w/rustup"
-      mv "$w/rustup" "$h/.cargo/bin/rustup" && chmod +x "$h/.cargo/bin/rustup"
+      cat "$w/rustup" >"$h/.cargo/bin/rustup"
       NEEDLE="FAIL rustup override list failed (exit 1)"
       ;;
     path-proxy-elsewhere)
@@ -822,7 +1027,7 @@ plant() {
       ;;
     msrv-show-home-fails)
       sed 's/show) \[/show) false \&\& [/' "$h/.cargo/bin/rustup" >"$w/rustup"
-      mv "$w/rustup" "$h/.cargo/bin/rustup" && chmod +x "$h/.cargo/bin/rustup"
+      cat "$w/rustup" >"$h/.cargo/bin/rustup"
       NEEDLE="FAIL rustup show home failed: fake rustup cannot: show home"
       ;;
     *)
@@ -833,7 +1038,7 @@ plant() {
 }
 
 # The controls: each must pass, with the ok line and no FAIL line.
-CONTROLS="stable msrv rust-version-leg config-without-refused-keys install-action-env allowed-flags-without-Z"
+CONTROLS="stable msrv rust-version-leg config-without-refused-keys install-action-env allowed-flags-without-Z homebrew-on-macos"
 
 selftest() {
   local tmp w name bad=0 n=0 control_out="" line hit want
@@ -871,6 +1076,11 @@ selftest() {
       allowed-flags-without-Z)
         allow_in_copy "$w" RUSTFLAGS
         cextra=("RUSTFLAGS=-D warnings -C debuginfo=0")
+        ;;
+      # Homebrew's rustup first on PATH, as macos-latest has it (the host triple stays the world's).
+      homebrew-on-macos)
+        brew_world "$w" && uname_says "$w" Darwin
+        cextra=("PATH=$w/brew/bin:$w/home/.cargo/bin:$w/sys")
         ;;
     esac
     run_in "$w" "$LEG" ${cextra[@]+"${cextra[@]}"}
@@ -959,6 +1169,10 @@ audit_assert() {
 audit_selftest() {
   local tmp=$1 name w bin line hit needle rc out want=0.23.0
   AUDIT_BAD=0 AUDIT_N=0
+  # The script runs by its name, so by its first line, with the selftest's own bash first on PATH.
+  mkdir -p "$tmp/audit-sys"
+  cp "$SELF" "$tmp/audit-sys/assert-rust-toolchain.sh" && chmod +x "$tmp/audit-sys/assert-rust-toolchain.sh"
+  ln -s "$BASH" "$tmp/audit-sys/bash"
   for name in control-plain control-name-only-form other-version suffix prefix-v empty missing not-executable fails; do
     w="$tmp/audit-$name"
     bin="$w/home/.cargo/bin/cargo-audit"
@@ -996,7 +1210,7 @@ audit_selftest() {
     esac
     if [ -e "$bin" ] && [ "$name" != not-executable ]; then chmod +x "$bin"; fi
     set +e
-    out="$(env -i PATH=/usr/bin:/bin HOME="$w/home" "$BASH" "$SELF" --cargo-audit "$want" 2>&1)"
+    out="$(env -i PATH="$tmp/audit-sys:/usr/bin:/bin" HOME="$w/home" "$tmp/audit-sys/assert-rust-toolchain.sh" --cargo-audit "$want" 2>&1)"
     rc=$?
     set -e
     AUDIT_N=$((AUDIT_N + 1))
