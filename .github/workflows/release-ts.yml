@@ -57,6 +57,7 @@ jobs:
       contents: read
     outputs:
       default: ${{ steps.record.outputs.default }}
+      material_sha256: ${{ steps.material.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Before anything is installed or built: the channel's own selftest, then
@@ -116,6 +117,25 @@ jobs:
           " "$pack")"
           echo "User-Agent: $got"
           [ "$got" = "chtypes-ts/$tag" ] || { echo "::error::the tarball's User-Agent is '$got', the tag says chtypes-ts/$tag"; exit 1; }
+      # The built-package check (scripts/check-test-material.py) on the packed
+      # tarball: no fixture key, test switch, test hook or private key name in
+      # any of its members. Its sha256, over the bytes the check read, is what
+      # the publish job's fresh pack must equal and what npm must serve.
+      - name: no fixture key or test switch in the packed tarball, and the sha256 of the tarball checked
+        id: material
+        run: |
+          shopt -s nullglob
+          tgz=("$RUNNER_TEMP"/ua-pack/*.tgz)
+          [ "${#tgz[@]}" -eq 1 ] || { echo "::error::wanted one tarball in $RUNNER_TEMP/ua-pack"; exit 1; }
+          rc=0
+          scripts/check-test-material.py --only npm --npm "${tgz[0]}" --sums "$RUNNER_TEMP/tm-checked.sha256" > "$RUNNER_TEMP/tm-release.log" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/tm-release.log"
+          v="$(grep '^VERDICT: ' "$RUNNER_TEMP/tm-release.log" | tail -n 1 || true)"
+          [ "$rc" -eq 0 ] && [ "$v" = "VERDICT: PASS" ] || { echo "::error::check-test-material exited $rc with '$v'"; exit 1; }
+          sha256="$(cut -d' ' -f1 "$RUNNER_TEMP/tm-checked.sha256")"
+          [ "${#sha256}" -eq 64 ] || { echo "::error::the check recorded no sha256 for the tarball"; exit 1; }
+          echo "checked: $sha256  ${tgz[0]##*/}"
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
       - name: stage the packed tarball for the dry run's verify job
         if: github.event_name == 'workflow_dispatch' && inputs.dry_run
         run: |
@@ -144,6 +164,25 @@ jobs:
           dist_tag="$(scripts/release-channel.sh get ts "$TAG_NAME" NPM_DIST_TAG)"
           echo "dist-tag: $dist_tag"
           cd ts && pnpm publish --dry-run --access public --no-git-checks --tag "$dist_tag"
+      # What the publish would upload: `pnpm publish` packs the tarball again,
+      # and its own report of that tarball (sha512 integrity, sha1 shasum and
+      # file name) must equal the tarball the built-package check read.
+      - name: the tarball a publish packs is the tarball the built-package check read (dry run)
+        if: github.event_name == 'workflow_dispatch' && inputs.dry_run
+        env:
+          TAG_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          dist_tag="$(scripts/release-channel.sh get ts "$TAG_NAME" NPM_DIST_TAG)"
+          shopt -s nullglob
+          tgz=("$RUNNER_TEMP"/ua-pack/*.tgz)
+          [ "${#tgz[@]}" -eq 1 ] || { echo "::error::wanted one tarball in $RUNNER_TEMP/ua-pack"; exit 1; }
+          report="$(cd ts && pnpm publish --dry-run --json --access public --no-git-checks --tag "$dist_tag" 2> "$RUNNER_TEMP/tm-dry-publish.err")" || { cat "$RUNNER_TEMP/tm-dry-publish.err"; echo "::error::pnpm publish --dry-run --json failed"; exit 1; }
+          read -r filename shasum integrity < <(python3 -c 'import json,sys; d=json.loads(sys.stdin.read()); print(d["filename"], d["shasum"], d["integrity"])' <<<"$report")
+          want_sri="sha512-$(openssl dgst -sha512 -binary "${tgz[0]}" | base64 -w0)"
+          want_sha1="$(sha1sum "${tgz[0]}" | cut -d' ' -f1)"
+          echo "publish would pack: $filename $shasum $integrity"
+          echo "checked:            ${tgz[0]##*/} $want_sha1 $want_sri"
+          [ "$filename" = "${tgz[0]##*/}" ] && [ "$shasum" = "$want_sha1" ] && [ "$integrity" = "$want_sri" ] || { echo "::error::the tarball a publish packs is not the tarball the built-package check read"; exit 1; }
   # The only job with `environment:`. It runs for a real publish alone: a tag
   # push, or a dispatch with dry_run=false (and not verify_only). It repeats the
   # toolchain setup and build because a job cannot share a workspace; every
@@ -156,6 +195,8 @@ jobs:
     permissions:
       id-token: write
       contents: read
+    outputs:
+      material_sha256: ${{ steps.material.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -166,6 +207,32 @@ jobs:
           node-version: "22.21"
           registry-url: "https://registry.npmjs.org"
       - run: cd ts && pnpm install --frozen-lockfile && pnpm build
+      # This job builds again, so the built-package check runs again, on a
+      # fresh pack of this build, right before the publish packs it once more
+      # (`pnpm publish` packs the same bytes as `pnpm pack` from the same
+      # build: measured with pnpm 12.4.1, and checked in a dry run by the
+      # build job). The fresh pack must also equal the build job's tarball,
+      # and the verify job reads npm's copy against this sha256.
+      - name: no fixture key or test switch in a fresh pack of this build, and it is the build job's tarball
+        id: material
+        env:
+          BUILD_SHA256: ${{ needs.build.outputs.material_sha256 }}
+        run: |
+          pack="$RUNNER_TEMP/tm-publish-pack"
+          mkdir -p "$pack"
+          (cd ts && pnpm pack --pack-destination "$pack")
+          shopt -s nullglob
+          tgz=("$pack"/*.tgz)
+          [ "${#tgz[@]}" -eq 1 ] || { echo "::error::wanted one tarball in $pack"; exit 1; }
+          rc=0
+          scripts/check-test-material.py --only npm --npm "${tgz[0]}" --sums "$RUNNER_TEMP/tm-checked.sha256" > "$RUNNER_TEMP/tm-release.log" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/tm-release.log"
+          v="$(grep '^VERDICT: ' "$RUNNER_TEMP/tm-release.log" | tail -n 1 || true)"
+          [ "$rc" -eq 0 ] && [ "$v" = "VERDICT: PASS" ] || { echo "::error::check-test-material exited $rc with '$v'"; exit 1; }
+          sha256="$(cut -d' ' -f1 "$RUNNER_TEMP/tm-checked.sha256")"
+          echo "checked here: $sha256; checked in the build job: $BUILD_SHA256"
+          [ "${#sha256}" -eq 64 ] && [ "$sha256" = "$BUILD_SHA256" ] || { echo "::error::this job's tarball is not the one the build job checked"; exit 1; }
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
       - name: publish, under the mode's dist-tag (dev for a 2.0.0-dev.N, latest for a stable 2.N.N)
         env:
           TAG_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
@@ -263,4 +330,52 @@ jobs:
             scripts/release-verify.sh ts registry "$version"
           else
             scripts/release-verify.sh ts "$MODE" "$version" "$(ls "$RUNNER_TEMP"/ts-dist/*.tgz)"
+          fi
+      # npm serves the tarball the built-package check read. `pnpm publish`
+      # packs the tarball itself, so this reads npm's own record of the upload
+      # (dist.integrity, a sha512) and the tarball npm serves: the served bytes
+      # must match that record, and their sha256 must equal the publish job's
+      # checked one. A dry run uploads nothing, so it runs the same read
+      # against the version npm installs by default now (the build job
+      # recorded it): the read's positive control, served bytes against npm's
+      # record; and it compares the tarball it staged with the checked sha256.
+      # verify_only checks no package in this run, so it skips this by name.
+      - name: npm serves the tarball the built-package check read (a dry run reads the recorded default version, the read's positive control)
+        if: ${{ !inputs.verify_only }}
+        env:
+          TAG_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          DRY: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'true' || 'false' }}
+          PUBLISHED_SHA256: ${{ needs.publish.outputs.material_sha256 }}
+          BUILD_SHA256: ${{ needs.build.outputs.material_sha256 }}
+          RECORDED: ${{ needs.build.outputs.default }}
+        run: |
+          name="$(python3 -c 'import json; print(json.load(open("ts/package.json"))["name"])')"
+          if [ "$DRY" = true ]; then
+            staged="$(sha256sum "$RUNNER_TEMP"/ts-dist/*.tgz | cut -d' ' -f1)"
+            echo "staged tarball: $staged; checked: $BUILD_SHA256"
+            [ "${#BUILD_SHA256}" -eq 64 ] && [ "$staged" = "$BUILD_SHA256" ] || { echo "::error::the staged tarball is not the one the built-package check read"; exit 1; }
+            version="$RECORDED"; want=""
+          else
+            version="${TAG_NAME#ts/v}"; want="$PUBLISHED_SHA256"
+            [ "${#want}" -eq 64 ] || { echo "::error::the publish job recorded no checked sha256"; exit 1; }
+          fi
+          [ -n "$version" ] || { echo "::error::no version to read"; exit 1; }
+          dist=""
+          for _ in $(seq 1 20); do
+            if dist="$(npm view "$name@$version" dist --json 2>/dev/null)" && [ -n "$dist" ]; then break; fi
+            dist=""; sleep 30
+          done
+          [ -n "$dist" ] || { echo "::error::npm has no dist record for $name@$version after 10 minutes"; exit 1; }
+          read -r integrity tarball < <(python3 -c 'import json,sys; d=json.loads(sys.stdin.read()); print(d["integrity"], d["tarball"])' <<<"$dist")
+          case "$tarball" in https://registry.npmjs.org/*) ;; *) echo "::error::npm's tarball URL is not on https://registry.npmjs.org/: $tarball"; exit 1 ;; esac
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/tm-served.tgz" "$tarball"
+          served_sri="sha512-$(openssl dgst -sha512 -binary "$RUNNER_TEMP/tm-served.tgz" | base64 -w0)"
+          served="$(sha256sum "$RUNNER_TEMP/tm-served.tgz" | cut -d' ' -f1)"
+          echo "$name@$version: npm records $integrity; serves sha256 $served ($served_sri)"
+          [ "$served_sri" = "$integrity" ] || { echo "::error::the tarball npm serves does not match npm's own integrity record"; exit 1; }
+          if [ -n "$want" ]; then
+            [ "$served" = "$want" ] || { echo "::error::npm serves sha256 $served, the built-package check read $want"; exit 1; }
+            echo "npm serves the tarball the built-package check read"
+          else
+            echo "positive control: the read works on $name@$version (a dry run publishes nothing)"
           fi
