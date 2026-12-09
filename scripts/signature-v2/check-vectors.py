@@ -32,7 +32,9 @@ the repository root (with --dir, when the folder lies in the repository as
 written; a folder elsewhere is checked from itself down). vendor-vectors.py is
 loaded as a module only when no component from the repository root down to it,
 the file included, is a symbolic link; otherwise the pins cannot be read, which
-fails the check. The exit code is the
+fails the check. The repository root is taken from this script's own path as
+it was run, never resolved, so a link at scripts/ or scripts/signature-v2/ is
+one of those components, not a way to another tree. The exit code is the
 verdict: 0 only when the check passed (or, for --selftest, when every planted
 fault was caught with its own message, and the script run on a planted copy
 exited non-zero with its verdict). Standard library only.
@@ -49,11 +51,16 @@ import sys
 import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
+# The script's path as it was run, never resolved: resolving would follow a
+# symbolic link at scripts/ or scripts/signature-v2/ to wherever it points, and
+# the link check on the way to vendor-vectors.py would then walk that other
+# folder, not this tree.
+SCRIPT_PATH = Path(os.path.abspath(__file__))
+ROOT = SCRIPT_PATH.parents[2]
 VECTORS_RELPATH = "tests/fixtures/signature-v2/vectors"
 DEFAULT_DIR = ROOT / VECTORS_RELPATH
 EXEMPT = {"SHA256SUMS", "SOURCES.md"}
-VENDOR_SCRIPT = Path(__file__).resolve().with_name("vendor-vectors.py")
+VENDOR_SCRIPT = SCRIPT_PATH.with_name("vendor-vectors.py")
 LINE = re.compile(r"([0-9a-f]{64})  (.+)")
 NAME = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*")
 
@@ -487,8 +494,6 @@ def selftest(source, root=None):
         ("vendor-vectors.py, which it loads, a symbolic link", module_linked("scripts/signature-v2/vendor-vectors.py"),
          f"{module_refused}scripts/signature-v2/vendor-vectors.py is a symbolic link on the way to "
          "scripts/signature-v2/vendor-vectors.py; a module this script loads is a plain file"),
-        ("scripts/ a symbolic link, on the way to the module it loads", module_linked("scripts"),
-         f"{module_refused}scripts is a symbolic link on the way to scripts/signature-v2/vendor-vectors.py"),
     )
 
     def copy_of(tmp):
@@ -499,7 +504,7 @@ def selftest(source, root=None):
         (repo / "scripts" / "signature-v2").mkdir(parents=True)
         script = repo / "scripts" / "signature-v2" / "vendor-vectors.py"
         shutil.copy2(VENDOR_SCRIPT, script)
-        shutil.copy2(Path(__file__).resolve(), repo / "scripts" / "signature-v2" / "check-vectors.py")
+        shutil.copy2(SCRIPT_PATH, repo / "scripts" / "signature-v2" / "check-vectors.py")
         return repo, work, script
 
     caught = 0
@@ -570,6 +575,14 @@ def selftest(source, root=None):
          "check-vectors: FAIL tests/fixtures/signature-v2 is a symbolic link on the way to SOURCES.md"),
         ("vendor-vectors.py, which it loads, a symbolic link", module_linked("scripts/signature-v2/vendor-vectors.py"),
          [], 1, f"check-vectors: FAIL {module_refused}scripts/signature-v2/vendor-vectors.py is a symbolic link"),
+        # The script run through the link: its own path, not resolved, is what
+        # the link check walks, so the link is named and nothing is loaded.
+        ("scripts/ a symbolic link to a copy outside the tree", module_linked("scripts"), [], 1,
+         f"check-vectors: FAIL {module_refused}scripts is a symbolic link on the way to "
+         "scripts/signature-v2/vendor-vectors.py"),
+        ("scripts/signature-v2 a symbolic link to a copy outside the tree", module_linked("scripts/signature-v2"), [], 1,
+         f"check-vectors: FAIL {module_refused}scripts/signature-v2 is a symbolic link on the way to "
+         "scripts/signature-v2/vendor-vectors.py"),
     ):
         with tempfile.TemporaryDirectory() as tmp:
             repo, work, script = copy_of(tmp)
