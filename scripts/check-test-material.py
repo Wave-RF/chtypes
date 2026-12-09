@@ -203,11 +203,15 @@ and one 1,984-byte key) and synthetic packages of every format: a control that
 passes; a key plant, a switch plant and an empty package per format; a plant
 per key class, per encoding and per name rule; nested archives, an archive two
 levels deep and a member compressed with xz; every hook and import rule form;
-Go's untagged, linked-only, darwin-only and windows-only files, a file only
-darwin embeds, a windows-only package, the folders the walk skips, a file the
-seams tag merely enables, tagged files that must pass and a missing seams
-file; the source rules; the gate; the CI
-plants; and `--sums`. Each plant must change its target (its package's sha256
+each hook allowlist row rule; Go's untagged, linked-only, darwin-only and
+windows-only files, a file only darwin embeds, a windows-only package, the
+folders the walk skips, a file the seams tag merely enables, tagged files that
+must pass and a missing seams file; every refusal path (a tar member that is
+neither a file, a folder nor a link, a zip member the reader cannot
+decompress, a Go file outside the module, a failed `go list`, a package given
+outside `--only`, a gate `--sha` that is not a commit, a key file that is a
+link, a CI plant that changed nothing, a decimal run split by a value over
+255); the source rules; the gate; the CI plants; and `--sums`. Each plant must change its target (its package's sha256
 differs from the control's, the needle is in the planted bytes and not in the
 control's) and flip the verdict. Then every guard is deleted in turn and at
 least one of its plants must go red. Last, the script runs itself as CI runs
@@ -234,6 +238,7 @@ import tempfile
 import traceback
 import zipfile
 import zlib
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 try:
@@ -423,6 +428,8 @@ GUARDS = (
     "go-control", "go-union", "go-walk", "go-seam-expr", "gate-result", "gate-record",
     "source-test-constraint", "source-outputs",
     "allowlist-reason", "allowlist-anchor", "allowlist-path", "allowlist-name",
+    "tar-irregular", "zip-unreadable", "go-outside", "go-list-failed", "usage-only", "gate-sha",
+    "key-symlink", "ci-plant-changed", "decimal-split",
 )
 DISABLED: set[str] = set()
 
@@ -489,7 +496,7 @@ def load_keys(root: str, problems: list[str]) -> list[Key]:
                 continue
             path = os.path.join(dirpath, name)
             rel = os.path.relpath(path, root)
-            if os.path.islink(path):
+            if os.path.islink(path) and on("key-symlink"):
                 problems.append(f"keys: {rel} is a symbolic link")
                 continue
             try:
@@ -672,6 +679,8 @@ def scan_keys(data: bytes, needles: list[Needles]) -> list[tuple[int, str, str]]
                         seg.append(v)
                         segoff.append(m.start() + t.start())
                         continue
+                    if t is not None and not on("decimal-split"):
+                        break  # the guard deleted: a run holding a value over 255 is read not at all
                     i = bytes(seg).find(n.key.raw)
                     if i >= 0:
                         out.append((segoff[i], "decimal-bytes", kid))
@@ -810,7 +819,8 @@ def zip_members(data: bytes, prefix: str, where: str, problems: list[str]) -> li
         try:
             out.append((name, zf.read(info)))
         except (zipfile.BadZipFile, RuntimeError, NotImplementedError, EOFError, OSError, zlib.error) as e:
-            problems.append(f"{where}: member {info.filename} cannot be read ({e.__class__.__name__}: {e})")
+            if on("zip-unreadable"):
+                problems.append(f"{where}: member {info.filename} cannot be read ({e.__class__.__name__}: {e})")
     return out
 
 
@@ -844,7 +854,8 @@ def tar_members(data: bytes, prefix: str, where: str, problems: list[str]) -> li
                 out.append((name, ti.linkname.encode("utf-8", "surrogateescape")))
             continue
         if not ti.isreg():
-            problems.append(f"{where}: member {ti.name} is neither a file, a folder nor a link")
+            if on("tar-irregular"):
+                problems.append(f"{where}: member {ti.name} is neither a file, a folder nor a link")
             continue
         if private_name(ti.name):
             out.append((name, None))
@@ -945,7 +956,7 @@ def go_list(go_dir: str, goos: str, goarch: str, tags: str, problems: list[str])
     except (OSError, subprocess.TimeoutExpired) as e:
         problems.append(f"go: `go list` could not run for {goos}/{goarch} tags=[{tags}] ({e.__class__.__name__}: {e})")
         return None
-    if p.returncode != 0:
+    if p.returncode != 0 and on("go-list-failed"):
         err = " | ".join(p.stderr.strip().splitlines()[:5])
         problems.append(f"go: `go list` exited {p.returncode} for {goos}/{goarch} tags=[{tags}]: {err}")
         return None
@@ -1100,7 +1111,7 @@ def read_go_package(go_dir: str, problems: list[str]) -> Package | None:
         problems.append(f"{label}: `go list ./...` named no package of the module")
     top: list[tuple[str, bytes | None]] = []
     for path in sorted(compiled | extra):
-        if not os.path.realpath(path).startswith(real_root + os.sep):
+        if not os.path.realpath(path).startswith(real_root + os.sep) and on("go-outside"):
             problems.append(f"{label}: {path} lies outside {go_dir}")
             continue
         r = rel(path)
@@ -1189,7 +1200,7 @@ def run_check(root: str, paths: dict[str, str], only: list[str] | None) -> Resul
     lines.append(f"allowlist: {sum(len(r) for r in HOOK_ALLOWLIST.values())} hook rows, each read at its anchor")
     wanted = list(only) if only else list(FORMATS)
     for fmt in FORMATS:
-        if fmt not in wanted and paths.get(fmt):
+        if fmt not in wanted and paths.get(fmt) and on("usage-only"):
             problems.append(f"usage: --{fmt} given, but --only does not name {fmt}")
     for fmt in wanted:
         path = paths.get(fmt)
@@ -1358,7 +1369,7 @@ def run_gate(results: list[str], status: str, sha: str) -> Result:
             jobs[name] = value
     if "packages" not in jobs:
         problems.append("gate: no --job-result for the packages job")
-    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+    if on("gate-sha") and not re.fullmatch(r"[0-9a-f]{40}", sha):
         problems.append(f"gate: --sha {sha!r} is not a commit")
     if problems:
         return Result(lines, hits, problems, [])
@@ -1416,9 +1427,12 @@ def last_verdict(out: str) -> str:
     return v[-1] if v else ""
 
 
-def run_ci_plants(root: str | None, paths: dict[str, str]) -> Result:
+def run_ci_plants(root: str | None, paths: dict[str, str],
+                  add: Callable[[str, str, str, str, bytes], None] = add_member) -> Result:
     """A test key planted into a copy of each real package, and a switch into a
-    copy of go/: each control must pass and each plant must fail."""
+    copy of go/: each control must pass and each plant must fail. `add` is
+    the archive plant writer; only the selftest passes another (one that
+    writes nothing), to prove the changed-nothing guard."""
     problems: list[str] = []
     lines: list[str] = []
     hits: list[Hit] = []
@@ -1452,11 +1466,11 @@ def run_ci_plants(root: str | None, paths: dict[str, str]) -> Result:
                 changed = needle in read_public(plant) and not os.path.exists(os.path.join(src, "zz_test_material_plant"))
             else:
                 dst = os.path.join(tmp, f"planted-{os.path.basename(src)}")
-                add_member(fmt, src, dst, PLANT_MEMBER, payload)
+                add(fmt, src, dst, PLANT_MEMBER, payload)
                 member = PLANT_MEMBER
                 a, b = read_public(src), read_public(dst)
                 changed = hashlib.sha256(a).digest() != hashlib.sha256(b).digest() and payload not in a
-            if not changed:
+            if not changed and on("ci-plant-changed"):
                 hits.append(Hit("plants", fmt, 0, "plant", "the-plant-changed-nothing", "-"))
                 continue
             rc1, out1 = self_run(root, ["--only", fmt, f"--{fmt}", dst])
@@ -1538,7 +1552,7 @@ def make_root(base: str) -> str:
     return root
 
 
-def tar_bytes(files: dict[str, bytes], links: dict[str, str] | None = None) -> bytes:
+def tar_bytes(files: dict[str, bytes], links: dict[str, str] | None = None, fifos: tuple[str, ...] = ()) -> bytes:
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w") as t:
         for name, data in files.items():
@@ -1551,15 +1565,37 @@ def tar_bytes(files: dict[str, bytes], links: dict[str, str] | None = None) -> b
             ti.type = tarfile.SYMTYPE
             ti.linkname = target
             t.addfile(ti)
+        for name in fifos:
+            ti = tarfile.TarInfo(name)
+            ti.type = tarfile.FIFOTYPE
+            t.addfile(ti)
     return buf.getvalue()
 
 
-def zip_bytes(files: dict[str, bytes]) -> bytes:
+def zip_bytes(files: dict[str, bytes], methods: dict[str, int] | None = None) -> bytes:
+    """A zip of `files`, every member stored (a ZipInfo's default). Each
+    member named in `methods` then has its compression method field
+    rewritten, in its local header and the central directory, so a reader
+    meets a method it may not know."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         for name, data in files.items():
             z.writestr(zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0)), data)
-    return buf.getvalue()
+        offsets = {i.filename: i.header_offset for i in z.infolist()}
+    raw = bytearray(buf.getvalue())
+    for name, method in (methods or {}).items():
+        at = offsets[name]
+        assert raw[at:at + 4] == b"PK\x03\x04"
+        raw[at + 8:at + 10] = method.to_bytes(2, "little")
+        i, hits = raw.find(b"PK\x01\x02"), 0
+        while i >= 0:
+            n = int.from_bytes(raw[i + 28:i + 30], "little")
+            if raw[i + 46:i + 46 + n] == name.encode():
+                raw[i + 10:i + 12] = method.to_bytes(2, "little")
+                hits += 1
+            i = raw.find(b"PK\x01\x02", i + 46 + n)
+        assert hits == 1, name
+    return bytes(raw)
 
 
 DECOY = det_bytes("selftest release key", 32).hex().encode()
@@ -1595,20 +1631,29 @@ GO_CLEAN = {
 }
 
 
-def build_pkg(base: str, fmt: str, files: dict[str, bytes], name: str, links: dict[str, str] | None = None) -> str:
+def build_pkg(base: str, fmt: str, files: dict[str, bytes], name: str, links: dict[str, str] | None = None,
+              fifos: tuple[str, ...] = (), zip_methods: dict[str, int] | None = None,
+              outside: dict[str, bytes] | None = None) -> str:
+    """A synthetic package of `fmt` in `base`. For Go, a module folder: each of
+    `links` is a symbolic link, and `outside` files are written beside the
+    module, outside it."""
     os.makedirs(base, exist_ok=True)
     if fmt == "go":
         d = os.path.join(base, name)
-        for rel, data in files.items():
+        for rel, data in list(files.items()) + [(os.path.join("..", r), b) for r, b in (outside or {}).items()]:
             p = os.path.join(d, rel)
             os.makedirs(os.path.dirname(p), exist_ok=True)
             with open(p, "wb") as f:
                 f.write(data)
+        for rel, target in (links or {}).items():
+            p = os.path.join(d, rel)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            os.symlink(target, p)
         os.makedirs(d, exist_ok=True)
         return d
     ext = {"wheel": ".whl", "sdist": ".tar.gz", "npm": ".tgz", "crate": ".crate"}[fmt]
     path = os.path.join(base, name + ext)
-    data = zip_bytes(files) if fmt == "wheel" else gzip.compress(tar_bytes(files, links), mtime=0)
+    data = zip_bytes(files, zip_methods) if fmt == "wheel" else gzip.compress(tar_bytes(files, links, fifos), mtime=0)
     with open(path, "wb") as f:
         f.write(data)
     return path
@@ -1637,11 +1682,13 @@ def all_member_bytes(path: str, exclude: tuple[str, ...] = ()) -> bytes:
         return tree_bytes(path, exclude)
     data = read_public(path)
     probs: list[str] = []
+    out = data
     if data.startswith(b"PK"):
         ms = zip_members(data, "", "x", probs)
     else:
-        ms = tar_members(gzip.decompress(data), "", "x", probs)
-    out = data
+        raw = gzip.decompress(data)
+        ms = tar_members(raw, "", "x", probs)
+        out += raw  # the tar stream: a member this reader skips still shows its name
     for n, d in ms:
         out += n.encode() + b"\0" + (d or b"") + b"\0"
         if d is not None and sniff(d) in ("zip", "gzip", "tar"):
@@ -1662,6 +1709,9 @@ class Plant:
     drop: tuple[str, ...] = ()
     links: dict[str, str] | None = None
     replace_all: bool = False
+    fifos: tuple[str, ...] = ()
+    zip_methods: dict[str, int] | None = None
+    outside: dict[str, bytes] | None = None
 
 
 def plants() -> list[Plant]:
@@ -1714,6 +1764,8 @@ def plants() -> list[Plant]:
              "key-decimal"),
             ("decimal bytes, each _u8-suffixed", b"[" + dec_u8_under + b"]\n", dec_u8_under, "decimal-bytes",
              "key-decimal"),
+            ("decimal bytes inside a run split by values over 255", b"[300, " + dec + b", 400]\n", dec,
+             "decimal-bytes", "decimal-split"),
             ("base64 at offset 1", b"x = '" + std + b"'\n", std, "base64", "key-base64"),
             ("base64url unpadded at offset 2", b"x = '" + url + b"'\n", url, "base64url", "key-base64"),
             ("base64 wrapped (PEM)", pem, pem, "base64-in-order", "key-base64-in-order"),
@@ -1751,6 +1803,12 @@ def plants() -> list[Plant]:
                    ("nested",)))
     P.append(Plant("nested: an archive two levels deep", "wheel", {"chtypes/two.zip": two_deep}, b"a.zip",
                    "REFUSED", ("two levels deep",), ("nested",)))
+    P.append(Plant("tar: a member that is neither a file, a folder nor a link", "crate", {}, b"chtypes-0.0.0/src/pipe",
+                   "REFUSED", ("member chtypes-0.0.0/src/pipe is neither a file, a folder nor a link",),
+                   ("tar-irregular",), fifos=("chtypes-0.0.0/src/pipe",)))
+    P.append(Plant("zip: a member compressed with a method the reader lacks", "wheel", {"chtypes/blob.bin": b"x" * 64},
+                   b"chtypes/blob.bin", "REFUSED", ("member chtypes/blob.bin cannot be read (NotImplementedError",),
+                   ("zip-unreadable",), zip_methods={"chtypes/blob.bin": 99}))
     P.append(Plant("nested: an xz member", "crate", {"chtypes-0.0.0/data.xz": b"\xfd7zXZ\x00" + b"\x00" * 40},
                    b"\xfd7zXZ", "REFUSED", ("compressed with xz",), ("unread-compressed",)))
     # Hooks: a new name, an allowlisted name in its own binding, and in another.
@@ -1820,6 +1878,11 @@ def plants() -> list[Plant]:
                     "nested/go.mod": b"module example.com/nested\n\ngo 1.21\n", "nested/q.go": skipped},
                    b"UseDevChannelForTests", "PASS", ("census: go 0 non-test files no listed platform compiles",
                                                       " 0 hits"), ()))
+    P.append(Plant("Go: a compiled file that links outside the module", "go", {}, b"p/zz.go", "REFUSED",
+                   ("p/zz.go lies outside",), ("go-outside",), links={"p/zz.go": "../../zz-outside.go"},
+                   outside={"zz-outside.go": b"package p\n\nconst Outside = 1\n"}))
+    P.append(Plant("Go: a file `go list` cannot load on darwin", "go", {"p/zz.go": b"//go:build darwin\n\npackage q\n"},
+                   b"package q", "REFUSED", ("`go list` exited 1 for darwin/arm64",), ("go-list-failed",)))
     P.append(Plant("Go: no test-seams file", "go", {}, b"", "REFUSED",
                    ("tag control has nothing to prove",), ("go-control",), drop=("p/seams.go",)))
     # Empty packages.
@@ -1897,6 +1960,24 @@ def selftest() -> int:
         probs = []
         load_keys(low, probs)
         expect(any("not lowercase hex" in p for p in probs), "keys: a malformed key file is refused")
+        # A key file that is a symbolic link (to a file of another name, so the
+        # set is otherwise whole) is refused, and read through with the guard
+        # deleted. The private files are not copied.
+        linked = os.path.join(tmp, "linked")
+        shutil.copytree(root, linked, ignore=shutil.ignore_patterns("private*", "*.pem", "*.key"))
+        kfile = os.path.join(linked, "tests/fixtures/revocation-statement/key.pub.hex")
+        os.replace(kfile, os.path.join(os.path.dirname(kfile), "revocation.hex"))
+        os.symlink("revocation.hex", kfile)
+        expect(os.path.islink(kfile), "keys: the key file did not become a link")
+        probs = []
+        load_keys(linked, probs)
+        expect(probs == ["keys: tests/fixtures/revocation-statement/key.pub.hex is a symbolic link"],
+               f"keys: a key file that is a symbolic link is refused: {probs}")
+        DISABLED.add("key-symlink")
+        probs = []
+        load_keys(linked, probs)
+        mutant("key-symlink", not probs, "a key file that is a symbolic link")
+        DISABLED.discard("key-symlink")
 
         # Controls: every format passes, with more than 0 files.
         pk = os.path.join(tmp, "pkgs")
@@ -1920,6 +2001,16 @@ def selftest() -> int:
         r = run_check(root, partial, None)
         mutant("missing-format", r.verdict == "PASS", "a missing format")
         DISABLED.discard("missing-format")
+        # A package given for a format --only does not name is refused, not
+        # dropped.
+        both_given = {"npm": controls["npm"], "wheel": controls["wheel"]}
+        r = run_check(root, both_given, ["npm"])
+        expect(r.verdict == "REFUSED" and r.problems == ["usage: --wheel given, but --only does not name wheel"],
+               f"--wheel outside --only npm is refused: {r.output()}")
+        DISABLED.add("usage-only")
+        r = run_check(root, both_given, ["npm"])
+        mutant("usage-only", r.verdict == "PASS", "--wheel outside --only npm")
+        DISABLED.discard("usage-only")
 
         # The hook allowlist's rows, on this root and a fabricated row: the
         # control row passes; each defect is refused by its own rule, naming
@@ -1960,7 +2051,8 @@ def selftest() -> int:
         all_plants = plants()
         by_guard: dict[str, list[Plant]] = {}
         for i, p in enumerate(all_plants):
-            path = build_pkg(os.path.join(pk, f"p{i}"), p.fmt, plant_files(p), f"plant-{p.fmt}", p.links)
+            path = build_pkg(os.path.join(pk, f"p{i}"), p.fmt, plant_files(p), f"plant-{p.fmt}", p.links,
+                             p.fifos, p.zip_methods, p.outside)
             control = controls[p.fmt]
             tb_p = all_member_bytes(path)
             # The Go control holds the test key in its test file and its
@@ -2068,6 +2160,18 @@ def selftest() -> int:
         DISABLED.add("gate-record")
         mutant("gate-record", run_gate(["packages=success"], "", sha).verdict == "PASS", "gate: a missing status record")
         DISABLED.discard("gate-record")
+        # A --sha that is not a full commit id is refused, even when the record
+        # names it.
+        for bad in ("abc", "A" * 40, "a" * 39):
+            r = run_gate(["packages=success"], status_record(bad), bad)
+            ok = r.verdict == "REFUSED" and f"gate: --sha {bad!r} is not a commit" in r.problems
+            expect(ok, f"gate: --sha {bad!r} is refused: {r.output()}")
+            if ok:
+                print(f"selftest: gate ok — --sha {bad!r} with a record naming it: REFUSED")
+        DISABLED.add("gate-sha")
+        mutant("gate-sha", run_gate(["packages=success"], status_record("abc"), "abc").verdict == "PASS",
+               "gate: --sha abc")
+        DISABLED.discard("gate-sha")
 
         # --sums: the sha256 of the bytes read.
         r = run_check(root, {"wheel": controls["wheel"]}, ["wheel"])
@@ -2103,6 +2207,20 @@ def selftest() -> int:
         dirty["npm"] = build_pkg(os.path.join(pk, "dirty"), "npm", dict(CLEAN["npm"], **{"package/dist/k.js": K_TEST.hex().encode()}), "d")
         r = run_ci_plants(root, dirty)
         expect(r.verdict == "FAIL" and "control-did-not-pass" in r.output(), "ci-plants: a failing control is not a plant")
+        # A plant writer that writes nothing is named as such, before its
+        # copy is checked. The wheel alone: the other formats are refused as
+        # not given, and the hit decides the verdict.
+        def writes_nothing(fmt: str, src: str, dst: str, name: str, payload: bytes) -> None:
+            shutil.copyfile(src, dst)
+
+        r = run_ci_plants(root, {"wheel": controls["wheel"]}, add=writes_nothing)
+        expect(r.verdict == "FAIL" and "the-plant-changed-nothing" in r.output()
+               and "plant-not-caught" not in r.output(), f"ci-plants: a plant that changed nothing: {r.output()}")
+        DISABLED.add("ci-plant-changed")
+        r = run_ci_plants(root, {"wheel": controls["wheel"]}, add=writes_nothing)
+        DISABLED.discard("ci-plant-changed")
+        mutant("ci-plant-changed", "the-plant-changed-nothing" not in r.output(),
+               "ci-plants: a plant writer that writes nothing")
 
     expect(not DISABLED, f"a guard was left deleted: {sorted(DISABLED)}")
     for g in GUARDS:
