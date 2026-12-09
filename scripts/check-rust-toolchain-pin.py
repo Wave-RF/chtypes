@@ -13,18 +13,22 @@ runs; this check holds what that run-time step cannot see for itself.
 
 THE TWO HALVES. scripts/assert-rust-toolchain.sh is the primary control. It runs
 as the step right after each dtolnay/rust-toolchain step and asks cargo, rustc,
-rustdoc and rustup what they are: release, commit, host and, on an msrv leg,
-the toolchain's path; it fails on an override variable, a cargo config that may
-set the compiler or [env], and a toolchain file. So whatever moves the toolchain
-before that step (a job's or step's env, the shell or its defaults, PATH,
-BASH_ENV, a container image, Rust from apt or a tarball, run text built by an
-expression, a YAML tag) is caught there, by what runs, and this check has no
-rule for any of it.
+rustdoc and rustup what they are: release, commit, host, the path PATH finds
+each at and, on an msrv leg, the toolchain's path; it fails on an environment
+name starting RUST or CARGO that is not on its own allowlist, on BASH_ENV or ENV
+set, on a rustup directory override, on a cargo config that may set the
+compiler or [env], and on a toolchain file. So what moves the toolchain before
+that step through the environment, PATH, a container image, Rust from apt or a
+tarball, run text built by an expression, or a YAML tag is caught there, by
+what runs.
 
-What a run-time step cannot see is whether it runs at all, where, and on which
-legs; which actions run, as an action may do anything, before it or after; and
-files in the tree that cargo reads below the folder the step runs in. Those are
-this check's:
+What a run-time step cannot see is whether it runs at all, where, on which
+legs and in which shell; which actions run, as an action may do anything,
+before it or after; what later steps do; and files in the tree that cargo reads
+below the folder the step runs in. A shell is the plainest case: defaults.run
+set to `true {0}`, or a BASH_ENV file that runs first and exits, makes the
+assertion step pass without running it, so nothing at run time is left to
+fail. Those are this check's:
 
   - Every Rust job (one with a dtolnay/rust-toolchain step, an assertion step,
     or a run that names cargo, rustc or rustdoc) has exactly one
@@ -64,18 +68,53 @@ this check's:
     repository, and no .cargo/config or .cargo/config.toml (nor a .cargo that
     is a file or a link). The assertion reads the folders from where it runs
     up, and those below it, but cargo also runs in folders it may not reach.
+  - The shell. defaults.run, at workflow or job level, is absent or exactly
+    {shell: bash}; the assertion step and the cargo-audit step set no shell of
+    their own. No env mapping (workflow, job, a job's container, step, a
+    composite action's step) sets BASH_ENV, ENV, SHELLOPTS, BASHOPTS or a
+    BASH_FUNC_ name (an exported function), in any case: each makes bash run
+    other code, or run differently, before a step's own script.
+  - The environment. No env mapping, at any of those levels, sets a name
+    starting RUST or CARGO (RUSTUP included), in any case, unless it is in
+    ENV_ALLOWED, the names the workflows set, each with where; every entry is
+    in use. An allowed name in FLAGS_NAMES is refused when its value holds -Z
+    or --sysroot, or is an expression this check cannot read. RUSTUP_TOOLCHAIN
+    has its own message. The assertion holds its own, narrower list at run
+    time (the names the install action and the leg's assertion step set).
+  - After the assertion. A later step's run or shell text that calls rustup,
+    names RUSTUP_TOOLCHAIN, or gives cargo, rustc or rustdoc a +<toolchain>
+    first argument is refused: those are how a toolchain gets switched by
+    accident, after the run-time check has passed (a composite action may not
+    hold them either). And a later step whose run names cargo, rustc or
+    rustdoc may not run where the assertion failed or was skipped: its `if:`
+    calls no status function (always(), success(), failure() or GitHub's
+    check for a stopped run, in any case), and when the install has an `if:`,
+    the step's `if:` carries each of the install's &&-joined terms, exact
+    text, as one of its own top-level && terms (no top-level ||, no ${{ }});
+    a step in a job whose install is unconditional needs no such term. A
+    shared step that routes by binding with a `case` therefore names no
+    cargo, or sits in a job that installs Rust on every leg.
   - The workflows (.github/workflows/*.yml and *.yaml, extension in any case)
     and the composite actions are parsed as YAML with the parser pinned above;
     a key twice in one mapping, or a merge key (<<), is refused, as the parser
     and GitHub would read either differently.
 
+ONE NAMED EXCEPTION, by construction: scripts/api-surface.py pins a dated
+nightly (RUST_NIGHTLY) and runs it as `cargo +<that nightly>` for rustdoc JSON,
+which cargo-public-api reads to compare a pull request's exported Rust API with
+its merge base's (ci.yml's report-only api-surface job; parity-surface.py
+imports the same pin). It lives in a script, whose text this check does not
+read, so no rule here exempts it. Its output is a verdict line the merge policy
+reads; nothing it builds ships, and no release workflow or release check runs
+it. The same +<toolchain> written in a workflow's run text after the assertion
+is refused like any other.
+
 OUT OF SCOPE, here and at run time: a deliberate toolchain switch after the
-assertion step (a later run that calls rustup, writes GITHUB_ENV or
-GITHUB_PATH, writes a toolchain file, or calls another cargo by its path);
-caches (a restored ~/.cargo/bin, say); what the runner image holds; and a
-script's own choice of toolchain inside it. For example scripts/api-surface.py
-installs a dated nightly for its own use; that pin is exact, but this check
-does not read it. cargo-audit's run text is read as text: a run that spells
+assertion step that the rules above do not spell (a toolchain file a later
+step writes, a GITHUB_ENV or GITHUB_PATH write that names no RUSTUP_TOOLCHAIN,
+a cargo called by its path or through a variable); caches (a restored ~/.cargo/bin,
+say); what the runner image holds; and a script's own choice of toolchain
+inside it, as above. cargo-audit's run text is read as text: a run that spells
 its name another way (quotes, a variable) is not seen.
 
 The exit code is the verdict: 0 only when the check passed (or, for
@@ -126,10 +165,35 @@ COMPONENTS = re.compile(r"[a-z-]+(, [a-z-]+)*")
 # The install `if:` forms in use. An expression install needs one that keeps it to Rust legs.
 RUST_LEG_IFS = {
     "matrix.binding == 'rust'",
-    "steps.gate.outputs.run == 'true' && matrix.binding == 'rust'",
     "steps.runner_file.outputs.exists == 'true' && matrix.binding == 'rust'",
 }
-INSTALL_IFS = RUST_LEG_IFS | {None, "steps.runners.outputs.rust == 'true'"}
+INSTALL_IFS = RUST_LEG_IFS | {None}
+# defaults, at workflow or job level, is absent or exactly this.
+DEFAULTS = {"run": {"shell": "bash"}}
+# Env names (compared in upper case) that make bash run other code, or run
+# differently, before a step's own script; BASH_FUNC_ names are exported functions.
+SHELL_ENV = ("BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS")
+SHELL_FUNC_ENV = "BASH_FUNC_"
+# Env names starting RUST or CARGO (RUSTUP included), in any case, are refused
+# unless listed here, exactly, with where they are set; each is in use.
+ENV_CLASS = re.compile(r"(?i)(RUST|CARGO)")
+ENV_ALLOWED = {
+    "RUST_LEG": "the assertion step's env on a matrix leg (v1-abi.yml v1-abi-conformance, v1.yml v1-conformance)",
+    "RUST_OUTCOME": "ci.yml security, the verdict step: the cargo-audit step's outcome",
+    "CARGO_REGISTRY_TOKEN": "release-rust.yml publish, the cargo publish step: the token crates-io-auth-action mints",
+}
+# Flags cargo passes to every rustc or rustdoc: refused, even when allowed, holding -Z or --sysroot.
+FLAGS_NAMES = {"RUSTFLAGS", "RUSTDOCFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_ENCODED_RUSTDOCFLAGS"}
+FLAGS_REFUSED = re.compile(r"-Z|--sysroot")
+# Run or shell text, after the assertion, that switches the toolchain.
+SWITCHES = (
+    (re.compile(r"\brustup\b"), "uses rustup, which installs or selects a toolchain"),
+    (re.compile(r"RUSTUP_TOOLCHAIN"), "names RUSTUP_TOOLCHAIN, which overrides the installed toolchain"),
+    (re.compile(r"\b(cargo|rustc|rustdoc)[\s\"'\\$]+\+"), "overrides the toolchain with a +<toolchain> argument"),
+)
+# A status function in an `if:` replaces the implicit success(): the step can run after a failure.
+# (The stopped-run check is matched as cancel{1,2}ed: the spelling lint reads this file.)
+STATUS_FUNCTION = re.compile(r"(?i)\b(always|failure|cancel{1,2}ed|success)\s*\(")
 # The toolchain expressions in use, with {stable} for the stable pin. `stable`
 # maps that label to the pin; `msrv` also maps `msrv` to the job's msrv step.
 EXPRESSIONS = {
@@ -251,6 +315,41 @@ def describe(step):
     return f"is {step.get('name')!r}"
 
 
+def conjuncts(expr):
+    """The top-level && terms of a GitHub expression, each stripped, or None when
+    it is not a plain conjunction this check reads: a || outside brackets (&&
+    binds tighter, so `a && b || c` holds b only on one side), an unbalanced
+    bracket or quote, or ${{ }} anywhere in it. Strings are single-quoted, ''
+    inside one being a quote."""
+    if "${{" in expr:
+        return None
+    parts, depth, quoted, start, k = [], 0, False, 0, 0
+    while k < len(expr):
+        ch = expr[k]
+        if quoted:
+            quoted = ch != "'"
+        elif ch == "'":
+            quoted = True
+        elif ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth -= 1
+            if depth < 0:
+                return None
+        elif depth == 0 and expr.startswith("&&", k):
+            parts.append(expr[start:k].strip())
+            k += 2
+            start = k
+            continue
+        elif depth == 0 and expr.startswith("||", k):
+            return None
+        k += 1
+    if quoted or depth:
+        return None
+    parts.append(expr[start:].strip())
+    return parts
+
+
 def is_assertion(step):
     return (isinstance(step, dict) and isinstance(step.get("run"), str)
             and "assert-rust-toolchain.sh" in step["run"] and step["run"] != ASSERT_SELFTEST
@@ -258,14 +357,16 @@ def is_assertion(step):
 
 
 class Checker:
-    def __init__(self, github, stable, minimum):
+    def __init__(self, github, stable, minimum, env_allowed=None):
         self.github = github
         self.stable = stable
         self.minimum = minimum
+        self.env_allowed = ENV_ALLOWED if env_allowed is None else env_allowed
         self.errors = []
         self.rust_jobs = 0
         self.audits = {}
         self.used = set()
+        self.env_used = set()
 
     def fail(self, message):
         self.errors.append(message)
@@ -283,7 +384,40 @@ class Checker:
 
     # ---------------------------------------------------------------- workflows
 
+    def defaults(self, where, holder):
+        if "defaults" in holder and holder["defaults"] != DEFAULTS:
+            self.fail(f"{where}: defaults is {holder['defaults']!r}, not {DEFAULTS!r}: it sets how every run step's "
+                      "script is run, and a shell that never runs the assertion leaves nothing at run time to fail")
+
+    def env(self, where, mapping):
+        """An env mapping, at any level: no shell startup name, and no RUST or CARGO name off the allowlist."""
+        if mapping is None:
+            return
+        if not isinstance(mapping, dict):
+            self.fail(f"{where}: env is not a mapping this check reads: {mapping!r}"[:240])
+            return
+        for key, value in mapping.items():
+            name = str(key)
+            upper = name.upper()
+            if upper in SHELL_ENV or upper.startswith(SHELL_FUNC_ENV):
+                self.fail(f"{where}: env sets {name}, which makes bash run other code, or run differently, before "
+                          "every step's script; the assertion cannot see that from inside")
+            elif upper == "RUSTUP_TOOLCHAIN":
+                self.fail(f"{where}: env sets {name}, which overrides the installed toolchain")
+            elif ENV_CLASS.match(name) and name not in self.env_allowed:
+                self.fail(f"{where}: env sets {name}, a name starting RUST or CARGO that is not in ENV_ALLOWED; cargo, "
+                          "rustc and rustup read such names for the compiler and its wrappers, flags, aliases, a "
+                          "target's runner and the toolchain")
+            elif name in self.env_allowed:
+                self.env_used.add(name)
+                if name in FLAGS_NAMES and not (isinstance(value, str) and "${{" not in value
+                                                and not FLAGS_REFUSED.search(value)):
+                    self.fail(f"{where}: env sets {name} to {value!r}, which holds -Z or --sysroot, or is not a "
+                              "plain string this check reads")
+
     def workflow(self, rel, doc):
+        self.defaults(rel, doc)
+        self.env(f"{rel} env", doc.get("env"))
         jobs = doc.get("jobs")
         if not isinstance(jobs, dict):
             self.fail(f"{rel}: jobs is not a mapping")
@@ -293,6 +427,10 @@ class Checker:
             if not isinstance(job, dict):
                 self.fail(f"{where}: the job is not a mapping")
                 continue
+            self.defaults(where, job)
+            self.env(f"{where} env", job.get("env"))
+            if isinstance(job.get("container"), dict):
+                self.env(f"{where} container.env", job["container"].get("env"))
             if "uses" in job:
                 self.job_uses(where, job["uses"])
             steps = job.get("steps", [])
@@ -319,6 +457,7 @@ class Checker:
         unknown = sorted(str(k) for k in step if k not in STEP_KEYS)
         if unknown:
             self.fail(f"{where}: step key(s) {unknown} are not GitHub's, so GitHub and this check read the step differently")
+        self.env(f"{where} env", step.get("env"))
         if "uses" in step:
             self.uses(where, step["uses"])
             if any("cargo-audit" in s for s in strings_in(step.get("with"))):
@@ -375,6 +514,10 @@ class Checker:
                 f"`{AUDIT_ASSERT.format('X.Y.Z')}` with the same version, then `{AUDIT_RUN}`: {run[:240]!r}"
             )
             return
+        if "shell" in step:
+            self.fail(f"{where}: the cargo-audit step sets its own shell {step['shell']!r}; it runs under the "
+                      "workflow's bash, as a shell that does not run its assertion line leaves nothing to fail")
+            return
         extra = sorted(str(k) for k in step if k not in AUDIT_STEP_KEYS)
         if extra:
             self.fail(f"{where}: the cargo-audit step carries {extra}; only name, id, continue-on-error and run")
@@ -413,6 +556,39 @@ class Checker:
             if j != i + 1:
                 self.fail(f"{where}.steps[{j}]: an assertion step that is not the step right after the "
                           "dtolnay/rust-toolchain step")
+        first = i + 2 if i + 1 < len(steps) and is_assertion(steps[i + 1]) else i + 1
+        for j in range(first, len(steps)):
+            self.after_assertion(f"{where}.steps[{j}]", steps[j], steps[i])
+
+    def after_assertion(self, where, step, install):
+        """A step after the assertion: no toolchain switch in its text, and no cargo where the assertion did not pass."""
+        if not isinstance(step, dict):
+            return
+        for key in ("run", "shell"):
+            if isinstance(step.get(key), str):
+                for pattern, what in SWITCHES:
+                    if pattern.search(step[key]):
+                        self.fail(f"{where}: a step after the assertion {what}, in its {key}")
+        run = step.get("run")
+        if not (isinstance(run, str) and USES_RUST.search(run)):
+            return
+        cond, need = step.get("if"), install.get("if")
+        if cond is not None and not isinstance(cond, str):
+            self.fail(f"{where}: names cargo, rustc or rustdoc after the assertion, under the if {cond!r}, "
+                      "which is not an expression this check reads")
+            return
+        if cond is not None and STATUS_FUNCTION.search(cond):
+            self.fail(f"{where}: names cargo, rustc or rustdoc after the assertion, under the if {cond!r}, which calls "
+                      "a status function (always(), success(), failure() or the stopped-run check), so it can run after the "
+                      "assertion failed")
+            return
+        if not isinstance(need, str):
+            return  # an unconditional install, or one install() has refused
+        have = conjuncts(cond) if cond is not None else []
+        if have is None or not set(conjuncts(need) or [need]) <= set(have):
+            self.fail(f"{where}: names cargo, rustc or rustdoc after the assertion, but its if {cond!r} does not carry "
+                      f"each term of the install's if {need!r} as a top-level && term, so it can run on a leg where "
+                      "the install and the assertion were skipped")
 
     def install(self, where, step, job):
         """The kind of the install's toolchain: 'literal', 'stable' or 'msrv' (the expressions), or None."""
@@ -461,6 +637,9 @@ class Checker:
 
     def assertion(self, where, step, install, kind):
         want = dict(ASSERT_LEG if kind in ("stable", "msrv") else ASSERT_STABLE)
+        if "shell" in step:
+            self.fail(f"{where}: the assertion step sets its own shell {step['shell']!r}; it runs under the "
+                      "workflow's bash, as a shell that does not run it leaves nothing at run time to fail")
         got = {k: v for k, v in step.items() if k not in ("name", "if")}
         if got != want:
             shown = " with env " + repr(want["env"]) if "env" in want else ""
@@ -529,8 +708,10 @@ class Checker:
         for i, step in enumerate(steps):
             where = f"{rel} runs.steps[{i}]"
             self.step(where, step)
+            texts = [step[k] for k in ("run", "shell") if isinstance(step, dict) and isinstance(step.get(k), str)]
             if isinstance(step, dict) and (step.get("uses") == TOOLCHAIN_ACTION or is_assertion(step) or (
-                    isinstance(step.get("run"), str) and USES_RUST.search(step["run"]))):
+                    isinstance(step.get("run"), str) and USES_RUST.search(step["run"]))
+                    or any(pattern.search(t) for t in texts for pattern, _ in SWITCHES)):
                 self.fail(f"{where}: a local action holds a Rust step; Rust steps go in a workflow job, "
                           "where the install and the assertion are checked")
 
@@ -545,14 +726,15 @@ def symlinks(github):
     return out
 
 
-def check(workflows, root=ROOT):
+def check(workflows, root=ROOT, env_allowed=None):
     """Failure messages for the workflows folder (and the actions folder beside
     it), with the assertion script, rust/Cargo.toml and the repository's files
-    read from root; and the stable pin."""
+    read from root; and the checker. env_allowed replaces ENV_ALLOWED (the
+    selftest's planted allowlists)."""
     workflows = Path(workflows)
     github = workflows.parent
     stable, minimum = stable_pin(root), msrv(root)
-    c = Checker(github, stable, minimum)
+    c = Checker(github, stable, minimum, env_allowed)
     if stable is None:
         c.fail(f"{ASSERT_SCRIPT}: no single STABLE_VERSION=X.Y.Z line, so the pin the assertion holds is unknown")
     if minimum is None:
@@ -584,6 +766,8 @@ def check(workflows, root=ROOT):
         c.fail(f"{workflows}: no Rust job found, so the check would verify nothing")
     for unused in sorted(ALLOWED_USES - c.used):
         c.fail(f"ALLOWED_USES: {unused} is in no workflow or action; the list holds exactly the actions in use")
+    for unused in sorted(set(c.env_allowed) - c.env_used):
+        c.fail(f"ENV_ALLOWED: {unused} is set by no workflow or action; the list holds exactly the names in use")
     if not c.audits:
         c.fail(f"{workflows}: no cargo-audit install found, so its pin is not checked")
     if len(c.audits) > 1:
@@ -617,6 +801,24 @@ jobs:
         env:
           RUST_LEG: ${{{{ matrix.toolchain }}}}
         run: scripts/assert-rust-toolchain.sh "$RUST_LEG"
+"""
+
+# A job whose literal install and assertion run on the Rust leg only, then one step.
+COND_JOB = """on: push
+jobs:
+  planted:
+    runs-on: x
+    strategy:
+      matrix:
+        binding: [go, rust]
+    steps:
+      - if: matrix.binding == 'rust'
+        uses: {dt}
+        with:
+          toolchain: "{pin}"
+      - if: matrix.binding == 'rust'
+        run: scripts/assert-rust-toolchain.sh stable
+      - {step}
 """
 
 
@@ -696,6 +898,22 @@ def selftest():
         go_leg = "          - {binding: go, toolchain: nightly, os: linux-amd64, runner: ubuntu-latest}\n"
         composite = "name: setup\nruns:\n  using: composite\n  steps:\n    - {step}\n"
         rust_leg = "        include:\n          - {binding: rust, toolchain: stable}"
+        # A step put right after the ci.yml rust job's assertion, whose install has no if.
+        after_rust = "      - name: build, clippy, fmt\n"
+        after = lambda *lines: edit("ci.yml", after_rust, "".join(f"      {line}\n" for line in lines) + after_rust)
+        # The ci.yml rust job's header, to give the job an env.
+        rust_job = r'(  rust:\n    name: "rust — [^\n]*\n    runs-on: [^\n]*\n    timeout-minutes: \d+\n)'
+        job_env = lambda key, value: edit("ci.yml", rust_job, f"\\1    env:\n      {key}: {value}\n", regex=True)
+        cond_job = lambda step: write(".github/workflows/planted.yml", COND_JOB.format(dt=DT, pin=pin, step=step))
+        # ENV_ALLOWED with these names added, for check().
+        allowing = lambda *names: {"env_allowed": {**ENV_ALLOWED, **{n: "planted" for n in names}}}
+        # scripts/api-surface.py's dated nightly, the named exception: refused in workflow run text.
+        found = re.findall(r'(?m)^RUST_NIGHTLY = "(nightly-[0-9]{4}-[0-9]{2}-[0-9]{2})"$',
+                           (ROOT / "scripts" / "api-surface.py").read_text(encoding="utf-8"))
+        if len(found) != 1:
+            print(f"selftest FAIL: scripts/api-surface.py should set one dated RUST_NIGHTLY to plant, not {found}")
+            return 1
+        dated = found[0]
 
         plants = [
             # -- YAML and shape
@@ -711,8 +929,8 @@ def selftest():
             ("steps that are not a list", write(".github/workflows/planted.yml", "on: push\njobs:\n  a:\n    steps: b\n"), "steps is not a list", "planted.yml"),
             ("a step that is not a mapping", steps("- b"), "a step that is not a mapping", "planted.yml"),
             ("a step key in another case",
-             edit("v1-goldens.yml", f"        uses: {DT} # stable branch\n        with:\n          {literal}",
-                  f"        Uses: {DT} # stable branch\n        with:\n          toolchain: nightly"),
+             edit("v1-goldens.yml", f"      - uses: {DT} # stable branch\n        with:\n          {literal}",
+                  f"      - Uses: {DT} # stable branch\n        with:\n          toolchain: nightly"),
              "step key(s) ['Uses'] are not GitHub's", "v1-goldens.yml"),
             ("the workflows folder gone", lambda d: shutil.rmtree(d / ".github" / "workflows"), "is not a folder", "workflows"),
             ("a floating install in a .YML workflow",
@@ -782,8 +1000,8 @@ def selftest():
              "components 'clippy,$(echo", "ci.yml"),
             ("an install that may fail quietly", edit("release-rust.yml", f"      - uses: {DT}", f"      - continue-on-error: true\n        uses: {DT}"),
              "carries ['continue-on-error']", "release-rust.yml"),
-            ("an install into another RUSTUP_HOME", edit("v1-real.yml", f"        uses: {DT} # stable branch\n",
-                                                         f"        uses: {DT} # stable branch\n        env:\n          RUSTUP_HOME: /tmp/x\n"),
+            ("an install into another RUSTUP_HOME", edit("v1-real.yml", f"      - uses: {DT} # stable branch\n",
+                                                         f"      - uses: {DT} # stable branch\n        env:\n          RUSTUP_HOME: /tmp/x\n"),
              "carries ['env']", "v1-real.yml"),
             ("an install that never runs", both(edit("release-rust.yml", f"      - uses: {DT}", f"      - if: false\n        uses: {DT}"),
                                                 edit("release-rust.yml", "      - name: the Rust toolchain that runs is the pinned one (release, commit, host), with no override, cargo config or toolchain file\n",
@@ -798,9 +1016,8 @@ def selftest():
                   edit("v1-abi.yml", abi_leg, abi_leg + go_leg)),
              "the dtolnay/rust-toolchain step's if \"matrix.binding == 'rust' == false\" is not one", "v1-abi.yml"),
             ("an expression install whose if does not keep it to Rust legs",
-             edit("v1.yml", "      - if: steps.gate.outputs.run == 'true' && matrix.binding == 'rust'\n        uses:",
-                  "      - if: steps.runners.outputs.rust == 'true'\n        uses:"),
-             "an expression toolchain step's if \"steps.runners.outputs.rust == 'true'\" is not one that keeps it to Rust legs", "v1.yml"),
+             edit("v1.yml", "      - if: steps.runner_file.outputs.exists == 'true' && matrix.binding == 'rust'\n        uses:", "      - uses:"),
+             "an expression toolchain step's if None is not one that keeps it to Rust legs", "v1.yml"),
             ("an expression with another stable version", edit("v1.yml", f"&& '{pin}' ||", "&& '1.99.9' ||"),
              "the toolchain expression installs 1.99.9, not the pin", "v1.yml"),
             ("fail-open: an expression mapping stable to nightly", edit("v1.yml", f"&& '{pin}' ||", "&& 'nightly' ||", count=2),
@@ -830,9 +1047,9 @@ def selftest():
              "and it runs 'cd rust && cargo \"+nightly\" build'", "ci.yml"),
             ("fail-open: a bare toolchain file written between the install and the assertion", between("echo nightly > rust/rust-toolchain"),
              "and it runs 'echo nightly > rust/rust-toolchain'", "ci.yml"),
-            ("an assertion under another if", edit("v1-goldens.yml", "        if: matrix.binding == 'rust'\n        run: scripts/assert-rust-toolchain.sh stable",
-                                                   "        if: matrix.binding == 'go'\n        run: scripts/assert-rust-toolchain.sh stable"),
-             "the assertion's if \"matrix.binding == 'go'\" is not the install's", "v1-goldens.yml"),
+            ("an assertion under another if", edit("v1-abi.yml", "        if: matrix.binding == 'rust'\n        env:\n          RUST_LEG:",
+                                                   "        if: matrix.binding == 'go'\n        env:\n          RUST_LEG:"),
+             "the assertion's if \"matrix.binding == 'go'\" is not the install's", "v1-abi.yml"),
             ("an assertion for another leg", edit("release-rust.yml", "run: scripts/assert-rust-toolchain.sh stable", "run: scripts/assert-rust-toolchain.sh msrv"),
              "'run': 'scripts/assert-rust-toolchain.sh msrv'", "release-rust.yml"),
             ("a literal assertion on a leg expression", edit("v1-abi.yml", 'run: scripts/assert-rust-toolchain.sh "$RUST_LEG"',
@@ -887,8 +1104,8 @@ def selftest():
                 matrix="        include:\n          - {binding: go, toolchain: stable}", dt=DT, tc=stable_expr)),
              "no Rust leg in the job's matrix", "planted.yml"),
             ("a literal install that skips the Rust legs", both(
-                edit("v1-goldens.yml", "      - if: matrix.binding == 'rust'\n        uses:", "      - if: matrix.binding == 'rust' == false\n        uses:"),
-                edit("v1-goldens.yml", "        if: matrix.binding == 'rust'\n        run: scripts/assert-rust-toolchain.sh stable",
+                edit("v1-goldens.yml", f"      - uses: {DT}", f"      - if: matrix.binding == 'rust' == false\n        uses: {DT}"),
+                edit("v1-goldens.yml", "        run: scripts/assert-rust-toolchain.sh stable",
                      "        if: matrix.binding == 'rust' == false\n        run: scripts/assert-rust-toolchain.sh stable")),
              "the dtolnay/rust-toolchain step's if \"matrix.binding == 'rust' == false\" is not one of the forms in use", "v1-goldens.yml"),
             ("an assertion with no install", steps("- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
@@ -953,6 +1170,88 @@ def selftest():
             ("two cargo-audit versions", steps(f'- run: |\n          cargo install cargo-audit --locked --version "=0.22.0"\n          {AUDIT_ASSERT.format("0.22.0")}\n          {AUDIT_RUN}'),
              "cargo-audit installs at", "workflows"),
             ("a run that is not a string", steps("- run: [a]"), "run is not a string", "planted.yml"),
+            # -- the shell
+            ("a workflow's defaults that run another shell", edit("ci.yml", "defaults:\n  run:\n    shell: bash\n",
+                                                                   'defaults:\n  run:\n    shell: "true {0}"\n'),
+             "defaults is {'run': {'shell': 'true {0}'}}, not", "ci.yml"),
+            ("a job's defaults with another folder",
+             write(".github/workflows/planted.yml", "on: push\njobs:\n  planted:\n    runs-on: x\n    defaults:\n      run:\n"
+                                                    "        working-directory: rust\n    steps:\n      - run: echo hi\n"),
+             "jobs.planted: defaults is {'run': {'working-directory': 'rust'}}, not", "planted.yml"),
+            ("the assertion step with its own shell", edit("release-rust.yml", "        run: scripts/assert-rust-toolchain.sh stable\n",
+                                                           '        shell: "true {0}"\n        run: scripts/assert-rust-toolchain.sh stable\n'),
+             "the assertion step sets its own shell 'true {0}'", "release-rust.yml"),
+            ("the cargo-audit step with its own shell", edit("ci.yml", "        id: cargo-audit\n", '        id: cargo-audit\n        shell: "true {0}"\n'),
+             "the cargo-audit step sets its own shell 'true {0}'", "ci.yml"),
+            ("BASH_ENV in a job's env", job_env("BASH_ENV", "/x/startup"), "jobs.rust env: env sets BASH_ENV, which makes bash run", "ci.yml"),
+            ("ENV in a workflow's env", write(".github/workflows/planted.yml", "on: push\nenv:\n  ENV: x.sh\njobs: {}\n"),
+             "planted.yml env: env sets ENV, which makes bash run", "planted.yml"),
+            ("SHELLOPTS in a step's env", steps("- env:", "    SHELLOPTS: xtrace", "  run: echo hi"),
+             "steps[0] env: env sets SHELLOPTS, which makes bash run", "planted.yml"),
+            ("BASHOPTS in a composite action's step env",
+             write(".github/actions/setup/action.yml", composite.format(step="run: echo hi\n      shell: bash\n      env:\n        BASHOPTS: extglob")),
+             "env: env sets BASHOPTS, which makes bash run", "actions/setup/action.yml"),
+            ("an exported function in a job's container env",
+             write(".github/workflows/planted.yml", "on: push\njobs:\n  planted:\n    runs-on: x\n    container:\n      image: x\n"
+                                                    "      env:\n        'BASH_FUNC_cargo%%': '() { echo; }'\n    steps:\n      - run: echo hi\n"),
+             "container.env: env sets BASH_FUNC_cargo%%, which makes bash run", "planted.yml"),
+            # -- the environment
+            ("RUSTC_BOOTSTRAP in a job's env", job_env("RUSTC_BOOTSTRAP", "1"),
+             "jobs.rust env: env sets RUSTC_BOOTSTRAP, a name starting RUST or CARGO that is not in ENV_ALLOWED", "ci.yml"),
+            ("a cargo alias in a workflow's env", write(".github/workflows/planted.yml", "on: push\nenv:\n  CARGO_ALIAS_B: check\njobs: {}\n"),
+             "env sets CARGO_ALIAS_B, a name starting RUST or CARGO that is not in ENV_ALLOWED", "planted.yml"),
+            ("a target's runner in a step's env", after("- env:", "    CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: 'true'", "  run: echo hi"),
+             "env sets CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER, a name starting RUST or CARGO", "ci.yml"),
+            ("rustflags, in lower case, in a container's env",
+             write(".github/workflows/planted.yml", "on: push\njobs:\n  planted:\n    runs-on: x\n    container:\n      image: x\n"
+                                                    "      env:\n        rustflags: -Zthreads=8\n    steps:\n      - run: echo hi\n"),
+             "container.env: env sets rustflags, a name starting RUST or CARGO that is not in ENV_ALLOWED", "planted.yml"),
+            ("an allowed flags name holding -Z", steps("- env:", "    RUSTFLAGS: -C opt-level=1 -Zthreads=8", "  run: echo hi"),
+             "env sets RUSTFLAGS to '-C opt-level=1 -Zthreads=8', which holds -Z or --sysroot", "planted.yml", allowing("RUSTFLAGS")),
+            ("an allowed flags name holding --sysroot", job_env("RUSTDOCFLAGS", "--sysroot=/x/s"),
+             "jobs.rust env: env sets RUSTDOCFLAGS to '--sysroot=/x/s', which holds -Z or --sysroot", "ci.yml", allowing("RUSTDOCFLAGS")),
+            ("an allowed name no longer in use", edit("ci.yml", "RUST_OUTCOME: ${{", "OUTCOME_RUST: ${{"),
+             "ENV_ALLOWED: RUST_OUTCOME is set by no workflow or action", "ENV_ALLOWED"),
+            ("RUSTUP_TOOLCHAIN in a workflow's env", write(".github/workflows/planted.yml", "on: push\nenv:\n  RUSTUP_TOOLCHAIN: nightly\njobs: {}\n"),
+             "planted.yml env: env sets RUSTUP_TOOLCHAIN, which overrides the installed toolchain", "planted.yml"),
+            ("RUSTUP_TOOLCHAIN in a cargo step's env after the assertion",
+             after("- env:", "    RUSTUP_TOOLCHAIN: nightly", "  run: cd rust && cargo build --locked"),
+             "jobs.rust.steps[3] env: env sets RUSTUP_TOOLCHAIN, which overrides the installed toolchain", "ci.yml"),
+            # -- after the assertion: a toolchain switch in the text
+            ("rustup after the assertion", after("- run: rustup toolchain install nightly && rustup override set nightly --path rust"),
+             "jobs.rust.steps[3]: a step after the assertion uses rustup, which installs or selects a toolchain, in its run", "ci.yml"),
+            ("api-surface's dated nightly in workflow run text after the assertion",
+             after(f"- run: cd rust && cargo +{dated} rustdoc --lib -- -Z unstable-options --output-format json"),
+             "jobs.rust.steps[3]: a step after the assertion overrides the toolchain with a +<toolchain> argument, in its run", "ci.yml"),
+            ("a quoted +toolchain after the assertion", after('- run: cd rust && cargo "+nightly" build --locked'),
+             "a step after the assertion overrides the toolchain with a +<toolchain> argument, in its run", "ci.yml"),
+            ("RUSTUP_TOOLCHAIN in run text after the assertion", after('- run: echo RUSTUP_TOOLCHAIN=nightly >> "$GITHUB_ENV"'),
+             "a step after the assertion names RUSTUP_TOOLCHAIN, which overrides the installed toolchain, in its run", "ci.yml"),
+            ("rustup in a step's shell after the assertion", after("- shell: rustup run nightly bash {0}", "  run: cd rust && cargo build --locked"),
+             "a step after the assertion uses rustup, which installs or selects a toolchain, in its shell", "ci.yml"),
+            ("a composite action that calls rustup", write(".github/actions/setup/action.yml", composite.format(step="run: rustup default nightly\n      shell: bash")),
+             "a local action holds a Rust step", "actions/setup/action.yml"),
+            # -- after the assertion: where cargo may run
+            ("an unconditional cargo step after a conditional install", cond_job("run: cd rust && cargo build --locked"),
+             "steps[2]: names cargo, rustc or rustdoc after the assertion, but its if None does not carry each term of the install's if", "planted.yml"),
+            ("a cargo step after the assertion under always()", after("- if: always()", "  run: cd rust && cargo package --locked"),
+             "jobs.rust.steps[3]: names cargo, rustc or rustdoc after the assertion, under the if 'always()', which calls a status function", "ci.yml"),
+            ("a cargo step under !Success (), in another case and spacing", after("- if: \"!Success ()\"", "  run: cd rust && cargo test --locked"),
+             "under the if '!Success ()', which calls a status function", "ci.yml"),
+            ("a cargo step under failure()", after("- if: failure()", "  run: cd rust && cargo test --locked"),
+             "under the if 'failure()', which calls a status function", "ci.yml"),
+            # GitHub's stopped-run check, its name built here so the spelling lint does not read it.
+            ("a cargo step under the stopped-run check", after(f"- if: \"!{'cancel' + 'led'}()\"", "  run: cd rust && cargo test --locked"),
+             "which calls a status function", "ci.yml"),
+            ("a top-level || beside the install's term", cond_job("if: matrix.binding == 'rust' && false || true\n        run: cd rust && cargo build --locked"),
+             "but its if \"matrix.binding == 'rust' && false || true\" does not carry each term", "planted.yml"),
+            ("the install's term inside a call", cond_job("if: contains(fromJSON('[true]'), true && matrix.binding == 'rust' && true)\n"
+                                                          "        run: cd rust && cargo build --locked"),
+             "but its if \"contains(fromJSON('[true]'), true && matrix.binding == 'rust' && true)\" does not carry each term", "planted.yml"),
+            ("the install's term beside a ${{ }} template", cond_job("if: ${{ true }} && matrix.binding == 'rust'\n        run: cd rust && cargo build --locked"),
+             "but its if \"${{ true }} && matrix.binding == 'rust'\" does not carry each term", "planted.yml"),
+            ("a cargo step whose if is not a string", cond_job("if: true\n        run: cd rust && cargo build --locked"),
+             "under the if True, which is not an expression this check reads", "planted.yml"),
             # -- files
             ("a toolchain file in the tree", write("rust/rust-toolchain.toml", '[toolchain]\nchannel = "nightly"\n'),
              "rust/rust-toolchain.toml: a toolchain file", "rust/rust-toolchain.toml"),
@@ -967,13 +1266,13 @@ def selftest():
              "the repository's files cannot be listed", "cannot be listed"),
         ]
         bad = 0
-        for name, plant, needle, where in plants:
+        for name, plant, needle, where, *options in plants:
             copy = work / "plant"
             if copy.exists():
                 shutil.rmtree(copy)
             shutil.copytree(base, copy, symlinks=True)
             plant(copy)
-            errors, _ = check(copy / ".github" / "workflows", copy)
+            errors, _ = check(copy / ".github" / "workflows", copy, **(options[0] if options else {}))
             hit = [e for e in errors if needle in e and where in e]
             if hit:
                 print(f"selftest: caught {name!r}: {hit[0][:220]}")
@@ -997,21 +1296,29 @@ def selftest():
             print(f"selftest FAIL: a toolchain file in a git work tree was not found through git: {found} {init.stderr!r}")
             bad += 1
 
-        # Controls: the same meaning in another YAML spelling, and a pinned
-        # local composite action with no Rust step, are accepted.
-        for what, accepted in [
+        # Controls: the same meaning in another YAML spelling, a pinned local
+        # composite action with no Rust step, a rust-version leg, a cargo step
+        # under the install's term among others, and an allowed flags name
+        # without -Z, are accepted.
+        controls = 0
+        for what, accepted, *options in [
             ("an anchored flow-style with", edit("v1-goldens.yml", f"        with:\n          {literal}\n", f"        with: &w {{toolchain: \"{pin}\"}}\n")),
             ("a local composite action without a Rust step, used by a job",
              both(write(".github/actions/setup/action.yml", composite.format(step="uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1")),
                   steps("- uses: ./.github/actions/setup"))),
             ("a job whose matrix names rust-version as a leg", write(".github/workflows/planted.yml", MATRIX_JOB.format(
                 matrix=rust_leg + f"\n          - {{binding: rust, toolchain: \"{minimum}\"}}", dt=DT, tc=stable_expr))),
+            ("a cargo step that carries the install's term among others",
+             cond_job("if: github.event_name != 'x' && (matrix.binding == 'rust' || false) && matrix.binding == 'rust'\n"
+                      "        run: cd rust && cargo build --locked")),
+            ("an allowed flags name without -Z or --sysroot", steps("- env:", "    RUSTFLAGS: -D warnings", "  run: echo hi"), allowing("RUSTFLAGS")),
         ]:
             copy = work / "plant"
             shutil.rmtree(copy)
             shutil.copytree(base, copy, symlinks=True)
             accepted(copy)
-            errors, _ = check(copy / ".github" / "workflows", copy)
+            controls += 1
+            errors, _ = check(copy / ".github" / "workflows", copy, **(options[0] if options else {}))
             if errors:
                 print(f"selftest FAIL: {what} was refused: {errors}")
                 bad += 1
@@ -1020,7 +1327,7 @@ def selftest():
         if bad:
             return 1
         print(f"selftest: all {len(plants) + 1} planted faults were refused with their own messages, "
-              "three controls are accepted, and the unplanted copy passes")
+              f"{controls} controls are accepted, and the unplanted copy passes")
         return 0
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -1042,7 +1349,9 @@ def main(argv):
         return 1
     print(
         f"check-rust-toolchain-pin: ok; {c.rust_jobs} Rust jobs install {c.stable} (the pin {ASSERT_SCRIPT} asserts) "
-        "and assert it in the step right after, under the install's if; matrix legs read; every action allowlisted "
+        "and assert it in the step right after, under the install's if; no later step switches the toolchain in its "
+        "text or runs cargo where the assertion did not pass; bash only, no shell startup env, and no RUST or CARGO "
+        f"env name but {sorted(c.env_allowed)}; matrix legs read; every action allowlisted "
         f"or local and composite; cargo-audit pinned at {next(iter(c.audits))}; no toolchain file or cargo config in the repository"
     )
     return 0
