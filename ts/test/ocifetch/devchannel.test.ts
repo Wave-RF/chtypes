@@ -20,8 +20,6 @@ import { ABI_FINGERPRINT } from '../../src/abi2/decls.gen.js';
 import {
   activeChannel,
   aliasTag,
-  allowOverridesForTests,
-  captureIgnoredForTests,
   channelName,
   DEV_CACHE_DIR,
   DEV_CHANNEL_BASE,
@@ -31,11 +29,9 @@ import {
   offlineMode,
   PINNING_REFUSED,
   PinningRefusedError,
-  useDevChannelForTests,
-  useFetchV1ForTests,
-  useProdV2ForTests,
   visibleToChannel,
 } from '../../src/ocifetch/channel.js';
+import { allowOverridesForTests, captureIgnoredForTests, useDevChannelForTests, useFetchV1ForTests, useProdV2ForTests } from '../support/active.js';
 import { RELEASE_KEYS } from '../../src/ocifetch/constants.gen.js';
 import { TEST_KEYS } from '../support/fixture-keys.gen.js';
 import { checkArtifactStatement, keyIdOfRawKey, parseStatement } from '../../src/ocifetch/dsse.js';

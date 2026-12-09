@@ -18,7 +18,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EXIT_OK, EXIT_USAGE, runCli } from '../src/cli.js';
-import { DEV_CACHE_DIR, PINNING_REFUSED, useDevChannelForTests } from '../src/ocifetch/channel.js';
+import { DEV_CACHE_DIR, PINNING_REFUSED } from '../src/ocifetch/channel.js';
+import { useDevChannelForTests } from './support/active.js';
 import { ERROR_EXIT_CODES } from '../src/ocifetch/constants.gen.js';
 import { TEST_KEYS } from './support/fixture-keys.gen.js';
 

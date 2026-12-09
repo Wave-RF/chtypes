@@ -56,7 +56,7 @@ import {
   STATEMENT_TYPE,
 } from '../../src/ocifetch/constants.gen.js';
 import { TEST_KEYS } from '../support/fixture-keys.gen.js';
-import { allowOverridesForTests } from '../../src/ocifetch/channel.js';
+import { allowOverridesForTests } from '../support/active.js';
 import { hold, hostPlatformKey, prune, resolveInstalled } from '../../src/ocifetch/index.js';
 import { onFetchWaitForTests } from '../../src/registry.js';
 import { resetSetupForTests } from '../../src/setup.js';

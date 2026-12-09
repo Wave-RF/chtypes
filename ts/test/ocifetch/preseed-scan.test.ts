@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { useFetchV1ForTests } from '../../src/ocifetch/channel.js';
+import { useFetchV1ForTests } from '../support/active.js';
 import { resolveInstalled } from '../../src/ocifetch/ensure.js';
 import { blobReadSeam } from '../../src/ocifetch/layout.js';
 import type { TrustedKey } from '../../src/ocifetch/types.js';

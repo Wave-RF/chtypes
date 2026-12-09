@@ -34,18 +34,18 @@
  * never shows an alias. The fingerprint is the ABI layer's generated `ABI_FINGERPRINT`,
  * never a hand-written copy.
  *
- * The v1 contract itself stays in this module, unchanged, because the
- * fetch-v1 conformance cases (`tests/fixtures/fetch-v1`) are its
- * specification and the dev channel shares every other rule with it. Only a
- * test reaches it: `useFetchV1ForTests` and `allowOverridesForTests` throw
- * anywhere but inside a vitest worker, and neither is exported from the
- * package's entry point, so neither is an override a user can reach.
+ * The v1 contract's rules stay in this module, unchanged, because the
+ * fetch-v1 conformance cases (`tests/fixtures/fetch-v1`) are their
+ * specification and the dev channel shares every other rule with them. Only a
+ * test reaches them: the package has no selector. The one module that picks
+ * the contract, `active.ts`, returns the dev channel, and only this
+ * repository's own test runner puts its test-only selectors in that module's
+ * place; none of them is in the package.
  */
 
 import { ABI_FINGERPRINT } from '../abi2/decls.gen.js';
+import { activeChannel } from './active.js';
 import {
-  ABI_GENERATION,
-  DEFAULT_BASES,
   ENV_ALLOW_UNSIGNED_NAME,
   ENV_BASES_NAME,
   ENV_TRUSTED_KEYS_NAME,
@@ -56,12 +56,13 @@ import {
   PROD_V2_RECORD_SCHEMA,
   PROD_V2_SYSTEM_DIRS,
   RELEASE_KEYS,
-  SCHEMA_VERSION,
+  REVOCATION_CHECK_S,
   SPELLING_REGEX,
-  SYSTEM_CACHE_DIRS,
 } from './constants.gen.js';
 import { ArtifactUnpublishedError } from './errors.js';
 import type { FetchV1Options, TrustedKey } from './types.js';
+
+export { activeChannel };
 
 /** The only base a 2.0.0-dev SDK fetches from (rule r6). */
 export const DEV_CHANNEL_BASE = 'https://registry-staging.wavehouse.dev/chtypes/v2-dev';
@@ -121,10 +122,33 @@ export interface Channel {
   readonly ownFingerprint: string;
   /** Whether build-level revocation is on (`docs/guides/fetch-v1.md`, "Build-level revocation"): generation 2, the dev channel and the production one. The v1 contract has none of it. */
   readonly revocation: boolean;
+  /** The installed-build revocation check's one deadline, in seconds: `REVOCATION_CHECK_S`, the guide's 5 s, in every channel this package defines. */
+  readonly revocationCheckSeconds: number;
+  /**
+   * What the installed-build revocation check files its in-process outcomes
+   * under (`revocation.ts`): an object with no fields, compared by identity.
+   * Every channel this package defines has the same one, so a process keeps
+   * one set of outcomes.
+   */
+  readonly revocationMemoKey: object;
+  /**
+   * Where a warning that a setting is ignored goes (`warnIgnored`): standard
+   * error, in every channel this package defines. The settings already warned
+   * about are kept per destination, so each is named once per process.
+   */
+  readonly warn: (text: string) => void;
 }
 
-/** What a 2.0.0-dev SDK speaks, and what every process speaks unless a test selected another contract. */
-const DEV_CHANNEL: Channel = {
+/** The one key every channel this package defines files its revocation outcomes under. */
+const ONE_PROCESS: object = {};
+
+/** Where every channel this package defines sends its warnings. */
+function writeStderr(text: string): void {
+  process.stderr.write(text);
+}
+
+/** What a 2.0.0-dev SDK speaks, and what every process speaks. */
+export const DEV_CHANNEL: Channel = {
   name: DEV_CACHE_DIR,
   abi: DEV_ABI_GENERATION,
   recordSchema: DEV_RECORD_SCHEMA,
@@ -138,33 +162,20 @@ const DEV_CHANNEL: Channel = {
   // The generated constant (src/abi2/decls.gen.ts), never a hand-written one.
   ownFingerprint: ABI_FINGERPRINT.slice('sha256:'.length),
   revocation: true,
-};
-
-/** The v1 contract the fetch-v1 conformance cases specify, from the generated constants. Only `useFetchV1ForTests` selects it. */
-const FETCH_V1_CHANNEL: Channel = {
-  name: 'v1',
-  abi: ABI_GENERATION,
-  recordSchema: SCHEMA_VERSION,
-  rootLeaf: 'v1',
-  subroot: '',
-  systemDirs: SYSTEM_CACHE_DIRS,
-  bases: DEFAULT_BASES,
-  keys: RELEASE_KEYS.map((k) => ({ keyid: k.keyid, ed25519Hex: k.ed25519Hex })),
-  overridable: true,
-  pinnable: true,
-  ownFingerprint: '',
-  revocation: false,
+  revocationCheckSeconds: REVOCATION_CHECK_S,
+  revocationMemoKey: ONE_PROCESS,
+  warn: writeStderr,
 };
 
 /**
  * The production generation-2 channel a 2.0.0 SDK speaks after the lock: the v1
  * contract with v2 values, from the generated constants (`docs/guides/fetch-v1.md`,
  * "Generation 2 after the lock"). It trusts the release key, honors every
- * override and pin, and has no alias step. NOT the default: only
- * `useProdV2ForTests` selects it, until the lock change makes it
- * `activeChannel()`'s fallback.
+ * override and pin, and has no alias step. NOT the default: nothing in this
+ * package selects it, until the lock change makes it `activeChannel()`'s
+ * fallback; only a test speaks it today.
  */
-const PROD_V2_CHANNEL: Channel = {
+export const PROD_V2_CHANNEL: Channel = {
   name: PROD_V2_NAME,
   abi: PROD_V2_ABI_GENERATION,
   recordSchema: PROD_V2_RECORD_SCHEMA,
@@ -177,88 +188,14 @@ const PROD_V2_CHANNEL: Channel = {
   pinnable: true,
   ownFingerprint: '',
   revocation: true,
+  revocationCheckSeconds: REVOCATION_CHECK_S,
+  revocationMemoKey: ONE_PROCESS,
+  warn: writeStderr,
 };
 
-let current: Channel | undefined;
-
-/** The contract this process fetches under: the dev channel, unless a test selected another. */
-export function activeChannel(): Channel {
-  return current ?? DEV_CHANNEL;
-}
-
-/** The fetch contract this process speaks: `v2-dev` in every process but a test that selected another. */
+/** The fetch contract this process speaks: `v2-dev`. */
 export function channelName(): string {
   return activeChannel().name;
-}
-
-/** Whether this process is a vitest worker: the only place a test seam may run. */
-function inTestRunner(): boolean {
-  return process.env['VITEST'] === 'true' && process.env['VITEST_WORKER_ID'] !== undefined;
-}
-
-export function testOnly(what: string): void {
-  if (!inTestRunner()) {
-    throw new Error(`chtypes: ${what} is test-only; a 2.0.0-dev SDK has no override (spec/abi-v2/docs.md, rule r6)`);
-  }
-}
-
-function use(c: Channel): () => void {
-  const prev = current;
-  current = c;
-  return () => {
-    current = prev;
-  };
-}
-
-/**
- * Makes this TEST process speak the v1 fetch contract (`docs/guides/fetch-v1.md`):
- * overrides, locks, schema-1 records and abi-1 predicates. The fetch-v1
- * conformance cases and the v1-protocol tests run under it; every case names
- * its own fixture registry and the test key. Returns the function that
- * restores the previous contract; throws outside a vitest worker.
- */
-export function useFetchV1ForTests(): () => void {
-  testOnly('useFetchV1ForTests');
-  return use(FETCH_V1_CHANNEL);
-}
-
-/**
- * Makes this TEST process speak the production generation-2 channel: the v1
- * contract with abi 2, schema-2 records and the `v2` subroot. Returns the
- * restore function; throws outside a vitest worker.
- */
-export function useProdV2ForTests(): () => void {
-  testOnly('useProdV2ForTests');
-  return use(PROD_V2_CHANNEL);
-}
-
-/**
- * Makes this TEST process's dev channel honor the base, trust and unsigned
- * overrides, so a test can reach a fixture registry signed with the test key;
- * everything else stays the dev channel's (abi 2, schema-2 records, the
- * v2-dev cache, no pinning). Returns the restore function; throws outside a
- * vitest worker.
- */
-export function allowOverridesForTests(): () => void {
-  testOnly('allowOverridesForTests');
-  return use({ ...DEV_CHANNEL, overridable: true });
-}
-
-/**
- * Makes this TEST process's active contract speak `fingerprint` (64 lowercase
- * hex) as the dev channel speaks its own: a version request resolves that
- * fingerprint's alias tag first, and the cache lookups see only records signed
- * with it. The fetch-v1 conformance cases that carry `request.own_fingerprint`
- * run under it, against fixtures that name a fixture fingerprint. Everything
- * else stays the active contract's. Returns the restore function; throws
- * outside a vitest worker or on a fingerprint that is not 64 lowercase hex.
- */
-export function useOwnFingerprintForTests(fingerprint: string): () => void {
-  testOnly('useOwnFingerprintForTests');
-  if (!/^[0-9a-f]{64}$/.test(fingerprint)) {
-    throw new Error(`chtypes: useOwnFingerprintForTests: ${JSON.stringify(fingerprint)} is not 64 lowercase hex`);
-  }
-  return use({ ...activeChannel(), ownFingerprint: fingerprint });
 }
 
 /**
@@ -342,24 +279,27 @@ function aheadMessage(own: string, predicate: { readonly abi_fingerprint?: unkno
   return message;
 }
 
-/** Makes this TEST process speak the dev channel exactly as every other process does (undoing either function above). Returns the restore function. */
-export function useDevChannelForTests(): () => void {
-  testOnly('useDevChannelForTests');
-  return use(DEV_CHANNEL);
-}
-
 // ------------------------------------------------------------ the warnings
 
-const warned = new Set<string>();
-let warnSink: (text: string) => void = (text) => {
-  process.stderr.write(text);
-};
+/** The settings warned about so far, per destination: one set per process, since every channel this package defines has one destination. */
+const warnedBy = new WeakMap<(text: string) => void, Set<string>>();
+
+function warnedSet(sink: (text: string) => void): Set<string> {
+  let set = warnedBy.get(sink);
+  if (set === undefined) {
+    set = new Set<string>();
+    warnedBy.set(sink, set);
+  }
+  return set;
+}
 
 /** Prints, once per process per setting, that a dev SDK ignores it (rule r6: "a dev SDK says so, once and loudly"). */
 export function warnIgnored(setting: string): void {
+  const sink = activeChannel().warn;
+  const warned = warnedSet(sink);
   if (warned.has(setting)) return;
   warned.add(setting);
-  warnSink(
+  sink(
     `chtypes: WARNING: ${setting} is set and IGNORED: this is a 2.0.0-dev SDK, which fetches only from ${DEV_CHANNEL_BASE} ` +
       `and trusts only the staging key ${DEV_KEY_ID} (spec/abi-v2/docs.md, rule r6)\n`,
   );
@@ -367,21 +307,7 @@ export function warnIgnored(setting: string): void {
 
 /** The settings warned about so far, sorted. */
 export function ignoredSettingsWarned(): readonly string[] {
-  return [...warned].sort();
-}
-
-/** Test-only: sends the warnings to `sink` and forgets which were given, so a test sees exactly its own. Returns the restore function. */
-export function captureIgnoredForTests(sink: (text: string) => void): () => void {
-  testOnly('captureIgnoredForTests');
-  const prevSink = warnSink;
-  const prevWarned = [...warned];
-  warnSink = sink;
-  warned.clear();
-  return () => {
-    warnSink = prevSink;
-    warned.clear();
-    for (const s of prevWarned) warned.add(s);
-  };
+  return [...warnedSet(activeChannel().warn)].sort();
 }
 
 function envSet(name: string, trim: boolean): boolean {

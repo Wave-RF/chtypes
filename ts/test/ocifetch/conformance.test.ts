@@ -37,10 +37,10 @@ import { readIndexEntries } from '../../src/ocifetch/layout.js';
 import { verifyAndInstallFromLocalBlobs } from '../../src/ocifetch/localverify.js';
 import { readLock, type LockFile } from '../../src/ocifetch/lock.js';
 import { prune, type Superseded } from '../../src/ocifetch/prune.js';
-import { resetRevocationMemoForTests } from '../../src/ocifetch/revocation.js';
+import { resetRevocationMemoForTests, useFetchV1ForTests, useOwnFingerprintForTests, useProdV2ForTests } from '../support/active.js';
 import { resolveBuilds } from '../../src/ocifetch/resolve.js';
 import { type Clock, isPlatformKey, type PlatformKey } from '../../src/ocifetch/types.js';
-import { channelName, useOwnFingerprintForTests, useFetchV1ForTests, useProdV2ForTests } from '../../src/ocifetch/channel.js';
+import { channelName } from '../../src/ocifetch/channel.js';
 
 // This file tests the v1 fetch contract that the ABI v2 dev channel narrows
 // (src/ocifetch/channel.ts): its fixtures name their own registry and key, and
