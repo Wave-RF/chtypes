@@ -788,34 +788,22 @@ fn memo() -> MutexGuard<'static, BTreeMap<String, Arc<MemoEntry>>> {
     MEMO.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Forgets every kept outcome, as a new process would. A conformance runner
-/// calls it before every case, because the cases reuse manifests across cache
-/// directories, which one process never sees in use.
+// The memo reset a conformance runner calls before every case, and the
+// per-thread deadline a unit test shortens: compiled only under `cfg(test)`,
+// from a file under tests/unit/ outside the published crate.
 #[cfg(test)]
-pub fn reset_revocation_memo_for_tests() {
-    // Waits for a unit test that is holding the memo (`MEMO_TEST_LOCK`).
-    let _serial = MEMO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    memo().clear();
-}
-
-/// Serializes the unit tests that read the memo against
-/// [`reset_revocation_memo_for_tests`]: the conformance suite resets it before
-/// every case, and libtest runs its tests in parallel.
+#[path = "../../tests/unit/revocation_support.rs"]
+mod test_support;
 #[cfg(test)]
-static MEMO_TEST_LOCK: Mutex<()> = Mutex::new(());
-
-#[cfg(test)]
-thread_local! {
-    static DEADLINE_FOR_TESTS: std::cell::Cell<Option<Duration>> =
-        const { std::cell::Cell::new(None) };
-}
+#[allow(unused_imports)]
+pub use test_support::*;
 
 /// The installed-build check's one deadline: [`constants::REVOCATION_CHECK_S`],
 /// unless a unit test on this thread shortened it.
 fn check_deadline() -> Duration {
     #[cfg(test)]
     {
-        if let Some(shortened) = DEADLINE_FOR_TESTS.with(std::cell::Cell::get) {
+        if let Some(shortened) = test_support::shortened_deadline() {
             return shortened;
         }
     }

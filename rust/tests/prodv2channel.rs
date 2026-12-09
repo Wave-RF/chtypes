@@ -1,8 +1,9 @@
-//! The production generation-2 channel (`src/ocifetch/channel.rs`,
-//! `PROD_V2_CHANNEL`; docs/guides/fetch-v1.md, "Generation 2 after the lock"),
-//! built and tested but not the default. The fetch conformance cases run under
-//! it in tests/ocifetch_conformance.rs; these are the pins those cases do not
-//! reach. Nothing here sets an environment variable or reaches the network.
+//! The production generation-2 channel (`PROD_V2_CHANNEL`, test-only in
+//! `tests/unit/channel_support.rs` until the lock makes it the default;
+//! docs/guides/fetch-v1.md, "Generation 2 after the lock"), built and tested
+//! but not the default. The fetch conformance cases run under it in
+//! tests/ocifetch_conformance.rs; these are the pins those cases do not reach.
+//! Nothing here sets an environment variable or reaches the network.
 //!
 //! The fetch layer is not public API (see `src/ocifetch/mod.rs`), so this suite
 //! compiles it under its own crate root, as tests/devchannel.rs does.

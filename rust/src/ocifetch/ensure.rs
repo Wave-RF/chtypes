@@ -1217,12 +1217,6 @@ pub fn check_installed(resolved: &Resolved, mut options: Options) -> Result<Vec<
     revocation::check_installed_once(&res, resolved)
 }
 
-/// Forgets every kept revocation outcome, as a new process would: a
-/// conformance runner calls it before every case.
-#[cfg(test)]
-#[allow(unused_imports)]
-pub use super::revocation::reset_revocation_memo_for_tests;
-
 fn verify_one_install(dir: &Path, record: &VerifiedRecord) -> VerifyResult {
     let lib_path = dir.join(&record.library);
     match std::fs::read(&lib_path) {
