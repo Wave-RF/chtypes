@@ -717,10 +717,16 @@ jobs:
               echo "::error::v1-network ($b): the runner wrote no report (exit $rc)" >&2
               failed=1; return
             fi
-            jq '.toolchain = "registry" | .results |= map(select(.transport == "registry"))' "$raw" > "$out"
             local n pass nfail
-            n=$(jq '.results | length' "$out")
-            pass=$(jq '[.results[] | select(.verdict == "pass")] | length' "$out")
+            # A report jq cannot read or derive from fails this binding and
+            # the loop goes on: `set -e` must not stop the others.
+            if ! jq '.toolchain = "registry" | .results |= map(select(.transport == "registry"))' "$raw" > "$out" \
+               || ! n=$(jq '.results | length' "$out") \
+               || ! pass=$(jq '[.results[] | select(.verdict == "pass")] | length' "$out"); then
+              echo "::error::v1-network ($b): the runner's report is malformed (exit $rc)" >&2
+              rm -f "$out"
+              failed=1; return
+            fi
             nfail=$((n - pass))
             echo "v1-network ($b): $n registry-transport results, $pass pass, $nfail fail; proxy CONNECTs during the run: $((after - before)) (report only)"
             echo "- \`$b\`: $n registry results, $pass pass, $nfail fail, proxy CONNECTs $((after - before))" >> "$GITHUB_STEP_SUMMARY"
@@ -788,17 +794,16 @@ jobs:
         run: git fetch --no-tags --depth=1 origin "$BASE_REF:refs/remotes/origin/$BASE_REF"
       # `if: always()` is deliberate and permanent, not a placeholder
       # artifact: the parity gate (lane 0B) must run even when v1-conformance
-      # or v1-network failed, because reporting that failure — "0 enrolled",
-      # a missing report, a stale cases_sha256, a leg that exited non-zero or
+      # or v1-network failed, because reporting that failure — a job result
+      # that is not success, a missing report, a stale cases_sha256, a leg that exited non-zero or
       # wrote nothing — is its job, never something it skips past.
       - name: "selftest — the parity gate's own fixtures (missing, failed, extra, stale; each exit-status refusal; fetch-v2 rows)"
         run: python3 scripts/fetch-v1/parity.py --selftest
-      # A failed download leaves the directory empty, and parity.py then
-      # refuses every expected leg as one that wrote nothing: it never reads
+      # A failed download fails this job; and an empty directory is refused by
+      # parity.py leg by leg as legs that wrote nothing: it never reads
       # "whatever arrived" as the whole set.
       - name: download every conformance/network report and exit-status record (whether its job passed or failed)
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        continue-on-error: true # no artifacts exist at all while 0 bindings are enrolled
         with:
           pattern: "report-*"
           path: ${{ runner.temp }}/reports
@@ -808,7 +813,9 @@ jobs:
           BASE_REF: ${{ github.base_ref || github.event.repository.default_branch }}
         run: |
           mkdir -p "${{ runner.temp }}/reports"
-          python3 scripts/fetch-v1/parity.py --reports-dir "${{ runner.temp }}/reports" --base-ref "origin/$BASE_REF"
+          python3 scripts/fetch-v1/parity.py --reports-dir "${{ runner.temp }}/reports" --base-ref "origin/$BASE_REF" \
+            --job-result v1-conformance=${{ needs.v1-conformance.result }} \
+            --job-result v1-network=${{ needs.v1-network.result }}
 
   v1-cache-interop:
     name: "v1-cache-interop — a cache one binding writes, every binding reads"
