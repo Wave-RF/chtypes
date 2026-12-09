@@ -935,8 +935,11 @@ jobs:
           PYTHON_OUTCOME: ${{ steps.pip-audit.outcome }}
           TS_OUTCOME: ${{ steps.pnpm-audit.outcome }}
           RUST_OUTCOME: ${{ steps.cargo-audit.outcome }}
+        # The Rust row's label names the advisory database, not the tool: this
+        # step runs under always(), after the toolchain assertion, so its run
+        # text may not name cargo (scripts/check-rust-toolchain-pin.py).
         run: |
-          names=("govulncheck (go)" "pip-audit (python)" "pnpm audit (ts)" "cargo audit (rust)")
+          names=("govulncheck (go)" "pip-audit (python)" "pnpm audit (ts)" "RustSec advisory audit (rust)")
           outcomes=("$GO_OUTCOME" "$PYTHON_OUTCOME" "$TS_OUTCOME" "$RUST_OUTCOME")
 
           {

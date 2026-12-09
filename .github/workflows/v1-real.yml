@@ -105,12 +105,14 @@ jobs:
           node-version: "24"
           cache: pnpm
           cache-dependency-path: ts/pnpm-lock.yaml
-      - if: matrix.binding == 'rust'
-        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
+      # On every leg: the shared steps below name cargo in their rust branch,
+      # and a step after the assertion that names cargo, rustc or rustdoc
+      # either carries the install's `if:` or follows an install with none
+      # (scripts/check-rust-toolchain-pin.py).
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
         with:
           toolchain: "1.100.1"
       - name: the Rust toolchain that runs is the pinned one (release, commit, host), with no override, cargo config or toolchain file
-        if: matrix.binding == 'rust'
         run: scripts/assert-rust-toolchain.sh stable
       - name: what this leg runs against
         run: |
@@ -334,12 +336,14 @@ jobs:
           node-version: "24"
           cache: pnpm
           cache-dependency-path: ts/pnpm-lock.yaml
-      - if: matrix.binding == 'rust'
-        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
+      # On every leg: the shared steps below name cargo in their rust branch,
+      # and a step after the assertion that names cargo, rustc or rustdoc
+      # either carries the install's `if:` or follows an install with none
+      # (scripts/check-rust-toolchain-pin.py).
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
         with:
           toolchain: "1.100.1"
       - name: the Rust toolchain that runs is the pinned one (release, commit, host), with no override, cargo config or toolchain file
-        if: matrix.binding == 'rust'
         run: scripts/assert-rust-toolchain.sh stable
       - name: install the binding's dependencies
         run: |
