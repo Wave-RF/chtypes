@@ -175,15 +175,17 @@ file or a folder and recording it leaves nothing either.
 
 SELFTEST. Every refusal above is planted on a copy and must draw its own
 message from `--check` and from `--write` (which must write nothing); a read
-that fails is planted by replacing the reader, since chmod does not stop root;
-`--write` is stopped part way at each stage, by a failure and by an interrupt;
-hostile strings are rendered by each escaper and read back (Python by ast,
-TypeScript by `node`, which must be on PATH; Go and Rust against fixed literals
-and a reader of their literal grammar, not compiled here); every value is
-replaced by a canary to prove none reaches a comment or leaves a literal or a
-code span; and the script itself is run on a planted copy, as CI runs it (and
-through a symbolic link at scripts/), and must exit non-zero with its verdict
-line.
+that fails is planted by replacing the reader, since chmod does not stop root,
+and the pin by two ids, to prove their order is compared; `--write` is stopped
+part way at each stage, by a failure and by an interrupt; hostile strings are
+rendered by each escaper and read back (Python by ast, TypeScript by `node`,
+which must be on PATH; Go and Rust against fixed literals and a reader of their
+literal grammar, not compiled here); every value is replaced by a canary to
+prove none reaches a comment (a line of its own, or the comment after code) or
+leaves a literal or a code span, and renderers that write a value into a
+comment are planted to prove that run names each one; and the script itself is
+run on a planted copy, as CI runs it (and through a symbolic link at
+scripts/), and must exit non-zero with its verdict line.
 """
 
 from __future__ import annotations
@@ -4760,6 +4762,18 @@ def _guard_plants() -> list[tuple[str, str, Any, tuple[str, ...]]]:
         lines[1] += " (coding: utf-7)"
         return "\n".join(lines)
 
+    real_python_codes = render_python_codes
+    codes = OUTPUT_RELPATHS["python_codes"]
+
+    def python_codes_cookie(data: dict[str, Any], sha: str) -> str:
+        lines = real_python_codes(data, sha).split("\n")
+        lines[1] += " (coding: latin-1)"
+        return "\n".join(lines)
+
+    plants += [
+        ("render_python_codes adding a coding cookie for latin-1 to its second line", "render_python_codes",
+         python_codes_cookie, (f"{codes} is read by Python as 'iso-8859-1', not 'utf-8'",)),
+    ]
     plants += [
         ("render_python writing the file as UTF-7 under a coding cookie, a comment line UTF-7 reads as code",
          "render_python", python_utf7, (f"{py} is read by Python as 'utf-7', not 'utf-8'",)),
@@ -4953,11 +4967,14 @@ def _write_failure_selftest(tmp: Path) -> list[str]:
     return failures
 
 
-def _patched_plants() -> list[tuple[str, Any, str, Any, str, str]]:
-    """(name, a change to the copy or None, the function replaced, its
-    replacement given the copy, the refusal's start, a part of it): a read
-    that fails where chmod cannot make one fail (root reads every file). --check
-    must refuse by name, not crash, and --write must refuse and write nothing."""
+def _patched_plants() -> list[tuple[str, Any, str, Any, str, str, tuple[Any, str] | None]]:
+    """(name, a change to the copy or None, the module name replaced, its
+    replacement given the copy, the refusal's start, a part of it, a control
+    or None): a read that fails where chmod cannot make one fail (root reads
+    every file), or a pin this script holds replaced by another. --check must
+    refuse by name, not crash, and --write must refuse and write nothing. A
+    control is (a change to a fresh copy, a start): under the same replacement,
+    --check must refuse nothing that starts so."""
     other_v2 = list(FIXTURE_KEYS)[3]
     unknown = f"{FIXTURE_ROOT}/fetch-v2/next-key/public.hex"
     channel = CHANNEL_RELPATHS[1]
@@ -4977,18 +4994,32 @@ def _patched_plants() -> list[tuple[str, Any, str, Any, str, str]]:
         (tmp / unknown).parent.mkdir(parents=True)
         (tmp / unknown).write_text(_FRESH_KEY + "\n", encoding="ascii")
 
+    # Two release keys, the source's and a fresh one, pinned in that order: the
+    # source listing them the other way round is refused, and in the pinned
+    # order it is not. With one pinned id, a compare that ignores the order
+    # passes every plant above.
+    fresh = {"keyid": _key_id(_FRESH_KEY), "ed25519_hex": _FRESH_KEY}
+    two_pinned = (*PINNED_RELEASE_KEY_IDS, fresh["keyid"])
+    pin_refused = "trust.release_keys' key ids, derived from their keys, are "
+
     return [
         ("a fixture key's public.hex unreadable", None, "_read_bytes", unreadable(other_v2),
-         f"{other_v2} cannot be read: PermissionError: ", "never a skip"),
+         f"{other_v2} cannot be read: PermissionError: ", "never a skip", None),
         ("a .hex file FIXTURE_KEYS does not name unreadable", unknown_key_file, "_read_bytes", unreadable(unknown),
-         f"{unknown} cannot be read, so whether it holds a key is unknown: PermissionError: ", "never a skip"),
+         f"{unknown} cannot be read, so whether it holds a key is unknown: PermissionError: ", "never a skip", None),
         ("a channel file unreadable", None, "_read_bytes", unreadable(channel),
-         f"{channel} cannot be read: PermissionError: ", "never a skip"),
+         f"{channel} cannot be read: PermissionError: ", "never a skip", None),
+        ("two pinned release key ids, trust.release_keys holding their two keys in the other order",
+         _source_plant(lambda d: d["trust"]["release_keys"].insert(0, dict(fresh))), "PINNED_RELEASE_KEY_IDS",
+         lambda tmp: two_pinned,
+         f"{pin_refused}{[two_pinned[1], *PINNED_RELEASE_KEY_IDS]}, not PINNED_RELEASE_KEY_IDS {list(two_pinned)}",
+         "changed only with this script's pin",
+         (_source_plant(lambda d: d["trust"]["release_keys"].append(dict(fresh))), pin_refused)),
     ]
 
 
 def _run_patched_plants(tmp: Path) -> bool:
-    for name, change, function, replacement, starts, contains in _patched_plants():
+    for name, change, function, replacement, starts, contains, control in _patched_plants():
         _copy_tree_for_selftest(tmp)
         if change is not None:
             change(tmp)
@@ -5020,8 +5051,25 @@ def _run_patched_plants(tmp: Path) -> bool:
         if _snapshot(tmp) != before:
             print(f"gen-constants --selftest: FAIL — --write refused {name} but wrote", file=sys.stderr)
             return False
+        passed = ""
+        if control is not None:
+            control_change, absent = control
+            _copy_tree_for_selftest(tmp)
+            control_change(tmp)
+            globals()[function] = replacement(tmp)
+            try:
+                controlled = check_tree(tmp)
+            except Exception as exc:  # noqa: BLE001 - a crash is this control's failure, by name
+                controlled = [f"--check crashed: {type(exc).__name__}: {exc}"]
+            finally:
+                globals()[function] = real
+            if _refused(controlled, absent, "") or any(p.startswith("--check crashed: ") for p in controlled):
+                print(f"gen-constants --selftest: FAIL — the control for {name} was refused as well: {controlled}",
+                      file=sys.stderr)
+                return False
+            passed = "; its control draws no such refusal"
         print(f"gen-constants --selftest: plant caught by --check and --write — {name}: "
-              f"{_refused(problems, starts, contains)[0][:160]}")
+              f"{_refused(problems, starts, contains)[0][:200]}{passed}")
     _copy_tree_for_selftest(tmp)
     return True
 
@@ -5390,12 +5438,40 @@ _LITERALS = re.compile(r'`[^`\n]*`|"(?:[^"\\\n]|\\.)*"')
 _CODE_SPANS = re.compile(r"(`+)(.+?)(?<!`)\1(?!`)")
 
 
-def _canary_selftest() -> list[str]:
-    """No source value is ever written into a comment of any generated file,
-    nor anywhere outside a string literal, and every string in the guide's
-    block is inside a code span: rendered from the real source with every
-    value replaced by a canary. Every string canary must appear inside a
-    literal somewhere, so the test covers every value."""
+def _comment_tail(line: str, hash_comment: bool) -> str:
+    """The rest of a code line from its first comment opener outside a string
+    literal (`#` in Python, `//` or `/*` elsewhere), string literals and all;
+    '' when it has none."""
+    opener = re.compile("#" if hash_comment else r"//|/\*")
+    start = 0
+    for literal in [*_LITERALS.finditer(line), None]:
+        hit = opener.search(line, start, len(line) if literal is None else literal.start())
+        if hit:
+            return line[hit.start():]
+        if literal is not None:
+            start = literal.end()
+    return ""
+
+
+def _canary_selftest(replaced: dict[str, Any] | None = None) -> list[str]:
+    """The canary run below on the real renderers; with `replaced`, the same
+    run with those renderers swapped in for the real ones and nothing printed:
+    a plant, whose failures the caller reads."""
+    real = {name: globals()[name] for name in replaced or {}}
+    try:
+        globals().update(replaced or {})
+        return _canary_failures(quiet=bool(replaced))
+    finally:
+        globals().update(real)
+
+
+def _canary_failures(quiet: bool) -> list[str]:
+    """No source value is ever written into a comment of any generated file
+    (a line that is all comment, or the comment after code on a line), nor
+    anywhere outside a string literal, and every string in the guide's block
+    is inside a code span: rendered from the real source with every value
+    replaced by a canary. Every string canary must appear inside a literal
+    somewhere, so the test covers every value."""
     data = json.loads((ROOT / SOURCE_RELPATH).read_text(encoding="utf-8"))
     found: dict[str, str] = {}
     marked = _canaries(data, RENDERED, "", found)
@@ -5422,6 +5498,14 @@ def _canary_selftest() -> list[str]:
                 for canary, where in numbers.items():
                     if canary in line:
                         failures.append(f"{relpath}:{number}: {where} is written into a comment: {line.strip()[:100]}")
+            else:
+                # The comment after code on the line, string literals in it
+                # included: no number and no string may be in it.
+                tail = _comment_tail(line, hash_comment)
+                for canary, where in {**strings, **numbers}.items():
+                    if canary in tail:
+                        failures.append(f"{relpath}:{number}: {where} is written into a comment after code: "
+                                        f"{line.strip()[:100]}")
     outside_spans = _CODE_SPANS.sub("", block)
     for canary, where in strings.items():
         if canary in block:
@@ -5451,10 +5535,64 @@ def _canary_selftest() -> list[str]:
         for canary, where in strings.items():
             if canary in bare:
                 failures.append(f"{relpath}: {where} is written without its escaper")
-    if not failures:
+    if not failures and not quiet:
         print(f"gen-constants --selftest: {len(strings)} string values and {len(numbers)} numbers, each a canary: none "
-              "is in a comment or outside a string literal, every string reaches its output through that output's "
-              "escaper, and every string in the guide's block is in a code span")
+              "is in a comment (on its own line or after code) or outside a string literal, every string reaches its "
+              "output through that output's escaper, and every string in the guide's block is in a code span")
+    return failures
+
+
+def _canary_plants() -> list[tuple[str, str, Any, str, str]]:
+    """(name, the renderer replaced, its replacement, the file, a part of the
+    failure): a renderer that writes a source value into a comment. The canary
+    run, with that renderer in place of the real one, must name it."""
+    go, py = OUTPUT_RELPATHS["go"], OUTPUT_RELPATHS["python"]
+
+    def on_line(renderer: str, starts: str, edit: Any) -> Any:
+        """The real renderer, its one line starting `starts` rewritten by
+        edit(line, data); refuses (ValueError) when there is not exactly one."""
+        real = globals()[renderer]
+
+        def wrong(data: dict[str, Any], sha: str) -> str:
+            lines = real(data, sha).split("\n")
+            at = [i for i, line in enumerate(lines) if line.startswith(starts)]
+            if len(at) != 1:
+                raise ValueError(f"{renderer} does not write one line starting {starts!r}")
+            lines[at[0]] = edit(lines[at[0]], data)
+            return "\n".join(lines)
+
+        return wrong
+
+    return [
+        ("render_go adding a comment after code that holds retry.attempts", "render_go",
+         on_line("render_go", "var RetryStatuses = ",
+                 lambda line, d: f"{line} // up to {d['retry']['attempts']} attempts"),
+         go, ".retry.attempts is written into a comment after code: "),
+        ("render_go adding a comment line that holds retry.attempts", "render_go",
+         on_line("render_go", "// RetryStatuses is ",
+                 lambda line, d: f"// Up to {d['retry']['attempts']} attempts.\n{line}"),
+         go, ".retry.attempts is written into a comment: "),
+        ("render_python adding a comment after code that holds env.cache", "render_python",
+         on_line("render_python", "ENV_CACHE_NAME: ", lambda line, d: f"{line}  # {d['env']['cache']}"),
+         py, ".env.cache is written into a comment after code: "),
+    ]
+
+
+def _canary_plant_selftest() -> list[str]:
+    """Each comment plant, through the canary run: it must draw its own
+    failure, naming the file and the value."""
+    failures: list[str] = []
+    for name, renderer, replacement, relpath, says in _canary_plants():
+        try:
+            said = _canary_selftest({renderer: replacement})
+        except Exception as exc:  # noqa: BLE001 - a crash is this plant's failure, by name
+            failures.append(f"the canary run crashed on {name}: {type(exc).__name__}: {exc}")
+            continue
+        caught = [line for line in said if line.startswith(f"{relpath}:") and says in line]
+        if not caught:
+            failures.append(f"not caught by the canary run: {name}; it said {said[:3]}")
+        else:
+            print(f"gen-constants --selftest: comment plant caught by the canary run — {name}: {caught[0][:160]}")
     return failures
 
 
@@ -5621,7 +5759,7 @@ def cmd_selftest() -> int:
         if not _run_guard_plants(tmp) or not _run_patched_plants(tmp):
             return 1
         failures = (_write_failure_selftest(tmp) + _literal_selftest() + _canary_selftest()
-                    + _subprocess_selftest(tmp))
+                    + _canary_plant_selftest() + _subprocess_selftest(tmp))
         if failures:
             for failure in failures:
                 print(f"gen-constants --selftest: FAIL — {failure}", file=sys.stderr)
@@ -5629,8 +5767,10 @@ def cmd_selftest() -> int:
 
     print(f"gen-constants --selftest: ok — a clean tree passes, {len(both)} plants were refused by --check and by "
           f"--write (writing nothing) with their own messages, {len(check_only)} drift plants by --check, "
-          f"{len(_guard_plants())} renderers that went wrong by --write before writing, every escaper reads back, no "
-          "value reaches a comment, and the script run as CI runs it exits non-zero on a planted fault")
+          f"{len(_guard_plants())} renderers that went wrong by --write before writing, {len(_patched_plants())} "
+          "replaced readers or pins by both, every escaper reads back, no value reaches a comment and "
+          f"{len(_canary_plants())} renderers writing one into a comment are named, and the script run as CI runs it "
+          "exits non-zero on a planted fault")
     return 0
 
 
