@@ -245,6 +245,19 @@ jobs:
         run: scripts/signature-v2/check-vectors.py --selftest
       - name: the vendored signature vectors match their SHA256SUMS and nothing else is in the folder
         run: scripts/signature-v2/check-vectors.py
+      # The Rust toolchain pin has two halves. scripts/assert-rust-toolchain.sh
+      # runs in every Rust job, right after the install, and asks the tools
+      # what runs; its selftest plants each failure with fake tools here. The
+      # pin checker holds what that step cannot see: that it is there, in the
+      # right place, under the install's own `if:`. It parses the workflows
+      # and composite actions as YAML with a pinned parser (its own uv script
+      # header), so it runs through uv, which the second step of this job set up.
+      - name: selftest — the run-time toolchain assertion refuses a wrong release, commit, host or path, an override variable, a cargo config and a toolchain file, each with its own message
+        run: scripts/assert-rust-toolchain.sh --selftest
+      - name: selftest — the toolchain pin checker refuses a Rust job without the install and the assertion before its first use, a form it does not read, an unlisted action, and an unpinned cargo-audit, each with its own message
+        run: uv run scripts/check-rust-toolchain-pin.py --selftest
+      - name: every Rust job installs the pinned toolchain and asserts it at run time, and the cargo-audit install is pinned to an exact version
+        run: uv run scripts/check-rust-toolchain-pin.py
       # docs/support-v2.md is GENERATED (public issue #438) and holds only what
       # the SDK owns, so no publish can make it stale and none opens a pull
       # request here: the per-line page is the artifact producer's, served with
@@ -443,7 +456,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
         with:
+          toolchain: "1.100.1"
           components: clippy, rustfmt
+      - name: the Rust toolchain that runs is the pinned one (release, commit, host), with no override, cargo config or toolchain file
+        run: scripts/assert-rust-toolchain.sh stable
       - name: build, clippy, fmt
         run: cd rust && cargo build --locked && cargo clippy --locked --all-targets -- -D warnings && cargo fmt --check
       - name: --no-default-features — the configuration docs/install.md tells a consumer to build
@@ -497,6 +513,10 @@ jobs:
         with:
           node-version: 22
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
+        with:
+          toolchain: "1.100.1"
+      - name: the Rust toolchain that runs is the pinned one (release, commit, host), with no override, cargo config or toolchain file
+        run: scripts/assert-rust-toolchain.sh stable
       # A tour runs against a real library its binding fetches through its own
       # CLI, so a binding at ABI v2 fetches from the staging dev channel only
       # (spec/abi-v2/docs.md r6; examples/chplay.sh picks its line there).
@@ -566,6 +586,10 @@ jobs:
       # Stable, for `cargo install cargo-public-api`; the pinned nightly that
       # tool needs for rustdoc JSON is installed by the script itself.
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
+        with:
+          toolchain: "1.100.1"
+      - name: the Rust toolchain that runs is the pinned one (release, commit, host), with no override, cargo config or toolchain file
+        run: scripts/assert-rust-toolchain.sh stable
       # The installed tools (apidiff, cargo-public-api), each under a
       # directory named by its pinned version. Restore-only here; saved from
       # a push to main (below). A changed script restores the newest older
@@ -627,6 +651,10 @@ jobs:
           cache: pnpm
           cache-dependency-path: ts/pnpm-lock.yaml
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
+        with:
+          toolchain: "1.100.1"
+      - name: the Rust toolchain that runs is the pinned one (release, commit, host), with no override, cargo config or toolchain file
+        run: scripts/assert-rust-toolchain.sh stable
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/chtypes/api-surface
@@ -888,11 +916,16 @@ jobs:
         run: cd ts && pnpm install --frozen-lockfile && pnpm audit
 
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
+        with:
+          toolchain: "1.100.1"
+      - name: the Rust toolchain that runs is the pinned one (release, commit, host), with no override, cargo config or toolchain file
+        run: scripts/assert-rust-toolchain.sh stable
       - name: cargo audit (rust)
         id: cargo-audit
         continue-on-error: true
         run: |
-          cargo install cargo-audit --locked
+          cargo install cargo-audit --locked --version "=0.23.0"
+          scripts/assert-rust-toolchain.sh --cargo-audit "0.23.0"
           cd rust && "$HOME/.cargo/bin/cargo-audit" audit
 
       - name: verdict — all four scanners' outcomes, and this step is red if any is `failure`
@@ -902,8 +935,11 @@ jobs:
           PYTHON_OUTCOME: ${{ steps.pip-audit.outcome }}
           TS_OUTCOME: ${{ steps.pnpm-audit.outcome }}
           RUST_OUTCOME: ${{ steps.cargo-audit.outcome }}
+        # The Rust row's label names the advisory database, not the tool: this
+        # step runs under always(), after the toolchain assertion, so its run
+        # text may not name cargo (scripts/check-rust-toolchain-pin.py).
         run: |
-          names=("govulncheck (go)" "pip-audit (python)" "pnpm audit (ts)" "cargo audit (rust)")
+          names=("govulncheck (go)" "pip-audit (python)" "pnpm audit (ts)" "RustSec advisory audit (rust)")
           outcomes=("$GO_OUTCOME" "$PYTHON_OUTCOME" "$TS_OUTCOME" "$RUST_OUTCOME")
 
           {

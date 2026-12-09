@@ -250,7 +250,12 @@ jobs:
       - if: steps.runner_file.outputs.exists == 'true' && matrix.binding == 'rust'
         uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
         with:
-          toolchain: ${{ matrix.toolchain }}
+          toolchain: ${{ matrix.toolchain == 'stable' && '1.100.1' || matrix.toolchain }}
+      - name: the Rust toolchain that runs is this leg's pin (release, commit or rust-version, host), with no override, cargo config or toolchain file
+        if: steps.runner_file.outputs.exists == 'true' && matrix.binding == 'rust'
+        env:
+          RUST_LEG: ${{ matrix.toolchain }}
+        run: scripts/assert-rust-toolchain.sh "$RUST_LEG"
 
       - name: install dependencies (the last step with network access)
         if: steps.runner_file.outputs.exists == 'true'
@@ -259,8 +264,15 @@ jobs:
             go) (cd go && go mod download) ;;
             python) (cd python && uv sync --locked --group dev) ;;
             ts) (cd ts && pnpm install --frozen-lockfile) ;;
-            rust) (cd rust && cargo fetch --locked) ;;
           esac
+      # The Rust leg's steps that use cargo are their own, under the install's
+      # `if:` in full, so they run only where the install and its assertion
+      # ran: the install above is limited to the Rust legs (its toolchain is
+      # the leg's), and scripts/check-rust-toolchain-pin.py requires that
+      # conjunct on every later step that names cargo, rustc or rustdoc.
+      - name: install dependencies, rust (the last step with network access)
+        if: steps.runner_file.outputs.exists == 'true' && matrix.binding == 'rust'
+        run: (cd rust && cargo fetch --locked)
 
       - name: prove the no-network sandbox before the suite relies on it
         # measured, PR #400: both `ts` legs (the first legs ever to reach
@@ -287,7 +299,7 @@ jobs:
         run: scripts/fetch-v1/sandbox.sh --selftest
 
       - name: run the conformance suite, write both reports and the leg's exit-status record
-        if: steps.runner_file.outputs.exists == 'true'
+        if: steps.runner_file.outputs.exists == 'true' && matrix.binding != 'rust'
         env:
           CHTYPES_V1_CONFORMANCE: ${{ github.workspace }}/tests/fixtures/fetch-v1
           # The same cases for generation 2, run under the production-v2 channel
@@ -338,11 +350,7 @@ jobs:
             # here too, in the same no-network sandbox.
             ts) (cd ts && pnpm exec vitest run test/ocifetch/conformance.test.ts \
                   && if [ "$(python3 ../scripts/abi-v1/majors.py get ts)" != "1" ]; then pnpm exec vitest run test/ocifetch/devchannel.test.ts; fi) ;;
-            # At ABI v2 the Rust binding's dev channel narrows the contract
-            # these cases specify (spec/abi-v2/docs.md r5, r6): its own tests
-            # (tests/devchannel.rs) run here too, in the same sandbox.
-            rust) (cd rust && cargo test --locked --offline --features fetch-v1 --test ocifetch_conformance \
-                  && if [ "$(python3 ../scripts/abi-v1/majors.py get rust)" != "1" ]; then cargo test --locked --offline --features fetch-v1 --test devchannel; fi) ;;
+            # rust: its own step, below.
           esac
           SCRIPT
           chmod +x "$RUNNER_TEMP/run-conformance.sh"
@@ -352,6 +360,36 @@ jobs:
           # written only once it has finished. v1-parity reads it beside the
           # reports and refuses anything but 0, and refuses a leg of an
           # enrolled binding that never got this far to write one.
+          rc=0
+          scripts/fetch-v1/sandbox.sh -- bash "$RUNNER_TEMP/run-conformance.sh" || rc=$?
+          python3 scripts/fetch-v1/parity.py --write-status "$RUNNER_TEMP/status-${{ matrix.binding }}-${{ matrix.toolchain }}.json" \
+            --job v1-conformance --binding "${{ matrix.binding }}" --toolchain "${{ matrix.toolchain }}" --exit-code "$rc"
+          exit "$rc"
+      # The Rust leg's runner command, whole, in this one step: the step above
+      # is skipped on Rust legs (so it writes no record for them), and this
+      # step writes the Rust leg's one record after both of its cargo runs.
+      - name: run the conformance suite, write both reports and the leg's exit-status record, rust
+        if: steps.runner_file.outputs.exists == 'true' && matrix.binding == 'rust'
+        env:
+          CHTYPES_V1_CONFORMANCE: ${{ github.workspace }}/tests/fixtures/fetch-v1
+          CHTYPES_V2_CONFORMANCE: ${{ github.workspace }}/tests/fixtures/fetch-v2
+          CHTYPES_V1_REPORT: ${{ runner.temp }}/report-${{ matrix.binding }}-${{ matrix.toolchain }}.json
+          CHTYPES_V2_REPORT: ${{ runner.temp }}/v2-report-${{ matrix.binding }}-${{ matrix.toolchain }}.json
+          CHTYPES_V1_TOOLCHAIN: ${{ matrix.toolchain }}
+        run: |
+          # As the step above, for the Rust leg. At ABI v2 the Rust binding's
+          # dev channel narrows the contract these cases specify
+          # (spec/abi-v2/docs.md r5, r6): its own tests (tests/devchannel.rs)
+          # run here too, in the same sandbox.
+          cat > "$RUNNER_TEMP/run-conformance.sh" <<'SCRIPT'
+          set -e
+          (cd rust && cargo test --locked --offline --features fetch-v1 --test ocifetch_conformance \
+            && if [ "$(python3 ../scripts/abi-v1/majors.py get rust)" != "1" ]; then cargo test --locked --offline --features fetch-v1 --test devchannel; fi)
+          SCRIPT
+          chmod +x "$RUNNER_TEMP/run-conformance.sh"
+          # The leg's exit-status record, as in the step above: the real exit
+          # status of this whole command (both corpora, the planted-guard
+          # tests and the dev-channel tests), written once it has finished.
           rc=0
           scripts/fetch-v1/sandbox.sh -- bash "$RUNNER_TEMP/run-conformance.sh" || rc=$?
           python3 scripts/fetch-v1/parity.py --write-status "$RUNNER_TEMP/status-${{ matrix.binding }}-${{ matrix.toolchain }}.json" \
@@ -427,10 +465,15 @@ jobs:
           node-version: "24"
           cache: pnpm
           cache-dependency-path: ts/pnpm-lock.yaml
-      - if: steps.runners.outputs.rust == 'true'
-        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
+      # Unconditional: the two shared steps below run cargo when the rust
+      # runner exists, and a step after the assertion that names cargo either
+      # carries the install's `if:` or follows an install with none
+      # (scripts/check-rust-toolchain-pin.py).
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
         with:
-          toolchain: stable
+          toolchain: "1.100.1"
+      - name: the Rust toolchain that runs is the pinned one (release, commit, host), with no override, cargo config or toolchain file
+        run: scripts/assert-rust-toolchain.sh stable
       - name: install dependencies for the bindings that have a runner
         run: |
           [ "${{ steps.runners.outputs.go }}" = true ] && (cd go && go mod download)
@@ -886,7 +929,9 @@ jobs:
           cache-dependency-path: ts/pnpm-lock.yaml
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
         with:
-          toolchain: stable
+          toolchain: "1.100.1"
+      - name: the Rust toolchain that runs is the pinned one (release, commit, host), with no override, cargo config or toolchain file
+        run: scripts/assert-rust-toolchain.sh stable
       # Derived, printed and asserted, never assumed: `announce` names the
       # major each binding is tested at, and `assert-layer` refuses unless the
       # binding's compiled-in generated layer is that major's.
@@ -1127,7 +1172,9 @@ jobs:
           cache-dependency-path: ts/pnpm-lock.yaml
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
         with:
-          toolchain: stable
+          toolchain: "1.100.1"
+      - name: the Rust toolchain that runs is the pinned one (release, commit, host), with no override, cargo config or toolchain file
+        run: scripts/assert-rust-toolchain.sh stable
       # Derived, printed and asserted, never assumed: `announce` names the
       # major each binding is tested at, and `assert-layer` refuses unless the
       # binding's compiled-in generated layer is that major's.
@@ -1485,10 +1532,16 @@ jobs:
           node-version: ${{ matrix.node_version }}
           cache: pnpm
           cache-dependency-path: ts/pnpm-lock.yaml
-      - if: steps.gate.outputs.run == 'true' && matrix.binding == 'rust'
-        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
+      # The one Rust leg is stable, so the pin is installed as a literal on
+      # every leg: the shared steps below name cargo in their rust branch,
+      # and a step after the assertion that names cargo either carries the
+      # install's `if:` or follows an install with none
+      # (scripts/check-rust-toolchain-pin.py).
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
         with:
-          toolchain: ${{ matrix.toolchain }}
+          toolchain: "1.100.1"
+      - name: the Rust toolchain that runs is the pinned one (release, commit, host), with no override, cargo config or toolchain file
+        run: scripts/assert-rust-toolchain.sh stable
       - name: install dependencies
         if: steps.gate.outputs.run == 'true'
         run: |

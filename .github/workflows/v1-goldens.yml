@@ -73,6 +73,17 @@ jobs:
       CHTYPES_GOLDENS_PLATFORM: ${{ inputs.platform }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Rust is set up first, on every leg, ahead of the runner table below,
+      # whose command text names cargo: scripts/check-rust-toolchain-pin.py
+      # wants the install and its assertion before any step that names cargo,
+      # rustc or rustdoc, and a later step that names one, as the shared steps
+      # below do in their rust branch, either carries the install's `if:` or
+      # follows an install that has none.
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
+        with:
+          toolchain: "1.100.1"
+      - name: the Rust toolchain that runs is the pinned one (release, commit, host), with no override, cargo config or toolchain file
+        run: scripts/assert-rust-toolchain.sh stable
       - name: where the runner writes its report and the document it fetched
         run: |
           {
@@ -115,10 +126,6 @@ jobs:
           node-version: "24"
           cache: pnpm
           cache-dependency-path: ts/pnpm-lock.yaml
-      - if: matrix.binding == 'rust'
-        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
-        with:
-          toolchain: stable
       - name: install the binding's dependencies
         run: |
           case "${{ matrix.binding }}" in
