@@ -406,6 +406,21 @@ A check that depends on the block:
 
 Until a row is fixed, don't take an accepted preview of a body that spans many partitions, or of a table whose checks or skip indexes use these functions, as proof that the server will store it.
 
+### On 26.3, a `-0.0` read by a CHECK, DEFAULT or MATERIALIZED expression can be stored as `+0.0` before the expression runs
+
+**On `26.3`: an over-accept, or a row both sides accept but store differently, in build 2.0.0-dev.15 and in the current code.** A row's non-Nullable `Float32` or `Float64` column holds `-0.0`, a `CHECK` constraint or a `DEFAULT` or `MATERIALIZED` expression reads that column, and the target is a MergeTree-family table whose existing data parts store that column in ClickHouse's sparse form (for example, when earlier rows held `0` in it). A `26.3` server can then store the value as `+0.0` before it computes those expressions, for row-format bodies (`TSV`, `TSVWithNames`, `CSV`, `JSONEachRow`, `JSONCompactEachRow`, `RowBinary`). This library computes them with `-0.0`.
+
+|                                                         | `CHECK divide(1, x) < 0`, with `x = -0.0` | `m Float64 MATERIALIZED divide(a, x)`, with `a = 5`, `x = -0.0` |
+| ------------------------------------------------------- | ----------------------------------------- | --------------------------------------------------------------- |
+| this library                                            | accepts the row                           | reports `-inf`                                                  |
+| a `26.3` server, a table whose parts store `x` sparsely | refuses the `INSERT`                      | stores `inf`                                                    |
+
+The same holds for a `DEFAULT` expression. An empty table, a table whose parts do not store the column sparsely, `Values` and `Native` bodies, and every other supported line (`26.8`, `26.9`, `26.10`) agree with this library.
+
+**Measured**: by the artifact producer, against the published 2.0.0-dev.15 build and against the current code, on `26.3`, `26.8`, `26.9` and `26.10`.
+
+**Fix**: the 2.0.0 library declines such a row when the answer depends on the zero's sign.
+
 ## Known gaps in 1.0
 
 Each item is a place where 1.0 does less than you might expect, or answers differently from a server. None of them returns a wrong answer without saying so, and every one is planned. Each entry says what happens, what to do today, and that a fix is planned.
