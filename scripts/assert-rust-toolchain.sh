@@ -15,18 +15,36 @@
 #                                                rustup and cargo-audit, and require each one's own message
 #
 # WHY. scripts/check-rust-toolchain-pin.py reads the workflows, but which
-# toolchain runs is settled at run time: a job's or step's env, the shell,
-# PATH, BASH_ENV, a container, a .cargo/config, a toolchain file, another
-# installer. A read of the text cannot see all of that, so this step asks the
-# tools. Every job that uses cargo, rustc or rustdoc runs it as the step right
-# after its dtolnay/rust-toolchain step, under the same `if:`, before the first
-# use; the static check holds that placement.
+# toolchain runs is settled at run time: the environment, PATH, a rustup
+# directory override, a .cargo/config, a toolchain file, another installer. A
+# read of the text cannot see all of that, so this step asks the tools. Every
+# job that uses cargo, rustc or rustdoc runs it as the step right after its
+# dtolnay/rust-toolchain step, under the same `if:`, before the first use; the
+# static check holds that placement. The static check also holds the shell
+# this step runs in, because from inside this file it cannot be seen: a
+# workflow's or job's defaults.run, a step's own shell, and BASH_ENV, ENV,
+# SHELLOPTS and BASHOPTS as env keys. A shell that never runs this file, or a
+# BASH_ENV file that runs first and exits or unsets itself, leaves nothing
+# here to fail.
 #
 # It fails, with one line per reason, unless all of these hold:
 #   - The leg is stable, msrv or rust-version itself, and the runner's host
 #     triple is known from RUNNER_OS and RUNNER_ARCH.
-#   - None of OVERRIDES below is set, even to an empty value: each one replaces
-#     or wraps the compiler cargo runs, or the toolchain rustup picks.
+#   - Neither BASH_ENV nor ENV is set: a shell runs the file either one names
+#     before a script. This catches only the plain case (see above).
+#   - No environment name that starts with RUST or CARGO, in any case (RUSTUP
+#     included), is set, even to an empty value, unless it is one of
+#     ENV_ALLOWED below. Cargo, rustc and rustup read many such names: the
+#     compiler and its wrappers, flags, RUSTC_BOOTSTRAP, aliases, a target's
+#     runner, the toolchain itself. An allowed name in FLAGS_NAMES still fails
+#     when its value holds -Z or --sysroot.
+#   - cargo, rustc, rustdoc and rustup, as PATH finds them, are exactly
+#     ${CARGO_HOME:-$HOME/.cargo}/bin/<tool>: the proxies the install put there.
+#   - `rustup override list` exits 0 and prints exactly `no overrides`, the
+#     text rustup prints when its settings hold no directory override (measured
+#     with rustup 1.29.3, which otherwise prints one `<folder><TAB><toolchain>`
+#     line per override). An override outranks the install's default for every
+#     cargo run in or below its folder, and this step may run elsewhere.
 #   - cargo, rustc and rustdoc as PATH finds them, and rustup's own
 #     (`rustup which <tool>`, the binary cargo resolves through rustup), report
 #     the same `-vV`, and that report is the leg's:
@@ -39,15 +57,22 @@
 #               rustup's toolchain MAJOR.MINOR-<host>, by path: the toolchain
 #               dtolnay/rust-toolchain installs and makes the default for that
 #               input.
-#   - No .cargo/config or .cargo/config.toml from the working directory up to /,
-#     in CARGO_HOME, or below the working directory has a line that names
-#     rustc, rustdoc, env or include, or holds a backslash, read without regard
-#     to case. That covers every spelling of build.rustc, build.rustc-wrapper,
-#     build.rustc-workspace-wrapper, build.rustdoc, [env] and include, an
-#     escaped key included. A line is named by its number only: a cargo config
-#     can hold a registry token.
-#   - No rust-toolchain or rust-toolchain.toml, in any case, from / down to the
-#     working directory or below it.
+#   - No cargo config (.cargo/config or .cargo/config.toml) has a line that
+#     names rustc, rustdoc, env or include, or holds a backslash, read without
+#     regard to case. That covers every spelling of build.rustc,
+#     build.rustc-wrapper, build.rustc-workspace-wrapper, build.rustdoc, [env]
+#     and include, an escaped key included. A line is named by its number only:
+#     a cargo config can hold a registry token. The configs read are those in
+#     each folder from the working directory up to /; from ${TMPDIR:-/tmp} up,
+#     and from $RUNNER_TEMP up when it is set, as cargo also runs in temporary
+#     folders; each of those walked both as written and as its physical path;
+#     in CARGO_HOME; and in every folder below the working directory, listed
+#     with `find -L` (which follows links) and read NUL-separated, so a name
+#     holding a newline is read whole. A path that listing names but that does
+#     not exist fails (a broken link: what cargo reads there is unknown), and
+#     so does a .cargo that is a symbolic link anywhere on those paths.
+#   - No rust-toolchain or rust-toolchain.toml on those same paths (below the
+#     working directory, in any case).
 # Below the working directory, .git and node_modules are not read: cargo runs
 # in neither.
 #
@@ -58,9 +83,10 @@
 #
 # What it does not see: a toolchain switch in a later step (a run that calls
 # rustup, or writes GITHUB_ENV, GITHUB_PATH or a toolchain file, after this
-# step), caches, what the runner image holds beyond the tools above, and the
-# toolchain a script picks for itself (scripts/api-surface.py installs a dated
-# nightly for its own use).
+# step; the static check refuses the plain spellings of those in a workflow's
+# run text), caches, what the runner image holds beyond the tools above, and
+# the toolchain a script picks for itself (scripts/api-surface.py installs a
+# dated nightly for its own use).
 #
 # The pins. Raising the stable pin changes STABLE_VERSION and both commits here,
 # and every workflow's toolchain input, in one change; the static check reads
@@ -75,7 +101,20 @@ set -euo pipefail
 STABLE_VERSION=1.100.1
 STABLE_RUSTC_COMMIT=20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
 STABLE_CARGO_COMMIT=3acc79c0c841844675bc53a605922dbfc441e750
-OVERRIDES="RUSTUP_TOOLCHAIN RUSTC RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER RUSTDOC CARGO_BUILD_RUSTC CARGO_BUILD_RUSTC_WRAPPER CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_RUSTDOC"
+# The environment names starting RUST or CARGO that this step accepts, each
+# with what sets it:
+#   CARGO_HOME, CARGO_INCREMENTAL, CARGO_TERM_COLOR
+#             dtolnay/rust-toolchain writes each to GITHUB_ENV, so every later
+#             step has them: CARGO_HOME as ${CARGO_HOME:-$HOME/.cargo}, and
+#             CARGO_INCREMENTAL=0 and CARGO_TERM_COLOR=always when unset.
+#   RUST_LEG  the assertion step's own env on a matrix leg: the leg it asserts.
+# Any other such name, whether a runner image, an action or a workflow set it,
+# fails here; adding one is a change to this list with the reason it cannot
+# move the toolchain.
+ENV_ALLOWED="CARGO_HOME CARGO_INCREMENTAL CARGO_TERM_COLOR RUST_LEG"
+# Flags that reach every rustc or rustdoc cargo runs: if one is ever allowed
+# above, it still fails when it holds -Z (an unstable option) or --sysroot.
+FLAGS_NAMES="RUSTFLAGS RUSTDOCFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_ENCODED_RUSTDOCFLAGS"
 # A config line that may set a key this step refuses (matched without regard to case).
 CONFIG_WORDS='rustc|rustdoc|include|\\|(^|[^a-z0-9_-])env([^a-z0-9_-]|$)'
 
@@ -86,6 +125,13 @@ ROOT="$(cd "$HERE/.." && pwd)"
 FAILS=()
 fail() { FAILS+=("$*"); }
 first_line() { printf '%s' "${1%%$'\n'*}"; }
+# show <text>: the text on one line, each newline in it written as \n.
+show() { printf '%s' "${1//$'\n'/\\n}"; }
+# in_list <word> <list>: the word is one of the list's.
+in_list() {
+  case " $2 " in *" $1 "*) return 0 ;; esac
+  return 1
+}
 
 # field <text> <key>: the value of the first "<key>: " line of a -vV report.
 field() {
@@ -123,6 +169,59 @@ msrv_of() {
     fi
   done <"$ROOT/rust/Cargo.toml"
   return 1
+}
+
+# check_env: no shell startup file, and no RUST or CARGO name outside ENV_ALLOWED.
+check_env() {
+  local v names val
+  for v in BASH_ENV ENV; do
+    if [ -n "${!v+set}" ]; then
+      fail "$v is set: a shell runs the file it names before a script, so code this step cannot see ran first"
+    fi
+  done
+  names="$(compgen -e)"
+  while IFS= read -r v; do
+    [ -n "$v" ] || continue
+    shopt -s nocasematch
+    if [[ $v != RUST* && $v != CARGO* ]]; then
+      shopt -u nocasematch
+      continue
+    fi
+    shopt -u nocasematch
+    if ! in_list "$v" "$ENV_ALLOWED"; then
+      fail "$v is set: a name starting RUST or CARGO that is not in ENV_ALLOWED; cargo, rustc and rustup read such names for the compiler and its wrappers, flags, aliases, a target's runner and the toolchain"
+    elif in_list "$v" "$FLAGS_NAMES"; then
+      val="${!v}"
+      case "$val" in
+        *-Z* | *--sysroot*) fail "$v holds -Z or --sysroot: an unstable option, or another sysroot, for every compiler run cargo starts" ;;
+      esac
+    fi
+  done <<<"$names"
+}
+
+# check_paths: each tool PATH finds is the proxy in ${CARGO_HOME:-$HOME/.cargo}/bin.
+check_paths() {
+  local bin t at
+  bin="${CARGO_HOME:-${HOME:-}/.cargo}"
+  bin="${bin%/}/bin"
+  for t in cargo rustc rustdoc rustup; do
+    at="$(command -v "$t" 2>/dev/null)" || continue # not on PATH: its own line, below
+    if [ "$at" != "$bin/$t" ]; then
+      fail "$t on PATH is $(show "$at"), not $bin/$t, the proxy the install step put there"
+    fi
+  done
+}
+
+# check_overrides: rustup holds no directory override.
+check_overrides() {
+  local out rc
+  command -v rustup >/dev/null 2>&1 || return 0 # its own line, below
+  out="$(rustup override list 2>/dev/null)" && rc=0 || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    fail "rustup override list failed (exit $rc), so a directory override cannot be ruled out"
+  elif [ "$out" != "no overrides" ]; then
+    fail "rustup override list reports a directory override, not 'no overrides': '$(show "$(first_line "$out")")'; it outranks the install step's default for cargo run in or below that folder"
+  fi
 }
 
 # check_tool <tool>: the tool PATH finds and rustup's own report the same -vV,
@@ -170,8 +269,8 @@ check_tool() {
     if ! [[ $hash =~ ^[0-9a-f]{40}$ ]]; then
       fail "$tool ($at) reports commit-hash '$hash', not a full commit"
     fi
-    if [ -n "$MSRV" ] && [ -n "$HOST" ] && [ -n "$RUSTUP_HOME_SEEN" ]; then
-      want="$RUSTUP_HOME_SEEN/toolchains/$MSRV-$HOST/bin/$tool"
+    if [ -n "$MSRV" ] && [ -n "$HOST" ] && [ -n "$RHOME" ]; then
+      want="$RHOME/toolchains/$MSRV-$HOST/bin/$tool"
       if [ "$at" != "$want" ]; then
         fail "$tool is $at, not $want, the toolchain the install step installed for rust-version $MSRV"
       fi
@@ -201,31 +300,110 @@ config_lines() {
   printf '%s' "$hits"
 }
 
+# check_config <file> [listed]: a cargo config there sets no key this step
+# refuses; with "listed", find named the path, so it must exist. A path that
+# does not exist is not marked seen, so the listing still reports one that a
+# walk probed first.
 check_config() {
-  local f=$1 hits
+  local f=$1 listed=${2:-} hits
+  if [ ! -e "$f" ]; then
+    if [ -n "$listed" ] && once "$f"; then
+      fail "$(show "$f") is listed below $(show "$PWD") but does not exist (a broken link?), so what cargo reads there is unknown"
+    fi
+    return 0
+  fi
   once "$f" || return 0
-  [ -e "$f" ] || return 0
   if [ ! -f "$f" ] || [ ! -r "$f" ]; then
-    fail "$f is a cargo config this step cannot read as a file"
+    fail "$(show "$f") is a cargo config this step cannot read as a file"
     return 0
   fi
   if ! hits="$(config_lines "$f")"; then
-    fail "$f is a cargo config this step cannot read"
+    fail "$(show "$f") is a cargo config this step cannot read"
     return 0
   fi
   if [ -n "$hits" ]; then
-    fail "$f (line $hits) names rustc, rustdoc, env or include, or holds a backslash: cargo reads this file, and it may set build.rustc, build.rustc-wrapper, build.rustc-workspace-wrapper, build.rustdoc, [env] or include"
+    fail "$(show "$f") (line $hits) names rustc, rustdoc, env or include, or holds a backslash: cargo reads this file, and it may set build.rustc, build.rustc-wrapper, build.rustc-workspace-wrapper, build.rustdoc, [env] or include"
+  fi
+}
+
+# check_dot_cargo <folder/.cargo>: not a symbolic link.
+check_dot_cargo() {
+  once "$1" || return 0
+  if [ -L "$1" ]; then
+    fail "$(show "$1") is a symbolic link: cargo reads the config behind it, wherever it points"
   fi
 }
 
 check_toolchain_file() {
   once "$1" || return 0
-  fail "$1 is a toolchain file: it outranks the install step's default for rustup and cargo at or below its folder"
+  fail "$(show "$1") is a toolchain file: it outranks the install step's default for rustup and cargo at or below its folder"
+}
+
+# walk_from <absolute folder>: that folder and each one above it, up to /.
+walk_from() {
+  local d=$1 base t
+  while [ "$d" != / ] && [ "${d%/}" != "$d" ]; do d="${d%/}"; done
+  while :; do
+    base="${d%/}"
+    check_dot_cargo "$base/.cargo"
+    check_config "$base/.cargo/config"
+    check_config "$base/.cargo/config.toml"
+    for t in rust-toolchain rust-toolchain.toml; do
+      if [ -e "$base/$t" ]; then check_toolchain_file "$base/$t"; fi
+    done
+    if [ "$d" = / ]; then break; fi
+    d="${d%/*}"
+    if [ -z "$d" ]; then d=/; fi
+  done
+}
+
+# walk_up <folder>: walk_from the folder as written (when absolute) and from
+# its physical path (when it exists): cargo's own working directory is physical.
+walk_up() {
+  local phys
+  case "$1" in /*) walk_from "$1" ;; esac
+  if phys="$(cd -P -- "$1" 2>/dev/null && pwd -P)"; then walk_from "$phys"; fi
+}
+
+# check_below: every .cargo, cargo config and toolchain file below the working
+# directory, links followed, names read NUL-separated. The listing ends with a
+# find-rc=<status> record; errexit, which the listing inherits, is off there so
+# that a failed find still writes it.
+check_below() {
+  local rec rc="" t p
+  while IFS= read -r -d '' rec; do
+    case "$rec" in
+      find-rc=*)
+        rc="${rec#find-rc=}"
+        continue
+        ;;
+    esac
+    t="${rec##*/}"
+    p="$PWD/${rec#./}"
+    shopt -s nocasematch
+    if [[ $t == .cargo ]]; then
+      shopt -u nocasematch
+      check_dot_cargo "$p"
+    elif [[ $t == rust-toolchain || $t == rust-toolchain.toml ]]; then
+      shopt -u nocasematch
+      check_toolchain_file "$p"
+    else
+      shopt -u nocasematch
+      check_config "$p" listed
+    fi
+  done < <(
+    set +e
+    find -L . \( -name .git -o -name node_modules \) -prune -o \( -iname .cargo -o -iname rust-toolchain -o -iname rust-toolchain.toml -o -ipath '*/.cargo/config' -o -ipath '*/.cargo/config.toml' \) -print0 2>/dev/null
+    printf 'find-rc=%s\0' "$?"
+  )
+  if [ "$rc" != 0 ]; then
+    fail "the files below $(show "$PWD") could not be listed (find exit ${rc:-unknown}), so a .cargo/config or toolchain file there cannot be ruled out"
+  fi
 }
 
 assert() {
   local leg="${1:-}"
-  HOST="" MSRV="" RUSTUP_HOME_SEEN="" LEG=""
+  HOST="" MSRV="" RHOME="" LEG=""
   case "$leg" in
     stable) LEG=stable ;;
     msrv) LEG=msrv ;;
@@ -246,60 +424,34 @@ assert() {
     fail "rust/Cargo.toml has no rust-version = \"MAJOR.MINOR\" line, so the msrv leg's release is unknown"
   fi
 
-  local v d base t rel below
-  for v in $OVERRIDES; do
-    if [ -n "${!v+set}" ]; then
-      fail "$v is set; it replaces or wraps the compiler cargo runs, or the toolchain rustup picks"
-    fi
-  done
+  check_env
 
+  local t
   if ! command -v rustup >/dev/null 2>&1; then
     fail "rustup is not on PATH, so the toolchain cargo resolves through it cannot be named"
-  elif [ "$LEG" = msrv ] && ! RUSTUP_HOME_SEEN="$(rustup show home 2>&1)"; then
-    fail "rustup show home failed: $(first_line "$RUSTUP_HOME_SEEN")"
-    RUSTUP_HOME_SEEN=""
+  elif [ "$LEG" = msrv ] && ! RHOME="$(rustup show home 2>&1)"; then
+    fail "rustup show home failed: $(first_line "$RHOME")"
+    RHOME=""
   fi
+  check_paths
+  check_overrides
   for t in cargo rustc rustdoc; do check_tool "$t"; done
 
-  d="$PWD"
-  while :; do
-    base="${d%/}"
-    check_config "$base/.cargo/config"
-    check_config "$base/.cargo/config.toml"
-    for t in rust-toolchain rust-toolchain.toml; do
-      if [ -e "$base/$t" ]; then check_toolchain_file "$base/$t"; fi
-    done
-    if [ "$d" = / ]; then break; fi
-    d="${d%/*}"
-    if [ -z "$d" ]; then d=/; fi
-  done
+  walk_up "$PWD"
   check_config "${CARGO_HOME:-${HOME:-}/.cargo}/config"
   check_config "${CARGO_HOME:-${HOME:-}/.cargo}/config.toml"
-  if ! below="$(find . \( -name .git -o -name node_modules \) -prune -o \( -iname rust-toolchain -o -iname rust-toolchain.toml -o -ipath '*/.cargo/config' -o -ipath '*/.cargo/config.toml' \) -print 2>/dev/null)"; then
-    fail "the files below $PWD could not be listed, so a .cargo/config or toolchain file there cannot be ruled out"
-  fi
-  shopt -s nocasematch
-  while IFS= read -r rel; do
-    [ -n "$rel" ] || continue
-    t="${rel##*/}"
-    if [[ $t == rust-toolchain || $t == rust-toolchain.toml ]]; then
-      check_toolchain_file "$PWD/${rel#./}"
-    else
-      shopt -u nocasematch
-      check_config "$PWD/${rel#./}"
-      shopt -s nocasematch
-    fi
-  done <<<"$below"
-  shopt -u nocasematch
+  walk_up "${TMPDIR:-/tmp}"
+  if [ -n "${RUNNER_TEMP:-}" ]; then walk_up "$RUNNER_TEMP"; fi
+  check_below
 
   if [ "${#FAILS[@]}" -gt 0 ]; then
-    for v in "${FAILS[@]}"; do echo "FAIL $v"; done
+    for t in "${FAILS[@]}"; do echo "FAIL $t"; done
     echo "assert-rust-toolchain: ${#FAILS[@]} failure(s) on the $LEG leg: the toolchain that runs is not shown to be the pinned one"
     exit 1
   fi
   local what="release $STABLE_VERSION, rustc and rustdoc at ${STABLE_RUSTC_COMMIT:0:9}, cargo at ${STABLE_CARGO_COMMIT:0:9}"
-  if [ "$LEG" = msrv ]; then what="release $MSRV.<patch> from $RUSTUP_HOME_SEEN/toolchains/$MSRV-$HOST"; fi
-  echo "assert-rust-toolchain: ok; $LEG leg: cargo, rustc and rustdoc on PATH and rustup's agree on $what, host $HOST; none of $OVERRIDES is set; no cargo config from $PWD up, in ${CARGO_HOME:-${HOME:-}/.cargo} or below names rustc, rustdoc, env or include; no toolchain file"
+  if [ "$LEG" = msrv ]; then what="release $MSRV.<patch> from $RHOME/toolchains/$MSRV-$HOST"; fi
+  echo "assert-rust-toolchain: ok; $LEG leg: cargo, rustc and rustdoc on PATH and rustup's agree on $what, host $HOST; each tool is the proxy in ${CARGO_HOME:-${HOME:-}/.cargo}/bin; no rustup override; neither BASH_ENV nor ENV, and no RUST or CARGO name but $ENV_ALLOWED, is set; no cargo config from $PWD, ${TMPDIR:-/tmp} or ${RUNNER_TEMP:-(no RUNNER_TEMP)} up, in ${CARGO_HOME:-${HOME:-}/.cargo} or below $PWD names rustc, rustdoc, env or include; no linked .cargo; no toolchain file"
 }
 
 # ------------------------------------------------------------------ selftest
@@ -331,10 +483,11 @@ fake_toolchain() {
 
 # world <dir>: a repository holding a copy of this script, a home with the
 # stable pin and an msrv toolchain installed (stable the default), rustup's
-# proxies, and a folder holding find, the one other program this script runs.
+# proxies, a temporary folder, and a folder holding find, the one other
+# program this script runs.
 world() {
   local w=$1 h="$1/home" t
-  mkdir -p "$w/repo/scripts" "$w/repo/rust" "$h/.cargo/bin" "$w/sys"
+  mkdir -p "$w/repo/scripts" "$w/repo/rust" "$h/.cargo/bin" "$w/sys" "$w/tmp"
   cp "$SELF" "$w/repo/scripts/assert-rust-toolchain.sh"
   printf '[package]\nname = "planted"\nrust-version = "%s"\n' "$FAKE_MSRV" >"$w/repo/rust/Cargo.toml"
   fake_toolchain "$h" "$STABLE_VERSION-$FAKE_HOST" "$STABLE_VERSION" "$STABLE_RUSTC_COMMIT" "$STABLE_CARGO_COMMIT" "$FAKE_HOST"
@@ -349,12 +502,22 @@ exec "$h/.rustup/toolchains/\$tc/bin/$t" "\$@"
 EOF
     chmod +x "$h/.cargo/bin/$t"
   done
+  # rustup's `override list` prints the overrides file's lines, as rustup
+  # prints one line per override, or its own `no overrides`.
   cat >"$h/.cargo/bin/rustup" <<EOF
 #!/bin/sh
 tc="\$RUSTUP_TOOLCHAIN"
 [ -n "\$tc" ] || read -r tc <"$h/.rustup/default"
 case "\$1" in
   show) [ "\$2" = home ] && { echo "$h/.rustup"; exit 0; } ;;
+  override) [ "\$2" = list ] && {
+      if [ -s "$h/.rustup/overrides" ]; then
+        while IFS= read -r l; do printf '%s\n' "\$l"; done <"$h/.rustup/overrides"
+      else
+        echo "no overrides"
+      fi
+      exit 0
+    } ;;
   which) [ -x "$h/.rustup/toolchains/\$tc/bin/\$2" ] && { echo "$h/.rustup/toolchains/\$tc/bin/\$2"; exit 0; }
          echo "error: '\$2' is not installed for the toolchain '\$tc'" >&2; exit 1 ;;
 esac
@@ -365,6 +528,18 @@ EOF
   ln -s "$(command -v find)" "$w/sys/find"
 }
 
+# allow_in_copy <world> <name>: the world's copy accepts one more environment
+# name; fails unless the copy's ENV_ALLOWED line now starts with it.
+allow_in_copy() {
+  local f="$1/repo/scripts/assert-rust-toolchain.sh" line
+  sed "s/^ENV_ALLOWED=\"/ENV_ALLOWED=\"$2 /" "$f" >"$1/edited" && mv "$1/edited" "$f"
+  while IFS= read -r line; do
+    case "$line" in "ENV_ALLOWED=\"$2 "*) return 0 ;; esac
+  done <"$f"
+  echo "selftest: the copy's ENV_ALLOWED does not start with $2 after the edit" >&2
+  return 1
+}
+
 # run_in <world> <leg> [NAME=value ...]: the copy, run as a CI step would run it
 # but with nothing from this shell's environment; sets OUT and RC.
 run_in() {
@@ -372,7 +547,7 @@ run_in() {
   shift 2
   set +e
   OUT="$(cd "$w/repo" && env -i PATH="$w/home/.cargo/bin:$w/sys" HOME="$w/home" CARGO_HOME="$w/home/.cargo" \
-    RUNNER_OS=Linux RUNNER_ARCH=X64 "$@" "$BASH" "$w/repo/scripts/assert-rust-toolchain.sh" ${leg:+"$leg"} 2>&1)"
+    RUNNER_OS=Linux RUNNER_ARCH=X64 TMPDIR="$w/tmp" "$@" "$BASH" "$w/repo/scripts/assert-rust-toolchain.sh" ${leg:+"$leg"} 2>&1)"
   RC=$?
   set -e
 }
@@ -384,18 +559,25 @@ contains() { case "$1" in *"$2"*) return 0 ;; esac; return 1; }
 PLANTS="leg-unknown leg-missing leg-other-minor host-unknown host-unset
 var-RUSTUP_TOOLCHAIN var-RUSTC var-RUSTC_WRAPPER-empty var-RUSTC_WORKSPACE_WRAPPER var-RUSTDOC
 var-CARGO_BUILD_RUSTC var-CARGO_BUILD_RUSTC_WRAPPER var-CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER var-CARGO_BUILD_RUSTDOC
-no-rustup no-cargo cargo-vv-fails rustup-which-fails
+var-RUSTC_BOOTSTRAP var-CARGO_ALIAS_B var-CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER var-RUSTFLAGS
+var-RUSTUP_HOME var-lowercase shell-BASH_ENV shell-ENV flags-allowed-Z flags-allowed-sysroot
+no-rustup no-cargo cargo-vv-fails rustup-which-fails rustup-override rustup-override-list-fails
+path-proxy-elsewhere path-rustup-elsewhere
 cargo-release cargo-commit cargo-host rustc-release rustc-commit rustc-commit-tail rustc-host rustdoc-release path-shim
 config-here-rustc config-here-legacy-name config-above-legacy-name config-above-env config-cargo-home-wrapper
+config-cargo-home-legacy-name config-below-legacy-name
 config-below-env config-escaped-key config-include config-rustdoc config-not-a-file below-unlisted
-toolchain-file-here toolchain-file-above toolchain-file-below-case
-msrv-release msrv-commit msrv-path msrv-no-rust-version msrv-show-home-fails"
+config-tmpdir-ancestor config-tmpdir-physical-ancestor config-runner-temp-ancestor
+dot-cargo-link-above dot-cargo-link-below below-linked-folder below-newline-name below-listed-missing below-listed-missing-here
+toolchain-file-here toolchain-file-above toolchain-file-below-case toolchain-file-below-bare
+msrv-release msrv-commit msrv-path msrv-host msrv-no-rust-version msrv-show-home-fails"
 
 # plant <name> <world>: set up the named failure; sets LEG, EXTRA and NEEDLE.
 plant() {
   local w=$2 h="$2/home"
   local tc="$h/.rustup/toolchains/$STABLE_VERSION-$FAKE_HOST/bin" here="$2/repo/.cargo"
   local mtc="$h/.rustup/toolchains/$FAKE_MSRV-$FAKE_HOST"
+  local rustc_line='[build]\nrustc = "/x/c"\n'
   LEG=stable
   EXTRA=()
   case "$1" in msrv-*) LEG=msrv && echo "$FAKE_MSRV-$FAKE_HOST" >"$h/.rustup/default" ;; esac
@@ -410,7 +592,24 @@ plant() {
     host-unset) EXTRA=(RUNNER_OS= RUNNER_ARCH=) NEEDLE="FAIL no expected host triple for RUNNER_OS='' RUNNER_ARCH=''" ;;
     var-RUSTUP_TOOLCHAIN) EXTRA=("RUSTUP_TOOLCHAIN=$STABLE_VERSION-$FAKE_HOST") NEEDLE="FAIL RUSTUP_TOOLCHAIN is set" ;;
     var-RUSTC_WRAPPER-empty) EXTRA=(RUSTC_WRAPPER=) NEEDLE="FAIL RUSTC_WRAPPER is set" ;;
-    var-*) EXTRA=("${1#var-}=planted") NEEDLE="FAIL ${1#var-} is set" ;;
+    var-RUSTUP_HOME) EXTRA=("RUSTUP_HOME=$h/.rustup") NEEDLE="FAIL RUSTUP_HOME is set: a name starting RUST or CARGO that is not in ENV_ALLOWED" ;;
+    var-lowercase)
+      # cargo reads only upper case names; a lower case one is refused all the same.
+      EXTRA=(cargo_build_rustc=planted) NEEDLE="FAIL cargo_build_rustc is set: a name starting RUST or CARGO that is not in ENV_ALLOWED"
+      ;;
+    var-*) EXTRA=("${1#var-}=planted") NEEDLE="FAIL ${1#var-} is set: a name starting RUST or CARGO that is not in ENV_ALLOWED" ;;
+    shell-*)
+      printf ':\n' >"$w/startup"
+      EXTRA=("${1#shell-}=$w/startup") NEEDLE="FAIL ${1#shell-} is set: a shell runs the file it names"
+      ;;
+    flags-allowed-Z)
+      allow_in_copy "$w" RUSTFLAGS
+      EXTRA=("RUSTFLAGS=-C opt-level=1 -Zcodegen-backend=/x/b.so") NEEDLE="FAIL RUSTFLAGS holds -Z or --sysroot"
+      ;;
+    flags-allowed-sysroot)
+      allow_in_copy "$w" CARGO_ENCODED_RUSTFLAGS
+      EXTRA=("CARGO_ENCODED_RUSTFLAGS=-C"$'\x1f'"opt-level=1"$'\x1f'"--sysroot=/x/s") NEEDLE="FAIL CARGO_ENCODED_RUSTFLAGS holds -Z or --sysroot"
+      ;;
     no-rustup) rm "$h/.cargo/bin/rustup" && NEEDLE="FAIL rustup is not on PATH" ;;
     no-cargo) rm "$h/.cargo/bin/cargo" && NEEDLE="FAIL cargo is not on PATH" ;;
     cargo-vv-fails)
@@ -421,6 +620,28 @@ plant() {
       # rustdoc on PATH is the pinned one, but rustup's toolchain has none.
       rm "$h/.cargo/bin/rustdoc" && mv "$tc/rustdoc" "$h/.cargo/bin/rustdoc"
       NEEDLE="FAIL rustup which rustdoc failed: error: 'rustdoc' is not installed"
+      ;;
+    rustup-override)
+      # `rustup override set nightly --path rust` in an earlier step: the
+      # assertion runs at the root, where no override applies.
+      printf '%s\tnightly-%s\n' "$w/repo/rust" "$FAKE_HOST" >"$h/.rustup/overrides"
+      NEEDLE="FAIL rustup override list reports a directory override, not 'no overrides': '$w/repo/rust"$'\t'"nightly-$FAKE_HOST'"
+      ;;
+    rustup-override-list-fails)
+      sed 's/override) \[/override) false \&\& [/' "$h/.cargo/bin/rustup" >"$w/rustup"
+      mv "$w/rustup" "$h/.cargo/bin/rustup" && chmod +x "$h/.cargo/bin/rustup"
+      NEEDLE="FAIL rustup override list failed (exit 1)"
+      ;;
+    path-proxy-elsewhere)
+      # The same proxy, run from another folder: every report agrees, only the path differs.
+      mkdir -p "$w/shim" && printf '#!/bin/sh\nexec "%s" "$@"\n' "$h/.cargo/bin/cargo" >"$w/shim/cargo" && chmod +x "$w/shim/cargo"
+      EXTRA=("PATH=$w/shim:$h/.cargo/bin:$w/sys")
+      NEEDLE="FAIL cargo on PATH is $w/shim/cargo, not $h/.cargo/bin/cargo"
+      ;;
+    path-rustup-elsewhere)
+      mkdir -p "$w/shim" && printf '#!/bin/sh\nexec "%s" "$@"\n' "$h/.cargo/bin/rustup" >"$w/shim/rustup" && chmod +x "$w/shim/rustup"
+      EXTRA=("PATH=$w/shim:$h/.cargo/bin:$w/sys")
+      NEEDLE="FAIL rustup on PATH is $w/shim/rustup, not $h/.cargo/bin/rustup"
       ;;
     cargo-release)
       fake_tool "$tc/cargo" cargo 1.99.0 "$STABLE_CARGO_COMMIT" "$FAKE_HOST"
@@ -463,7 +684,7 @@ plant() {
       NEEDLE="FAIL rustc on PATH ($w/shim/rustc) reports 'rustc 1.101.0 (111111111 2026-01-01)', but rustup's rustc, $tc/rustc, reports 'rustc $STABLE_VERSION"
       ;;
     config-here-rustc)
-      mkdir -p "$here" && printf '[build]\nrustc = "/x/c"\n' >"$here/config.toml"
+      mkdir -p "$here" && printf '%b' "$rustc_line" >"$here/config.toml"
       NEEDLE="FAIL $here/config.toml (line 2) names rustc"
       ;;
     config-here-legacy-name)
@@ -474,13 +695,21 @@ plant() {
       mkdir -p "$w/.cargo" && printf '[build]\nrustc-wrapper = "/x/w"\n' >"$w/.cargo/config"
       NEEDLE="FAIL $w/.cargo/config (line 2) names rustc"
       ;;
+    config-cargo-home-legacy-name)
+      printf '[build]\nrustc-wrapper = "/x/w"\n' >"$h/.cargo/config"
+      NEEDLE="FAIL $h/.cargo/config (line 2) names rustc"
+      ;;
+    config-below-legacy-name)
+      mkdir -p "$w/repo/rust/.cargo" && printf 'build.rustc = "/x/c"\n' >"$w/repo/rust/.cargo/config"
+      NEEDLE="FAIL $w/repo/rust/.cargo/config (line 1) names rustc"
+      ;;
     config-not-a-file)
       mkdir -p "$here/config.toml"
       NEEDLE="FAIL $here/config.toml is a cargo config this step cannot read as a file"
       ;;
     below-unlisted)
       rm "$w/sys/find" && printf '#!/bin/sh\necho "find: planted" >&2\nexit 1\n' >"$w/sys/find" && chmod +x "$w/sys/find"
-      NEEDLE="FAIL the files below $w/repo could not be listed"
+      NEEDLE="FAIL the files below $w/repo could not be listed (find exit 1)"
       ;;
     config-above-env)
       mkdir -p "$w/.cargo" && printf '[env]\nRUSTUP_TOOLCHAIN = "nightly"\n' >"$w/.cargo/config.toml"
@@ -506,6 +735,52 @@ plant() {
       mkdir -p "$here" && printf '[build]\n\n\nrustdoc = "/x/d"\n' >"$here/config.toml"
       NEEDLE="FAIL $here/config.toml (line 4) names rustc"
       ;;
+    config-tmpdir-ancestor)
+      # cargo run in a folder below TMPDIR reads this config; the working directory's walk never passes it.
+      mkdir -p "$w/tmp/.cargo" "$w/tmp/build" && printf '%b' "$rustc_line" >"$w/tmp/.cargo/config.toml"
+      EXTRA=("TMPDIR=$w/tmp/build")
+      NEEDLE="FAIL $w/tmp/.cargo/config.toml (line 2) names rustc"
+      ;;
+    config-tmpdir-physical-ancestor)
+      # TMPDIR is a link; the config is above the folder it points to, which is where cargo runs.
+      mkdir -p "$w/real/tmp" "$w/real/.cargo" && printf '%b' "$rustc_line" >"$w/real/.cargo/config.toml"
+      ln -s real/tmp "$w/tmplink"
+      EXTRA=("TMPDIR=$w/tmplink")
+      NEEDLE="FAIL $w/real/.cargo/config.toml (line 2) names rustc"
+      ;;
+    config-runner-temp-ancestor)
+      mkdir -p "$w/runner-temp/x" "$w/runner-temp/.cargo" && printf '%b' "$rustc_line" >"$w/runner-temp/.cargo/config.toml"
+      EXTRA=("RUNNER_TEMP=$w/runner-temp/x")
+      NEEDLE="FAIL $w/runner-temp/.cargo/config.toml (line 2) names rustc"
+      ;;
+    dot-cargo-link-above)
+      # A harmless config behind the link: only the link itself is refused.
+      mkdir -p "$w/cfg" && printf '[net]\nretry = 2\n' >"$w/cfg/config.toml" && ln -s cfg "$w/.cargo"
+      NEEDLE="FAIL $w/.cargo is a symbolic link"
+      ;;
+    dot-cargo-link-below)
+      mkdir -p "$w/cfg" && printf '[net]\nretry = 2\n' >"$w/cfg/config.toml" && ln -s ../../cfg "$w/repo/rust/.cargo"
+      NEEDLE="FAIL $w/repo/rust/.cargo is a symbolic link"
+      ;;
+    below-linked-folder)
+      # A linked folder (not a linked .cargo): find reaches its config only by following links.
+      mkdir -p "$w/elsewhere/.cargo" && printf '%b' "$rustc_line" >"$w/elsewhere/.cargo/config.toml"
+      ln -s ../elsewhere "$w/repo/linked"
+      NEEDLE="FAIL $w/repo/linked/.cargo/config.toml (line 2) names rustc"
+      ;;
+    below-newline-name)
+      mkdir -p "$w/repo/a"$'\n'"b/.cargo" && printf '%b' "$rustc_line" >"$w/repo/a"$'\n'"b/.cargo/config.toml"
+      NEEDLE="FAIL $w/repo/a\\nb/.cargo/config.toml (line 2) names rustc"
+      ;;
+    below-listed-missing)
+      mkdir -p "$w/repo/rust/.cargo" && ln -s nowhere "$w/repo/rust/.cargo/config.toml"
+      NEEDLE="FAIL $w/repo/rust/.cargo/config.toml is listed below $w/repo but does not exist"
+      ;;
+    below-listed-missing-here)
+      # In the working directory itself, which the walk up probes before the listing names it.
+      mkdir -p "$here" && ln -s nowhere "$here/config.toml"
+      NEEDLE="FAIL $here/config.toml is listed below $w/repo but does not exist"
+      ;;
     toolchain-file-here)
       printf '[toolchain]\nchannel = "nightly"\n' >"$w/repo/rust-toolchain.toml"
       NEEDLE="FAIL $w/repo/rust-toolchain.toml is a toolchain file"
@@ -517,6 +792,10 @@ plant() {
     toolchain-file-below-case)
       echo nightly >"$w/repo/rust/Rust-Toolchain.TOML"
       NEEDLE="FAIL $w/repo/rust/Rust-Toolchain.TOML is a toolchain file"
+      ;;
+    toolchain-file-below-bare)
+      echo nightly >"$w/repo/rust/rust-toolchain"
+      NEEDLE="FAIL $w/repo/rust/rust-toolchain is a toolchain file"
       ;;
     msrv-release)
       fake_toolchain "$h" "$FAKE_MSRV-$FAKE_HOST" 1.86.0 "$OTHER_COMMIT" "$OTHER_COMMIT" "$FAKE_HOST"
@@ -531,6 +810,11 @@ plant() {
       mv "$mtc" "$h/.rustup/toolchains/$FAKE_MSRV.1-$FAKE_HOST"
       echo "$FAKE_MSRV.1-$FAKE_HOST" >"$h/.rustup/default"
       NEEDLE="FAIL cargo is $h/.rustup/toolchains/$FAKE_MSRV.1-$FAKE_HOST/bin/cargo, not $mtc/bin/cargo, the toolchain the install step installed for rust-version $FAKE_MSRV"
+      ;;
+    msrv-host)
+      # The msrv toolchain's folder names the runner's host, but its tools report another.
+      fake_toolchain "$h" "$FAKE_MSRV-$FAKE_HOST" "$FAKE_MSRV.1" "$OTHER_COMMIT" "$OTHER_COMMIT" aarch64-unknown-linux-gnu
+      NEEDLE="FAIL cargo ($mtc/bin/cargo) reports host 'aarch64-unknown-linux-gnu', not $FAKE_HOST"
       ;;
     msrv-no-rust-version)
       printf '[package]\nname = "planted"\n# rust-version = "%s"\n' "$FAKE_MSRV" >"$w/repo/rust/Cargo.toml"
@@ -548,8 +832,12 @@ plant() {
   esac
 }
 
+# The controls: each must pass, with the ok line and no FAIL line.
+CONTROLS="stable msrv rust-version-leg config-without-refused-keys install-action-env allowed-flags-without-Z"
+
 selftest() {
   local tmp w name bad=0 n=0 control_out="" line hit want
+  local -a cextra
   for line in "$STABLE_VERSION" "$STABLE_RUSTC_COMMIT" "$STABLE_CARGO_COMMIT"; do
     if ! [[ $line =~ ^([0-9]+\.[0-9]+\.[0-9]+|[0-9a-f]{40})$ ]]; then
       echo "selftest FAIL: the pin '$line' is neither an X.Y.Z release nor a full commit"
@@ -562,21 +850,30 @@ selftest() {
   # shellcheck disable=SC2064 # the path is fixed now, on purpose
   trap "case '$tmp' in */assert-rust-toolchain.*) rm -rf -- '$tmp' ;; esac" EXIT
 
-  # The controls: each must pass, with the ok line and no FAIL line.
-  for name in stable msrv rust-version-leg config-without-refused-keys; do
+  local controls=0
+  for name in $CONTROLS; do
+    controls=$((controls + 1))
     w="$tmp/control-$name"
     world "$w"
     LEG=stable
+    cextra=()
     case "$name" in
       msrv) LEG=msrv && echo "$FAKE_MSRV-$FAKE_HOST" >"$w/home/.rustup/default" ;;
       rust-version-leg) LEG=$FAKE_MSRV && echo "$FAKE_MSRV-$FAKE_HOST" >"$w/home/.rustup/default" ;;
       config-without-refused-keys)
-        mkdir -p "$w/repo/.cargo" "$w/repo/rust/.cargo"
+        mkdir -p "$w/repo/.cargo" "$w/repo/rust/.cargo" "$w/tmp/.cargo"
         printf '[net]\nretry = 2\n# environment-free\n' >"$w/repo/.cargo/config.toml"
         printf '[term]\ncolor = "never"\n' >"$w/repo/rust/.cargo/config.toml"
+        printf '[net]\nretry = 3\n' >"$w/tmp/.cargo/config.toml"
+        ;;
+      # What dtolnay/rust-toolchain leaves in GITHUB_ENV, and a matrix leg's RUST_LEG.
+      install-action-env) cextra=("CARGO_INCREMENTAL=0" "CARGO_TERM_COLOR=always" "RUST_LEG=stable" "RUNNER_TEMP=$w/tmp") ;;
+      allowed-flags-without-Z)
+        allow_in_copy "$w" RUSTFLAGS
+        cextra=("RUSTFLAGS=-D warnings -C debuginfo=0")
         ;;
     esac
-    run_in "$w" "$LEG"
+    run_in "$w" "$LEG" ${cextra[@]+"${cextra[@]}"}
     control_out="$control_out$OUT"$'\n'
     want=stable
     if [ "$LEG" != stable ]; then want=msrv; fi
@@ -594,7 +891,11 @@ selftest() {
     w="$tmp/plant-$name"
     world "$w"
     NEEDLE=""
-    plant "$name" "$w"
+    if ! plant "$name" "$w"; then
+      echo "selftest FAIL: the plant '$name' could not be set up"
+      bad=$((bad + 1))
+      continue
+    fi
     run_in "$w" "$LEG" ${EXTRA[@]+"${EXTRA[@]}"}
     hit=""
     while IFS= read -r line; do
@@ -613,10 +914,10 @@ selftest() {
   audit_selftest "$tmp"
   bad=$((bad + AUDIT_BAD))
   if [ "$bad" -ne 0 ]; then
-    echo "assert-rust-toolchain selftest: $bad of $((n + 4 + AUDIT_N)) cases wrong"
+    echo "assert-rust-toolchain selftest: $bad of $((n + controls + AUDIT_N)) cases wrong"
     return 1
   fi
-  echo "assert-rust-toolchain selftest: all $n planted failures refused, each with its own line; the stable, msrv, rust-version-leg and harmless-config controls pass; $AUDIT_N cargo-audit cases, controls included, give the verdict planted"
+  echo "assert-rust-toolchain selftest: all $n planted failures refused, each with its own line; the $controls controls ($CONTROLS) pass; $AUDIT_N cargo-audit cases, controls included, give the verdict planted"
 }
 
 # audit_assert <X.Y.Z>: the cargo-audit the install step put in $HOME/.cargo/bin
