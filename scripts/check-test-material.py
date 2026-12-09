@@ -150,9 +150,9 @@ NAMES.
           touches no trust, channel, revocation or verification path; a hook
           that touches one moves out of the package instead. Every package
           check reads each row: it needs a reason, and an anchor `path:a` or
-          `path:a-b` (any prose may follow) naming a file under the
-          repository root that names the hook on lines a..b, or the run is
-          REFUSED, naming the row.
+          `path:a-b` of at most 40 lines (any prose may follow) naming a
+          file under the repository root that names the hook on lines a..b,
+          or the run is REFUSED, naming the row.
   import  in a shipped `.py` or `.pyi` file: `from …_channel import active` in
           any form (aliased, parenthesized, several names, `*`), and any
           `_channel.active` that is not called on the spot, the module bound
@@ -340,13 +340,17 @@ HOOK_ALLOWLIST: dict[str, dict[str, tuple[str, str]]] = {
 
 # An allowlist row's anchor: `path:line` or `path:first-last`, then any prose.
 ANCHOR = re.compile(r"(?P<path>[^\s:]+):(?P<a>[1-9][0-9]*)(?:-(?P<b>[1-9][0-9]*))?(?=$|[\s,;])")
+# The most lines an anchor's range may span: enough for a hook's definition,
+# too few to name a whole file.
+ANCHOR_SPAN_CAP = 40
 
 
 def allowlist_problems(root: str, allowlist: dict[str, dict[str, tuple[str, str]]]) -> list[str]:
     """Each row of the hook allowlist must carry a reason and an anchor,
-    `path:a` or `path:a-b`, whose file exists under the repository root and
-    names the hook on one of lines a..b: a row whose code moved, or that was
-    added without its evidence, is refused, never trusted."""
+    `path:a` or `path:a-b` spanning at most ANCHOR_SPAN_CAP lines, whose file
+    exists under the repository root and names the hook on one of lines a..b:
+    a row whose code moved, or that was added without its evidence, is
+    refused, never trusted."""
     out: list[str] = []
     real_root = os.path.realpath(root)
     for binding, rows in sorted(allowlist.items()):
@@ -360,6 +364,9 @@ def allowlist_problems(root: str, allowlist: dict[str, dict[str, tuple[str, str]
                     out.append(f"{where}: the anchor {anchor!r} is not path:line or path:first-last")
                 continue
             a, b = int(m["a"]), int(m["b"] or m["a"])
+            if on("allowlist-range") and b - a + 1 > ANCHOR_SPAN_CAP:
+                out.append(f"{where}: the anchor {anchor!r} spans {b - a + 1} lines, more than {ANCHOR_SPAN_CAP}")
+                continue
             path = os.path.join(root, m["path"])
             inside = (not os.path.isabs(m["path"])
                       and os.path.realpath(path).startswith(real_root + os.sep))
@@ -431,7 +438,7 @@ GUARDS = (
     "import", "nested", "unread-compressed", "empty", "missing-format", "key-floor",
     "go-control", "go-union", "go-walk", "go-seam-expr", "gate-result", "gate-record",
     "source-test-constraint", "source-outputs",
-    "allowlist-reason", "allowlist-anchor", "allowlist-path", "allowlist-name",
+    "allowlist-reason", "allowlist-anchor", "allowlist-range", "allowlist-path", "allowlist-name",
     "tar-irregular", "zip-unreadable", "go-outside", "go-list-failed", "usage-only", "gate-sha",
     "key-symlink", "ci-plant-changed", "decimal-split",
 )
@@ -2050,6 +2057,11 @@ def selftest() -> int:
                     ("the control row", good, None, ""),
                     ("an empty reason", (" ", good[1]), "allowlist-reason", "gives no reason"),
                     ("a malformed anchor", (good[0], "ts/src/zz-hook.ts line 2"), "allowlist-anchor", "is not path:line"),
+                    ("a range of 40 lines", (good[0], "ts/src/zz-hook.ts:1-40 (the file)"), None, ""),
+                    ("a range of 41 lines", (good[0], "ts/src/zz-hook.ts:1-41"), "allowlist-range",
+                     "spans 41 lines, more than 40"),
+                    ("a range of the whole file", (good[0], "ts/src/zz-hook.ts:1-99999"), "allowlist-range",
+                     "spans 99999 lines, more than 40"),
                     ("a missing file", (good[0], "ts/src/zz-gone.ts:2"), "allowlist-path", "is not a file under"),
                     ("the name absent at its lines", (good[0], "ts/src/zz-hook.ts:1-1"), "allowlist-name",
                      "does not name it on lines 1-1"),
