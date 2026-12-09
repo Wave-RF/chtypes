@@ -350,6 +350,17 @@ jobs:
         run: scripts/check-standalone.sh --selftest
       - name: standalone check — a bare copy builds, the linked API is absent, the suite's census
         run: scripts/check-standalone.sh --no-artifacts
+      # The run-time test of the trust the fetch layer uses by default, by
+      # name: the census above prints counts only. A -run filter that matches
+      # nothing exits 0, so the step also refuses a run without the test's own
+      # pass line (the pattern holds no character grep treats specially).
+      - name: the default trust is the pinned keys, by name
+        run: |
+          rc=0
+          (cd go && go test -count=1 -v -run '^TestDefaultTrustIsThePinnedKeys$' ./internal/ocifetch/) > "$RUNNER_TEMP/default-trust.log" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/default-trust.log"
+          [ "$rc" -eq 0 ] || { echo "::error::go test exited $rc on TestDefaultTrustIsThePinnedKeys"; exit 1; }
+          grep -q -- '^--- PASS: TestDefaultTrustIsThePinnedKeys (' "$RUNNER_TEMP/default-trust.log" || { echo "::error::TestDefaultTrustIsThePinnedKeys did not pass by name"; exit 1; }
       - name: CLI parity — this binding's chtypes command line matches the shared expectation
         run: scripts/check-cli-parity.sh go
       # The census JSON is diagnostic: it is how a failure is READ, never how a
@@ -406,6 +417,16 @@ jobs:
           python3 scripts/abi-v1/majors.py assert-identity python "$RUNNER_TEMP/abi-identity.log"
       - name: suite — the artifact tests skip by name, the rest runs
         run: scripts/check-suite.sh --no-artifacts python
+      # The run-time test of the trust the fetch layer uses by default, by
+      # name: the suite above runs -q. A renamed or missing test is refused by
+      # pytest, and the step also refuses a run without the test's own pass line.
+      - name: the default trust is the pinned keys, by name
+        run: |
+          rc=0
+          (cd python && uv run pytest -v tests/ocifetch/test_devchannel.py::test_the_default_trust_is_the_pinned_keys) > "$RUNNER_TEMP/default-trust.log" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/default-trust.log"
+          [ "$rc" -eq 0 ] || { echo "::error::pytest exited $rc on test_the_default_trust_is_the_pinned_keys"; exit 1; }
+          grep -qF -- 'test_the_default_trust_is_the_pinned_keys PASSED' "$RUNNER_TEMP/default-trust.log" || { echo "::error::test_the_default_trust_is_the_pinned_keys did not pass by name"; exit 1; }
       - name: CLI parity — this binding's chtypes command line matches the shared expectation
         run: scripts/check-cli-parity.sh python
 
