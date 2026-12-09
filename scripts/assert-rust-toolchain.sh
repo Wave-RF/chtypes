@@ -25,7 +25,9 @@
 #   - a switch after the assertion through text these rules do not read;
 #   - caches;
 #   - what the runner image holds;
-#   - a script's own choice of toolchain.
+#   - a script's own choice of toolchain;
+#   - an exported shell function (BASH_FUNC_…) written to $GITHUB_ENV, which
+#     later steps' shells import.
 #
 # WHY. scripts/check-rust-toolchain-pin.py reads the workflows, but which
 # toolchain runs is settled at run time: the environment, PATH, a rustup

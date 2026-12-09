@@ -22,7 +22,9 @@ the pull-request process's to catch. Not covered:
   - a switch after the assertion through text these rules do not read;
   - caches;
   - what the runner image holds;
-  - a script's own choice of toolchain.
+  - a script's own choice of toolchain;
+  - an exported shell function (BASH_FUNC_…) written to $GITHUB_ENV, which
+    later steps' shells import.
 
 THE TWO HALVES. scripts/assert-rust-toolchain.sh is the primary control. It runs
 as the step right after each dtolnay/rust-toolchain step and asks cargo, rustc,
@@ -125,7 +127,12 @@ fail. Those are this check's:
     its own top-level && terms (no top-level ||, no ${{ }}); a step in a job
     whose install is unconditional needs no such term, and nor does a step
     that uses them only on Rust legs when the install's `if:` is BINDING_IF
-    alone (the install runs on every Rust leg). A shared step that routes by
+    alone (the install runs on every Rust leg). "Only on Rust legs" is read
+    per leg of the job's matrix: for each leg, the step's run text with
+    `${{ matrix.KEY }}` filled in, and the scripts/ file that text names, must
+    name cargo, rustc or rustdoc on a leg whose `binding` is rust and on no
+    other. A step whose run names cargo directly, with no `if:`, uses it on
+    every leg and is refused. A shared step that routes by
     binding therefore names cargo only through a script named for the leg, or
     sits in a job that installs Rust on every leg. SCRIPT_EXEMPT names the one
     step this does not apply to, with its reason.
@@ -1457,6 +1464,10 @@ def selftest():
                   "        if: matrix.binding == 'rust'\n        run: (cd rust && cargo fetch --locked)"),
              "names cargo, rustc or rustdoc after the assertion, but its if \"matrix.binding == 'rust'\" does not carry each "
              "term of the install's if \"steps.runner_file.outputs.exists == 'true' && matrix.binding == 'rust'\"", "v1.yml"),
+            ("cargo with no if after a one-term install, in a job whose matrix holds other bindings",
+             edit("v1-abi.yml", abi_route, "      - run: cd rust && cargo test --locked\n" + abi_route),
+             "names cargo, rustc or rustdoc after the assertion, but its if None does not carry each term of the "
+             "install's if \"matrix.binding == 'rust'\"", "v1-abi.yml"),
             # -- after the assertion: a script that runs cargo
             ("always() on the Rust suite script", edit("ci.yml", suite_rust, "        if: always()\n" + suite_rust),
              "calls scripts/check-suite.sh (whose text names cargo, rustc or rustdoc) after the assertion, under the if "
