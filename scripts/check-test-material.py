@@ -115,7 +115,12 @@ THE PACKAGES, and what "shipped" means for each:
              too. Such a `.go` file FAILs by name as well: what it embeds or
              imports is never listed, so the check cannot read it. A file no
              consumer compiles belongs under testdata/ or a folder starting
-             with `_`, in a package no listed package imports;
+             with `_`, in a package no listed package imports. Exempt, not
+             read and named in the census: a `.go` file whose one
+             `//go:build` line is exactly `ignore`, Go's documented
+             convention for a file no build compiles, which the toolchain
+             never builds (no listing here sets the tag, or the run is
+             REFUSED);
            - every file the floor's `chtypes_testseams` listing compiles that
              no untagged listing does and that is not a test seam, wherever
              it lies;
@@ -210,6 +215,7 @@ per finding:
                              reason or a true anchor, a Go floor port that
                              does not list cleanly, a port listing below its
                              floor, a nested module's file outside go/, a
+                             Go listing that sets the tag `ignore`, a
                              census line naming a file not read, a failed
                              tag control, or a usage error
 
@@ -251,18 +257,19 @@ and from outside the tree, a `/v2` module's nested module, a module at another
 path replaced by a folder inside and outside the tree, a module under the
 module's path from the module cache, a vendor/ folder holding a clean copy of
 a nested module, the folders the walk skips, a file only a race build
-compiles in a `_fixtures` package a shipped file imports, a file the seams tag
+compiles in a `_fixtures` package a shipped file imports, a file whose
+constraint is exactly `ignore` and forms that are not, a file the seams tag
 merely enables and a `_fixtures` package only it imports, tagged files that
 must pass and a missing seams file; every refusal path (a tar member that is
 neither a file, a folder nor a link, a zip member the reader cannot
 decompress, a Go file outside the module, a floor port that does not list
-cleanly, a port listing below its floor, a census line naming a file not
-read, a package given outside `--only`, a gate `--sha` that is not a commit,
-a key file that is a link, a CI plant that changed nothing, a decimal run
-split by a value over 255); the source rules; the gate; the CI plants; and
-`--sums`. Each plant must change its target (its package's sha256
-differs from the control's, the needle is in the planted bytes and not in the
-control's) and flip the verdict. Then every guard is deleted in turn and at
+cleanly, a port listing below its floor, a listing that sets the tag
+`ignore`, a census line naming a file not read, a package given outside
+`--only`, a gate `--sha` that is not a commit, a key file that is a link, a
+CI plant that changed nothing, a decimal run split by a value over 255); the
+source rules; the gate; the CI plants; and `--sums`. Each plant must change
+its target (its package's sha256 differs from the control's, the needle is in
+the planted bytes and not in the control's) and flip the verdict. Then every guard is deleted in turn and at
 least one of its plants must go red. Last, the script runs itself as CI runs
 it, on a control, a plant and an empty package, and its exit status and last
 line must agree.
@@ -491,6 +498,7 @@ GUARDS = (
     "import", "nested", "unread-compressed", "empty", "missing-format", "key-floor",
     "go-control", "go-union", "go-ports", "go-port-list", "go-list-e", "go-walk", "go-seam-expr", "go-tag-read",
     "go-census-read", "go-nested-module", "go-nested-replace", "go-mod-readonly", "go-listed-dirs", "go-unlisted",
+    "go-ignore-exempt", "go-ignore-tag",
     "gate-result", "gate-record",
     "source-test-constraint", "source-outputs",
     "allowlist-reason", "allowlist-anchor", "allowlist-range", "allowlist-path", "allowlist-name",
@@ -1192,19 +1200,28 @@ def go_listed_dir_files(dirs: set[str], real_root: str) -> set[str]:
 GO_EXPR_TOKEN = re.compile(r"\s*(\(|\)|&&|\|\||!|[A-Za-z0-9_.]+)")
 
 
-def requires_seams_tag(expr: str) -> bool:
-    """Whether a `//go:build` expression is the seams tag alone, or a
-    conjunction (`&&`) one of whose terms is: the only shapes that compile on
-    no platform without the tag. Anything else that mentions the tag
-    (`chtypes_testseams || windows`, `!chtypes_testseams`) is not a seam."""
+def go_expr_tokens(expr: str) -> list[str] | None:
+    """A `//go:build` expression's tokens, or None when it holds anything
+    that is not one."""
     toks: list[str] = []
     i, text = 0, expr.strip()
     while i < len(text):
         m = GO_EXPR_TOKEN.match(text, i)
         if not m:
-            return False
+            return None
         toks.append(m.group(1))
         i = m.end()
+    return toks
+
+
+def requires_seams_tag(expr: str) -> bool:
+    """Whether a `//go:build` expression is the seams tag alone, or a
+    conjunction (`&&`) one of whose terms is: the only shapes that compile on
+    no platform without the tag. Anything else that mentions the tag
+    (`chtypes_testseams || windows`, `!chtypes_testseams`) is not a seam."""
+    toks = go_expr_tokens(expr)
+    if toks is None:
+        return False
 
     def implies(t: list[str]) -> bool:
         while len(t) >= 2 and t[0] == "(":
@@ -1250,7 +1267,38 @@ def is_seam(path: str) -> bool:
     return c is not None and requires_seams_tag(c)
 
 
-def read_go_package(go_dir: str, problems: list[str]) -> Package | None:
+GO_PACKAGE_CLAUSE = re.compile(r"^package\s")
+
+
+def go_never_built(path: str) -> bool:
+    """Whether a `.go` file's constraint is exactly `//go:build ignore`, Go's
+    documented convention for a file no build compiles. Read strictly: every
+    line before the package clause is blank or a `//` comment, exactly one
+    of them is a `//go:build` line, and its expression's tokens (by the
+    parser requires_seams_tag uses) are the single tag `ignore`. A `/* */`
+    comment there, a second constraint, or any other expression (`ignore ||
+    linux`, `ignore && x`, `!ignore`, `(ignore)`) is read like any other."""
+    if not on("go-ignore-exempt") or private_name(path) or not path.endswith(".go"):
+        return False
+    try:
+        text = read_public(path).decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+    exprs: list[str] = []
+    for line in text.splitlines():
+        s = line.strip()
+        if GO_PACKAGE_CLAUSE.match(s):
+            return len(exprs) == 1 and go_expr_tokens(exprs[0]) == ["ignore"]
+        if s and not s.startswith("//"):
+            return False
+        m = GO_BUILD_LINE.match(s)
+        if m:
+            exprs.append(m.group(1))
+    return False
+
+
+def read_go_package(go_dir: str, problems: list[str], tag_sets: tuple[str, ...] = GO_TAG_SETS) -> Package | None:
+    """`tag_sets` stands in for GO_TAG_SETS in the selftest only."""
     label = f"go:{os.path.basename(os.path.normpath(go_dir))}"
     pkg = Package("go", label)
     if not os.path.isfile(os.path.join(go_dir, "go.mod")):
@@ -1266,10 +1314,16 @@ def read_go_package(go_dir: str, problems: list[str]) -> Package | None:
     # Every port, with each tag set: then the floor's tagged listings, which
     # find the test seams. The listings run in parallel; each is one `go list`.
     ports = go_ports(go_dir, problems)
-    configs = [(goos, goarch, tags) for goos, goarch in ports for tags in GO_TAG_SETS]
+    configs = [(goos, goarch, tags) for goos, goarch in ports for tags in tag_sets]
     if not on("go-union"):
         configs = configs[:1]
     tagged_configs = [("linux", "amd64", tags) for tags in (SEAMS_TAG, "chtypes_linked," + SEAMS_TAG)]
+    # The `//go:build ignore` exemption holds only while no listing sets the
+    # tag.
+    ignore_sets = sorted({t for _, _, t in configs + tagged_configs if "ignore" in t.split(",")})
+    if ignore_sets and on("go-ignore-tag"):
+        problems.append(f"{label}: a listing sets the tag `ignore` (tags=[{'], ['.join(ignore_sets)}]), so a file "
+                        "whose //go:build line is exactly `ignore` is no longer one no build compiles")
     with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 1)) as pool:
         listings = list(pool.map(lambda c: go_list(go_dir, *c), configs + tagged_configs))
     tagged: set[str] = set()
@@ -1295,7 +1349,7 @@ def read_go_package(go_dir: str, problems: list[str]) -> Package | None:
         packages |= {p.get("ImportPath", "") for p in ls.pkgs}
         compiled |= go_files(ls.pkgs, GO_COMPILED_FIELDS)
     pkg.census_extra.append(
-        f"census: go listed {len(ports)} ports x {len(GO_TAG_SETS)} tag sets ({len(configs)} listings): "
+        f"census: go listed {len(ports)} ports x {len(tag_sets)} tag sets ({len(configs)} listings): "
         f"{len(configs) - len(not_clean)} clean"
         + (f", {len(not_clean)} not clean (" + ", ".join(
             f"{ls.where} " + ("the command failed" if ls.failed else f"{len(ls.errors)} errors")
@@ -1312,6 +1366,10 @@ def read_go_package(go_dir: str, problems: list[str]) -> Package | None:
         walked |= go_listed_dir_files(listed_dirs, real_root)
     tag_read = tag_only - seams if on("go-tag-read") else set()
     extra = (walked | tag_read) - compiled - seams
+    # A file no listing compiles whose //go:build line is exactly `ignore`:
+    # no build compiles it, so it is neither read nor flagged.
+    exempt = {p for p in extra - tagged if go_never_built(p)}
+    extra -= exempt
     rel = lambda p: os.path.relpath(p, real_root)  # noqa: E731
     if tag_only - seams:
         pkg.census_extra.append(
@@ -1323,10 +1381,20 @@ def read_go_package(go_dir: str, problems: list[str]) -> Package | None:
     pkg.census_extra.append(
         f"census: go {len(extra)} non-test files no listing compiles, read anyway"
         + (": " + ", ".join(sorted(rel(p) for p in extra)) if extra else ""))
+    pkg.census_extra.append(
+        f"census: go {len(exempt)} files whose //go:build line is exactly `ignore` (no build compiles them), "
+        "exempt, not read" + (": " + ", ".join(sorted(rel(p) for p in exempt)) if exempt else ""))
     # A .go file no listing compiles: what it embeds or imports is never
     # listed, so it cannot be read. It FAILs by name.
     if on("go-unlisted"):
-        pkg.flagged += [(rel(p), "not-compiled-by-any-listing") for p in sorted(extra) if p.endswith(".go")]
+        unlisted = [p for p in sorted(extra) if p.endswith(".go")]
+        pkg.flagged += [(rel(p), "not-compiled-by-any-listing") for p in unlisted]
+        if unlisted:
+            pkg.census_extra.append(
+                f"census: go {len(unlisted)} .go files no listing compiles, each a FAIL by name: what such a file "
+                "embeds or imports is never listed, so this check cannot read it. Give a file no build compiles "
+                "the single line `//go:build ignore`, or move it under testdata/ or a folder starting with `_` "
+                "that no shipped package imports")
     in_tree = sorted(os.path.relpath(d, go_dir) for d, _, names in os.walk(go_dir)
                      if "go.mod" in names and os.path.realpath(d) != real_root)
     pkg.census_extra.append(
@@ -2184,6 +2252,29 @@ def plants() -> list[Plant]:
                                     "_fixtures/k.hex": th.encode() + b"\n"}),
                    b"//go:embed k.hex", "FAIL", ("_fixtures/zz_race.go go-file not-compiled-by-any-listing -",),
                    ("go-listed-dirs",)))
+    # A file whose //go:build line is exactly `ignore` is exempt: not read,
+    # not flagged, named in the census. Any other form is read and, if no
+    # listing compiles it, flagged: `ignore || linux` (linux compiles it),
+    # `ignore || chtypes_extra` (nothing does), `ignore` inside a /* */
+    # comment above a `race` constraint (only a race build does), `tools`.
+    P.append(Plant("Go: a file whose //go:build line is exactly `ignore`, holding a switch, passes", "go",
+                   {"p/gen.go": b"// A generator.\n//go:build ignore\n\npackage main\n\n// see UseDevChannelForTests\n"},
+                   b"UseDevChannelForTests", "PASS",
+                   ("census: go 1 files whose //go:build line is exactly `ignore` (no build compiles them), exempt, "
+                    "not read: p/gen.go", "census: go 0 non-test files no listing compiles", " 0 hits"),
+                   ("go-ignore-exempt",)))
+    for label, line, names in (
+            ("`ignore || linux`", b"//go:build ignore || linux\n", (f"p/zz.go:5 key hex {kt}",)),
+            ("`ignore || chtypes_extra`", b"//go:build ignore || chtypes_extra\n",
+             (f"p/zz.go:5 key hex {kt}", "p/zz.go go-file not-compiled-by-any-listing -")),
+            ("`ignore` in a /* */ comment above `race`", b"/*\n//go:build ignore\n*/\n//go:build race\n",
+             (f"p/zz.go:8 key hex {kt}", "p/zz.go go-file not-compiled-by-any-listing -")),
+    ):
+        P.append(Plant(f"Go: a file under {label} holding the key", "go",
+                       {"p/zz.go": line + b"\npackage p\n\nconst k = \"" + th.encode() + b"\"\n"},
+                       th.encode(), "FAIL", names, ()))
+    P.append(Plant("Go: a file under `//go:build tools`", "go", {"tools.go": b"//go:build tools\n\npackage tools\n"},
+                   b"//go:build tools", "FAIL", ("tools.go go-file not-compiled-by-any-listing -",), ("go-unlisted",)))
     # A file only a darwin build embeds: no walk reads a .txt, so only the
     # darwin listing names it.
     P.append(Plant("Go: a file embedded only on darwin holding the key", "go",
@@ -2474,6 +2565,16 @@ def selftest() -> int:
         go_ports(controls["go"], probs, text=few)
         DISABLED.discard("go-port-list")
         mutant("go-port-list", not probs, "a port listing naming 4 ports")
+        # A listing that sets the tag `ignore` is refused, naming it.
+        probs = []
+        read_go_package(controls["go"], probs, tag_sets=GO_TAG_SETS + ("ignore",))
+        said = "a listing sets the tag `ignore` (tags=[ignore])"
+        expect(len(probs) == 1 and said in probs[0], f"go: a listing with -tags ignore is refused: {probs}")
+        DISABLED.add("go-ignore-tag")
+        probs = []
+        read_go_package(controls["go"], probs, tag_sets=GO_TAG_SETS + ("ignore",))
+        DISABLED.discard("go-ignore-tag")
+        mutant("go-ignore-tag", not any(said in p for p in probs), "a listing with -tags ignore")
         # All five at once, and a missing format.
         r = run_check(root, controls, None)
         expect(r.verdict == "PASS", f"all five: {r.verdict}\n{r.output()}")
