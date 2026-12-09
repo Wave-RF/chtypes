@@ -9,12 +9,14 @@ package ocifetch
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -79,6 +81,82 @@ func TestDevChannelPinsTheStagingBaseAndKey(t *testing.T) {
 	}
 	if ChannelName() != "v2-dev" || ABI() != 2 {
 		t.Errorf("the active contract is %s, abi %d", ChannelName(), ABI())
+	}
+}
+
+// The trust each channel's fetch path uses by default, against key ids written
+// here by hand: the dev channel trusts the staging key alone; the release list,
+// the v1 contract and the production-v2 channel exactly the release key. Each
+// channel is read as the fetch layer reads it at run time (its own key list,
+// and the trusted keys resolveOptions builds for a call with no options); each
+// id is derived from the key's bytes as well as read from the list; and each
+// whole list is compared, so a key appended at load fails. A release key
+// changes only with these pins and scripts/fetch-v1/gen-constants.py's
+// PINNED_RELEASE_KEY_IDS.
+func TestDefaultTrustIsThePinnedKeys(t *testing.T) {
+	stagingKeyIDs := []string{"824345f9bcf8e5bf"}
+	releaseKeyIDs := []string{"deb275922dbff76e"}
+	idOf := func(key []byte) string {
+		sum := sha256.Sum256(key)
+		return hex.EncodeToString(sum[:8])
+	}
+	// The ids a list declares, and the ids derived from its keys' bytes.
+	listed := func(keys []ReleaseKey) (declared, derived []string) {
+		for _, k := range keys {
+			raw, err := hex.DecodeString(k.Ed25519Hex)
+			if err != nil {
+				t.Fatalf("key %s is not hex: %v", k.KeyID, err)
+			}
+			declared = append(declared, k.KeyID)
+			derived = append(derived, idOf(raw))
+		}
+		return declared, derived
+	}
+	check := func(what string, got, want []string) {
+		t.Helper()
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: key ids %v, want exactly %v", what, got, want)
+		}
+	}
+
+	declared, derived := listed(ReleaseKeys)
+	check("the release list, as declared", declared, releaseKeyIDs)
+	check("the release list, derived from its keys", derived, releaseKeyIDs)
+
+	for _, c := range []struct {
+		name string
+		use  func() func()
+		want []string
+	}{
+		{"the dev channel", UseDevChannelForTests, stagingKeyIDs},
+		{"the v1 contract", UseFetchV1ForTests, releaseKeyIDs},
+		{"the production-v2 channel", UseProdV2ForTests, releaseKeyIDs},
+	} {
+		restore := c.use()
+		for _, k := range []string{EnvBasesName, EnvTrustedKeysName, EnvAllowUnsignedName, EnvCacheName, EnvCacheStrictName, EnvOfflineName} {
+			t.Setenv(k, "")
+		}
+		declared, derived := listed(active().keys)
+		check(c.name+"'s key list, as declared", declared, c.want)
+		check(c.name+"'s key list, derived from its keys", derived, c.want)
+		ro, err := resolveOptions(nil)
+		restore()
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		var trusted []string
+		for _, k := range ro.trustedKeys {
+			trusted = append(trusted, idOf(k))
+		}
+		check(c.name+"'s trusted keys for a call with no options", trusted, c.want)
+	}
+
+	// The production-v2 channel trusts exactly the release list, key for key.
+	restore := UseProdV2ForTests()
+	prod := slices.Clone(active().keys)
+	restore()
+	if !slices.Equal(prod, ReleaseKeys) {
+		t.Errorf("the production-v2 channel's key list is not the release list")
 	}
 }
 
