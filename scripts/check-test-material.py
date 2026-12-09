@@ -57,7 +57,11 @@ Not covered:
   - a Go build with `-tags chtypes_testseams`, which is a deliberate opt-in
     (every selector behind it still refuses outside a test binary);
   - Go `_test.go` files and `testdata/` in the module zip, which the Go
-    toolchain never compiles into a consumer's build;
+    toolchain never compiles into a consumer's build (a `testdata/` package
+    that shipped code imports is read);
+  - for Go, what a file only a configuration outside the listing compiles (a
+    tag of the consumer's own, cgo off, `-race`) embeds, or imports from a
+    folder the walk skips: the walk reads that file, but not those;
   - encodings outside ENCODINGS: UTF-16, XOR or other obfuscation, a key split
     across files, data compressed inside another format (a PNG, a PDF stream);
   - a decimal key array with a number between its elements, such as one inside
@@ -82,22 +86,41 @@ THE PACKAGES, and what "shipped" means for each:
          that file, and docs.rs builds from it.
   go     Go has no package file: the module zip is the whole go/ tree, test
          source included by design, and the Go toolchain compiles only part of
-         it. So shipped means what a consumer's build can compile: every file
-         `go list -deps` names for the module's own packages on linux/amd64,
-         linux/arm64 and darwin/arm64, each with no tag and with
-         `chtypes_linked` (Go, C, header, assembly, syso and embedded files),
-         plus go.mod, plus every other non-test source file (GO_SOURCE_EXTS)
-         found by walking go/ the way `./...` does (testdata/, folders
-         starting with `_` or `.`, and nested modules skipped), whether or not
-         a listed platform compiles it, so a package that only another
-         platform builds is read too; less the test seams: the files the
-         listing compiles only when `chtypes_testseams` is set AND whose own
-         `//go:build` line requires it (the tag alone, or a conjunction `&&`
-         with it as a term), so they compile on no platform without the tag.
-         A file the tag merely enables (`chtypes_testseams || windows`) is
-         read like any other. The tag control: at least one such file must
-         exist, and the listing must place every one of them outside every
-         untagged build, or the run is REFUSED.
+         it. So shipped means what a consumer's build can compile, the union
+         of:
+           - every file `go list -e -deps ./...` names (Go, C, header,
+             assembly, syso and embedded files) for the module's own
+             packages, and for the packages of a nested module (one whose
+             path lies under the module's) that they import, on every port
+             `go tool dist list` names, each with no tag and with
+             `chtypes_linked`, cgo on. So a file only one port compiles is
+             read, and with it what only that file embeds or imports, from a
+             `_…` or `testdata/` folder too. A port that does not list
+             cleanly (a package it needs has no file for that port) is one a
+             consumer's build cannot compile the module for: the census
+             counts it, and what it did list is read. The floor, linux/amd64,
+             linux/arm64 and darwin/arm64, must list cleanly, the port
+             listing must name at least GO_PORT_COUNT_FLOOR ports, and a
+             nested module's files must lie inside go/, or the run is
+             REFUSED;
+           - go.mod;
+           - every other non-test source file (GO_SOURCE_EXTS) found by
+             walking go/ the way `./...` does (testdata/, folders starting
+             with `_` or `.`, and nested modules skipped), so a file only
+             another build configuration compiles (a tag of the consumer's
+             own, cgo off) is read too;
+           - every file the floor's `chtypes_testseams` listing compiles that
+             no untagged listing does and that is not a test seam, wherever
+             it lies;
+         less the test seams: the files the listing compiles only when
+         `chtypes_testseams` is set AND whose own `//go:build` line requires
+         it (the tag alone, or a conjunction `&&` with it as a term), so they
+         compile on no platform without the tag. A file the tag merely
+         enables (`chtypes_testseams || windows`) is read like any other. The
+         tag control: at least one such file must exist, and the listing must
+         place every one of them outside every untagged build, or the run is
+         REFUSED. Every file a census line names as read must have been
+         read, or the run is REFUSED.
 
 Every member is read as bytes; nothing is parsed as a language except a
 shipped `.py` file for the import rule (Python's own `ast`; a file it cannot
@@ -177,8 +200,11 @@ per finding:
   exit 2  VERDICT: REFUSED   no hit, but a missing, unreadable, empty or
                              unknown package, a key set below its floor or
                              malformed, a hook allowlist row without its
-                             reason or a true anchor, a failed `go list`, a
-                             failed tag control, or a usage error
+                             reason or a true anchor, a Go floor port that
+                             does not list cleanly, a port listing below its
+                             floor, a nested module's file outside go/, a
+                             census line naming a file not read, a failed
+                             tag control, or a usage error
 
 The last line is always the verdict, and the exit status always matches it.
 An unexpected error is REFUSED, with its traceback.
@@ -210,14 +236,20 @@ passes; a key plant, a switch plant and an empty package per format; a plant
 per key class, per encoding and per name rule; nested archives, an archive two
 levels deep and a member compressed with xz; every hook and import rule form;
 each hook allowlist row rule; Go's untagged, linked-only, darwin-only and
-windows-only files, a file only darwin embeds, a windows-only package, the
-folders the walk skips, a file the seams tag merely enables, tagged files that
+windows-only files, a file only darwin embeds, a windows-only package, what
+only a windows file embeds or imports (from `_fixtures/` and `testdata/`), a
+file only a tag of its own compiles, a port that does not list cleanly and
+one where a single package cannot load, a nested module imported from inside
+and from outside the tree, the folders the walk skips, a file the seams tag
+merely enables and a `_fixtures` package only it imports, tagged files that
 must pass and a missing seams file; every refusal path (a tar member that is
 neither a file, a folder nor a link, a zip member the reader cannot
-decompress, a Go file outside the module, a failed `go list`, a package given
-outside `--only`, a gate `--sha` that is not a commit, a key file that is a
-link, a CI plant that changed nothing, a decimal run split by a value over
-255); the source rules; the gate; the CI plants; and `--sums`. Each plant must change its target (its package's sha256
+decompress, a Go file outside the module, a floor port that does not list
+cleanly, a port listing below its floor, a census line naming a file not
+read, a package given outside `--only`, a gate `--sha` that is not a commit,
+a key file that is a link, a CI plant that changed nothing, a decimal run
+split by a value over 255); the source rules; the gate; the CI plants; and
+`--sums`. Each plant must change its target (its package's sha256
 differs from the control's, the needle is in the planted bytes and not in the
 control's) and flip the verdict. Then every guard is deleted in turn and at
 least one of its plants must go red. Last, the script runs itself as CI runs
@@ -245,6 +277,7 @@ import traceback
 import zipfile
 import zlib
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 try:
@@ -398,8 +431,11 @@ HOOK_NAME = re.compile(
     rb"(?:ForTest|_[Ff][Oo][Rr]_[Tt][Ee][Ss][Tt])"
     rb"[A-Za-z0-9_]*")
 
-# Go: the platforms and tag sets a consumer builds, and the seams tag.
-GO_PLATFORMS = (("linux", "amd64"), ("linux", "arm64"), ("darwin", "arm64"))
+# Go: the ports that must list cleanly (the floor; every other port `go tool
+# dist list` names is listed too), the fewest ports that listing may name
+# (go1.27 names 47), the tag sets a consumer builds with, and the seams tag.
+GO_FLOOR_PORTS = (("linux", "amd64"), ("linux", "arm64"), ("darwin", "arm64"))
+GO_PORT_COUNT_FLOOR = 40
 GO_TAG_SETS = ("", "chtypes_linked")
 SEAMS_TAG = "chtypes_testseams"
 GO_COMPILED_FIELDS = ("GoFiles", "CgoFiles", "CFiles", "CXXFiles", "MFiles", "HFiles", "FFiles",
@@ -441,7 +477,8 @@ GUARDS = (
     "name", "key-hex", "key-hex-in-order", "key-0x", "key-decimal", "key-base64",
     "key-base64-in-order", "key-raw", "key-id", "key-id-in-order", "switch", "hook",
     "import", "nested", "unread-compressed", "empty", "missing-format", "key-floor",
-    "go-control", "go-union", "go-walk", "go-seam-expr", "go-tag-read", "go-census-read", "go-nested-module",
+    "go-control", "go-union", "go-ports", "go-port-list", "go-list-e", "go-walk", "go-seam-expr", "go-tag-read",
+    "go-census-read", "go-nested-module",
     "gate-result", "gate-record",
     "source-test-constraint", "source-outputs",
     "allowlist-reason", "allowlist-anchor", "allowlist-range", "allowlist-path", "allowlist-name",
@@ -983,19 +1020,71 @@ def read_archive_package(fmt: str, path: str, problems: list[str]) -> Package | 
 # ---------------------------------------------------------------- Go
 
 
-def go_list(go_dir: str, goos: str, goarch: str, tags: str, problems: list[str]) -> list[dict] | None:
-    fields = ",".join(("ImportPath", "Name", "Dir", "Module") + GO_COMPILED_FIELDS)
-    cmd = ["go", "list", "-deps", f"-json={fields}", f"-tags={tags}", "./..."]
-    env = dict(os.environ, GOOS=goos, GOARCH=goarch, CGO_ENABLED="1", GOFLAGS="", GOWORK="off")
+def go_env(**extra: str) -> dict[str, str]:
+    """The go command's environment: no GOFLAGS (a tag never comes from it)
+    and no workspace, so the module is read as a consumer receives it."""
+    return dict(os.environ, GOFLAGS="", GOWORK="off", **extra)
+
+
+def go_ports(go_dir: str, problems: list[str], text: str | None = None) -> list[tuple[str, str]]:
+    """Every port the go command builds for, as `go tool dist list` names
+    them, the floor first. Naming fewer than GO_PORT_COUNT_FLOOR is refused,
+    so a changed or failed listing cannot shrink the matrix unseen. `text`
+    stands in for the command's output in the selftest only."""
+    why = ""
+    if text is None:
+        try:
+            p = subprocess.run(["go", "tool", "dist", "list"], cwd=go_dir, env=go_env(),
+                               capture_output=True, text=True, timeout=600)
+            text = p.stdout
+            why = f", and exited {p.returncode}" if p.returncode else ""
+        except (OSError, subprocess.TimeoutExpired) as e:
+            text, why = "", f", and could not run ({e.__class__.__name__}: {e})"
+    found = {(m[1], m[2]) for m in re.finditer(r"(?m)^([a-z0-9]+)/([a-z0-9]+)\s*$", text)}
+    if on("go-port-list") and (why or len(found) < GO_PORT_COUNT_FLOOR):
+        problems.append(f"go: `go tool dist list` named {len(found)} ports{why}; the floor is {GO_PORT_COUNT_FLOOR}")
+    if not on("go-ports"):
+        return list(GO_FLOOR_PORTS)
+    return list(GO_FLOOR_PORTS) + sorted(found - set(GO_FLOOR_PORTS))
+
+
+@dataclass
+class GoListing:
+    """One `go list -e -deps` run: the packages read (the module's own, and a
+    nested module's), each error it reported, and why the command itself
+    failed, if it did."""
+    goos: str
+    goarch: str
+    tags: str
+    pkgs: list[dict] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+    failed: str = ""
+
+    @property
+    def where(self) -> str:
+        return f"{self.goos}/{self.goarch} tags=[{self.tags}]"
+
+    @property
+    def clean(self) -> bool:
+        return not self.failed and not self.errors
+
+
+def go_list(go_dir: str, goos: str, goarch: str, tags: str) -> GoListing:
+    """`go list -e -deps ./...` for one port and tag set. With -e a package
+    that cannot load is still listed, with its Error, and each package that
+    imports it with DepsErrors; both are collected, never raised."""
+    ls = GoListing(goos, goarch, tags)
+    fields = ",".join(("ImportPath", "Name", "Dir", "Module", "Error", "DepsErrors") + GO_COMPILED_FIELDS)
+    cmd = ["go", "list"] + (["-e"] if on("go-list-e") else []) + ["-deps", f"-json={fields}", f"-tags={tags}", "./..."]
+    env = go_env(GOOS=goos, GOARCH=goarch, CGO_ENABLED="1")
     try:
         p = subprocess.run(cmd, cwd=go_dir, env=env, capture_output=True, text=True, timeout=600)
     except (OSError, subprocess.TimeoutExpired) as e:
-        problems.append(f"go: `go list` could not run for {goos}/{goarch} tags=[{tags}] ({e.__class__.__name__}: {e})")
-        return None
-    if p.returncode != 0 and on("go-list-failed"):
-        err = " | ".join(p.stderr.strip().splitlines()[:5])
-        problems.append(f"go: `go list` exited {p.returncode} for {goos}/{goarch} tags=[{tags}]: {err}")
-        return None
+        ls.failed = f"could not run ({e.__class__.__name__}: {e})"
+        return ls
+    if p.returncode != 0:
+        ls.failed = f"exited {p.returncode}: " + " | ".join(p.stderr.strip().splitlines()[:5])
+        return ls
     dec = json.JSONDecoder()
     s, i, out = p.stdout, 0, []
     try:
@@ -1007,8 +1096,14 @@ def go_list(go_dir: str, goos: str, goarch: str, tags: str, problems: list[str])
             obj, i = dec.raw_decode(s, i)
             out.append(obj)
     except json.JSONDecodeError as e:
-        problems.append(f"go: `go list` printed JSON this check cannot read for {goos}/{goarch} ({e})")
-        return None
+        ls.failed = f"printed JSON this check cannot read ({e})"
+        return ls
+    for o in out:
+        errs = ([o["Error"]] if o.get("Error") else []) + list(o.get("DepsErrors") or [])
+        for e in errs:
+            text = f"{o.get('ImportPath', '?')}: {(e or {}).get('Err', e)}"
+            if text not in ls.errors:
+                ls.errors.append(text)
     # The module's own packages, and those of a module whose path lies under
     # its path (a nested module): a consumer's build compiles a nested module
     # this module imports, from that module's own copy.
@@ -1021,12 +1116,15 @@ def go_list(go_dir: str, goos: str, goarch: str, tags: str, problems: list[str])
         path = mod.get("Path") or ""
         return on("go-nested-module") and any(m and (path == m or path.startswith(m + "/")) for m in mains)
 
-    return [o for o in out if ours(o)]
+    ls.pkgs = [o for o in out if ours(o)]
+    return ls
 
 
 def go_files(pkgs: list[dict], fields: tuple[str, ...]) -> set[str]:
     out = set()
     for p in pkgs:
+        if not p.get("Dir"):
+            continue  # a package that could not be found: it has no files
         for f in fields:
             for name in p.get(f) or ():
                 out.add(os.path.normpath(os.path.join(os.path.realpath(p["Dir"]), name)))
@@ -1125,24 +1223,42 @@ def read_go_package(go_dir: str, problems: list[str]) -> Package | None:
     compiled: set[str] = set()
     listed_any = False
     nested: set[str] = set()  # the nested modules whose packages are read
-    for goos, goarch in GO_PLATFORMS:
-        for tags in GO_TAG_SETS:
-            if not on("go-union") and (goos, goarch, tags) != (GO_PLATFORMS[0] + (GO_TAG_SETS[0],)):
-                continue
-            pkgs = go_list(go_dir, goos, goarch, tags, problems)
-            if pkgs is None:
-                continue
-            listed_any = listed_any or bool(pkgs)
-            nested |= {p["Module"].get("Path", "") for p in pkgs if not p["Module"].get("Main")}
-            files = go_files(pkgs, GO_COMPILED_FIELDS)
-            pkg.census_extra.append(f"census: go {goos}/{goarch} tags=[{tags}] {len(pkgs)} packages, {len(files)} files compiled")
-            compiled |= files
+    # Every port, with each tag set: then the floor's tagged listings, which
+    # find the test seams. The listings run in parallel; each is one `go list`.
+    ports = go_ports(go_dir, problems)
+    configs = [(goos, goarch, tags) for goos, goarch in ports for tags in GO_TAG_SETS]
+    if not on("go-union"):
+        configs = configs[:1]
+    tagged_configs = [("linux", "amd64", tags) for tags in (SEAMS_TAG, "chtypes_linked," + SEAMS_TAG)]
+    with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 1)) as pool:
+        listings = list(pool.map(lambda c: go_list(go_dir, *c), configs + tagged_configs))
     tagged: set[str] = set()
-    for tags in (SEAMS_TAG, "chtypes_linked," + SEAMS_TAG):
-        pkgs = go_list(go_dir, "linux", "amd64", tags, problems)
-        if pkgs is not None:
-            nested |= {p["Module"].get("Path", "") for p in pkgs if not p["Module"].get("Main")}
-            tagged |= go_files(pkgs, GO_COMPILED_FIELDS)
+    not_clean: list[GoListing] = []
+    packages: set[str] = set()
+    for i, ls in enumerate(listings):
+        if not ls.clean:
+            # A port that does not list cleanly is one a consumer's build
+            # cannot compile this module for: counted, not refused, unless it
+            # is the floor (or a tagged listing, which runs on the floor).
+            if (ls.goos, ls.goarch) in GO_FLOOR_PORTS and on("go-list-failed"):
+                problems.append(f"go: `go list` for {ls.where} did not list cleanly: "
+                                + (ls.failed or " | ".join(ls.errors[:5])))
+            if i < len(configs):
+                not_clean.append(ls)
+        nested |= {p["Module"].get("Path", "") for p in ls.pkgs if not p["Module"].get("Main")}
+        if i >= len(configs):
+            tagged |= go_files(ls.pkgs, GO_COMPILED_FIELDS)
+            continue
+        listed_any = listed_any or bool(ls.pkgs)
+        packages |= {p.get("ImportPath", "") for p in ls.pkgs}
+        compiled |= go_files(ls.pkgs, GO_COMPILED_FIELDS)
+    pkg.census_extra.append(
+        f"census: go listed {len(ports)} ports x {len(GO_TAG_SETS)} tag sets ({len(configs)} listings): "
+        f"{len(configs) - len(not_clean)} clean"
+        + (f", {len(not_clean)} not clean (" + ", ".join(
+            f"{ls.where} " + ("the command failed" if ls.failed else f"{len(ls.errors)} errors")
+            for ls in not_clean) + ")" if not_clean else "")
+        + f"; {len(packages)} packages, {len(compiled)} files compiled in their union")
     tag_only = tagged - compiled
     seams = {f for f in tag_only if is_seam(f)}
     # Read beyond the listing: every non-test file the walk finds, and every
@@ -1160,7 +1276,7 @@ def read_go_package(go_dir: str, problems: list[str]) -> Package | None:
         "census: go test seams (compiled only with -tags " + SEAMS_TAG + ", excluded): "
         + (", ".join(sorted(rel(p) for p in seams)) if seams else "none"))
     pkg.census_extra.append(
-        f"census: go {len(extra)} non-test files no listed platform compiles, read anyway"
+        f"census: go {len(extra)} non-test files no listing compiles, read anyway"
         + (": " + ", ".join(sorted(rel(p) for p in extra)) if extra else ""))
     in_tree = sorted(os.path.relpath(d, go_dir) for d, _, names in os.walk(go_dir)
                      if "go.mod" in names and os.path.realpath(d) != real_root)
@@ -1950,6 +2066,11 @@ def plants() -> list[Plant]:
             ("Go: a linked-only file holding the key", b"//go:build chtypes_linked && linux\n\npackage p\n\nconst k = \"" + th.encode() + b"\"\n",
              th.encode(), "FAIL", (f"p/zz.go:5 key hex {kt}",), ("go-union",)),
             ("Go: a windows-only file holding the key", b"//go:build windows\n\npackage p\n\nconst k = \"" + th.encode() + b"\"\n",
+             th.encode(), "FAIL", (f"p/zz.go:5 key hex {kt}",), ()),
+            # Only a build that sets a tag of its own compiles this file: the
+            # listing names it on no port, and the walk reads it.
+            ("Go: a file only a tag no port sets compiles, holding the key",
+             b"//go:build chtypes_extra\n\npackage p\n\nconst k = \"" + th.encode() + b"\"\n",
              th.encode(), "FAIL", (f"p/zz.go:5 key hex {kt}",), ("go-walk",)),
             ("Go: a test-seams file holding the key passes", b"//go:build chtypes_testseams\n\npackage p\n\nconst k2 = \"" + th.encode() + b"\"\n",
              th.encode(), "PASS", ("p/seams.go, p/zz.go",), ()),
@@ -1962,10 +2083,17 @@ def plants() -> list[Plant]:
                     "p/zz.txt": th.encode() + b"\n"},
                    th.encode(), "FAIL", (f"p/zz.txt:1 key hex {kt}",), ("go-union",)))
     # A seam is a file whose own //go:build line requires the tag: one the tag
-    # merely enables on the listed platforms is read like any other.
-    P.append(Plant("Go: a file under `chtypes_testseams || windows` holding a switch", "go",
-                   {"p/zz.go": b"//go:build chtypes_testseams || windows\n\npackage p\n\n// see UseDevChannelForTests\n"},
-                   b"UseDevChannelForTests", "FAIL", ("p/zz.go:5 switch UseDevChannelForTests -",), ("go-seam-expr",)))
+    # merely enables is read like any other. Under `|| windows` the windows
+    # listing compiles it too; under `|| chtypes_extra` only the seams-tagged
+    # listing does, and the seam rule alone decides.
+    for label, expr, guards in (
+            ("Go: a file under `chtypes_testseams || windows` holding a switch", b"windows", ()),
+            ("Go: a file under `chtypes_testseams || chtypes_extra` holding a switch", b"chtypes_extra",
+             ("go-seam-expr",)),
+    ):
+        P.append(Plant(label, "go", {"p/zz.go": b"//go:build chtypes_testseams || " + expr
+                                                + b"\n\npackage p\n\n// see UseDevChannelForTests\n"},
+                       b"UseDevChannelForTests", "FAIL", ("p/zz.go:5 switch UseDevChannelForTests -",), guards))
     # A file the seams tag merely enables, importing a package in a folder the
     # walk skips: the tagged listing compiles both, so both are read. Under
     # `|| windows`, and under a tag no platform sets (only the tagged listing
@@ -1984,19 +2112,50 @@ def plants() -> list[Plant]:
                    {"p/zz.go": b"//go:build linux && (chtypes_testseams && !windows)\n\npackage p\n\n"
                                b"// see UseDevChannelForTests\n"},
                    b"UseDevChannelForTests", "PASS", ("p/seams.go, p/zz.go",), ()))
-    # A whole package that no listed platform compiles: `go list ./...` names
-    # no package there, so only the walk finds it.
+    # A whole package that only windows compiles: the windows listing names it,
+    # and the walk finds it too.
     P.append(Plant("Go: a windows-only package holding a switch", "go",
                    {"internal/winonly/w.go": b"//go:build windows\n\npackage winonly\n\n// see UseDevChannelForTests\n"},
-                   b"UseDevChannelForTests", "FAIL", ("internal/winonly/w.go:5 switch UseDevChannelForTests -",),
-                   ("go-walk",)))
+                   b"UseDevChannelForTests", "FAIL", ("internal/winonly/w.go:5 switch UseDevChannelForTests -",), ()))
+    # What only a port off the floor compiles, and that the walk does not
+    # read: a file it embeds, and a package in a folder the walk skips that
+    # only its files import.
+    win_imports = b"package p\n\nimport \"example.com/selftest/%s\"\n\nvar _ = keys.K\n"
+    keys_go = b"package keys\n\nconst K = \"" + th.encode() + b"\"\n"
+    for label, files, member in (
+            ("Go: a windows-only file embedding a file that holds the key",
+             {"p/zz_windows.go": b"package p\n\nimport _ \"embed\"\n\n//go:embed zz.hex\nvar zz string\n",
+              "p/zz.hex": th.encode() + b"\n"}, "p/zz.hex:1"),
+            ("Go: a windows-only package embedding a file that holds the key",
+             {"internal/winonly/w.go": b"//go:build windows\n\npackage winonly\n\nimport _ \"embed\"\n\n"
+                                       b"//go:embed k.json\nvar K string\n",
+              "internal/winonly/k.json": b'{"k": "' + th.encode() + b'"}\n'}, "internal/winonly/k.json:1"),
+            ("Go: a `_fixtures` package only a windows-only file imports",
+             {"_fixtures/keys.go": keys_go, "p/zz_windows.go": win_imports % b"_fixtures"}, "_fixtures/keys.go:3"),
+            ("Go: a testdata package only a windows-only file imports",
+             {"p/testdata/keys/keys.go": keys_go, "p/zz_windows.go": win_imports % b"p/testdata/keys"},
+             "p/testdata/keys/keys.go:3"),
+    ):
+        P.append(Plant(label, "go", files, th.encode(), "FAIL", (f"{member} key hex {kt}",), ("go-ports",)))
+    # On a port where one package cannot load, the others are still read.
+    P.append(Plant("Go: a port off the floor where one package cannot load still has the others read", "go",
+                   {"p/zz_windows.go": b"package p\n\nimport _ \"embed\"\n\n//go:embed zz.hex\nvar zz string\n",
+                    "p/zz.hex": th.encode() + b"\n", "r/r.go": b"package r\n", "r/r_windows.go": b"package q\n"},
+                   th.encode(), "FAIL", (f"p/zz.hex:1 key hex {kt}",), ("go-list-e",)))
+    # A port off the floor where the module cannot load (a package it needs
+    # has no file for windows) is counted, not refused.
+    P.append(Plant("Go: a port off the floor that does not list cleanly passes, counted", "go",
+                   {"q/q.go": b"//go:build !windows\n\npackage q\n\nconst Q = 1\n",
+                    "p/uses.go": b"package p\n\nimport \"example.com/selftest/q\"\n\nvar _ = q.Q\n"},
+                   b"//go:build !windows", "PASS",
+                   (", 6 not clean (windows/386 tags=[] 2 errors, windows/386 tags=[chtypes_linked] 2 errors, ",), ()))
     # What the walk skips, as `./...` does: testdata/, `_` and `.` folders, and
     # a nested module. Each holds a switch name, and the run passes.
     skipped = b"package q\n\n// see UseDevChannelForTests\n"
     P.append(Plant("Go: testdata, `_` and `.` folders and a nested module are not read", "go",
                    {"p/testdata/q.go": skipped, "_tools/q.go": skipped, ".cache/q.go": skipped,
                     "nested/go.mod": b"module example.com/nested\n\ngo 1.21\n", "nested/q.go": skipped},
-                   b"UseDevChannelForTests", "PASS", ("census: go 0 non-test files no listed platform compiles",
+                   b"UseDevChannelForTests", "PASS", ("census: go 0 non-test files no listing compiles",
                                                       "census: go nested modules in the tree: nested; imported by the "
                                                       "module's packages, so read: none", " 0 hits"), ()))
     # A nested module that a shipped file imports: a consumer compiles it, so
@@ -2020,7 +2179,10 @@ def plants() -> list[Plant]:
                    ("p/zz.go lies outside",), ("go-outside",), links={"p/zz.go": "../../zz-outside.go"},
                    outside={"zz-outside.go": b"package p\n\nconst Outside = 1\n"}))
     P.append(Plant("Go: a file `go list` cannot load on darwin", "go", {"p/zz.go": b"//go:build darwin\n\npackage q\n"},
-                   b"package q", "REFUSED", ("`go list` exited 1 for darwin/arm64",), ("go-list-failed",)))
+                   b"package q", "REFUSED", ("`go list` for darwin/arm64 tags=[] did not list cleanly: "
+                                             "example.com/selftest/p: found packages p (p.go) and q (zz.go)",
+                                             " not clean (darwin/arm64 tags=[] 1 errors, "),
+                   ("go-list-failed",)))
     P.append(Plant("Go: no test-seams file", "go", {}, b"", "REFUSED",
                    ("tag control has nothing to prove",), ("go-control",), drop=("p/seams.go",)))
     # Empty packages.
@@ -2128,6 +2290,24 @@ def selftest() -> int:
         go_out = check_one(root, "go", controls["go"]).output()
         expect("census: go test seams (compiled only with -tags chtypes_testseams, excluded): p/seams.go" in go_out,
                "control go: the seams file is excluded by the tag control")
+        # The port listing: the go command's own, with the floor first; one
+        # that names too few ports is refused.
+        probs = []
+        ports = go_ports(controls["go"], probs)
+        expect(not probs and ports[:3] == list(GO_FLOOR_PORTS) and len(ports) >= GO_PORT_COUNT_FLOOR
+               and ("windows", "amd64") in ports, f"go ports: {probs} {ports}")
+        expect(f"census: go listed {len(ports)} ports x 2 tag sets ({2 * len(ports)} listings): {2 * len(ports)} clean"
+               in go_out, f"control go: the port census: {go_out}")
+        few = "".join(f"{a}/{b}\n" for a, b in GO_FLOOR_PORTS) + "windows/amd64\n"
+        probs = []
+        got = go_ports(controls["go"], probs, text=few)
+        expect(probs == [f"go: `go tool dist list` named 4 ports; the floor is {GO_PORT_COUNT_FLOOR}"]
+               and got == list(GO_FLOOR_PORTS) + [("windows", "amd64")], f"go ports: a short listing is refused: {probs}")
+        DISABLED.add("go-port-list")
+        probs = []
+        go_ports(controls["go"], probs, text=few)
+        DISABLED.discard("go-port-list")
+        mutant("go-port-list", not probs, "a port listing naming 4 ports")
         # All five at once, and a missing format.
         r = run_check(root, controls, None)
         expect(r.verdict == "PASS", f"all five: {r.verdict}\n{r.output()}")
@@ -2237,7 +2417,8 @@ def selftest() -> int:
         # tagged files' reading deleted, the file only they import is named
         # and not read, and the run is refused; with the census check deleted
         # as well, it passes.
-        p = next(p for p in all_plants if "chtypes_testseams || chtypes_extra" in p.label)
+        p = next(p for p in all_plants
+                 if p.label == "Go: a `_fixtures` package only a `chtypes_testseams || chtypes_extra` file imports")
         path = build_pkg(os.path.join(pk, "census-read"), "go", plant_files(p), "plant-go")
         DISABLED.add("go-tag-read")
         r = check_one(root, "go", path)
