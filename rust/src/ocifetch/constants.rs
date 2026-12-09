@@ -198,30 +198,30 @@ pub const ERROR_EXIT_CODES: &[ErrorExitCode] = &[
 /// `ERROR_EXIT_CODES`, in its order: what `Error::code` returns for an artifact
 /// or fetch error. The crate re-exports this module as `chtypes::code`.
 pub mod code {
-    /// `CHTYPES_ARTIFACT_MISSING`.
+    /// A shared error code: `CHTYPES_` and then this constant's name.
     pub const ARTIFACT_MISSING: &str = "CHTYPES_ARTIFACT_MISSING";
-    /// `CHTYPES_ARTIFACT_UNTRUSTED`.
+    /// A shared error code: `CHTYPES_` and then this constant's name.
     pub const ARTIFACT_UNTRUSTED: &str = "CHTYPES_ARTIFACT_UNTRUSTED";
-    /// `CHTYPES_ARTIFACT_CORRUPT`.
+    /// A shared error code: `CHTYPES_` and then this constant's name.
     pub const ARTIFACT_CORRUPT: &str = "CHTYPES_ARTIFACT_CORRUPT";
-    /// `CHTYPES_ARTIFACT_PINNED`.
+    /// A shared error code: `CHTYPES_` and then this constant's name.
     pub const ARTIFACT_PINNED: &str = "CHTYPES_ARTIFACT_PINNED";
-    /// `CHTYPES_ARTIFACT_UNPUBLISHED`.
+    /// A shared error code: `CHTYPES_` and then this constant's name.
     pub const ARTIFACT_UNPUBLISHED: &str = "CHTYPES_ARTIFACT_UNPUBLISHED";
-    /// `CHTYPES_SOURCE_UNREACHABLE`.
+    /// A shared error code: `CHTYPES_` and then this constant's name.
     pub const SOURCE_UNREACHABLE: &str = "CHTYPES_SOURCE_UNREACHABLE";
-    /// `CHTYPES_SOURCE_UNAUTHORIZED`.
+    /// A shared error code: `CHTYPES_` and then this constant's name.
     pub const SOURCE_UNAUTHORIZED: &str = "CHTYPES_SOURCE_UNAUTHORIZED";
-    /// `CHTYPES_SOURCE_FORBIDDEN`.
+    /// A shared error code: `CHTYPES_` and then this constant's name.
     pub const SOURCE_FORBIDDEN: &str = "CHTYPES_SOURCE_FORBIDDEN";
-    /// `CHTYPES_SOURCE_INCOMPATIBLE`.
+    /// A shared error code: `CHTYPES_` and then this constant's name.
     pub const SOURCE_INCOMPATIBLE: &str = "CHTYPES_SOURCE_INCOMPATIBLE";
-    /// `CHTYPES_ARTIFACT_INCOMPATIBLE`.
+    /// A shared error code: `CHTYPES_` and then this constant's name.
     pub const ARTIFACT_INCOMPATIBLE: &str = "CHTYPES_ARTIFACT_INCOMPATIBLE";
-    /// `CHTYPES_CACHE_UNUSABLE`.
+    /// A shared error code: `CHTYPES_` and then this constant's name.
     pub const CACHE_UNUSABLE: &str = "CHTYPES_CACHE_UNUSABLE";
-    /// `CHTYPES_SOURCE_RETIRED`.
+    /// A shared error code: `CHTYPES_` and then this constant's name.
     pub const SOURCE_RETIRED: &str = "CHTYPES_SOURCE_RETIRED";
-    /// `CHTYPES_ARTIFACT_REVOKED`.
+    /// A shared error code: `CHTYPES_` and then this constant's name.
     pub const ARTIFACT_REVOKED: &str = "CHTYPES_ARTIFACT_REVOKED";
 }

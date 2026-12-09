@@ -113,8 +113,8 @@ const (
 // a fetch produces exactly one loud warning and otherwise ignores it.
 var EnvRetired = []string{`CHTYPES_REGISTRY`}
 
-// DefaultBases is the ordered, fallback base URL list used when
-// CHTYPES_ARTIFACTS_URL is unset.
+// DefaultBases is the ordered, fallback base URL list used when the
+// environment variable EnvBasesName names is unset.
 var DefaultBases = []string{`https://registry.wavehouse.dev/chtypes/v1`}
 
 // AllowedSchemes is the set of URL schemes a configured base may use.
