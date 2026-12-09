@@ -12,7 +12,7 @@ export const SHIPPED_ACTIVE = realpathSync(path.join(here, 'src/ocifetch/active.
 export const TEST_ACTIVE = realpathSync(path.join(here, 'test/support/active.ts'));
 /** The setup file that fails the run when the swap below did not take. */
 export const SEAMS_SETUP = 'test/support/seams-setup.ts';
-export const SWAP_PLUGIN = 'chtypes-test-channel-selectors';
+export const SWAP_PLUGIN = 'test-channel-selectors';
 
 function withoutQuery(id: string): string {
   const q = id.search(/[?#]/);
