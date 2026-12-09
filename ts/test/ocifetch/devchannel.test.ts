@@ -36,7 +36,8 @@ import {
   useProdV2ForTests,
   visibleToChannel,
 } from '../../src/ocifetch/channel.js';
-import { RELEASE_KEYS, TEST_KEYS } from '../../src/ocifetch/constants.gen.js';
+import { RELEASE_KEYS } from '../../src/ocifetch/constants.gen.js';
+import { TEST_KEYS } from '../support/fixture-keys.gen.js';
 import { checkArtifactStatement, keyIdOfRawKey, parseStatement } from '../../src/ocifetch/dsse.js';
 import { effectiveFetchOptions, ensure, listInstalled, resolveInstalled } from '../../src/ocifetch/ensure.js';
 import { cacheRoot, decodeRecord, encodeRecord, systemDirs, unpackedDir, type VerifiedRecord } from '../../src/ocifetch/layout.js';

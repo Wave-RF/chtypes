@@ -54,8 +54,8 @@ import {
   PLATFORMS,
   PREDICATE_TYPE_ARTIFACT,
   STATEMENT_TYPE,
-  TEST_KEYS,
 } from '../../src/ocifetch/constants.gen.js';
+import { TEST_KEYS } from '../support/fixture-keys.gen.js';
 import { allowOverridesForTests } from '../../src/ocifetch/channel.js';
 import { hold, hostPlatformKey, prune, resolveInstalled } from '../../src/ocifetch/index.js';
 import { onFetchWaitForTests } from '../../src/registry.js';

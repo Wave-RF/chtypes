@@ -11,7 +11,8 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EXIT_OK, EXIT_USAGE, runCli } from '../src/cli.js';
-import { ERROR_EXIT_CODES, TEST_KEYS } from '../src/ocifetch/constants.gen.js';
+import { ERROR_EXIT_CODES } from '../src/ocifetch/constants.gen.js';
+import { TEST_KEYS } from './support/fixture-keys.gen.js';
 import { listTags } from '../src/ocifetch/index.js';
 import { useFetchV1ForTests } from '../src/ocifetch/channel.js';
 

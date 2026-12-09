@@ -46,8 +46,8 @@ import {
   MEDIA_TYPE_MANIFEST,
   PREDICATE_TYPE_ARTIFACT,
   STATEMENT_TYPE,
-  TEST_KEYS,
 } from '../../src/ocifetch/constants.gen.js';
+import { TEST_KEYS } from '../support/fixture-keys.gen.js';
 import {
   allowOverridesForTests,
   captureIgnoredForTests,
