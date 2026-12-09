@@ -3,6 +3,8 @@
 SHA256SUMS says, and SHA256SUMS says what vendor-vectors.py pins.
 
     scripts/signature-v2/check-vectors.py [--dir FOLDER]   check the folder
+    scripts/signature-v2/check-vectors.py --write-sources  write SOURCES.md from the pins,
+                                                           then check the folder
     scripts/signature-v2/check-vectors.py --selftest       plant each fault below in a
                                                            copy and require its own message
 
@@ -17,40 +19,57 @@ edited together with a vector, so every listed file must also be pinned in
 vendor-vectors.py, and its line must carry that pin: the upstream sha256 for a
 byte-identical copy (BYTE_IDENTICAL), and the reduced file's own sha256 for a
 reduction (REDUCED_SHA256). A vector, its listed sum and the known answer taken
-from it therefore cannot change together. SOURCES.md, the record of where each
-file comes from, must list the same sums: each pinned file's `## <name>`
-section carries the pinned upstream sha256 on its `Upstream file:` line and
-the pinned sha256 of the vendored file on its `Vendored file:` line. The
-folder itself, SHA256SUMS and SOURCES.md must be plain (no symbolic link, and
-no folder where a file belongs). The exit code is the verdict: 0 only
-when the check passed (or, for --selftest, when every planted fault was caught
-with its own message). Standard library only.
+from it therefore cannot change together. Each listed file must also have the
+size vendor-vectors.py pins for it (VENDORED_BYTES), and the pins must agree
+with each other (vendor-vectors.py's pin_problems). SOURCES.md, the record of
+where each file comes from, must be, byte for byte, the text vendor-vectors.py
+renders from its pins and its fixed prose (render_sources), so the sums and
+sizes a reader sees are the pinned ones, and no comment, fenced block or second
+section can show another; --write-sources writes it. The folder itself,
+SHA256SUMS and SOURCES.md must be plain (no symbolic link, and no folder where
+a file belongs), and so must every folder on the way to the vectors folder from
+the repository root (with --dir, when the folder lies in the repository as
+written; a folder elsewhere is checked from itself down). The exit code is the
+verdict: 0 only when the check passed (or, for --selftest, when every planted
+fault was caught with its own message, and the script run on a planted copy
+exited non-zero with its verdict). Standard library only.
 """
 
 import argparse
 import hashlib
 import importlib.util
+import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
-DEFAULT_DIR = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "signature-v2" / "vectors"
+ROOT = Path(__file__).resolve().parents[2]
+VECTORS_RELPATH = "tests/fixtures/signature-v2/vectors"
+DEFAULT_DIR = ROOT / VECTORS_RELPATH
 EXEMPT = {"SHA256SUMS", "SOURCES.md"}
 VENDOR_SCRIPT = Path(__file__).resolve().with_name("vendor-vectors.py")
 LINE = re.compile(r"([0-9a-f]{64})  (.+)")
 NAME = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*")
 
 
-def pinned_sums(vendor_script=VENDOR_SCRIPT):
-    """Vendored name -> (the sha256 pinned in vendor-vectors.py, what it is,
-    the sha256 of the upstream file it comes from). Raises when the script or a
-    pin is missing: a pin that cannot be read is a failure, never a check that
-    is skipped."""
+def load_vendor(vendor_script=VENDOR_SCRIPT):
+    """vendor-vectors.py, loaded as a module."""
     spec = importlib.util.spec_from_file_location("vendor_vectors", vendor_script)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    return module
+
+
+def pinned_sums(vendor_script=VENDOR_SCRIPT, module=None):
+    """Vendored name -> (the sha256 pinned in vendor-vectors.py, what it is,
+    the sha256 of the upstream file it comes from). Raises when the script or a
+    pin is missing: a pin that cannot be read is a failure, never a check that
+    is skipped. Pins that disagree with each other are refused by
+    render_sources, which check() calls beside this."""
+    module = module or load_vendor(vendor_script)
     if not module.BYTE_IDENTICAL:
         raise ValueError("BYTE_IDENTICAL names no file")
     if not module.REDUCED_SHA256:
@@ -119,9 +138,29 @@ def read_sums(folder):
     return listed, []
 
 
-def check(folder, vendor_script=VENDOR_SCRIPT):
-    """Return a list of failure messages; empty means the folder is exactly as listed and pinned."""
+def linked_on_the_way(folder, root):
+    """The first folder from root down to `folder`'s parent that is a symbolic
+    link, as a path relative to root; or None. `folder` itself is checked by
+    check()."""
+    if root is None:
+        return None
+    here = Path(root)
+    for part in Path(folder).relative_to(root).parts[:-1]:
+        here = here / part
+        if here.is_symlink():
+            return here.relative_to(root).as_posix()
+    return None
+
+
+def check(folder, vendor_script=VENDOR_SCRIPT, root=None):
+    """Return a list of failure messages; empty means the folder is exactly as
+    listed and pinned. With `root`, every folder from root down to `folder`
+    must be plain too."""
     folder = Path(folder)
+    linked = linked_on_the_way(folder, root)
+    if linked:
+        return [f"{linked} is a symbolic link on the way to the vectors folder; every folder from the repository "
+                "root down is a plain folder"]
     if folder.is_symlink():
         return [f"{folder.name}/: the vectors folder is a symbolic link; it is a plain folder in the tree"]
     listed, errors = read_sums(folder)
@@ -145,10 +184,17 @@ def check(folder, vendor_script=VENDOR_SCRIPT):
     for name in sorted(present - set(listed)):
         errors.append(f"{name}: in the folder but not listed in SHA256SUMS")
     try:
-        pins = pinned_sums(vendor_script)
+        module = load_vendor(vendor_script)
+        pins = pinned_sums(vendor_script, module)
+        sources = module.render_sources().encode("utf-8")
     except Exception as e:  # noqa: BLE001 - any failure to read the pins fails the check
         return errors + [f"{vendor_script.name}: the pinned sums cannot be read: {type(e).__name__}: {e}"]
-    errors += sources_problems(folder / "SOURCES.md", pins, vendor_script)
+    errors += sources_problems(folder / "SOURCES.md", sources, vendor_script)
+    for name in sorted(set(listed) & set(pins)):
+        path = folder / name
+        if plain_file(path) is None and path.stat().st_size != module.VENDORED_BYTES[name]:
+            errors.append(f"{name}: {path.stat().st_size} bytes, not the {module.VENDORED_BYTES[name]} pinned in "
+                          f"{vendor_script.name}")
     for name, (pinned, what, _upstream) in sorted(pins.items()):
         got = listed.get(name)
         if got is None:
@@ -160,39 +206,46 @@ def check(folder, vendor_script=VENDOR_SCRIPT):
     return errors
 
 
-def sources_problems(path, pins, vendor_script):
-    """SOURCES.md's listed sums against the pins: each pinned file has a
-    `## <name>` section whose `Upstream file:` and `Vendored file:` lines carry
-    the pinned upstream sha256 and the pinned sha256 of the vendored file."""
+def sources_problems(path, rendered, vendor_script):
+    """SOURCES.md against `rendered`, the text vendor-vectors.py renders from
+    its pins: equal byte for byte, or one problem naming the first line that
+    differs."""
     if plain_file(path):
-        return [f"SOURCES.md: missing or not a plain file, so its listed sums cannot be held to the pins"]
-    text = path.read_text(encoding="utf-8")
-    sections = {}
-    for block in re.split(r"(?m)^## ", text)[1:]:
-        title, _, body = block.partition("\n")
-        sections.setdefault(title.strip(), []).append(body)
-    problems = []
-    for name, (vendored, _what, upstream) in sorted(pins.items()):
-        bodies = sections.get(name, [])
-        if len(bodies) != 1:
-            problems.append(f"SOURCES.md: has {len(bodies)} `## {name}` sections, not one")
-            continue
-        for label, want in (("Upstream file", upstream), ("Vendored file", vendored)):
-            found = re.findall(rf"(?m)^- {label}: .*sha256 `([0-9a-f]{{64}})`", bodies[0])
-            if found != [want]:
-                problems.append(
-                    f"SOURCES.md: the {name} section's `{label}:` sha256 is {found}, not the {want} pinned in "
-                    f"{vendor_script.name}"
-                )
-    return problems
+        return ["SOURCES.md: missing or not a plain file, so its listed sums cannot be held to the pins"]
+    have = path.read_bytes()
+    if have == rendered:
+        return []
+    have_lines, want_lines = have.split(b"\n"), rendered.split(b"\n")
+    line = next((i for i, (a, b) in enumerate(zip(have_lines, want_lines)) if a != b),
+                min(len(have_lines), len(want_lines)))
+    return [f"SOURCES.md: is not the text {vendor_script.name} renders from its pins (line {line + 1} differs); "
+            "run check-vectors.py --write-sources"]
+
+
+def write_sources(folder, vendor_script=VENDOR_SCRIPT, root=None):
+    """Write folder/SOURCES.md from the pins. Refuses, writing nothing, when a
+    folder on the way is a symbolic link or SOURCES.md is not a plain file."""
+    folder = Path(folder)
+    linked = linked_on_the_way(folder, root)
+    if linked or folder.is_symlink():
+        return [f"{linked or folder.name} is a symbolic link on the way to SOURCES.md; nothing was written"]
+    path = folder / "SOURCES.md"
+    if (path.exists() or path.is_symlink()) and plain_file(path):
+        return [f"SOURCES.md: {plain_file(path)}; nothing was written"]
+    try:
+        text = load_vendor(vendor_script).render_sources()
+    except Exception as e:  # noqa: BLE001 - pins that cannot be rendered write nothing
+        return [f"{vendor_script.name}: the pinned sums cannot be read: {type(e).__name__}: {e}; nothing was written"]
+    path.write_bytes(text.encode("utf-8"))
+    return []
 
 
 def snapshot(folder):
     return {p.name: (p.is_symlink(), p.read_bytes() if p.is_file() else None) for p in sorted(Path(folder).iterdir())}
 
 
-def selftest(source):
-    if check(source):
+def selftest(source, root=None):
+    if check(source, root=root):
         print("selftest: the real folder does not pass the check, so plants prove nothing", file=sys.stderr)
         return 1
     print(f"selftest: the real folder passes ({len(read_sums(Path(source))[0])} files)")
@@ -301,6 +354,7 @@ def selftest(source):
         return plant
 
     upstream_of_reduced = pins[reduced][2]
+    NOT_RENDERED = "SOURCES.md: is not the text vendor-vectors.py renders from its pins"
 
     def remove_sums(d, _script):
         (d / "SHA256SUMS").unlink()
@@ -316,14 +370,41 @@ def selftest(source):
         ("the vectors folder a symbolic link", folder_link, "the vectors folder is a symbolic link"),
         ("SOURCES.md removed", lambda d, _s: (d / "SOURCES.md").unlink(), "SOURCES.md: missing or not a plain file"),
         ("SOURCES.md listing another upstream sum", sources_edit(lambda t: t.replace(upstream_of_reduced, "0" * 64, 1)),
-         f"SOURCES.md: the {reduced} section's `Upstream file:` sha256 is"),
+         NOT_RENDERED),
         ("SOURCES.md listing another vendored sum", sources_edit(lambda t: t.replace(listed[reduced], "0" * 64, 1)),
-         f"SOURCES.md: the {reduced} section's `Vendored file:` sha256 is"),
+         NOT_RENDERED),
         ("SOURCES.md without a file's section", sources_edit(lambda t: t.replace(f"## {reduced}", "## renamed", 1)),
-         f"SOURCES.md: has 0 `## {reduced}` sections"),
+         NOT_RENDERED),
         ("SOURCES.md with a file's section twice",
          sources_edit(lambda t: t + "\n" + t[t.index(f"## {reduced}"):].replace(listed[reduced], "0" * 64)),
-         f"SOURCES.md: has 2 `## {reduced}` sections"),
+         NOT_RENDERED),
+        # A reader sees one sum, a line-based reader would take another: an HTML
+        # comment, a section under a tab heading with the pinned one hidden, a
+        # fenced block, a second sum on the line, a bare carriage return.
+        ("SOURCES.md showing a wrong sum, the pinned one in an HTML comment",
+         sources_edit(lambda t: t.replace(f"sha256 `{listed[reduced]}`", f"sha256 `{'2' * 64}` <!-- sha256 `{listed[reduced]}` -->", 1)),
+         NOT_RENDERED),
+        ("SOURCES.md showing a wrong section, the pinned one in an HTML comment",
+         sources_edit(lambda t: t[:t.index(f"## {reduced}")] + t[t.index(f"## {reduced}"):].replace(
+             f"## {reduced}", f"##\t{reduced}", 1).replace(listed[reduced], "2" * 64) + "<!--\n"
+             + t[t.index(f"## {reduced}"):] + "-->\n"),
+         NOT_RENDERED),
+        ("SOURCES.md with the pinned sum in a fenced block",
+         sources_edit(lambda t: t.replace(f"- Upstream file: ", "* Upstream file: ", 1) + "```\n- Upstream file: x\n```\n"),
+         NOT_RENDERED),
+        ("SOURCES.md with a second sum later on the line",
+         sources_edit(lambda t: t.replace(f"sha256 `{listed[reduced]}`", f"sha256 `{listed[reduced]}`, sha256 `{'2' * 64}`", 1)),
+         NOT_RENDERED),
+        ("SOURCES.md with a bare carriage return", sources_edit(lambda t: t.replace("\n- Vendored", "\r- Vendored", 1)),
+         NOT_RENDERED),
+        ("SOURCES.md with one trailing space", sources_edit(lambda t: t.replace("\n", " \n", 1)), NOT_RENDERED),
+        ("SOURCES.md with a final blank line", sources_edit(lambda t: t + "\n"), NOT_RENDERED),
+        ("a vendored size other than the pinned one",
+         script_edit(lambda t: re.sub(rf'("{reduced}": )([0-9]+)', lambda m: m.group(1) + str(int(m.group(2)) + 1), t, count=1)),
+         f"{reduced}: {len((Path(source) / reduced).read_bytes())} bytes, not the "),
+        ("pins that disagree: an upstream sum in upper case",
+         script_edit(lambda t: t.replace(upstream_of_reduced, upstream_of_reduced.upper(), 1)),
+         "the pinned sums cannot be read: ValueError: UPSTREAM_SHA256["),
         ("a name with a folder in it", listed_also_as(f"sub/{first}"), f"'sub/{first}' is not a plain file name"),
         ("a name starting with a dot", listed_also_as(f".{first}"), f"'.{first}' is not a plain file name"),
         ("SHA256SUMS removed", remove_sums, "SHA256SUMS: missing in "),
@@ -355,21 +436,50 @@ def selftest(source):
         ("a file pinned twice", script_edit(lambda t: t.replace(f'"{reduced}": "', f'"{byte_identical}": "', 1)),
          "pinned both as a byte-identical copy and as a reduction"),
     )
+    def linked_up(relpath):
+        # A folder on the way to the vectors folder, moved out of the copy and
+        # linked back: everything still reads the same through the link.
+        def plant(d, _script):
+            root = d.parents[len(Path(VECTORS_RELPATH).parts) - 1]
+            outside = root.parent / ("outside-" + Path(relpath).name)
+            (root / relpath).rename(outside)
+            (root / relpath).symlink_to(outside)
+        return plant
+
+    plants += (
+        ("tests/fixtures/signature-v2 a symbolic link", linked_up("tests/fixtures/signature-v2"),
+         "tests/fixtures/signature-v2 is a symbolic link on the way to the vectors folder"),
+        ("tests/ a symbolic link", linked_up("tests"), "tests is a symbolic link on the way to the vectors folder"),
+    )
+
+    def copy_of(tmp):
+        """tmp/repo: the folder at VECTORS_RELPATH and both scripts under scripts/signature-v2/."""
+        repo = Path(tmp) / "repo"
+        work = repo / VECTORS_RELPATH
+        shutil.copytree(source, work, symlinks=True)
+        (repo / "scripts" / "signature-v2").mkdir(parents=True)
+        script = repo / "scripts" / "signature-v2" / "vendor-vectors.py"
+        shutil.copy2(VENDOR_SCRIPT, script)
+        shutil.copy2(Path(__file__).resolve(), repo / "scripts" / "signature-v2" / "check-vectors.py")
+        return repo, work, script
+
     caught = 0
     for label, plant, needle in plants:
         with tempfile.TemporaryDirectory() as tmp:
-            work = Path(tmp) / "vectors"
-            shutil.copytree(source, work, symlinks=True)
-            script = Path(tmp) / "vendor-vectors.py"
-            shutil.copy2(VENDOR_SCRIPT, script)
-            before = (snapshot(work), script.read_bytes(), work.is_symlink())
+            repo, work, script = copy_of(tmp)
+            def on_the_way():
+                parts = Path(VECTORS_RELPATH).parts
+                return tuple((repo.joinpath(*parts[:i])).is_symlink() for i in range(1, len(parts) + 1))
+
+            before = (snapshot(work), script.read_bytes(), on_the_way())
             plant(work, script)
-            after = (snapshot(work), script.read_bytes() if script.exists() else None, work.is_symlink())
+            after = (snapshot(work) if work.is_dir() else None, script.read_bytes() if script.exists() else None,
+                     on_the_way())
             if after == before:
                 print(f"selftest: plant '{label}' changed nothing", file=sys.stderr)
                 return 1
             try:
-                errors = check(work, script)
+                errors = check(work, script, root=repo)
             except Exception as exc:  # noqa: BLE001 - a crash is this plant's failure, by name
                 errors = [f"the check crashed: {type(exc).__name__}: {exc}"]
             hit = [e for e in errors if needle in e]
@@ -381,26 +491,96 @@ def selftest(source):
     if caught != len(plants):
         print(f"selftest: FAIL, {caught} of {len(plants)} plants caught", file=sys.stderr)
         return 1
-    print(f"selftest: ok, {caught} of {len(plants)} plants caught")
+
+    # --write-sources writes what the check then accepts, and writes nothing
+    # through a link.
+    with tempfile.TemporaryDirectory() as tmp:
+        repo, work, script = copy_of(tmp)
+        (work / "SOURCES.md").write_text("# hand-written\n", encoding="utf-8")
+        wrote = write_sources(work, script, root=repo)
+        if wrote or check(work, script, root=repo):
+            print(f"selftest: --write-sources did not write a SOURCES.md the check accepts: {wrote}", file=sys.stderr)
+            return 1
+        outside = Path(tmp) / "outside-SOURCES.md"
+        outside.write_text("# elsewhere\n", encoding="utf-8")
+        (work / "SOURCES.md").unlink()
+        (work / "SOURCES.md").symlink_to(outside)
+        refused = write_sources(work, script, root=repo)
+        if not refused or outside.read_text(encoding="utf-8") != "# elsewhere\n":
+            print(f"selftest: --write-sources wrote through a symbolic link: {refused}", file=sys.stderr)
+            return 1
+        print(f"selftest: --write-sources writes what the check accepts, and refused a link: {refused[0]}")
+
+    # The script itself, as CI runs it, from a copy with its default folder: a
+    # clean copy exits 0 with its ok line, a planted fault exits non-zero with
+    # the FAIL verdict line.
+    def sources_comment(work, _script):
+        p = work / "SOURCES.md"
+        p.write_text(p.read_text(encoding="utf-8").replace(
+            f"sha256 `{listed[reduced]}`", f"sha256 `{'2' * 64}` <!-- sha256 `{listed[reduced]}` -->", 1), encoding="utf-8")
+
+    for label, plant, args, want_rc, want in (
+        ("a clean copy", None, [], 0, "check-vectors: ok, "),
+        ("a wrong sum shown in SOURCES.md", sources_comment, [], 1, "check-vectors: FAIL SOURCES.md: is not the text"),
+        ("a folder on the way a symbolic link", linked_up("tests/fixtures/signature-v2"), [], 1,
+         "check-vectors: FAIL tests/fixtures/signature-v2 is a symbolic link on the way"),
+        ("--write-sources over a wrong SOURCES.md", sources_comment, ["--write-sources"], 0, "check-vectors: ok, "),
+        ("--write-sources through a linked folder", linked_up("tests/fixtures/signature-v2"), ["--write-sources"], 1,
+         "check-vectors: FAIL tests/fixtures/signature-v2 is a symbolic link on the way to SOURCES.md"),
+    ):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, work, script = copy_of(tmp)
+            if plant is not None:
+                plant(work, script)
+            r = subprocess.run([sys.executable, "-I", "-B", str(repo / "scripts" / "signature-v2" / "check-vectors.py"),
+                                *args], capture_output=True, text=True, cwd=repo, env={**os.environ})
+            said = (r.stdout + r.stderr).splitlines()
+            if r.returncode != want_rc or not any(line.startswith(want) for line in said):
+                print(f"selftest: run as a script on {label}, it exited {r.returncode}, not {want_rc}, or did not say "
+                      f"{want!r}: {said[-3:]}", file=sys.stderr)
+                return 1
+            print(f"selftest: run as a script on {label}: exit {r.returncode}, said {want!r}")
+    print(f"selftest: ok, {caught} of {len(plants)} plants caught, and the script exits non-zero with its verdict "
+          "on a planted fault")
     return 0
+
+
+def repo_root_of(folder):
+    """ROOT when `folder`, as written, lies in this repository; else None, and
+    the folder is checked from itself down."""
+    try:
+        Path(os.path.abspath(folder)).relative_to(ROOT)
+    except ValueError:
+        return None
+    return ROOT
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--dir", type=Path, default=DEFAULT_DIR)
     ap.add_argument("--selftest", action="store_true")
+    ap.add_argument("--write-sources", action="store_true", help="write SOURCES.md from the pins, then check")
     args = ap.parse_args()
+    root = repo_root_of(args.dir)
+    folder = Path(os.path.abspath(args.dir)) if root else args.dir
     if args.selftest:
-        return selftest(args.dir)
-    errors = check(args.dir)
+        return selftest(folder, root)
+    if args.write_sources:
+        refused = write_sources(folder, root=root)
+        for e in refused:
+            print(f"check-vectors: FAIL {e}", file=sys.stderr)
+        if refused:
+            return 1
+        print(f"check-vectors: wrote SOURCES.md from the pins in {VENDOR_SCRIPT.name}")
+    errors = check(folder, root=root)
     for e in errors:
         print(f"check-vectors: FAIL {e}", file=sys.stderr)
     if errors:
         return 1
-    listed, _ = read_sums(args.dir)
+    listed, _ = read_sums(folder)
     print(
-        f"check-vectors: ok, {len(listed)} files match SHA256SUMS, each held to its sha256 pinned in "
-        f"{VENDOR_SCRIPT.name}, and nothing else is in {args.dir.name}/"
+        f"check-vectors: ok, {len(listed)} files match SHA256SUMS, each held to its sha256 and size pinned in "
+        f"{VENDOR_SCRIPT.name}, SOURCES.md is what it renders from them, and nothing else is in {folder.name}/"
     )
     return 0
 
