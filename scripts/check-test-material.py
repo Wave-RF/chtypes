@@ -147,7 +147,11 @@ NAMES.
           case) that is not on its own binding's HOOK_ALLOWLIST. Each allowed
           hook carries the reason it stays and the file:line that shows it
           touches no trust, channel, revocation or verification path; a hook
-          that touches one moves out of the package instead.
+          that touches one moves out of the package instead. Every package
+          check reads each row: it needs a reason, and an anchor `path:a` or
+          `path:a-b` (any prose may follow) naming a file under the
+          repository root that names the hook on lines a..b, or the run is
+          REFUSED, naming the row.
   import  in a shipped `.py` or `.pyi` file: `from …_channel import active` in
           any form (aliased, parenthesized, several names, `*`), and any
           `_channel.active` that is not called on the spot, the module bound
@@ -166,8 +170,9 @@ per finding:
                              finding and decides the verdict)
   exit 2  VERDICT: REFUSED   no hit, but a missing, unreadable, empty or
                              unknown package, a key set below its floor or
-                             malformed, a failed `go list`, a failed tag
-                             control, or a usage error
+                             malformed, a hook allowlist row without its
+                             reason or a true anchor, a failed `go list`, a
+                             failed tag control, or a usage error
 
 The last line is always the verdict, and the exit status always matches it.
 An unexpected error is REFUSED, with its traceback.
@@ -327,6 +332,46 @@ HOOK_ALLOWLIST: dict[str, dict[str, tuple[str, str]]] = {
     "rust": {},
 }
 
+# An allowlist row's anchor: `path:line` or `path:first-last`, then any prose.
+ANCHOR = re.compile(r"(?P<path>[^\s:]+):(?P<a>[1-9][0-9]*)(?:-(?P<b>[1-9][0-9]*))?(?=$|[\s,;])")
+
+
+def allowlist_problems(root: str, allowlist: dict[str, dict[str, tuple[str, str]]]) -> list[str]:
+    """Each row of the hook allowlist must carry a reason and an anchor,
+    `path:a` or `path:a-b`, whose file exists under the repository root and
+    names the hook on one of lines a..b: a row whose code moved, or that was
+    added without its evidence, is refused, never trusted."""
+    out: list[str] = []
+    real_root = os.path.realpath(root)
+    for binding, rows in sorted(allowlist.items()):
+        for name, (reason, anchor) in sorted(rows.items()):
+            where = f"allowlist: {binding} {name}"
+            if on("allowlist-reason") and not (isinstance(reason, str) and reason.strip()):
+                out.append(f"{where}: the row gives no reason")
+            m = ANCHOR.match(anchor) if isinstance(anchor, str) else None
+            if m is None or int(m["b"] or m["a"]) < int(m["a"]):
+                if on("allowlist-anchor"):
+                    out.append(f"{where}: the anchor {anchor!r} is not path:line or path:first-last")
+                continue
+            a, b = int(m["a"]), int(m["b"] or m["a"])
+            path = os.path.join(root, m["path"])
+            inside = (not os.path.isabs(m["path"])
+                      and os.path.realpath(path).startswith(real_root + os.sep))
+            if not (inside and os.path.isfile(path)) or private_name(path):
+                if on("allowlist-path"):
+                    out.append(f"{where}: {m['path']} is not a file under the repository root")
+                continue
+            try:
+                text = read_public(path).decode("utf-8", "replace").splitlines()[a - 1:b]
+            except OSError as e:
+                out.append(f"{where}: {m['path']} cannot be read ({e.__class__.__name__})")
+                continue
+            word = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(name) + r"(?![A-Za-z0-9_])")
+            if on("allowlist-name") and not any(word.search(ln) for ln in text):
+                out.append(f"{where}: {m['path']} does not name it on lines {a}-{b}")
+    return out
+
+
 HOOK_NAME = re.compile(
     rb"(?<![A-Za-z0-9_])[A-Za-z0-9_]*"
     rb"(?:ForTest(?:s|ing)?|_[Ff][Oo][Rr]_[Tt][Ee][Ss][Tt](?:[Ss]|[Ii][Nn][Gg])?)"
@@ -377,6 +422,7 @@ GUARDS = (
     "import", "nested", "unread-compressed", "empty", "missing-format", "key-floor",
     "go-control", "go-union", "go-walk", "go-seam-expr", "gate-result", "gate-record",
     "source-test-constraint", "source-outputs",
+    "allowlist-reason", "allowlist-anchor", "allowlist-path", "allowlist-name",
 )
 DISABLED: set[str] = set()
 
@@ -1139,6 +1185,8 @@ def run_check(root: str, paths: dict[str, str], only: list[str] | None) -> Resul
     lines.append(f"keys: {len(keys)} distinct fixture keys from {root}")
     for k in keys:
         lines.append(f"key {k.keyid} {len(k.raw)} bytes class={k.cls} from {', '.join(k.sources)}")
+    problems.extend(allowlist_problems(root, HOOK_ALLOWLIST))
+    lines.append(f"allowlist: {sum(len(r) for r in HOOK_ALLOWLIST.values())} hook rows, each read at its anchor")
     wanted = list(only) if only else list(FORMATS)
     for fmt in FORMATS:
         if fmt not in wanted and paths.get(fmt):
@@ -1476,6 +1524,17 @@ def make_root(base: str) -> str:
     put(os.path.join("tests", "fixtures", "selftest-long", "key.pub.hex"), K_LONG.hex().encode() + b"\n")
     put(CONSTANTS, json.dumps({"test_keys": [{"keyid": keyid_of(K_TEST), "ed25519_hex": K_TEST.hex(),
                                               "trusted_by_default": False}]}).encode())
+    # Each hook allowlist row's anchor, so the real rows hold on this root: a
+    # file naming the hook on the anchor's first line. A malformed anchor gets
+    # no file, and every check on this root is then refused.
+    anchored: dict[str, dict[int, str]] = {}
+    for rows in HOOK_ALLOWLIST.values():
+        for name, (_, anchor) in rows.items():
+            m = ANCHOR.match(anchor)
+            if m:
+                anchored.setdefault(m["path"], {})[int(m["a"])] = name
+    for rel, at in anchored.items():
+        put(rel, "".join(f"{at.get(i, '')}\n" for i in range(1, max(at) + 1)).encode())
     return root
 
 
@@ -1785,6 +1844,7 @@ def check_one(root: str, fmt: str, path: str) -> Result:
 
 
 def selftest() -> int:
+    global HOOK_ALLOWLIST
     SELFTEST_FAILURES.clear()
     MUTANT_RED.clear()
     started = 0
@@ -1860,6 +1920,41 @@ def selftest() -> int:
         r = run_check(root, partial, None)
         mutant("missing-format", r.verdict == "PASS", "a missing format")
         DISABLED.discard("missing-format")
+
+        # The hook allowlist's rows, on this root and a fabricated row: the
+        # control row passes; each defect is refused by its own rule, naming
+        # the row, and passes with that rule deleted.
+        real_allowlist = HOOK_ALLOWLIST
+        with open(os.path.join(root, "ts", "src", "zz-hook.ts"), "wb") as f:
+            f.write(b"// a fabricated hook\nexport function zzHookForTests() {}\n")
+        good = ("a fabricated reason", "ts/src/zz-hook.ts:2 (the hook's definition)")
+        try:
+            for label, row, guard, said in (
+                    ("the control row", good, None, ""),
+                    ("an empty reason", (" ", good[1]), "allowlist-reason", "gives no reason"),
+                    ("a malformed anchor", (good[0], "ts/src/zz-hook.ts line 2"), "allowlist-anchor", "is not path:line"),
+                    ("a missing file", (good[0], "ts/src/zz-gone.ts:2"), "allowlist-path", "is not a file under"),
+                    ("the name absent at its lines", (good[0], "ts/src/zz-hook.ts:1-1"), "allowlist-name",
+                     "does not name it on lines 1-1"),
+            ):
+                expect(guard is None or row != good, f"allowlist plant {label}: the row did not change")
+                HOOK_ALLOWLIST = {**real_allowlist, "ts": {**real_allowlist["ts"], "zzHookForTests": row}}
+                r = check_one(root, "npm", controls["npm"])
+                started += 1
+                if guard is None:
+                    expect(r.verdict == "PASS", f"allowlist plant {label}: {r.output()}")
+                    continue
+                named = "REFUSED allowlist: ts zzHookForTests: " in r.output() and said in r.output()
+                ok = r.verdict == "REFUSED" and named
+                expect(ok, f"allowlist plant {label}: want REFUSED naming the row, got {r.output()}")
+                if ok:
+                    print(f"selftest: allowlist ok — {label}: REFUSED")
+                DISABLED.add(guard)
+                rm = check_one(root, "npm", controls["npm"])
+                DISABLED.discard(guard)
+                mutant(guard, rm.verdict == "PASS", f"allowlist: {label}")
+        finally:
+            HOOK_ALLOWLIST = real_allowlist
 
         # The plants, and each guard deleted in turn.
         all_plants = plants()
