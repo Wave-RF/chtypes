@@ -360,6 +360,11 @@ jobs:
             [ "${#want}" -eq 64 ] || { echo "::error::the publish job recorded no checked sha256"; exit 1; }
           fi
           [ -n "$version" ] || { echo "::error::no version to read"; exit 1; }
+          dist_tag="$(scripts/release-channel.sh get ts "$TAG_NAME" NPM_DIST_TAG)"
+          # A served tarball that differs from its record, or from the checked
+          # one, is a security event: the job fails and names what a package
+          # owner runs (the release credential can publish, never deprecate).
+          owner="A package owner must run now: npm deprecate $name@$version \"do not use: the published tarball differs from the checked one\", then npm dist-tag add $name@<the version $dist_tag named before this publish> $dist_tag (dist-tags.latest before it: ${RECORDED:-unrecorded})"
           dist=""
           for _ in $(seq 1 20); do
             if dist="$(npm view "$name@$version" dist --json 2>/dev/null)" && [ -n "$dist" ]; then break; fi
@@ -372,9 +377,9 @@ jobs:
           served_sri="sha512-$(openssl dgst -sha512 -binary "$RUNNER_TEMP/tm-served.tgz" | base64 -w0)"
           served="$(sha256sum "$RUNNER_TEMP/tm-served.tgz" | cut -d' ' -f1)"
           echo "$name@$version: npm records $integrity; serves sha256 $served ($served_sri)"
-          [ "$served_sri" = "$integrity" ] || { echo "::error::the tarball npm serves does not match npm's own integrity record"; exit 1; }
+          [ "$served_sri" = "$integrity" ] || { echo "::error::SECURITY: the tarball npm serves does not match npm's own integrity record. $owner"; exit 1; }
           if [ -n "$want" ]; then
-            [ "$served" = "$want" ] || { echo "::error::npm serves sha256 $served, the built-package check read $want"; exit 1; }
+            [ "$served" = "$want" ] || { echo "::error::SECURITY: npm serves sha256 $served, the built-package check read $want. $owner"; exit 1; }
             echo "npm serves the tarball the built-package check read"
           else
             echo "positive control: the read works on $name@$version (a dry run publishes nothing)"

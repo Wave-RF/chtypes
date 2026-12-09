@@ -204,13 +204,14 @@ jobs:
       - name: the crate cargo publish uploaded is the crate the built-package check read
         env:
           CHECKED: ${{ steps.material.outputs.sha256 }}
+          TAG_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         run: |
           shopt -s nullglob
           crate=(rust/target/package/*.crate)
           [ "${#crate[@]}" -eq 1 ] || { echo "::error::wanted one crate in rust/target/package"; exit 1; }
           got="$(sha256sum "${crate[0]}" | cut -d' ' -f1)"
           echo "${crate[0]##*/}: $got; checked: $CHECKED"
-          [ "${#CHECKED}" -eq 64 ] && [ "$got" = "$CHECKED" ] || { echo "::error::the uploaded crate is not the crate the built-package check read"; exit 1; }
+          [ "${#CHECKED}" -eq 64 ] && [ "$got" = "$CHECKED" ] || { echo "::error::SECURITY: the uploaded crate is not the crate the built-package check read. A crate owner must yank it now: cargo yank --version ${TAG_NAME#rust/v} chtypes"; exit 1; }
   # What Cargo installs by default, asserted against crates.io and Cargo
   # themselves, never left to a comment. Dev mode, "never installed by
   # default": after a publish, crates.io's max_stable_version is still the 1.x
@@ -345,9 +346,9 @@ jobs:
           curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/tm-served.crate" "https://static.crates.io/crates/$name/$name-$version.crate"
           served="$(sha256sum "$RUNNER_TEMP/tm-served.crate" | cut -d' ' -f1)"
           echo "$name $version: the index records $cksum; static.crates.io serves $served"
-          [ "$served" = "$cksum" ] || { echo "::error::the crate crates.io serves does not match its index cksum"; exit 1; }
+          [ "$served" = "$cksum" ] || { echo "::error::SECURITY: the crate crates.io serves does not match its index cksum. A crate owner must yank it now: cargo yank --version $version $name"; exit 1; }
           if [ -n "$want" ]; then
-            [ "$cksum" = "$want" ] || { echo "::error::crates.io recorded $cksum, the built-package check read $want"; exit 1; }
+            [ "$cksum" = "$want" ] || { echo "::error::SECURITY: crates.io recorded $cksum, the built-package check read $want. A crate owner must yank it now: cargo yank --version $version $name"; exit 1; }
             echo "crates.io serves the crate the built-package check read"
           else
             echo "positive control: the read works on $name $version (a dry run publishes nothing)"
