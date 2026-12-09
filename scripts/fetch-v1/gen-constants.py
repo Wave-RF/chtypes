@@ -44,7 +44,8 @@ validated against spec/fetch-v1/schema/constants.schema.json with its
 validator, on every `--write` and `--check`, so a value the schema refuses
 never reaches a generated file. Nothing is read or written through a symbolic
 link: every path component from the repository root down to each file this
-script reads or writes is checked first.
+script reads or writes, and to each module it loads (schema_check.py,
+vendor-vectors.py), is checked first.
 
 RENDERED VALUES. Whatever the schema in the same tree says, every value of the
 source must pass this script's own rule for it (RENDERED, a closed tree: an
@@ -53,7 +54,8 @@ variable name is ^[A-Z][A-Z0-9_]*$, a media type ^[a-z0-9.+/-]+$, a
 predicate type an https URL of the same characters, a key exactly 64 and a key
 id exactly 16 lowercase hex digits, an error code
 ^CHTYPES_[A-Z0-9]+(_[A-Z0-9]+)*$, a number a non-negative int or finite float
-and never a boolean, and every other string non-empty printable ASCII without
+and never a boolean, and every other string printable ASCII with at least one
+character that is not a space, without
 ` " ' \ < > | $ { } — but for the two spelling regexes, which need \ | $, and
 the cache root template, which needs $ { }. Each language then has one
 escaper (go_literal, py_literal, ts_literal, rust_literal) that is right for
@@ -90,11 +92,31 @@ file is a failure, never a skip. This script cannot verify that signature:
 Python's standard library has no ML-DSA and no Ed25519. Each binding's own
 tests do.
 
+The committed fixture keys are read too: every tests/fixtures/fetch-v*/*/public.hex
+(FIXTURE_KEYS names each one, and a file the glob finds that it does not name
+is refused, as is a named one that is missing or cannot be read). Their
+private keys are committed beside them, so none of them, compared as bytes,
+may be anywhere in the source outside `test_keys`: not in
+`trust.release_keys`, which the production channels trust too, nor in any
+other member. `test_keys` lists exactly the keys FIXTURE_KEYS names as test
+keys, and never an untrusted one (the key the untrusted-signer cases are signed
+with).
+
+The generated files are read back as well: each default trust table a
+generated file carries (ReleaseKeys or RELEASE_KEYS in each binding, the
+default trust table in the guide) is sliced from its exact opener to its exact
+closer, and must hold exactly the source's release keys, entry by entry, so a
+renderer that writes another key there is refused by `--write` and `--check`
+even though both run that renderer.
+
 `--check` compares bytes, so a line-ending change in a generated file is
 drift, and `--write` refuses, writing nothing, wherever `--check` would refuse
 the source or the guide's markers, and wherever `--check` would refuse the
 tree it is about to write: every check `--check` makes is made on the rendered
-bytes before any is written.
+bytes before any is written. Both refuse a path `--write` writes that is there
+but is not a regular file (a folder, say), and a folder on the way to one that
+is not a folder. `--write` writes each file to a temporary file beside it and
+renames them all into place only once every one is written.
 
 SELFTEST. Every refusal above is planted on a copy and must draw its own
 message from `--check` and from `--write` (which must write nothing); hostile
@@ -116,8 +138,10 @@ import hashlib
 import importlib.util
 import json
 import math
+import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -144,9 +168,28 @@ GUIDE_END = "<!-- END GENERATED: fetch-v1 constants -->"
 # ------------------------------------------------------------------ loading
 
 
+def first_link(root: Path, relpath: str) -> str | None:
+    """The first of root/<relpath>'s path components below root, the last one
+    included, that is a symbolic link, as a path relative to root; or None.
+    The walk schema_check.py's linked_component makes, written out here
+    because a module is checked before it is loaded."""
+    here = root
+    for part in Path(relpath).parts:
+        here = here / part
+        if here.is_symlink():
+            return here.relative_to(root).as_posix()
+    return None
+
+
 def _load_sibling(relpath: str) -> Any:
-    """A script of this repository's scripts/ folder, loaded as a module."""
-    path = Path(__file__).resolve().parents[1] / relpath
+    """A script of this repository's scripts/ folder, loaded as a module. No
+    component from the repository root down to it, the file included, may be a
+    symbolic link: a module that is not a plain file in the tree is never run."""
+    linked = first_link(ROOT, f"scripts/{relpath}")
+    if linked:
+        raise SystemExit(f"gen-constants: {linked} is a symbolic link on the way to scripts/{relpath}; a module this "
+                         "script loads is a plain file in the tree, so it was not loaded")
+    path = ROOT / "scripts" / relpath
     try:
         spec = importlib.util.spec_from_file_location(path.stem.replace("-", "_"), path)
         module = importlib.util.module_from_spec(spec)
@@ -386,8 +429,9 @@ def validate_signature_algorithms(data: dict[str, Any], root: Path) -> list[str]
 
 def validate(data: dict[str, Any], root: Path) -> list[str]:
     """The JSON Schema and the structural invariants beyond it. `root` is the
-    tree the schema and the vendored known-answer vector are read from; nothing
-    else is read, so --selftest can drive this with a fabricated violation."""
+    tree the schema, the vendored known-answer vector and the committed fixture
+    keys are read from; nothing else is read, so --selftest can drive this with
+    a fabricated violation."""
     problems = schema_problems(data, root)
     # Whatever the schema in the tree says, every value is one this script
     # renders safely in four languages and in Markdown.
@@ -408,6 +452,7 @@ def validate(data: dict[str, Any], root: Path) -> list[str]:
         if k.get("trusted_by_default") is not False:
             problems.append(f"test key {k.get('keyid')!r} does not have trusted_by_default: false")
     problems.extend(validate_key_ids(data, trust))
+    problems.extend(validate_fixture_keys(data, root))
     problems.extend(validate_signature_algorithms(data, root))
     return problems
 
@@ -454,6 +499,119 @@ def validate_key_ids(data: dict[str, Any], trust: dict[str, Any]) -> list[str]:
 KEY_HEX = re.compile(r"[0-9a-f]{64}")
 ANY_CASE_KEY_HEX = re.compile(r"[0-9a-fA-F]{64}")
 
+# The committed fixture keys. Each folder holds a key pair whose private half is
+# committed beside public.hex (this script reads public.hex only), so no
+# fixture key may ever be in a default trust list. Every file FIXTURE_KEY_GLOB
+# finds must be named here, and every file named here must be there and
+# readable: a fixture key this script cannot read is a failure, never a skip.
+# A test key is one `test_keys` lists, and `test_keys` lists exactly the test
+# keys. An untrusted key signs the untrusted-signer cases (the `untrusted-key`
+# case and its kin), so no list in the constants may hold it.
+FIXTURE_KEY_GLOB = "tests/fixtures/fetch-v*/*/public.hex"
+TEST_KEY = "test"
+UNTRUSTED_KEY = "untrusted"
+FIXTURE_KEYS: dict[str, str] = {
+    "tests/fixtures/fetch-v1/test-key/public.hex": TEST_KEY,
+    "tests/fixtures/fetch-v1/other-key/public.hex": UNTRUSTED_KEY,
+    "tests/fixtures/fetch-v2/test-key/public.hex": TEST_KEY,
+    "tests/fixtures/fetch-v2/other-key/public.hex": UNTRUSTED_KEY,
+}
+FIXTURE_KEY_TEXT = re.compile(r"[0-9a-f]{64}\n?")
+
+
+def read_fixture_keys(root: Path) -> tuple[dict[str, bytes], list[str]]:
+    """({relpath: the key's bytes} for every FIXTURE_KEYS file, problems). A
+    file FIXTURE_KEY_GLOB finds that FIXTURE_KEYS does not name is a problem,
+    and so is a named file that is not there, is not a regular file, cannot be
+    read, or is not one line of exactly 64 lowercase hex digits."""
+    problems: list[str] = []
+    for relpath in sorted(p.relative_to(root).as_posix() for p in root.glob(FIXTURE_KEY_GLOB)):
+        if relpath not in FIXTURE_KEYS:
+            problems.append(
+                f"{relpath} is a committed fixture key this script does not know: FIXTURE_KEYS must name it, as a "
+                "test key (which test_keys then lists) or as an untrusted key (which no list in the constants holds)"
+            )
+    keys: dict[str, bytes] = {}
+    for relpath in FIXTURE_KEYS:
+        path = root / relpath
+        if not path.exists() and not path.is_symlink():
+            problems.append(f"{relpath} is missing, so the committed fixture keys cannot all be checked: a failure, "
+                            "never a skip")
+            continue
+        if path.is_symlink() or not path.is_file():
+            problems.append(f"{relpath} is not a regular file, so its key cannot be read: a failure, never a skip")
+            continue
+        try:
+            raw = path.read_bytes()
+        except OSError as exc:
+            problems.append(f"{relpath} cannot be read: {type(exc).__name__}: {exc}: a failure, never a skip")
+            continue
+        if not FIXTURE_KEY_TEXT.fullmatch(raw.decode("ascii", "replace")):
+            problems.append(f"{relpath} is not one line of exactly 64 lowercase hex digits: a failure, never a skip")
+            continue
+        keys[relpath] = bytes.fromhex(raw.decode("ascii").strip())
+    return keys, problems
+
+
+def keys_outside_test_keys(data: Any, where: str = "") -> list[tuple[str, bytes]]:
+    """(path, the key's bytes) for every string of the source outside
+    `test_keys` that is 64 hex digits in either case: every key a default trust
+    list holds (today trust.release_keys, which the production channels trust
+    too), and any a later member adds."""
+    if isinstance(data, dict):
+        found: list[tuple[str, bytes]] = []
+        for name, value in data.items():
+            if not where and name == "test_keys":
+                continue
+            found += keys_outside_test_keys(value, f"{where}.{name}" if where else str(name))
+        return found
+    if isinstance(data, list):
+        return [k for i, item in enumerate(data) for k in keys_outside_test_keys(item, f"{where}[{i}]")]
+    if isinstance(data, str) and ANY_CASE_KEY_HEX.fullmatch(data):
+        return [(where, bytes.fromhex(data))]
+    return []
+
+
+def validate_fixture_keys(data: dict[str, Any], root: Path) -> list[str]:
+    """The committed fixture keys against the source, compared as bytes: none
+    is anywhere outside `test_keys`; `test_keys` holds exactly the test keys,
+    each test-key file's key among them; and no untrusted key is in it."""
+    fixture, problems = read_fixture_keys(root)
+    named: dict[bytes, list[str]] = {}
+    for relpath, key in fixture.items():
+        named.setdefault(key, []).append(relpath)
+    for where, key in keys_outside_test_keys(data):
+        if key in named:
+            problems.append(
+                f"{where} is the committed fixture key {' and '.join(named[key])}, whose private key is committed "
+                "beside it: no fixture key may be in a default trust list"
+            )
+    test_fixture = {key for relpath, key in fixture.items() if FIXTURE_KEYS[relpath] == TEST_KEY}
+    listed: set[bytes] = set()
+    entries = data.get("test_keys")
+    for i, entry in enumerate(entries if isinstance(entries, list) else []):
+        key = entry.get("ed25519_hex") if isinstance(entry, dict) else None
+        if not (isinstance(key, str) and ANY_CASE_KEY_HEX.fullmatch(key)):
+            continue  # the rules refuse it
+        key_bytes = bytes.fromhex(key)
+        listed.add(key_bytes)
+        untrusted = [relpath for relpath in named.get(key_bytes, []) if FIXTURE_KEYS[relpath] == UNTRUSTED_KEY]
+        if untrusted:
+            problems.append(
+                f"test_keys[{i}].ed25519_hex is the committed untrusted fixture key {' and '.join(untrusted)}, which "
+                "signs the untrusted-signer cases: no list in the constants may hold it"
+            )
+        elif key_bytes not in test_fixture:
+            problems.append(
+                f"test_keys[{i}].ed25519_hex is no committed test-key fixture's key: test_keys lists exactly the keys "
+                "FIXTURE_KEYS names as test keys"
+            )
+    for relpath, key in fixture.items():
+        if FIXTURE_KEYS[relpath] == TEST_KEY and key not in listed:
+            problems.append(f"{relpath}'s key is not in test_keys: test_keys lists exactly the keys FIXTURE_KEYS "
+                            "names as test keys")
+    return problems
+
 
 # ------------------------------------------------------------------ what may be rendered
 #
@@ -474,12 +632,16 @@ TEXT_REFUSED = frozenset("`\"'\\<>|${}")
 
 
 def _text_rule(allowed: str = "") -> tuple[Any, str]:
+    """Printable ASCII without the refused characters, and at least one
+    character that is not a space: a code span holds no run of spaces alone
+    (md_code), so the guide could not write one."""
     refused = TEXT_REFUSED - set(allowed)
     shown = " ".join(sorted(refused))
-    what = f"non-empty printable ASCII without {shown}"
+    what = f"non-empty printable ASCII without {shown}, and not only spaces"
 
     def ok(value: Any) -> bool:
-        return isinstance(value, str) and bool(value) and all(0x20 <= ord(c) <= 0x7E and c not in refused for c in value)
+        return (isinstance(value, str) and bool(value.strip(" "))
+                and all(0x20 <= ord(c) <= 0x7E and c not in refused for c in value))
 
     return ok, what
 
@@ -2084,10 +2246,12 @@ def guide_with_block(root: Path, block: str) -> str | None:
 
 SCHEMA_RELPATH = f"spec/fetch-v1/schema/{SCHEMA_NAME}"
 INIT_RELPATH = "python/src/chtypes/_ocifetch/__init__.py"
+# Every path --write writes: each one is absent or a regular file, and every
+# folder on the way to it is a folder, before anything is written.
+WRITTEN_RELPATHS = (*OUTPUT_RELPATHS.values(), GUIDE_RELPATH, INIT_RELPATH)
 # Every path this script reads or writes, each checked for a symbolic link at
 # every component from the repository root down before anything is read.
-TOUCHED_RELPATHS = (SOURCE_RELPATH, SCHEMA_RELPATH, VECTOR_RELPATH, GUIDE_RELPATH, *OUTPUT_RELPATHS.values(),
-                    INIT_RELPATH)
+TOUCHED_RELPATHS = (SOURCE_RELPATH, SCHEMA_RELPATH, VECTOR_RELPATH, *FIXTURE_KEYS, *WRITTEN_RELPATHS)
 
 
 def link_problems(root: Path) -> list[str]:
@@ -2102,6 +2266,34 @@ def link_problems(root: Path) -> list[str]:
     return problems
 
 
+def _kind(mode: int) -> str:
+    return "a folder" if stat.S_ISDIR(mode) else "a symbolic link" if stat.S_ISLNK(mode) else "not a regular file"
+
+
+def target_problems(root: Path) -> list[str]:
+    """One problem per path --write writes that is there but is not a regular
+    file, and per folder on the way to one that is there but is not a folder.
+    --write would fail part way through on it, so --check and --write both
+    refuse it before anything is written."""
+    problems = []
+    for relpath in WRITTEN_RELPATHS:
+        here = root
+        parts = Path(relpath).parts
+        for i, part in enumerate(parts):
+            here = here / part
+            if not os.path.lexists(here):
+                break
+            mode = os.lstat(here).st_mode
+            if i == len(parts) - 1 and not stat.S_ISREG(mode):
+                problems.append(f"{relpath} is {_kind(mode)}, not a regular file; --write replaces regular files only, "
+                                "so it writes nothing")
+            elif i < len(parts) - 1 and not stat.S_ISDIR(mode):
+                problems.append(f"{here.relative_to(root).as_posix()} is not a folder, on the way to {relpath}; "
+                                "--write writes nothing")
+                break
+    return problems
+
+
 def _read_file(path: Path) -> bytes | None:
     return path.read_bytes() if path.is_file() else None
 
@@ -2113,11 +2305,99 @@ def _refusals(root: Path) -> tuple[list[str], Any, str]:
     problems = link_problems(root)
     if problems:
         return problems, None, ""
+    problems = target_problems(root)
+    if problems:
+        return problems, None, ""
     try:
         data, sha = load_constants(root)
     except SourceRefused as exc:
         return [str(exc)], None, ""
     return validate(data, root), data, sha
+
+
+class TrustTable:
+    """A default trust list as one generated file writes it: its exact opening
+    line(s), the exact line that closes it (None: the blank line that ends a
+    Markdown table), and the exact lines of one entry, which between them
+    capture `keyid` and `key`."""
+
+    def __init__(self, opener: tuple[str, ...], closer: str | None, *entry: str) -> None:
+        self.opener, self.closer, self.entry = opener, closer, tuple(re.compile(line) for line in entry)
+
+
+_KEYID_RE, _KEY_RE = "(?P<keyid>[0-9a-f]{16})", "(?P<key>[0-9a-f]{64})"
+# Fixed text, never the renderers' own, so the check reads what a renderer
+# wrote: a renderer that writes another key into the table, or the table in
+# another shape, is refused even when --write and --check run that renderer.
+TRUST_TABLES: dict[str, TrustTable] = {
+    OUTPUT_RELPATHS["go"]: TrustTable(
+        ("var ReleaseKeys = []ReleaseKey{",), "}", rf"\t\{{KeyID: `{_KEYID_RE}`, Ed25519Hex: `{_KEY_RE}`\}},"),
+    OUTPUT_RELPATHS["python"]: TrustTable(
+        ("RELEASE_KEYS: Final[tuple[dict[str, str], ...]] = (",), ")",
+        r"    \{", rf'        "keyid": "{_KEYID_RE}",', rf'        "ed25519_hex": "{_KEY_RE}",', r"    \},"),
+    OUTPUT_RELPATHS["ts"]: TrustTable(
+        ("export const RELEASE_KEYS = [",), "] as const;", rf'  \{{ keyid: "{_KEYID_RE}", ed25519Hex: "{_KEY_RE}" \}},'),
+    OUTPUT_RELPATHS["rust"]: TrustTable(
+        ("pub const RELEASE_KEYS: &[ReleaseKey] = &[",), "];",
+        rf'    ReleaseKey \{{ keyid: "{_KEYID_RE}", ed25519_hex: "{_KEY_RE}" \}},'),
+    GUIDE_RELPATH: TrustTable(
+        ("| default trust (release key)" + " " * 39 + " | key id" + " " * 12 + " |", "| " + "-" * 66 + " | " + "-" * 18 + " |"),
+        None, rf"\| `{_KEY_RE}` \| `{_KEYID_RE}` \|"),
+}
+HEX_RUN = re.compile(r"[0-9a-fA-F]{64,}")
+
+
+def _key_names(keys: set[str]) -> list[str]:
+    """Keys by their derived key id, so a refusal never prints a whole key."""
+    return sorted(hashlib.sha256(bytes.fromhex(k)).hexdigest()[:16] if len(k) == 64 else f"a run of {len(k)} hex digits"
+                  for k in keys)
+
+
+def trust_table_problems(relpath: str, raw: bytes, release_keys: list[dict[str, Any]]) -> list[str]:
+    """relpath's default trust table against trust.release_keys: [] or the one
+    refusal. The table runs from its opener, which is there exactly once, to
+    the first blank line after it; its closer is that run's last line and is
+    there once; the runs of 64 or more hex digits in it, compared in either
+    case, are exactly the release keys; every other line belongs to one entry
+    of the exact shape; and its entries are trust.release_keys, in order."""
+    table = TRUST_TABLES[relpath]
+    what = f"{relpath}'s default trust table"
+    try:
+        lines = raw.decode("utf-8").split("\n")
+    except UnicodeDecodeError:
+        return [f"{what} cannot be read: the file is not UTF-8"]
+    n = len(table.opener)
+    starts = [i for i in range(len(lines) - n + 1) if tuple(lines[i : i + n]) == table.opener]
+    if len(starts) != 1:
+        return [f"{what}: its opener {table.opener[0]!r} is there {len(starts)} times, not once"]
+    first = starts[0] + n
+    end = next((i for i in range(first, len(lines)) if lines[i] == ""), len(lines))
+    body = lines[first:end]
+    if table.closer is not None:
+        closers = body.count(table.closer)
+        if closers != 1 or body[-1:] != [table.closer]:
+            return [f"{what}: its closer {table.closer!r} is there {closers} times before the first blank line after "
+                    "its opener, not once as that run's last line"]
+        body = body[:-1]
+    found = {run.lower() for run in HEX_RUN.findall("\n".join(body))}
+    want = {k["ed25519_hex"].lower() for k in release_keys}
+    if found != want:
+        return [f"{what} holds the keys whose ids are {_key_names(found)}, not trust.release_keys' {_key_names(want)}"]
+    pairs: list[tuple[str, str]] = []
+    for i in range(0, len(body), len(table.entry)):
+        captured: dict[str, str] = {}
+        lines_of_entry = body[i : i + len(table.entry)]
+        if len(lines_of_entry) != len(table.entry):
+            return [f"{what} ends inside an entry: {_short(lines_of_entry[0])}"]
+        for pattern, line in zip(table.entry, lines_of_entry, strict=True):
+            entry = pattern.fullmatch(line)
+            if entry is None:
+                return [f"{what} holds a line that is not one entry's: {_short(line)}"]
+            captured.update(entry.groupdict())
+        pairs.append((captured["keyid"], captured["key"]))
+    if pairs != [(k["keyid"], k["ed25519_hex"]) for k in release_keys]:
+        return [f"{what}'s entries are not trust.release_keys' (key id, key) pairs, in order"]
+    return []
 
 
 def tree_problems(data: dict[str, Any], sha: str, read: Any) -> list[str]:
@@ -2138,20 +2418,14 @@ def tree_problems(data: dict[str, Any], sha: str, read: Any) -> list[str]:
         problems.append(GUIDE_PROBLEM)
     elif guide != new_guide.encode("utf-8"):
         problems.append(f"{GUIDE_RELPATH}'s generated block disagrees with a fresh regeneration; run --write")
-    # Also require that no `test_keys` entry ever reaches the generated
-    # outputs' DEFAULT trust table under a different name — guards the
-    # renderers themselves, not just the source. A cheap, language-agnostic
-    # check: the test key's hex must not appear on a line that names a
-    # release-keys identifier.
-    release_block_markers = (b"ReleaseKeys", b"RELEASE_KEYS")
-    for relpath in (OUTPUT_RELPATHS["go"], OUTPUT_RELPATHS["python"], OUTPUT_RELPATHS["ts"], OUTPUT_RELPATHS["rust"]):
+    # The renderers themselves, not only the source: each default trust table
+    # a generated file carries holds exactly the source's release keys, read
+    # back from the bytes, so a renderer that writes a test key there is
+    # refused by --write and by --check even though both run that renderer.
+    for relpath in TRUST_TABLES:
         have = read(relpath)
-        if have is None:
-            continue
-        for k in data["test_keys"]:
-            for line in have.splitlines():
-                if k["ed25519_hex"].encode("ascii") in line and any(m in line for m in release_block_markers):
-                    problems.append(f"{relpath}: a test key hex literal appears on a release-keys line")
+        if have is not None:
+            problems += trust_table_problems(relpath, have, data["trust"]["release_keys"])
     return problems
 
 
@@ -2172,7 +2446,10 @@ def write_tree(root: Path) -> None:
     """Regenerate every output and the guide's block in place. Refuses, and
     writes nothing, wherever --check refuses the source or the guide, and
     wherever --check would refuse the tree it is about to write: every check
-    --check runs is run on the rendered bytes first."""
+    --check runs is run on the rendered bytes first. Each file is written to a
+    temporary file beside it, and only when every one is written are they all
+    renamed into place; every path written is absent or a regular file, and
+    every folder on the way a folder, before anything is written."""
     problems, data, sha = _refusals(root)
     if problems:
         raise SystemExit("\n".join(f"gen-constants: {p}" for p in problems))
@@ -2185,13 +2462,34 @@ def write_tree(root: Path) -> None:
     after = tree_problems(data, sha, planned.get)
     if after:
         raise SystemExit("\n".join(f"gen-constants: {WRITE_WOULD_FAIL}{p}" for p in after))
-    for relpath, raw in planned.items():
-        path = root / relpath
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(raw)
-    init_path = root / INIT_RELPATH
-    if not init_path.exists():
-        init_path.write_bytes(render_python_init().encode("utf-8"))
+    if not (root / INIT_RELPATH).exists():
+        planned[INIT_RELPATH] = render_python_init().encode("utf-8")
+    temporary: dict[str, Path] = {}
+    try:
+        for relpath, raw in planned.items():
+            path = root / relpath
+            path.parent.mkdir(parents=True, exist_ok=True)
+            mode = stat.S_IMODE(os.stat(path).st_mode) if path.exists() else 0o644
+            fd, name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".gen-constants", dir=path.parent)
+            temporary[relpath] = Path(name)
+            with os.fdopen(fd, "wb") as out:
+                out.write(raw)
+            os.chmod(name, mode)
+    except OSError as exc:
+        for name in temporary.values():
+            name.unlink(missing_ok=True)
+        raise SystemExit(f"gen-constants: a file could not be written beside {relpath}, so none was renamed into "
+                         f"place: {type(exc).__name__}: {exc}")
+    renamed: list[str] = []
+    try:
+        for relpath, name in temporary.items():
+            os.replace(name, root / relpath)
+            renamed.append(relpath)
+    except OSError as exc:
+        for name in temporary.values():
+            name.unlink(missing_ok=True)
+        raise SystemExit(f"gen-constants: renaming into {relpath} failed after {renamed or 'nothing'} had been "
+                         f"renamed into place: {type(exc).__name__}: {exc}")
 
 
 # ------------------------------------------------------------------ selftest
@@ -2200,16 +2498,17 @@ def write_tree(root: Path) -> None:
 def _copy_tree_for_selftest(tmp: Path) -> None:
     """Populate tmp with the real spec/fetch-v1/constants.json, its schema, the
     real docs/guides/fetch-v1.md (for its markers and surrounding prose), the
-    vendored known-answer vector, and then a FRESH, consistent regeneration of
-    every binding output and the guide's block — exactly what `--write` would
-    produce from the real source today. Never touches the real tree;
+    vendored known-answer vector, the committed fixture keys' public.hex files
+    (never anything else of theirs), and then a FRESH, consistent regeneration
+    of every binding output and the guide's block — exactly what `--write`
+    would produce from the real source today. Never touches the real tree;
     everything happens under tmp, which is emptied first."""
     for child in list(tmp.iterdir()):
         if child.is_dir() and not child.is_symlink():
             shutil.rmtree(child)
         else:
             child.unlink()
-    for relpath in (SOURCE_RELPATH, SCHEMA_RELPATH, VECTOR_RELPATH, GUIDE_RELPATH):
+    for relpath in (SOURCE_RELPATH, SCHEMA_RELPATH, VECTOR_RELPATH, GUIDE_RELPATH, *FIXTURE_KEYS):
         (tmp / relpath).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / relpath, tmp / relpath)
     write_tree(tmp)
@@ -2474,14 +2773,146 @@ def _sigalg_plants() -> list[tuple[str, Any, str, str]]:
     return plants
 
 
+def _key_id(key_hex: str) -> str:
+    return hashlib.sha256(bytes.fromhex(key_hex)).hexdigest()[:16]
+
+
+# A key no fixture holds, for the plants below.
+_FRESH_KEY = hashlib.sha256(b"gen-constants selftest: a key no fixture holds").hexdigest()
+
+
+def _fixture_key_plants() -> list[tuple[str, Any, str, str]]:
+    """The committed fixture keys against the source, and the files
+    themselves: each goes through --check and --write like the plants above."""
+    test_v1, other_v1, test_v2, other_v2 = FIXTURE_KEYS
+    fresh = _FRESH_KEY
+    # A folder beside the v2 corpus's own key folders, which FIXTURE_KEYS does not name.
+    third = (Path(test_v2).parent.parent / "third-key" / "public.hex").as_posix()
+
+    def fixture_hex(tmp: Path, relpath: str) -> str:
+        return (tmp / relpath).read_text(encoding="ascii").strip()
+
+    def other_released(tmp: Path) -> None:
+        other = fixture_hex(tmp, other_v1)
+        _source_plant(lambda d: d["trust"]["release_keys"].append({"keyid": _key_id(other), "ed25519_hex": other}))(tmp)
+
+    def test_released(tmp: Path) -> None:
+        # The test key moved out of test_keys into the default trust list under
+        # its own id, and a fresh key put in its place: no key is listed twice.
+        test = fixture_hex(tmp, test_v1)
+
+        def mutate(d: dict[str, Any]) -> None:
+            d["trust"]["release_keys"].append({"keyid": _key_id(test), "ed25519_hex": test})
+            d["test_keys"][0] = {"keyid": _key_id(fresh), "ed25519_hex": fresh, "trusted_by_default": False}
+
+        _source_plant(mutate)(tmp)
+
+    def other_as_test(tmp: Path) -> None:
+        other = fixture_hex(tmp, other_v1)
+        _source_plant(lambda d: d["test_keys"].append(
+            {"keyid": _key_id(other), "ed25519_hex": other, "trusted_by_default": False}))(tmp)
+
+    def fresh_as_test(d: dict[str, Any]) -> None:
+        d["test_keys"].append({"keyid": _key_id(fresh), "ed25519_hex": fresh, "trusted_by_default": False})
+
+    def new_fixture(tmp: Path) -> None:
+        path = tmp / third
+        path.parent.mkdir(parents=True)
+        path.write_text(fresh + "\n", encoding="ascii")
+
+    def folder_in_place(tmp: Path) -> None:
+        (tmp / other_v2).unlink()
+        (tmp / other_v2).mkdir()
+        (tmp / other_v2 / "public.hex").write_text(fresh + "\n", encoding="ascii")
+
+    def write_key_file(relpath: str, raw: bytes) -> Any:
+        return lambda tmp: (tmp / relpath).write_bytes(raw)
+
+    released = "trust.release_keys[1].ed25519_hex is the committed fixture key "
+    return [
+        ("the other-key fixture's key in the default trust list, under its own id", other_released,
+         f"{released}{other_v1} and {other_v2}", "no fixture key may be in a default trust list"),
+        ("the test key moved into the default trust list, a fresh key in test_keys", test_released,
+         f"{released}{test_v1} and {test_v2}", "no fixture key may be in a default trust list"),
+        ("the test key moved out of test_keys, which then lists a key no fixture holds", test_released,
+         "test_keys[0].ed25519_hex is no committed test-key fixture's key", ""),
+        ("the test key moved out of test_keys, the test-key fixture no longer listed", test_released,
+         f"{test_v1}'s key is not in test_keys", ""),
+        ("the other-key fixture's key in test_keys", other_as_test,
+         f"test_keys[1].ed25519_hex is the committed untrusted fixture key {other_v1} and {other_v2}", ""),
+        ("a test_keys entry no fixture holds", _source_plant(fresh_as_test),
+         "test_keys[1].ed25519_hex is no committed test-key fixture's key", ""),
+        ("a new fixture key FIXTURE_KEYS does not name", new_fixture,
+         f"{third} is a committed fixture key this script does not know", ""),
+        ("a test-key fixture whose key test_keys does not list", write_key_file(test_v2, (fresh + "\n").encode("ascii")),
+         f"{test_v2}'s key is not in test_keys", ""),
+        ("a fixture key's public.hex missing", lambda tmp: (tmp / other_v2).unlink(), f"{other_v2} is missing", "never a skip"),
+        ("a fixture key's public.hex a folder", folder_in_place, f"{other_v2} is not a regular file", "never a skip"),
+        ("a fixture key's public.hex not hex", write_key_file(test_v1, b"zz" * 32 + b"\n"),
+         f"{test_v1} is not one line of exactly 64 lowercase hex digits", "never a skip"),
+        ("a fixture key's public.hex not UTF-8", write_key_file(other_v1, b"\xff" * 64 + b"\n"),
+         f"{other_v1} is not one line of exactly 64 lowercase hex digits", "never a skip"),
+        ("a fixture key's folder a symbolic link", _link_plant(str(Path(other_v1).parent)),
+         f"{Path(other_v1).parent} is a symbolic link on the way to {other_v1}", ""),
+        ("a fixture key's public.hex a symbolic link", _link_plant(test_v2),
+         f"{test_v2} is a symbolic link on the way to {test_v2}", ""),
+    ]
+
+
+def _swap_in_table(relpath: str, text: str, old: str, new: str) -> str:
+    """`text` with the first `old` after relpath's default trust table opener
+    replaced by `new`; refuses (ValueError) when there is none to replace."""
+    start = text.index("\n".join(TRUST_TABLES[relpath].opener))
+    at = text.index(old, start)
+    return text[:at] + new + text[at + len(old):]
+
+
 def _check_only_plants() -> list[tuple[str, Any, str, str]]:
     """Faults only --check can see, because --write overwrites them: the
     generated files and the guide's block as they are on disk."""
+    source = json.loads((ROOT / SOURCE_RELPATH).read_text(encoding="utf-8"))
+    release, test = source["trust"]["release_keys"][0], source["test_keys"][0]
 
-    def release_line(tmp: Path) -> None:
-        data = json.loads((tmp / SOURCE_RELPATH).read_text(encoding="utf-8"))
-        path = tmp / OUTPUT_RELPATHS["go"]
-        path.write_bytes(path.read_bytes() + f"// ReleaseKeys {data['test_keys'][0]['ed25519_hex']}\n".encode("utf-8"))
+    def swapped(relpath: str, old: str, new: str) -> Any:
+        return _text_plant(relpath, lambda s: _swap_in_table(relpath, s, old, new))
+
+    def edited(relpath: str, old: str, new: str) -> Any:
+        def edit(s: str) -> str:
+            if s.count(old) != 1:
+                raise ValueError(f"{old!r} is not in {relpath} once")
+            return s.replace(old, new)
+
+        return _text_plant(relpath, edit)
+
+    go, py, ts, rs = (OUTPUT_RELPATHS[lang] for lang in ("go", "python", "ts", "rust"))
+    holds = "'s default trust table holds the keys whose ids are "
+    table_plants = [
+        (f"the test key swapped into {relpath}'s default trust table", swapped(relpath, release["ed25519_hex"], test["ed25519_hex"]),
+         f"{relpath}{holds}['{test['keyid']}']", f"not trust.release_keys' ['{release['keyid']}']")
+        for relpath in TRUST_TABLES
+    ] + [
+        ("the test key upper-cased into the TypeScript table", swapped(ts, release["ed25519_hex"], test["ed25519_hex"].upper()),
+         f"{ts}{holds}['{test['keyid']}']", f"not trust.release_keys' ['{release['keyid']}']"),
+        ("the release key upper-cased in the TypeScript table",
+         swapped(ts, release["ed25519_hex"], release["ed25519_hex"].upper()),
+         f"{ts}'s default trust table holds a line that is not one entry's: '  {{ keyid: ", ""),
+        ("the Go table's opener changed", edited(go, "var ReleaseKeys = []ReleaseKey{", "var ReleaseKeys = []ReleaseKey{ "),
+         f"{go}'s default trust table: its opener 'var ReleaseKeys = []ReleaseKey{{' is there 0 times, not once", ""),
+        ("a second TypeScript table", _text_plant(ts, lambda s: s + "export const RELEASE_KEYS = [\n] as const;\n"),
+         f"{ts}'s default trust table: its opener 'export const RELEASE_KEYS = [' is there 2 times, not once", ""),
+        ("the Rust table's closer changed", edited(rs, f"{release['ed25519_hex']}\" }},\n];\n", f"{release['ed25519_hex']}\" }},\n]; \n"),
+         f"{rs}'s default trust table: its closer '];' is there 0 times", ""),
+        ("the Python table closed twice", edited(py, f"{release['ed25519_hex']}\",\n    }},\n)\n", f"{release['ed25519_hex']}\",\n    }},\n)\n)\n"),
+         f"{py}'s default trust table: its closer ')' is there 2 times", ""),
+        ("a comment inside the Python table", edited(py, "RELEASE_KEYS: Final[tuple[dict[str, str], ...]] = (\n",
+                                                     "RELEASE_KEYS: Final[tuple[dict[str, str], ...]] = (\n    # x\n"),
+         f"{py}'s default trust table holds a line that is not one entry's: '    # x'", ""),
+        ("the release key split into two Python literals",
+         edited(py, f'"ed25519_hex": "{release["ed25519_hex"]}",', f'"ed25519_hex": "{release["ed25519_hex"][:32]}" "{release["ed25519_hex"][32:]}",'),
+         f"{py}{holds}[]", f"not trust.release_keys' ['{release['keyid']}']"),
+        ("another key id in the Go table", swapped(go, release["keyid"], test["keyid"]),
+         f"{go}'s default trust table's entries are not trust.release_keys' (key id, key) pairs, in order", ""),
+    ]
 
     def bump_attempts(data: dict[str, Any]) -> None:
         data["retry"]["attempts"] += 1
@@ -2504,14 +2935,13 @@ def _check_only_plants() -> list[tuple[str, Any, str, str]]:
     return [
         ("a source value changed without --write", _source_plant(bump_attempts),
          f"{OUTPUT_RELPATHS['go']} disagrees with a fresh regeneration", ""),
-        ("a test key on a release-keys line of a generated file", release_line,
-         f"{OUTPUT_RELPATHS['go']}: a test key hex literal appears on a release-keys line", ""),
         ("a generated file absent", lambda tmp: (tmp / OUTPUT_RELPATHS["ts"]).unlink(),
          f"{OUTPUT_RELPATHS['ts']} does not exist", ""),
         ("a carriage return in a generated file", carriage_return(OUTPUT_RELPATHS["rust"]),
          f"{OUTPUT_RELPATHS['rust']} disagrees with a fresh regeneration", ""),
         ("CRLF line ends in the guide's block", crlf_in_block,
          f"{GUIDE_RELPATH}'s generated block disagrees with a fresh regeneration", ""),
+        *table_plants,
     ]
 
 
@@ -2598,6 +3028,23 @@ def _render_plants() -> list[tuple[str, Any, str, str]]:
     def env_bases_unconstrained_by_schema(tmp: Path) -> None:
         put(("registry", "env_bases"), COMMENT_INJECTION)(tmp)
 
+    def output_a_folder(tmp: Path) -> None:
+        # A source change, so --write has every output to write, and one of
+        # them a folder: nothing may be written, not even the outputs before it.
+        _source_plant(lambda d: d["retry"].update(attempts=d["retry"]["attempts"] + 1))(tmp)
+        (tmp / OUTPUT_RELPATHS["rust"]).unlink()
+        (tmp / OUTPUT_RELPATHS["rust"]).mkdir()
+        (tmp / OUTPUT_RELPATHS["rust"] / "kept.txt").write_text("kept\n", encoding="utf-8")
+
+    def file_on_the_way(tmp: Path) -> None:
+        _source_plant(lambda d: d["retry"].update(attempts=d["retry"]["attempts"] + 1))(tmp)
+        shutil.rmtree(tmp / "rust/src/ocifetch")
+        (tmp / "rust/src/ocifetch").write_text("a file where a folder belongs\n", encoding="utf-8")
+
+    def init_a_folder(tmp: Path) -> None:
+        (tmp / INIT_RELPATH).unlink()
+        (tmp / INIT_RELPATH).mkdir()
+
     return [
         ("a Go line comment ended by a newline in registry.env_bases, then code", env_bases_unconstrained_by_schema,
          "registry.env_bases is 'CHTYPES_BASES\\nfunc init()", "only as an environment variable name"),
@@ -2659,6 +3106,8 @@ def _render_plants() -> list[tuple[str, Any, str, str]]:
          "test_keys[0].ed25519_hex is also trust.release_keys[1]'s key", ""),
         ("the test key upper-cased into release_keys, its id derived from its bytes", test_key_upper_released,
          "trust.release_keys[1].keyid is '0123456789abcdef', not ", "the first 16 hex of sha256 over its key"),
+        ("the test key upper-cased into release_keys, a committed fixture key", test_key_upper_released,
+         f"trust.release_keys[1].ed25519_hex is the committed fixture key {next(iter(FIXTURE_KEYS))}", ""),
         ("a lone surrogate escape in a value",
          _text_plant(SOURCE_RELPATH, lambda s: s.replace('"CHTYPES_CACHE"', '"CHTYPES_CACHE\\ud800"', 1)),
          f"{SOURCE_RELPATH} is not JSON this script reads", "a lone surrogate"),
@@ -2680,28 +3129,103 @@ def _render_plants() -> list[tuple[str, Any, str, str]]:
          f"docs/guides is a symbolic link on the way to {GUIDE_RELPATH}", ""),
         ("an output's folder a symbolic link", _link_plant("go/internal/ocifetch"),
          f"go/internal/ocifetch is a symbolic link on the way to {OUTPUT_RELPATHS['go']}", ""),
+        ("a TEXT value of one space", put(("prod_v2", "name"), " "), "prod_v2.name is ' '", "and not only spaces"),
+        ("a TEXT value of three spaces", put(("cache", "unpacked_dir"), "   "), "cache.unpacked_dir is '   '",
+         "and not only spaces"),
+        ("an empty TEXT value", put(("retry", "digest_404"), ""), "retry.digest_404 is ''", "non-empty printable ASCII"),
+        ("a folder in place of one output, a source change pending", output_a_folder,
+         f"{OUTPUT_RELPATHS['rust']} is a folder, not a regular file", "so it writes nothing"),
+        ("a file on the way to an output, a source change pending", file_on_the_way,
+         f"rust/src/ocifetch is not a folder, on the way to {OUTPUT_RELPATHS['rust']}", "--write writes nothing"),
+        ("a folder in place of the package's __init__.py", init_a_folder,
+         f"{INIT_RELPATH} is a folder, not a regular file", "so it writes nothing"),
     ]
 
 
 def _guard_plants() -> list[tuple[str, str, Any, str]]:
     """(name, the renderer replaced, its replacement, the refusal): a renderer
     that goes wrong on a source every rule accepts. --write must refuse, with
-    the check --check would make, and write nothing."""
-    real_block, real_go = render_guide_block, render_go
+    the check --check would make, and write nothing; and with the renderer's
+    own output written to the tree, as a change would land it, --check must
+    refuse with the same check."""
+    real_block = render_guide_block
+    source = json.loads((ROOT / SOURCE_RELPATH).read_text(encoding="utf-8"))
+    release, test = source["trust"]["release_keys"][0], source["test_keys"][0]
 
     def block_with_end_marker(data: dict[str, Any], sha: str) -> str:
         text = real_block(data, sha)
         return text.replace("## Reference", f"## Reference\n\n{GUIDE_END}", 1)
 
-    def go_with_release_line(data: dict[str, Any], sha: str) -> str:
-        return real_go(data, sha) + f"// ReleaseKeys {data['test_keys'][0]['ed25519_hex']}\n"
+    def test_key_in_table(renderer: str, relpath: str) -> Any:
+        real = globals()[renderer]
 
-    return [
+        def wrong(data: dict[str, Any], sha: str) -> str:
+            return _swap_in_table(relpath, real(data, sha), release["ed25519_hex"], test["ed25519_hex"])
+
+        return wrong
+
+    plants = [
         ("a guide block holding the END marker", "render_guide_block", block_with_end_marker,
          f"{WRITE_WOULD_FAIL}{GUIDE_PROBLEM}"),
-        ("a test key on a release-keys line of a rendered file", "render_go", go_with_release_line,
-         f"{WRITE_WOULD_FAIL}{OUTPUT_RELPATHS['go']}: a test key hex literal appears on a release-keys line"),
     ]
+    for renderer, relpath in (("render_go", OUTPUT_RELPATHS["go"]), ("render_python", OUTPUT_RELPATHS["python"]),
+                              ("render_ts", OUTPUT_RELPATHS["ts"]), ("render_rust", OUTPUT_RELPATHS["rust"]),
+                              ("render_guide_block", GUIDE_RELPATH)):
+        plants.append((
+            f"{renderer} writing the test key into {relpath}'s default trust table",
+            renderer,
+            test_key_in_table(renderer, relpath),
+            f"{WRITE_WOULD_FAIL}{relpath}'s default trust table holds the keys whose ids are ['{test['keyid']}'], not "
+            f"trust.release_keys' ['{release['keyid']}']",
+        ))
+    return plants
+
+
+def _land(tmp: Path) -> None:
+    """Write the renderers' output into tmp as it is, past every check: what a
+    change that edited a renderer and committed its output would hold."""
+    data, sha = load_constants(tmp)
+    files = render_all(data, sha)
+    files[GUIDE_RELPATH] = guide_with_block(tmp, render_guide_block(data, sha))
+    for relpath, text in files.items():
+        (tmp / relpath).write_bytes(text.encode("utf-8"))
+
+
+def _write_failure_selftest(tmp: Path) -> list[str]:
+    """--write with a source change pending, its third temporary file failing
+    to be made: it must refuse by name, rename nothing into place and leave no
+    temporary file behind."""
+    _copy_tree_for_selftest(tmp)
+    _source_plant(lambda d: d["retry"].update(attempts=d["retry"]["attempts"] + 1))(tmp)
+    before = _snapshot(tmp)
+    real_mkstemp, made = tempfile.mkstemp, []
+
+    def failing_mkstemp(*args: Any, **kwargs: Any) -> tuple[int, str]:
+        made.append(1)
+        if len(made) == 3:
+            raise OSError(28, "No space left on device (planted)")
+        return real_mkstemp(*args, **kwargs)
+
+    tempfile.mkstemp = failing_mkstemp
+    try:
+        write_tree(tmp)
+    except SystemExit as refusal:
+        said = str(refusal)
+    else:
+        said = None
+    finally:
+        tempfile.mkstemp = real_mkstemp
+    want = "gen-constants: a file could not be written beside "
+    failures = []
+    if said is None or not said.startswith(want) or "so none was renamed into place" not in said:
+        failures.append(f"--write with a failing third file did not refuse with {want!r}: {said}")
+    elif _snapshot(tmp) != before:
+        failures.append("--write with a failing third file changed the tree or left a temporary file behind")
+    else:
+        print(f"gen-constants --selftest: --write whose third file could not be written renamed nothing and left no "
+              f"temporary file: {said[:120]}")
+    _copy_tree_for_selftest(tmp)
+    return failures
 
 
 def _run_guard_plants(tmp: Path) -> bool:
@@ -2724,7 +3248,20 @@ def _run_guard_plants(tmp: Path) -> bool:
         if _snapshot(tmp) != before:
             print(f"gen-constants --selftest: FAIL — --write refused {name} but wrote", file=sys.stderr)
             return False
-        print(f"gen-constants --selftest: --write refused a renderer that went wrong — {name}: {want[:160]}")
+        # As a change would land it: the renderer's output committed beside it.
+        globals()[renderer] = replacement
+        try:
+            _land(tmp)
+            landed = check_tree(tmp)
+        finally:
+            globals()[renderer] = real
+        want_check = want.removeprefix(WRITE_WOULD_FAIL)
+        if not any(problem.startswith(want_check) for problem in landed):
+            print(f"gen-constants --selftest: FAIL — --check passed {name}, its output written to the tree: {landed}",
+                  file=sys.stderr)
+            return False
+        print(f"gen-constants --selftest: --write refused a renderer that went wrong, and --check its output — {name}: "
+              f"{want_check[:160]}")
     _copy_tree_for_selftest(tmp)
     return True
 
@@ -3116,6 +3653,16 @@ def _subprocess_selftest(tmp: Path) -> list[str]:
          ["gen-constants: registry.env_bases is 'CHTYPES_BASES\\nfunc init()"], True),
         ("a link on the way to an output, --write", _link_plant("go/internal/ocifetch"), "--write", 1,
          ["gen-constants: go/internal/ocifetch is a symbolic link on the way to"], True),
+        ("vendor-vectors.py, which it loads, a symbolic link, --check",
+         _link_plant("scripts/signature-v2/vendor-vectors.py"), "--check", 1,
+         ["gen-constants: scripts/signature-v2/vendor-vectors.py is a symbolic link on the way to "
+          "scripts/signature-v2/vendor-vectors.py; a module this script loads is a plain file"], True),
+        ("schema_check.py, which it loads, a symbolic link, --write", _link_plant("scripts/fetch-v1/schema_check.py"),
+         "--write", 1, ["gen-constants: scripts/fetch-v1/schema_check.py is a symbolic link on the way to "
+                        "scripts/fetch-v1/schema_check.py; a module this script loads is a plain file"], True),
+        ("the folder of a module it loads a symbolic link, --check", _link_plant("scripts/signature-v2"), "--check", 1,
+         ["gen-constants: scripts/signature-v2 is a symbolic link on the way to scripts/signature-v2/vendor-vectors.py"],
+         True),
         ("a clean tree, --write", None, "--write", 0, ["gen-constants: wrote "], False),
     ]:
         _copy_tree_for_selftest(tmp)
@@ -3225,13 +3772,14 @@ def cmd_selftest() -> int:
                   file=sys.stderr)
             return 1
 
-        both = _sigalg_plants() + _render_plants()
+        both = _sigalg_plants() + _render_plants() + _fixture_key_plants()
         check_only = _check_only_plants()
         if not _run_plants(tmp, both, write_too=True) or not _run_plants(tmp, check_only, write_too=False):
             return 1
         if not _run_guard_plants(tmp):
             return 1
-        failures = _literal_selftest() + _canary_selftest() + _subprocess_selftest(tmp)
+        failures = (_write_failure_selftest(tmp) + _literal_selftest() + _canary_selftest()
+                    + _subprocess_selftest(tmp))
         if failures:
             for failure in failures:
                 print(f"gen-constants --selftest: FAIL — {failure}", file=sys.stderr)
@@ -3270,7 +3818,10 @@ def main(argv: list[str]) -> int:
             print(f"  {p}", file=sys.stderr)
         print(f"gen-constants: --check refused the tree, {len(problems)} problem(s) above", file=sys.stderr)
         return 1
-    print("gen-constants: ok, every generated output and the guide's block match spec/fetch-v1/constants.json")
+    print(f"gen-constants: ok, every generated output and the guide's block match spec/fetch-v1/constants.json, "
+          f"each default trust table holds exactly trust.release_keys, and the {len(FIXTURE_KEYS)} committed fixture "
+          f"keys ({FIXTURE_KEY_GLOB}) are as FIXTURE_KEYS names them: the test keys exactly test_keys, none in a "
+          "default trust list")
     return 0
 
 
