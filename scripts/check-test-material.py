@@ -441,7 +441,8 @@ GUARDS = (
     "name", "key-hex", "key-hex-in-order", "key-0x", "key-decimal", "key-base64",
     "key-base64-in-order", "key-raw", "key-id", "key-id-in-order", "switch", "hook",
     "import", "nested", "unread-compressed", "empty", "missing-format", "key-floor",
-    "go-control", "go-union", "go-walk", "go-seam-expr", "gate-result", "gate-record",
+    "go-control", "go-union", "go-walk", "go-seam-expr", "go-tag-read", "go-census-read",
+    "gate-result", "gate-record",
     "source-test-constraint", "source-outputs",
     "allowlist-reason", "allowlist-anchor", "allowlist-range", "allowlist-path", "allowlist-name",
     "tar-irregular", "zip-unreadable", "go-outside", "go-list-failed", "usage-only", "gate-sha",
@@ -1129,7 +1130,12 @@ def read_go_package(go_dir: str, problems: list[str]) -> Package | None:
             tagged |= go_files(pkgs, GO_COMPILED_FIELDS)
     tag_only = tagged - compiled
     seams = {f for f in tag_only if is_seam(f)}
-    extra = go_walk(go_dir) - compiled - seams if on("go-walk") else set()
+    # Read beyond the listing: every non-test file the walk finds, and every
+    # file the tagged listing compiles that is not a seam (a package only such
+    # a file imports included, wherever it lies), less what is compiled.
+    walked = go_walk(go_dir) if on("go-walk") else set()
+    tag_read = tag_only - seams if on("go-tag-read") else set()
+    extra = (walked | tag_read) - compiled - seams
     rel = lambda p: os.path.relpath(p, real_root)  # noqa: E731
     if tag_only - seams:
         pkg.census_extra.append(
@@ -1148,6 +1154,7 @@ def read_go_package(go_dir: str, problems: list[str]) -> Package | None:
     if not listed_any and on("empty"):
         problems.append(f"{label}: `go list ./...` named no package of the module")
     top: list[tuple[str, bytes | None]] = []
+    read: set[str] = set()
     for path in sorted(compiled | extra):
         if not os.path.realpath(path).startswith(real_root + os.sep) and on("go-outside"):
             problems.append(f"{label}: {path} lies outside {go_dir}")
@@ -1155,11 +1162,17 @@ def read_go_package(go_dir: str, problems: list[str]) -> Package | None:
         r = rel(path)
         if private_name(r):
             top.append((r, None))
+            read.add(path)
             continue
         try:
             top.append((r, read_public(path)))
+            read.add(path)
         except OSError as e:
             problems.append(f"{label}: {r} cannot be read ({e.__class__.__name__})")
+    # Every file a census line above names as read was read.
+    if on("go-census-read"):
+        for path in sorted(((tag_only - seams) | extra) - read):
+            problems.append(f"{label}: the census names {rel(path)} as read, but it was not read")
     if top:
         top.append(("go.mod", read_public(os.path.join(go_dir, "go.mod"))))
     pkg.members = expand(top, label, problems)
@@ -1933,6 +1946,20 @@ def plants() -> list[Plant]:
     P.append(Plant("Go: a file under `chtypes_testseams || windows` holding a switch", "go",
                    {"p/zz.go": b"//go:build chtypes_testseams || windows\n\npackage p\n\n// see UseDevChannelForTests\n"},
                    b"UseDevChannelForTests", "FAIL", ("p/zz.go:5 switch UseDevChannelForTests -",), ("go-seam-expr",)))
+    # A file the seams tag merely enables, importing a package in a folder the
+    # walk skips: the tagged listing compiles both, so both are read. Under
+    # `|| windows`, and under a tag no platform sets (only the tagged listing
+    # compiles that one).
+    fixtures = {"_fixtures/keys.go": b"package fixtures\n\nconst K = \"" + th.encode() + b"\"\n"}
+    for label, expr, guards in (
+            ("Go: a `_fixtures` package only a `chtypes_testseams || windows` file imports", b"windows", ()),
+            ("Go: a `_fixtures` package only a `chtypes_testseams || chtypes_extra` file imports", b"chtypes_extra",
+             ("go-tag-read",)),
+    ):
+        P.append(Plant(label, "go", dict(fixtures, **{
+            "p/zz.go": b"//go:build chtypes_testseams || " + expr + b"\n\npackage p\n\n"
+                       b"import \"example.com/selftest/_fixtures\"\n\nvar _ = fixtures.K\n"}),
+            th.encode(), "FAIL", (f"_fixtures/keys.go:3 key hex {kt}",), guards))
     P.append(Plant("Go: a conjunction with the test-seams tag passes", "go",
                    {"p/zz.go": b"//go:build linux && (chtypes_testseams && !windows)\n\npackage p\n\n"
                                b"// see UseDevChannelForTests\n"},
@@ -2167,6 +2194,23 @@ def selftest() -> int:
         for g, ps in by_guard.items():
             if g not in MUTANT_RED:
                 SELFTEST_FAILURES.append(f"mutant {g}: deleting it left every plant of it green: {[p.label for p in ps]}")
+
+        # The census names as read only files that were read: with the
+        # tagged files' reading deleted, the file only they import is named
+        # and not read, and the run is refused; with the census check deleted
+        # as well, it passes.
+        p = next(p for p in all_plants if "chtypes_testseams || chtypes_extra" in p.label)
+        path = build_pkg(os.path.join(pk, "census-read"), "go", plant_files(p), "plant-go")
+        DISABLED.add("go-tag-read")
+        r = check_one(root, "go", path)
+        said = "the census names _fixtures/keys.go as read, but it was not read"
+        expect(r.verdict == "REFUSED" and said in r.output(),
+               f"census-read: with the tagged files unread, want REFUSED naming {said!r}, got {r.output()}")
+        DISABLED.add("go-census-read")
+        rm = check_one(root, "go", path)
+        DISABLED.difference_update({"go-tag-read", "go-census-read"})
+        started += 2
+        mutant("go-census-read", rm.verdict == "PASS", "a census line naming a file as read that was not read")
 
         # The source rules.
         src = os.path.join(tmp, "src")
