@@ -94,14 +94,15 @@ func TestDevRefusesLockFrozenAndUpdate(t *testing.T) {
 // refusals and the one-time warnings for each ignored override all come from
 // a binary no test seam reaches.
 //
-// The build passes an empty -tags, which overrides any tag GOFLAGS carries, so
+// The build removes GOFLAGS from its environment and passes an empty -tags, so
 // the binary is built as a user's is even when this test runs under a GOFLAGS
 // that names the seams tag. The answers below cannot tell the two builds apart
 // (no selector is called in either), so the build settings and the symbol
 // table are what prove it: seamFindings must name the seams in a test binary
-// of this package, which carries them (its plant), and nothing in the real
-// binary. The plant is compiled with `go test -c` because the binary `go
-// test` runs has no symbol table to read.
+// of this package, which carries them (the first plant), must name the seams
+// tag in a real build of this command made with it (the second plant), and
+// must find nothing in the real binary. The first plant is compiled with `go
+// test -c` because the binary `go test` runs has no symbol table to read.
 func TestRealBinarySpeaksTheDevChannel(t *testing.T) {
 	if _, err := exec.LookPath("go"); err != nil {
 		t.Skipf("SKIPPED: no go toolchain on PATH to build the real binary (%v)", err)
@@ -122,11 +123,30 @@ func TestRealBinarySpeaksTheDevChannel(t *testing.T) {
 			t.Fatalf("the seam guard did not find %q in a test binary, which carries the seams; it found:\n%s", want, planted)
 		}
 	}
-	bin := filepath.Join(t.TempDir(), "chtypes")
-	if runtime.GOOS == "windows" {
-		bin += ".exe"
+	exe := func(name string) string {
+		if runtime.GOOS == "windows" {
+			return name + ".exe"
+		}
+		return name
 	}
+	// The second plant is a real build of this command with the seams tag:
+	// the guard must name the tag in its build settings, so a real binary
+	// built that way can never pass.
+	tagged := filepath.Join(t.TempDir(), exe("chtypes-tagged"))
+	taggedBuild := exec.CommandContext(t.Context(), "go", "build", "-tags="+seams.tag, "-o", tagged, ".")
+	taggedBuild.Env = withoutGOFLAGS(os.Environ())
+	if out, err := taggedBuild.CombinedOutput(); err != nil {
+		t.Fatalf("go build -tags=%s (the seam guard's second plant): %v\n%s", seams.tag, err, out)
+	}
+	taggedFound := strings.Join(seamFindings(t, tagged, seams), "\n") + "\n"
+	if want := "build setting -tags names " + seams.tag + " "; !strings.Contains(taggedFound, want) {
+		t.Fatalf("the seam guard did not find %q in a real binary built with the seams tag; it found:\n%s", want, taggedFound)
+	}
+	// The real binary is built as a user's is: GOFLAGS removed from the
+	// environment, and an empty -tags.
+	bin := filepath.Join(t.TempDir(), exe("chtypes"))
 	build := exec.CommandContext(t.Context(), "go", "build", "-tags=", "-o", bin, ".")
+	build.Env = withoutGOFLAGS(os.Environ())
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("go build: %v\n%s", err, out)
 	}
@@ -267,6 +287,18 @@ func topLevel(t *testing.T, path string) (constraint.Expr, []string) {
 		}
 	}
 	return expr, names
+}
+
+// withoutGOFLAGS is env with every GOFLAGS entry removed, so a child go
+// command takes its flags from its own command line only.
+func withoutGOFLAGS(env []string) []string {
+	kept := make([]string, 0, len(env))
+	for _, kv := range env {
+		if !strings.HasPrefix(kv, "GOFLAGS=") {
+			kept = append(kept, kv)
+		}
+	}
+	return kept
 }
 
 // seamFindings lists what of the test seams the binary at bin carries: a
