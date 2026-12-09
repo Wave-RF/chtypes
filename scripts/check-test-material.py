@@ -93,10 +93,12 @@ THE PACKAGES, and what "shipped" means for each:
              path less its major-version suffix (`/v2`), the path a consumer
              fetches a module in a folder of go/ by; on every port `go tool
              dist list` names, each with no tag and with `chtypes_linked`,
-             cgo on. `-mod=readonly` keeps a vendor/ folder from standing in
-             for the modules it copies. So a file only one port compiles is
-             read, and with it what only that file embeds or imports, from a
-             `_…` or `testdata/` folder too. A port that does not list
+             cgo on. The go command runs with `-mod=readonly`, GOFLAGS
+             cleared, GOWORK=off and GOENV=off, so no vendor/ folder,
+             workspace or `go env -w` settings file changes what is listed.
+             So a file only one port compiles is read, and with it what only
+             that file embeds or imports, from a `_…` or `testdata/` folder
+             too. A port that does not list
              cleanly (a package it needs has no file for that port) is one a
              consumer's build cannot compile the module for: the census
              counts it, and what it did list is read. The floor, linux/amd64,
@@ -256,7 +258,8 @@ one where a single package cannot load, a nested module imported from inside
 and from outside the tree, a `/v2` module's nested module, a module at another
 path replaced by a folder inside and outside the tree, a module under the
 module's path from the module cache, a vendor/ folder holding a clean copy of
-a nested module, the folders the walk skips, a file only a race build
+a nested module, a settings file (GOENV) setting GOFLAGS, the folders the
+walk skips, a file only a race build
 compiles in a `_fixtures` package a shipped file imports, a file whose
 constraint is exactly `ignore` and forms that are not, a file the seams tag
 merely enables and a `_fixtures` package only it imports, tagged files that
@@ -498,7 +501,7 @@ GUARDS = (
     "import", "nested", "unread-compressed", "empty", "missing-format", "key-floor",
     "go-control", "go-union", "go-ports", "go-port-list", "go-list-e", "go-walk", "go-seam-expr", "go-tag-read",
     "go-census-read", "go-nested-module", "go-nested-replace", "go-mod-readonly", "go-listed-dirs", "go-unlisted",
-    "go-ignore-exempt", "go-ignore-tag",
+    "go-ignore-exempt", "go-ignore-tag", "go-env-off",
     "gate-result", "gate-record",
     "source-test-constraint", "source-outputs",
     "allowlist-reason", "allowlist-anchor", "allowlist-range", "allowlist-path", "allowlist-name",
@@ -1042,9 +1045,11 @@ def read_archive_package(fmt: str, path: str, problems: list[str]) -> Package | 
 
 
 def go_env(**extra: str) -> dict[str, str]:
-    """The go command's environment: no GOFLAGS (a tag never comes from it)
-    and no workspace, so the module is read as a consumer receives it."""
-    return dict(os.environ, GOFLAGS="", GOWORK="off", **extra)
+    """The go command's environment: no GOFLAGS (a tag never comes from it),
+    no workspace, and no settings file (GOENV=off): the go command reads an
+    empty GOFLAGS as unset and takes a `go env -w` file's instead, which
+    could pass -modfile. So the module is read as a consumer receives it."""
+    return dict(os.environ, GOFLAGS="", GOWORK="off", **({"GOENV": "off"} if on("go-env-off") else {}), **extra)
 
 
 def go_ports(go_dir: str, problems: list[str], text: str | None = None) -> list[tuple[str, str]]:
@@ -2432,6 +2437,18 @@ def plants() -> list[Plant]:
                                              b"# example.com/selftest/fixtures => ./fixtures\n",
                        "vendor/example.com/selftest/fixtures/keys.go": b"package fixtures\n\nconst K = \"clean\"\n"}),
                    th.encode(), "FAIL", (f" fixtures/keys.go:3 key hex {kt}",), ("go-mod-readonly",)))
+    # A `go env -w` settings file (GOENV) whose GOFLAGS point the listing at
+    # another go.mod (-modfile), which replaces the nested module with a clean
+    # copy: the check runs the go command with GOENV=off, so the tree's
+    # go.mod decides. (The file's -mod=vendor is overridden by the listing's
+    # own -mod=readonly either way.)
+    P.append(Plant("Go: a settings file (GOENV) whose GOFLAGS point the listing at another go.mod", "go",
+                   dict(uses, **fixture_mod, **{"go.mod": nested_mod + b"./fixtures\n",
+                                                "_clean/go.mod": fixture_mod["fixtures/go.mod"],
+                                                "_clean/keys.go": b"package fixtures\n\nconst K = \"clean\"\n"}),
+                   th.encode(), "FAIL", (f" fixtures/keys.go:3 key hex {kt}",), ("go-env-off",),
+                   outside={"goenv": b"GOFLAGS=-mod=vendor -modfile=../alt.mod\n", "alt.mod": nested_mod + b"./_clean\n"},
+                   env={"GOENV": "{beside}/goenv"}))
     P.append(Plant("Go: a compiled file that links outside the module", "go", {}, b"p/zz.go", "REFUSED",
                    ("p/zz.go lies outside",), ("go-outside",), links={"p/zz.go": "../../zz-outside.go"},
                    outside={"zz-outside.go": b"package p\n\nconst Outside = 1\n"}))
