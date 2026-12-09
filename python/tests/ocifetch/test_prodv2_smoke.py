@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from chtypes._ocifetch import _channel
+from _fetch_seams import use_prod_v2_for_tests
 from chtypes._ocifetch._dsse import TrustedKey
 from chtypes._ocifetch._ensure import Options, Request, ensure
 
@@ -27,7 +27,7 @@ def test_prod_v2_live_smoke(tmp_path: Path) -> None:
     if not base or not key:
         pytest.skip("CHTYPES_PRODV2_SMOKE_BASE and CHTYPES_PRODV2_SMOKE_KEY are not set")
     spelling = os.environ.get("CHTYPES_PRODV2_SMOKE_SPELLING", "26.9")
-    restore = _channel.use_prod_v2_for_tests()
+    restore = use_prod_v2_for_tests()
     try:
         lock = tmp_path / "chtypes.lock"
         raw_key = bytes.fromhex(key)

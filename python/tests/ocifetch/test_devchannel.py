@@ -16,7 +16,16 @@ from pathlib import Path
 import pytest
 
 import chtypes._ocifetch._http as http_module
-from _fetch_seams import fixture_trusted_keys
+from _fetch_seams import (
+    allow_overrides_for_tests,
+    fixture_trusted_keys,
+    forget_warnings_for_tests,
+    restore_warnings_for_tests,
+    use_dev_channel_for_tests,
+    use_fetch_v1_for_tests,
+    use_own_fingerprint_for_tests,
+    use_prod_v2_for_tests,
+)
 from _fixture_keys import TEST_KEYS
 from chtypes._abi2._decls import CHS_ABI_FINGERPRINT
 from chtypes._ocifetch import _channel
@@ -49,7 +58,7 @@ OVERRIDE_ENV = (C.ENV_BASES_NAME, C.ENV_TRUSTED_KEYS_NAME, C.ENV_ALLOW_UNSIGNED_
 
 @pytest.fixture(autouse=True)
 def dev_channel(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    restore = _channel.use_dev_channel_for_tests()
+    restore = use_dev_channel_for_tests()
     for name in (
         *OVERRIDE_ENV,
         C.ENV_CACHE_NAME,
@@ -66,11 +75,11 @@ def dev_channel(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 @pytest.fixture
 def fresh_warnings() -> Iterator[None]:
     """Forget which ignored settings were already named, so a test sees exactly its own."""
-    old = _channel._forget_warnings_for_tests()
+    old = forget_warnings_for_tests()
     try:
         yield
     finally:
-        _channel._restore_warnings_for_tests(old)
+        restore_warnings_for_tests(old)
 
 
 @pytest.fixture
@@ -131,9 +140,9 @@ def test_the_default_trust_is_the_pinned_keys() -> None:
     assert [k.keyid for k in release] == RELEASE_KEY_IDS
     assert [_key_id(k.public_key) for k in release] == RELEASE_KEY_IDS
     for name, use, want in (
-        ("the dev channel", _channel.use_dev_channel_for_tests, STAGING_KEY_IDS),
-        ("the v1 contract", _channel.use_fetch_v1_for_tests, RELEASE_KEY_IDS),
-        ("the production-v2 channel", _channel.use_prod_v2_for_tests, RELEASE_KEY_IDS),
+        ("the dev channel", use_dev_channel_for_tests, STAGING_KEY_IDS),
+        ("the v1 contract", use_fetch_v1_for_tests, RELEASE_KEY_IDS),
+        ("the production-v2 channel", use_prod_v2_for_tests, RELEASE_KEY_IDS),
     ):
         restore = use()
         try:
@@ -152,7 +161,7 @@ def test_the_default_trust_is_the_pinned_keys() -> None:
             f"{name}'s trust for a call with no options, derived from its keys"
         )
     # The production-v2 channel trusts exactly the release list, key for key.
-    restore = _channel.use_prod_v2_for_tests()
+    restore = use_prod_v2_for_tests()
     try:
         prod = [(k["keyid"], k["ed25519_hex"]) for k in _channel.active().keys]
     finally:
@@ -305,7 +314,7 @@ def test_the_dev_channel_never_reads_a_1x_cache(tmp_path: Path) -> None:
     shutil.copytree(V1_CACHE, cache / "v2-dev")
     options = Options(cache_dir=cache, system_dirs=())
 
-    restore = _channel.use_fetch_v1_for_tests()
+    restore = use_fetch_v1_for_tests()
     try:
         v1 = list_installed(options)
     finally:
@@ -318,20 +327,34 @@ def test_the_dev_channel_never_reads_a_1x_cache(tmp_path: Path) -> None:
     assert verify_installed(options) == []
 
 
-def test_the_seams_are_test_only(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The v1 contract and the overrides are reachable only from a test run:
-    outside one, each seam refuses (the counterpart of Go's testing.Testing())."""
-    import sys
-
-    monkeypatch.delitem(sys.modules, "_pytest")
-    for seam in (
-        _channel.use_fetch_v1_for_tests,
-        _channel.allow_overrides_for_tests,
-        _channel.use_dev_channel_for_tests,
-        lambda: _channel.use_own_fingerprint_for_tests("0" * 64),
+def test_the_seams_are_test_only() -> None:
+    """The v1 contract and the overrides are reachable only from the test
+    suite: each seam is a function of tests/_fetch_seams.py, the shipped
+    `_channel` has none of them, and each one's restore leaves this test on the
+    dev channel again. test_seam_gate.py proves the same of a process that is
+    not a test."""
+    seams = (
+        use_fetch_v1_for_tests,
+        use_prod_v2_for_tests,
+        allow_overrides_for_tests,
+        use_dev_channel_for_tests,
+        use_own_fingerprint_for_tests,
+    )
+    for seam in seams:
+        assert seam.__module__ == "_fetch_seams", seam
+        assert not hasattr(_channel, seam.__name__), f"_channel.{seam.__name__} ships"
+    for select in (
+        use_fetch_v1_for_tests,
+        use_prod_v2_for_tests,
+        allow_overrides_for_tests,
+        lambda: use_own_fingerprint_for_tests("0" * 64),
     ):
-        with pytest.raises(RuntimeError, match="test-only"):
-            seam()
+        restore = select()
+        try:
+            assert _channel.active() != _channel.DEV_CHANNEL
+        finally:
+            restore()
+        assert _channel.active() is _channel.DEV_CHANNEL
     assert _channel.channel_name() == "v2-dev"
 
 
@@ -409,7 +432,7 @@ def test_the_dev_channel_aliases_with_its_own_generated_fingerprint() -> None:
     assert len(_channel.alias_tag("26.9") or "") == 73
     assert _channel.alias_tag("latest") is None
     assert _channel.alias_tag("sha256-abc") is None
-    restore = _channel.use_fetch_v1_for_tests()
+    restore = use_fetch_v1_for_tests()
     try:
         assert _channel.alias_tag("26.9") is None
     finally:
@@ -463,7 +486,7 @@ def test_the_dev_channel_sees_only_its_own_fingerprints_records() -> None:
     assert not _channel.visible({"abi_fingerprint": other})
     assert not _channel.visible({})
     assert not _channel.visible({"abi_fingerprint": CHS_ABI_FINGERPRINT.removeprefix("sha256:")})
-    restore = _channel.use_fetch_v1_for_tests()
+    restore = use_fetch_v1_for_tests()
     try:
         assert _channel.visible({"abi_fingerprint": other})
         assert _channel.visible({})

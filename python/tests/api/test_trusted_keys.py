@@ -8,16 +8,16 @@ import hashlib
 import pytest
 
 import chtypes
+from _fetch_seams import allow_overrides_for_tests, use_dev_channel_for_tests
 from _fixture_keys import TEST_KEYS
 from chtypes import FetchOptions, UsageError
-from chtypes._ocifetch import _channel
 
 
 @pytest.fixture(autouse=True)
 def _overridable() -> object:
     """The keys are read where the channel honors a trust override; the dev
     channel ignores the option whatever it holds (the last test)."""
-    restore = _channel.allow_overrides_for_tests()
+    restore = allow_overrides_for_tests()
     yield
     restore()
 
@@ -42,7 +42,7 @@ def test_no_trusted_key_record_type_is_public() -> None:
 
 
 def test_the_dev_channel_ignores_the_option_whatever_it_holds() -> None:
-    restore = _channel.use_dev_channel_for_tests()
+    restore = use_dev_channel_for_tests()
     try:
         assert FetchOptions(trusted_keys=("zz",))._trusted_keys() == ()
     finally:

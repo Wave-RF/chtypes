@@ -16,14 +16,13 @@ from pathlib import Path
 
 import pytest
 
-from chtypes._ocifetch import _channel
+from _fetch_seams import reset_revocation_memo_for_tests, use_prod_v2_for_tests
 from chtypes._ocifetch import _constants as C
 from chtypes._ocifetch._dsse import TrustedKey
 from chtypes._ocifetch._ensure import (
     Options,
     Resolved,
     check_installed,
-    reset_revocation_memo_for_tests,
 )
 from chtypes._ocifetch._errors import ArtifactRevokedError
 from chtypes._ocifetch._layout import resolve_cache_root
@@ -62,7 +61,7 @@ def _digest(data: bytes) -> str:
 
 @pytest.fixture
 def prod_v2() -> Iterator[None]:
-    restore = _channel.use_prod_v2_for_tests()
+    restore = use_prod_v2_for_tests()
     reset_revocation_memo_for_tests()
     try:
         yield

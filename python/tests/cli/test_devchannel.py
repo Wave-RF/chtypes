@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from _fetch_seams import use_dev_channel_for_tests
 from _fixture_keys import TEST_KEYS
 from chtypes import __main__ as cli
 from chtypes._ocifetch import _channel
@@ -32,7 +33,7 @@ PINNING = (
 
 @pytest.fixture
 def dev_channel(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    restore = _channel.use_dev_channel_for_tests()
+    restore = use_dev_channel_for_tests()
     for name in (C.ENV_BASES_NAME, C.ENV_TRUSTED_KEYS_NAME, C.ENV_ALLOW_UNSIGNED_NAME):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.delenv(C.ENV_CACHE_NAME, raising=False)

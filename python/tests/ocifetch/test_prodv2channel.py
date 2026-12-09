@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from _fetch_seams import use_dev_channel_for_tests, use_prod_v2_for_tests
 from chtypes._ocifetch import _channel
 from chtypes._ocifetch import _constants as C
 from chtypes._ocifetch._ensure import Options, search_roots
@@ -19,7 +20,7 @@ from chtypes._ocifetch._layout import resolve_cache_root
 
 @pytest.fixture(autouse=True)
 def prod_v2(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    restore = _channel.use_prod_v2_for_tests()
+    restore = use_prod_v2_for_tests()
     for name in (
         C.ENV_BASES_NAME,
         C.ENV_TRUSTED_KEYS_NAME,
@@ -62,7 +63,7 @@ def test_the_production_v2_channel_cache_roots(
 
 def test_the_production_v2_channel_is_not_the_default() -> None:
     # What an ordinary process speaks, with no seam selected.
-    restore = _channel.use_dev_channel_for_tests()
+    restore = use_dev_channel_for_tests()
     try:
         assert _channel.channel_name() == "v2-dev"
     finally:

@@ -14,12 +14,12 @@ from collections.abc import Iterator
 
 import pytest
 
-from chtypes._ocifetch import _channel
+from _fetch_seams import use_fetch_v1_for_tests
 
 
 @pytest.fixture(autouse=True)
 def _fetch_v1_contract() -> Iterator[None]:
-    restore = _channel.use_fetch_v1_for_tests()
+    restore = use_fetch_v1_for_tests()
     try:
         yield
     finally:
