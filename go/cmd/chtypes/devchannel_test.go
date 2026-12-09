@@ -182,7 +182,7 @@ func TestRealBinarySpeaksTheDevChannel(t *testing.T) {
 	overrides := []string{
 		"CHTYPES_CACHE=" + cache,
 		"CHTYPES_ARTIFACTS_URL=http://127.0.0.1:9/chtypes/v1",
-		"CHTYPES_TRUSTED_KEYS=" + ocifetch.TestKeys[0].Ed25519Hex,
+		"CHTYPES_TRUSTED_KEYS=" + TestKeys[0].Ed25519Hex,
 		"CHTYPES_ALLOW_UNSIGNED=1",
 	}
 	code, out, errText := run(overrides, "fetch", "26.8", "--offline", "--platform", "linux-amd64")
