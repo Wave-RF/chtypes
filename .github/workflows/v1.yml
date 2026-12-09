@@ -11,7 +11,13 @@
 # (plan §2.2's table) — renaming one here is a protected-surface change, not
 # cosmetic. `v1-constants`, `v1-fixtures` and `v1-parity` are required;
 # `v1-conformance` and `v1-network` feed `v1-parity` (read, never required
-# themselves); `v1-sandbox` proves the no-network sandbox those legs run in;
+# themselves): each of their legs uploads its reports AND an exit-status
+# record (`status-<binding>-<toolchain>.json`, the runner command's real exit
+# status, written once the whole command has finished), and `v1-parity`
+# refuses a leg whose record is missing, unreadable, names another leg, or is
+# not 0 — so a failure the report rows do not show (a planted-guard test, a
+# crash after the report was written, a leg that never ran) still fails the
+# required check; `v1-sandbox` proves the no-network sandbox those legs run in;
 # `v1-cache-interop` runs the four real CLIs over one shared cache (a cache one
 # binding writes, every binding reads) and is not read by `v1-parity`;
 # `v1-refcheck` is report-only; `v1-oras-preseed`, `v1-staging` and
@@ -198,8 +204,9 @@ jobs:
       # branch until that binding's lane lands (plan §3.3's seam is frozen;
       # the runners themselves are each lane's own PR). Every step below is
       # gated on this check so an unmerged binding's leg skips loudly and
-      # uploads nothing, rather than failing the matrix — v1-parity reads
-      # "no report" as "not enrolled", never as a failure.
+      # uploads nothing, rather than failing the matrix. v1-parity expects
+      # files only from the legs of ENROLLED bindings (spec/fetch-v1/enrolled/),
+      # and refuses such a leg that uploaded nothing as one that never ran.
       - name: does this binding's conformance runner exist on this branch yet?
         id: runner_file
         run: |
@@ -279,15 +286,17 @@ jobs:
         if: steps.runner_file.outputs.exists == 'true'
         run: scripts/fetch-v1/sandbox.sh --selftest
 
-      - name: run the conformance suite and write CHTYPES_V1_REPORT
+      - name: run the conformance suite, write both reports and the leg's exit-status record
         if: steps.runner_file.outputs.exists == 'true'
         env:
           CHTYPES_V1_CONFORMANCE: ${{ github.workspace }}/tests/fixtures/fetch-v1
           # The same cases for generation 2, run under the production-v2 channel
-          # (docs/guides/fetch-v1.md, "Generation 2 after the lock"); no report
-          # is written for it, the runner fails a run that executed no case.
+          # (docs/guides/fetch-v1.md, "Generation 2 after the lock"), with its
+          # own report: v1-parity judges its rows against the committed
+          # tests/fixtures/fetch-v2/cases.json as it judges the fetch-v1 ones.
           CHTYPES_V2_CONFORMANCE: ${{ github.workspace }}/tests/fixtures/fetch-v2
           CHTYPES_V1_REPORT: ${{ runner.temp }}/report-${{ matrix.binding }}-${{ matrix.toolchain }}.json
+          CHTYPES_V2_REPORT: ${{ runner.temp }}/v2-report-${{ matrix.binding }}-${{ matrix.toolchain }}.json
           # The report's `toolchain`, exactly as the matrix names it (parity.py
           # compares strings). sandbox.sh runs `sudo -E`, so it survives into
           # the sandbox.
@@ -337,13 +346,29 @@ jobs:
           esac
           SCRIPT
           chmod +x "$RUNNER_TEMP/run-conformance.sh"
-          scripts/fetch-v1/sandbox.sh -- bash "$RUNNER_TEMP/run-conformance.sh"
+          # The leg's exit-status record: the real exit status of the whole
+          # command above (both corpora, each runner's planted-guard tests,
+          # which run after its report is written, and the dev-channel tests),
+          # written only once it has finished. v1-parity reads it beside the
+          # reports and refuses anything but 0, and refuses a leg of an
+          # enrolled binding that never got this far to write one.
+          rc=0
+          scripts/fetch-v1/sandbox.sh -- bash "$RUNNER_TEMP/run-conformance.sh" || rc=$?
+          python3 scripts/fetch-v1/parity.py --write-status "$RUNNER_TEMP/status-${{ matrix.binding }}-${{ matrix.toolchain }}.json" \
+            --job v1-conformance --binding "${{ matrix.binding }}" --toolchain "${{ matrix.toolchain }}" --exit-code "$rc"
+          exit "$rc"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
+          # The three files sit side by side at the artifact's root (the
+          # common parent of the paths below), which is how v1-parity, after
+          # a merge-multiple download, finds each by its own name.
           name: report-${{ matrix.binding }}-${{ matrix.toolchain }}
-          path: ${{ runner.temp }}/report-${{ matrix.binding }}-${{ matrix.toolchain }}.json
+          path: |
+            ${{ runner.temp }}/report-${{ matrix.binding }}-${{ matrix.toolchain }}.json
+            ${{ runner.temp }}/v2-report-${{ matrix.binding }}-${{ matrix.toolchain }}.json
+            ${{ runner.temp }}/status-${{ matrix.binding }}-${{ matrix.toolchain }}.json
           if-no-files-found: ignore
 
   v1-network:
@@ -364,7 +389,7 @@ jobs:
       # Which bindings' conformance runners exist on this branch yet? The same
       # detection v1-conformance uses (keep the four paths in sync with it). A
       # binding with no runner file skips loudly by name and uploads nothing,
-      # which v1-parity reads as "not enrolled", never as a failure.
+      # which v1-parity refuses for an enrolled binding (a leg that never ran).
       - name: which bindings' conformance runners exist on this branch yet?
         id: runners
         run: |
@@ -648,6 +673,15 @@ jobs:
         # http rows are v1-conformance's to judge, so they are dropped here and
         # a file/http failure cannot fail this job.
         #
+        # Exit status. Each runner runs under `set +e`, so one binding's
+        # failure neither stops the others from running nor hides which exit
+        # status it had. That status is written, whatever this job decides
+        # from the registry rows, as status-<binding>-registry.json, and
+        # v1-parity refuses any status but 0: a runner that failed something
+        # its registry rows do not show (a planted-guard test, a file or http
+        # pair, a crash after the report was written) fails the required
+        # check, while this job's own verdict stays the registry rows'.
+        #
         # TLS: no binding is told about the throwaway CA. registry.test's
         # certificate verifies only if the binding's own TLS stack trusts the
         # OS store that `update-ca-certificates` wrote above: Go (system roots),
@@ -676,15 +710,24 @@ jobs:
             local rc=$?
             set -e
             echo "::endgroup::"
+            python3 scripts/fetch-v1/parity.py --write-status "$RUNNER_TEMP/status-$b-registry.json" \
+              --job v1-network --binding "$b" --toolchain registry --exit-code "$rc"
             local after; after=$(sudo grep -c CONNECT /var/log/tinyproxy/tinyproxy.log || true)
             if [ ! -s "$raw" ]; then
               echo "::error::v1-network ($b): the runner wrote no report (exit $rc)" >&2
               failed=1; return
             fi
-            jq '.toolchain = "registry" | .results |= map(select(.transport == "registry"))' "$raw" > "$out"
             local n pass nfail
-            n=$(jq '.results | length' "$out")
-            pass=$(jq '[.results[] | select(.verdict == "pass")] | length' "$out")
+            # A report jq cannot read or derive from fails this binding and
+            # the loop goes on: `set -e` must not stop the others.
+            if ! jq '.toolchain = "registry" | .results |= map(select(.transport == "registry"))' "$raw" > "$out" \
+               || ! n=$(jq '.results | length' "$out") \
+               || ! pass=$(jq '[.results[] | select(.verdict == "pass")] | length' "$out") \
+               || ! [[ "$n" =~ ^[0-9]+$ && "$pass" =~ ^[0-9]+$ ]]; then
+              echo "::error::v1-network ($b): the runner's report is malformed (exit $rc)" >&2
+              rm -f "$out"
+              failed=1; return
+            fi
             nfail=$((n - pass))
             echo "v1-network ($b): $n registry-transport results, $pass pass, $nfail fail; proxy CONNECTs during the run: $((after - before)) (report only)"
             echo "- \`$b\`: $n registry results, $pass pass, $nfail fail, proxy CONNECTs $((after - before))" >> "$GITHUB_STEP_SUMMARY"
@@ -717,11 +760,14 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          # One artifact holding every binding's report-<binding>-registry.json;
-          # v1-parity downloads `report-*` with merge-multiple, so the file
-          # names (not the artifact name) are what keep the bindings apart.
+          # One artifact holding every binding's report-<binding>-registry.json
+          # and status-<binding>-registry.json; v1-parity downloads `report-*`
+          # with merge-multiple, so the file names (not the artifact name) are
+          # what keep the bindings apart.
           name: report-network-registry
-          path: ${{ runner.temp }}/report-*-registry.json
+          path: |
+            ${{ runner.temp }}/report-*-registry.json
+            ${{ runner.temp }}/status-*-registry.json
           if-no-files-found: ignore
       - name: registry up, fixtures pushed, proxy logging
         run: |
@@ -749,24 +795,28 @@ jobs:
         run: git fetch --no-tags --depth=1 origin "$BASE_REF:refs/remotes/origin/$BASE_REF"
       # `if: always()` is deliberate and permanent, not a placeholder
       # artifact: the parity gate (lane 0B) must run even when v1-conformance
-      # or v1-network failed, because reporting that failure — "0 enrolled",
-      # a missing report, a stale cases_sha256 — is its job, never something
-      # it skips past.
-      - name: "selftest — the parity gate's own fixtures (missing, failed, extra, stale cases_sha256)"
+      # or v1-network failed, because reporting that failure — a job result
+      # that is not success, a missing report, a stale cases_sha256, a leg that exited non-zero or
+      # wrote nothing — is its job, never something it skips past.
+      - name: "selftest — the parity gate's own fixtures (missing, failed, extra, stale; each exit-status refusal; fetch-v2 rows)"
         run: python3 scripts/fetch-v1/parity.py --selftest
-      - name: download every conformance/network report (whether its job passed or failed)
+      # A failed download fails this job; and an empty directory is refused by
+      # parity.py leg by leg as legs that wrote nothing: it never reads
+      # "whatever arrived" as the whole set.
+      - name: download every conformance/network report and exit-status record (whether its job passed or failed)
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        continue-on-error: true # no artifacts exist at all while 0 bindings are enrolled
         with:
           pattern: "report-*"
           path: ${{ runner.temp }}/reports
           merge-multiple: true
-      - name: "v1-parity: every enrolled binding passes every case (expected: 0 enrolled today)"
+      - name: "v1-parity: every enrolled binding's legs exited 0 and pass every case of both corpora"
         env:
           BASE_REF: ${{ github.base_ref || github.event.repository.default_branch }}
         run: |
           mkdir -p "${{ runner.temp }}/reports"
-          python3 scripts/fetch-v1/parity.py --reports-dir "${{ runner.temp }}/reports" --base-ref "origin/$BASE_REF"
+          python3 scripts/fetch-v1/parity.py --reports-dir "${{ runner.temp }}/reports" --base-ref "origin/$BASE_REF" \
+            --job-result v1-conformance=${{ needs.v1-conformance.result }} \
+            --job-result v1-network=${{ needs.v1-network.result }}
 
   v1-cache-interop:
     name: "v1-cache-interop — a cache one binding writes, every binding reads"
