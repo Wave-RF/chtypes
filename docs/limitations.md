@@ -415,30 +415,30 @@ Until a row is fixed, don't take an accepted preview of a body that spans many p
 | this library                                            | accepts the row                           | reports `-inf`                                                  |
 | a `26.3` server, a table whose parts store `x` sparsely | refuses the `INSERT`                      | stores `inf`                                                    |
 
-The same holds for a `DEFAULT` expression. An empty table, a table whose parts do not store the column sparsely, `Values` and `Native` bodies, and every other supported line (`26.8`, `26.9`, `26.10`) agree with this library.
+The same holds for a `DEFAULT` expression. An empty table, a table whose parts do not store the column sparsely, `Values` and `Native` bodies, and every other supported line (`26.8`, `26.9`, `26.10`) compute these expressions with `-0.0`, as this library does. The value a `26.3` server stores for the `-0.0` column itself is the entry "On 26.3, a `-0.0` in a non-Nullable float column can be stored as `+0.0`" below.
 
 **Measured**: by the artifact producer, against the published 2.0.0-dev.15 build and against the current code, on `26.3`, `26.8`, `26.9` and `26.10`.
 
 **Fix**: the 2.0.0 library declines such a row when the answer depends on the zero's sign.
 
-### On 26.3, a filtered batch preview drops a row whose float column holds `-0.0` when the filter reads that column
+### On 26.3, a filtered batch preview declines a row whose float column holds `-0.0` when the filter reads that column
 
-**On `26.3`: a row the server stores is missing from the preview, in build 2.0.0-dev.15, through `chs_preview_batch` with a filter.** A row whose non-Nullable `Float32` or `Float64` column holds `-0.0` is dropped from a batch preview whose filter reads that column, even a filter that every value passes, such as `v >= -1e300`. A `26.3` server running `INSERT INTO t SELECT * FROM input(…) WHERE <filter>` keeps the row, and so does `chs_preview_insert`.
+**On `26.3`: a row the server stores is declined, in build 2.0.0-dev.15, through `chs_preview_batch` with a filter and through `chs_filter_eval_block`.** A row whose non-Nullable `Float32` or `Float64` column holds `-0.0` is declined by a batch preview whose filter reads that column, even a filter that every value passes, such as `v >= -1e300`: the preview returns every row, and that row's verdict is `d`, a decline with the reason `float-negative-zero-sparse-default`, instead of an answer. A filtered export leaves the row out and counts it in `rows_cut`. `chs_filter_eval_block` over a parsed block declines it too. A `26.3` server running `INSERT INTO t SELECT * FROM input(…) WHERE <filter>` keeps the row, and so does `chs_preview_insert`.
 
 The table is `(id UInt32, v Float64, f Float32) ENGINE = MergeTree ORDER BY id`, at `async_insert=0`, with a `JSONEachRow` body of three rows: `{"id":0,"v":-0.0,"f":-0.0}`, `{"id":1,"v":0.0,"f":0.0}` and `{"id":2,"v":1.5,"f":-1.5}`.
 
-| filter            | ids a `26.3` server stores | ids `chs_preview_batch` keeps | ids `chs_preview_insert` keeps |
-| ----------------- | -------------------------- | ----------------------------- | ------------------------------ |
-| `v >= -1e300`     | 0, 1, 2                    | 1, 2                          | 0, 1, 2                        |
-| `f >= -1e30`      | 0, 1, 2                    | 1, 2                          | 0, 1, 2                        |
-| `v = 0`, `v <= 0` | 0, 1                       | 1                             | 0, 1                           |
-| `id >= 0`         | 0, 1, 2                    | 0, 1, 2                       | 0, 1, 2                        |
+| filter            | ids a `26.3` server stores | `chs_preview_batch`    | ids `chs_preview_insert` keeps |
+| ----------------- | -------------------------- | ---------------------- | ------------------------------ |
+| `v >= -1e300`     | 0, 1, 2                    | keeps 1, 2; declines 0 | 0, 1, 2                        |
+| `f >= -1e30`      | 0, 1, 2                    | keeps 1, 2; declines 0 | 0, 1, 2                        |
+| `v = 0`, `v <= 0` | 0, 1                       | keeps 1; declines 0    | 0, 1                           |
+| `id >= 0`         | 0, 1, 2                    | keeps 0, 1, 2          | 0, 1, 2                        |
 
-A filter that does not read the float column keeps the row. On `26.8`, `26.9` and `26.10`, in these cells, both calls keep the row as the server does. Other types (`BFloat16`, `Nullable`, elements of a `Tuple` or an `Array`), other body formats, and `async_insert=1` have not been measured.
+A filter that does not read the float column, and a `Nullable(Float64)` column, are answered as the server answers. On `26.8`, `26.9` and `26.10`, in these cells, both calls keep the row as the server does. Other types (`BFloat16`, elements of a `Tuple` or an `Array`), other body formats, and `async_insert=1` have not been measured.
 
-**Measured**: by the artifact producer, against the published 2.0.0-dev.15 packages fetched as a consumer fetches them, on `26.3`, `26.8`, `26.9` and `26.10`.
+**Measured**: by the artifact producer, against the published 2.0.0-dev.15 packages fetched as a consumer fetches them, on `26.3`, `26.8`, `26.9` and `26.10`; and on darwin-arm64 through the Go binding, against the same packages, on `26.3` and `26.8`.
 
-**Fix**: the 2.0.0 library keeps such a row.
+**Fix**: the 2.0.0 library answers such a row as the server does.
 
 ### A filter that the server refuses only when it reads the body in parallel segments is accepted
 
@@ -459,6 +459,19 @@ In these cases, both server configurations store the body for the `Enum` filter 
 **Measured**: by the artifact producer, against the published 2.0.0-dev.15 packages, with a server of each line run with many CPUs and with one CPU, on `26.3`, `26.8`, `26.9` and `26.10`.
 
 **Fix**: the 2.0.0 library declines such a body through both calls.
+
+### On 26.3, a `-0.0` in a non-Nullable float column can be stored as `+0.0`
+
+**On `26.3`: a row both sides accept but store differently, in build 2.0.0-dev.15 and in the current code, through `chs_preview_batch` and `chs_preview_insert`.** A `26.3` server stores a non-Nullable `Float32` or `Float64` column's `-0.0` as `+0.0` when the part stores that column in ClickHouse's sparse form. A single `-0.0` row in an empty table is already stored that way, at the server's default `ratio_of_defaults_for_sparse_serialization`. This library reports `-0.0`.
+
+| column      | body value | this library | a `26.3` server stores | a `26.8`, `26.9` or `26.10` server stores |
+| ----------- | ---------- | ------------ | ---------------------- | ----------------------------------------- |
+| `v Float64` | `-0.0`     | `-0.0`       | `+0.0`                 | `-0.0`                                    |
+| `f Float32` | `-0.0`     | `-0.0`       | `+0.0`                 | `-0.0`                                    |
+
+A `26.3` server stores `+0.0` for `Values`, `TSV`, `JSONEachRow` and `Native` bodies alike. This library's answer was measured with `JSONEachRow` bodies. A `Nullable(Float64)` column keeps the sign on every line. A `26.3` server also stores `+0.0` for a `Float64` element of a `Tuple`, and for a `MATERIALIZED` column whose expression computes `-0.0`; this library's answer for those has not been measured.
+
+**Measured**: by the artifact producer. The server half is on `26.3`, `26.8`, `26.9` and `26.10`, with the stored bits read back. The library half is against the published 2.0.0-dev.15 packages and the current code on `26.3`, and against 2.0.0-dev.15 on `26.8`, `26.9` and `26.10`.
 
 ## Known gaps in 1.0
 
