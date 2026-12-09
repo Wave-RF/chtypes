@@ -347,9 +347,10 @@ jobs:
   # threat model). This builds what each registry would serve, from this
   # commit, as each release workflow builds it: the wheel and the sdist (`uv
   # build`), the npm tarball (`pnpm pack`; `pnpm publish` packs the same
-  # bytes), the crate (`cargo package`, the file `cargo publish` uploads; with
-  # --no-verify, which leaves the file unchanged and skips a second build the
-  # rust job already does), and Go's compiled file set on every platform and
+  # bytes), the crate (`cargo package`, the file `cargo publish` uploads; its
+  # verify step builds the crate unpacked from that file, which the rust job's
+  # build of the repository does not: it proves the trimmed crate, `include`
+  # and all, still compiles), and Go's compiled file set on every platform and
   # tag a consumer builds. It reads every file of each for a fixture key in any
   # encoding the check knows, a test-channel switch, a test hook not on its
   # binding's allowlist, and a private key's name. Then the source rules, and
@@ -398,9 +399,9 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/tm-pkgs/npm"
           cd ts && pnpm install --frozen-lockfile && pnpm build && pnpm pack --pack-destination "$RUNNER_TEMP/tm-pkgs/npm"
-      - name: package the crate
+      - name: package the crate, and build the packaged crate (cargo package verify)
         run: |
-          (cd rust && cargo package --locked --no-verify)
+          (cd rust && cargo package --locked)
           mkdir -p "$RUNNER_TEMP/tm-pkgs/crate"
           cp rust/target/package/*.crate "$RUNNER_TEMP/tm-pkgs/crate/"
       - name: exactly one package of each format was built
