@@ -2,15 +2,23 @@ package main
 
 // devchannel_test.go — the command line under the ABI v2 dev channel
 // (spec/abi-v2/docs.md, rules r5 and r6). The first tests run the in-process
-// CLI switched to the dev channel; the last builds the real binary (no test
-// seam can reach it: ocifetch's seams panic outside a test binary) and proves
-// the same answers from it. Nothing here reaches the network.
+// CLI switched to the dev channel; the last builds the real binary without the
+// test-seams build tag, proves from its build settings and symbol table that
+// no test seam is compiled into it, and proves the same answers from it.
+// Nothing here reaches the network.
 
 import (
+	"debug/buildinfo"
+	"go/ast"
+	"go/build/constraint"
+	"go/parser"
+	"go/token"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -85,17 +93,45 @@ func TestDevRefusesLockFrozenAndUpdate(t *testing.T) {
 // install` would and runs it: the subroot, the default root, the pinning
 // refusals and the one-time warnings for each ignored override all come from
 // a binary no test seam reaches.
+//
+// The build passes an empty -tags, which overrides any tag GOFLAGS carries, so
+// the binary is built as a user's is even when this test runs under a GOFLAGS
+// that names the seams tag. The answers below cannot tell the two builds apart
+// (no selector is called in either), so the build settings and the symbol
+// table are what prove it: seamFindings must name the seams in a test binary
+// of this package, which carries them (its plant), and nothing in the real
+// binary. The plant is compiled with `go test -c` because the binary `go
+// test` runs has no symbol table to read.
 func TestRealBinarySpeaksTheDevChannel(t *testing.T) {
 	if _, err := exec.LookPath("go"); err != nil {
 		t.Skipf("SKIPPED: no go toolchain on PATH to build the real binary (%v)", err)
+	}
+	seams := seamDefinitions(t)
+	plant := filepath.Join(t.TempDir(), "seams.test")
+	if out, err := exec.CommandContext(t.Context(), "go", "test", "-c", "-tags="+seams.tag, "-o", plant, ".").CombinedOutput(); err != nil {
+		t.Fatalf("go test -c (the seam guard's plant): %v\n%s", err, out)
+	}
+	planted := strings.Join(seamFindings(t, plant, seams), "\n") + "\n"
+	for _, want := range []string{
+		"build setting -tags names " + seams.tag + " ",
+		"symbol " + seams.pkg + ".current\n",
+		"symbol " + seams.pkg + ".UseDevChannelForTests\n",
+		"symbol testing.",
+	} {
+		if !strings.Contains(planted, want) {
+			t.Fatalf("the seam guard did not find %q in a test binary, which carries the seams; it found:\n%s", want, planted)
+		}
 	}
 	bin := filepath.Join(t.TempDir(), "chtypes")
 	if runtime.GOOS == "windows" {
 		bin += ".exe"
 	}
-	build := exec.CommandContext(t.Context(), "go", "build", "-o", bin, ".")
+	build := exec.CommandContext(t.Context(), "go", "build", "-tags=", "-o", bin, ".")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("go build: %v\n%s", err, out)
+	}
+	if found := seamFindings(t, bin, seams); len(found) > 0 {
+		t.Fatalf("the real binary carries test seams:\n%s", strings.Join(found, "\n"))
 	}
 	xdg := t.TempDir()
 	run := func(env []string, args ...string) (int, string, string) {
@@ -138,4 +174,144 @@ func TestRealBinarySpeaksTheDevChannel(t *testing.T) {
 			t.Errorf("%s was warned about %d times by the real binary, want exactly once:\n%s", name, n, errText)
 		}
 	}
+}
+
+// seamSet is what seamFindings looks for, derived from the source of the
+// fetch layer, never listed by hand: the build tag seams.go is compiled under,
+// the fetch layer's import path and its module's, and the top-level names
+// seams.go defines that the build without the tag (active_default.go) does
+// not.
+type seamSet struct {
+	tag, pkg, module string
+	only             []string
+}
+
+func seamDefinitions(t *testing.T) seamSet {
+	t.Helper()
+	var s seamSet
+	s.pkg = reflect.TypeFor[ocifetch.Options]().PkgPath()
+	i := strings.LastIndex(s.pkg, "/internal/")
+	if i < 0 {
+		t.Fatalf("the fetch layer's import path %q has no /internal/ element to derive its module from", s.pkg)
+	}
+	s.module = s.pkg[:i]
+	dir := filepath.Join("..", "..", "internal", "ocifetch")
+	seamsExpr, seamsNames := topLevel(t, filepath.Join(dir, "seams.go"))
+	twinExpr, twinNames := topLevel(t, filepath.Join(dir, "active_default.go"))
+	tag, ok := seamsExpr.(*constraint.TagExpr)
+	if !ok {
+		t.Fatalf("seams.go's build constraint is %v, want one tag", seamsExpr)
+	}
+	s.tag = tag.Tag
+	if not, ok := twinExpr.(*constraint.NotExpr); !ok || not.String() != "!"+s.tag {
+		t.Fatalf("active_default.go's build constraint is %v, want !%s", twinExpr, s.tag)
+	}
+	for _, n := range seamsNames {
+		if !slices.Contains(twinNames, n) {
+			s.only = append(s.only, n)
+		}
+	}
+	// The pin: a derivation that lost the selectors, the channel state or the
+	// twin's subtraction would otherwise let the guard pass on anything.
+	if !slices.Contains(s.only, "UseFetchV1ForTests") || !slices.Contains(s.only, "current") || slices.Contains(s.only, "active") {
+		t.Fatalf("the names only seams.go defines were derived as %v: want UseFetchV1ForTests and current, and not active", s.only)
+	}
+	return s
+}
+
+// topLevel parses one Go file and returns its build constraint and the names
+// of its top-level functions (methods excluded), variables, constants and
+// types.
+func topLevel(t *testing.T, path string) (constraint.Expr, []string) {
+	t.Helper()
+	src, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var expr constraint.Expr
+	for line := range strings.SplitSeq(string(src), "\n") {
+		if strings.HasPrefix(line, "package ") {
+			break
+		}
+		if constraint.IsGoBuild(line) {
+			if expr, err = constraint.Parse(line); err != nil {
+				t.Fatalf("%s: %v", path, err)
+			}
+		}
+	}
+	if expr == nil {
+		t.Fatalf("%s has no //go:build line", path)
+	}
+	f, err := parser.ParseFile(token.NewFileSet(), path, src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, d := range f.Decls {
+		switch d := d.(type) {
+		case *ast.FuncDecl:
+			if d.Recv == nil {
+				names = append(names, d.Name.Name)
+			}
+		case *ast.GenDecl:
+			for _, spec := range d.Specs {
+				switch spec := spec.(type) {
+				case *ast.ValueSpec:
+					for _, n := range spec.Names {
+						names = append(names, n.Name)
+					}
+				case *ast.TypeSpec:
+					names = append(names, spec.Name.Name)
+				}
+			}
+		}
+	}
+	return expr, names
+}
+
+// seamFindings lists what of the test seams the binary at bin carries: a
+// -tags build setting that names the seams tag; a symbol of a name only
+// seams.go defines, or of this module and named for tests; and the testing
+// package, which seams.go is this module's only non-test importer of. It
+// fails the test when it cannot read bin's build settings or symbol table, or
+// when the table has no devChannel symbol: a guard that read a stripped
+// binary, or another module's, would otherwise find nothing and pass.
+func seamFindings(t *testing.T, bin string, s seamSet) []string {
+	t.Helper()
+	info, err := buildinfo.ReadFile(bin)
+	if err != nil {
+		t.Fatalf("reading the build settings of %s: %v", bin, err)
+	}
+	var found []string
+	for _, setting := range info.Settings {
+		if setting.Key == "-tags" && slices.Contains(strings.Split(setting.Value, ","), s.tag) {
+			found = append(found, "build setting -tags names "+s.tag+" (-tags="+setting.Value+")")
+		}
+	}
+	out, err := exec.CommandContext(t.Context(), "go", "tool", "nm", bin).Output()
+	if err != nil {
+		t.Fatalf("go tool nm %s: %v", bin, err)
+	}
+	control := false
+	for line := range strings.SplitSeq(string(out), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		name := fields[len(fields)-1]
+		inPkg, isInPkg := strings.CutPrefix(name, s.pkg+".")
+		base, _, _ := strings.Cut(inPkg, ".")
+		switch {
+		case isInPkg && base == "devChannel":
+			control = true
+		case isInPkg && slices.Contains(s.only, base),
+			(strings.HasPrefix(name, s.module+"/") || strings.HasPrefix(name, s.module+".")) && strings.Contains(name, "ForTest"),
+			strings.HasPrefix(name, "testing."):
+			found = append(found, "symbol "+name)
+		}
+	}
+	if !control {
+		t.Fatalf("go tool nm %s lists no %s.devChannel: the guard cannot read this binary's symbols", bin, s.pkg)
+	}
+	return found
 }
