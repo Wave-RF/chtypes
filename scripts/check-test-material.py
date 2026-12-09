@@ -1480,8 +1480,10 @@ def run_ci_plants(root: str | None, paths: dict[str, str],
             rc1, out1 = self_run(root, ["--only", fmt, f"--{fmt}", dst])
             named = any(ln.startswith("HIT ") and member in ln for ln in out1.splitlines())
             ok = rc1 == 1 and last_verdict(out1) == "VERDICT: FAIL" and named
-            lines.append(f"plant: {fmt} control rc={rc0} {last_verdict(out0)}; planted {member}: rc={rc1} "
-                         f"{last_verdict(out1)}, named={'yes' if named else 'no'}")
+            # No `<path>.go:` followed by a space here: CI's Go problem matcher
+            # would annotate the line as an error.
+            lines.append(f"plant: {fmt} control rc={rc0} {last_verdict(out0)}; planted {member} (rc={rc1} "
+                         f"{last_verdict(out1)}, named={'yes' if named else 'no'})")
             if not ok:
                 hits.append(Hit("plants", fmt, 0, "plant", f"plant-not-caught-rc{rc1}", "-"))
                 lines.append(out1.rstrip())
@@ -2227,6 +2229,9 @@ def selftest() -> int:
         # The CI plants: green on clean packages, red when a control already fails.
         r = run_ci_plants(root, controls)
         expect(r.verdict == "PASS", f"ci-plants on clean packages: {r.output()}")
+        # CI's Go problem matcher annotates any `<path>.go: <message>` line as
+        # an error, in a green run too.
+        expect(not re.search(r"\.go:\s", r.output()), f"ci-plants: a line shaped `<path>.go: …`: {r.output()}")
         dirty = dict(controls)
         dirty["npm"] = build_pkg(os.path.join(pk, "dirty"), "npm", dict(CLEAN["npm"], **{"package/dist/k.js": K_TEST.hex().encode()}), "d")
         r = run_ci_plants(root, dirty)
