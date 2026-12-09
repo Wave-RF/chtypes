@@ -47,15 +47,19 @@ must match one of the rules above (an http script or a lock is a `.json`
 file; a canonical layout holds `oci-layout`, `index.json` and
 `unpacked/sha256/<hex>/` folders, each with its `verified.json` and its
 library), and a symbolic link is refused (a covered folder, constants.json, a
-cases.json, a schema, or anything inside a covered folder), so a fixture cannot
-leave the check by being renamed, moved or linked. The ok line counts the files
-checked of each kind.
+cases.json, a schema, anything inside a covered folder, and every folder on the
+way to one of them from the repository root), so a fixture cannot leave the
+check by being renamed, moved or linked. The ok line counts the files checked
+of each kind.
 
-JSON is read strictly: NaN, Infinity, -Infinity, a float too large to be
-finite, an integer outside ±(2^53 - 1) (the I-JSON range, beyond which a
-double does not hold it exactly), and a key that appears twice in one object
-are refused in every document and every schema, never read the way Python's
-json module would read them (as a float, a big integer, or the last value).
+JSON is read strictly: bytes that are not UTF-8, a byte order mark, a raw
+control character inside a string, NaN, Infinity, -Infinity, a float too large
+to be finite, an integer outside ±(2^53 - 1) (the I-JSON range, beyond which a
+double does not hold it exactly), a key that appears twice in one object, and a
+string or key holding a lone surrogate (U+D800 to U+DFFF, which I-JSON forbids
+and which readers in other languages read differently) are refused in every
+document and every schema, never read the way Python's json module would read
+them (as a float, a big integer, the last value, or a surrogate code point).
 
 SUPPORTED SUBSET of JSON Schema (draft 2020-12), exactly what the schema files
 in spec/fetch-v1/schema/ use — not a general-purpose validator: type, const,
@@ -69,7 +73,12 @@ never take true for 1, and arrays and objects compare member by member. Two
 reads are STRICTER than JSON Schema 2020-12, on purpose: `const` and `enum`
 take 1.0 only for 1.0, never for 1, and `type: integer` refuses 1.0 (2020-12
 accepts both); uniqueItems still counts 1 and 1.0 as one item, as 2020-12
-does. `pattern` is an ECMA-262 regular expression in unicode mode, as JSON
+does. A stricter read of a branch would turn `oneOf` into an acceptance (a
+value two branches match under 2020-12, one of them only under its read, would
+count as matching one), so `oneOf` counts its matching branches as 2020-12
+reads them, and refuses unless exactly one matches; that one branch is then
+held to the stricter reads as well. So every read refuses more than 2020-12,
+never less. `pattern` is an ECMA-262 regular expression in unicode mode, as JSON
 Schema defines it, translated to Python's dialect for the subset these schemas
 use (a final `$` is the end of the string, never before a final newline; `.`,
 `\d`, `\w`, `\D` and `\W` mean what they mean in ECMA-262, ASCII for the
@@ -91,6 +100,7 @@ import math
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import warnings
@@ -110,6 +120,18 @@ CANONICAL_LAYOUTS = frozenset({"cache-record-canonical", "cache-record-canonical
 INVALID_LOCKS = frozenset({"invalid-schema-2.json", "invalid-abi-2.json"})
 HEX64 = re.compile(r"[0-9a-f]{64}")
 KINDS = ("constants", "cases", "http-script", "lock3", "verified")
+# Everything run_checks reads, each checked for a symbolic link at every path
+# component from the repository root down.
+READ_RELPATHS = (
+    CONSTANTS_RELPATH,
+    SCHEMA_RELDIR,
+    f"{FIXTURES_RELDIR}/cases.json",
+    f"{FIXTURES_RELDIR}/http",
+    f"{FIXTURES_RELDIR}/locks",
+    f"{FIXTURES_RELDIR}/layouts",
+    f"{FIXTURES_V2_RELDIR}/cases.json",
+    f"{FIXTURES_V2_RELDIR}/http",
+)
 
 
 class SchemaError(Exception):
@@ -160,11 +182,50 @@ def _int(text: str) -> int:
     return value
 
 
+_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def _no_surrogate(text: str) -> None:
+    hit = _SURROGATE.search(text)
+    if hit:
+        shown = repr(text) if len(text) <= 40 else f"{text[:20]!r}… ({len(text)} characters)"
+        raise JSONRefused(
+            f"the string {shown} holds U+{ord(hit.group()):04X}, a lone surrogate: I-JSON forbids it, and readers "
+            "in other languages read it differently"
+        )
+
+
+def refuse_surrogates(value: Any) -> None:
+    """Raise JSONRefused if any string or object key in `value` holds a code
+    point in U+D800-U+DFFF (only a lone \\uD8xx escape reads as one)."""
+    stack = [value]
+    while stack:
+        here = stack.pop()
+        if isinstance(here, str):
+            _no_surrogate(here)
+        elif isinstance(here, list):
+            stack.extend(here)
+        elif isinstance(here, dict):
+            for key, member in here.items():
+                _no_surrogate(key)
+                stack.append(member)
+
+
 def load_json(text: str) -> Any:
     """json.loads, refusing NaN, Infinity, -Infinity, a float that overflows a
-    double, an integer outside ±(2^53 - 1), and a key that appears twice in one
-    object."""
-    return json.loads(text, object_pairs_hook=_object, parse_constant=_constant, parse_float=_float, parse_int=_int)
+    double, an integer outside ±(2^53 - 1), a key that appears twice in one
+    object, a raw control character in a string (json's own strict mode), a
+    byte order mark (json refuses one at the start of the text), and a lone
+    surrogate in any string or key."""
+    value = json.loads(text, object_pairs_hook=_object, parse_constant=_constant, parse_float=_float, parse_int=_int)
+    refuse_surrogates(value)
+    return value
+
+
+def read_json(path: Path) -> Any:
+    """The JSON document at `path`, read as strict UTF-8 (a byte that is not
+    UTF-8 is refused, never replaced) and parsed with load_json."""
+    return load_json(path.read_bytes().decode("utf-8"))
 
 
 # ------------------------------------------------------------------ JSON equality
@@ -355,33 +416,53 @@ def _resolve_ref(ref: str, root_schema: dict[str, Any]) -> dict[str, Any]:
 
 
 def validate(instance: Any, schema: dict[str, Any], root_schema: dict[str, Any], path: str = "$") -> None:
+    """Raise SchemaError unless `instance` matches `schema` under this
+    validator's reads, which refuse more than JSON Schema 2020-12, never less
+    (the module docstring)."""
+    _validate(instance, schema, root_schema, path, as_2020_12=False)
+
+
+def _validate(instance: Any, schema: dict[str, Any], root_schema: dict[str, Any], path: str, as_2020_12: bool) -> None:
+    """validate(), or with as_2020_12 JSON Schema 2020-12's own reads (1.0 is an
+    integer, and const and enum compare numbers by value): what oneOf counts
+    its matching branches under."""
     if "$ref" in schema:
-        validate(instance, _resolve_ref(schema["$ref"], root_schema), root_schema, path)
+        _validate(instance, _resolve_ref(schema["$ref"], root_schema), root_schema, path, as_2020_12)
 
     if "oneOf" in schema:
         errors: list[str] = []
-        matches = 0
-        for sub in schema["oneOf"]:
+        matched: list[int] = []
+        for i, sub in enumerate(schema["oneOf"]):
             try:
-                validate(instance, sub, root_schema, path)
-                matches += 1
+                _validate(instance, sub, root_schema, path, as_2020_12=True)
+                matched.append(i)
             except SchemaError as e:
                 errors.append(e.message)
-        if matches != 1:
-            raise SchemaError(path, f"matched {matches} of {len(schema['oneOf'])} oneOf branches: {errors}")
+        if len(matched) != 1:
+            raise SchemaError(
+                path,
+                f"matched {len(matched)} of {len(schema['oneOf'])} oneOf branches, as JSON Schema 2020-12 reads "
+                f"them: {errors}",
+            )
+        if not as_2020_12:
+            try:
+                _validate(instance, schema["oneOf"][matched[0]], root_schema, path, as_2020_12=False)
+            except SchemaError as e:
+                raise SchemaError(e.path, f"oneOf branch {matched[0]}, the one JSON Schema 2020-12 matches, fails "
+                                          f"this validator's stricter read: {e.message}")
 
     if "const" in schema:
-        if not json_equal(instance, schema["const"]):
+        if not json_equal(instance, schema["const"], same_number_type=not as_2020_12):
             raise SchemaError(path, f"expected const {schema['const']!r}, got {instance!r}")
 
     if "enum" in schema:
-        if not any(json_equal(instance, one) for one in schema["enum"]):
+        if not any(json_equal(instance, one, same_number_type=not as_2020_12) for one in schema["enum"]):
             raise SchemaError(path, f"{instance!r} is not one of {schema['enum']!r}")
 
     t = schema.get("type")
     if t is not None:
         types = t if isinstance(t, list) else [t]
-        if not any(_is_type(instance, one) for one in types):
+        if not any(_is_type(instance, one, as_2020_12) for one in types):
             raise SchemaError(path, f"expected type {t!r}, got {type(instance).__name__}: {instance!r}")
 
     if isinstance(instance, str):
@@ -416,7 +497,7 @@ def validate(instance: Any, schema: dict[str, Any], root_schema: dict[str, Any],
                     raise SchemaError(path, f"items are not unique: {item!r} appears twice")
         if "items" in schema:
             for i, item in enumerate(instance):
-                validate(item, schema["items"], root_schema, f"{path}[{i}]")
+                _validate(item, schema["items"], root_schema, f"{path}[{i}]", as_2020_12)
 
     if isinstance(instance, dict):
         required = schema.get("required", [])
@@ -427,19 +508,19 @@ def validate(instance: Any, schema: dict[str, Any], root_schema: dict[str, Any],
         props = schema.get("properties", {})
         for key, value in instance.items():
             if key in props:
-                validate(value, props[key], root_schema, f"{path}.{key}")
+                _validate(value, props[key], root_schema, f"{path}.{key}", as_2020_12)
             else:
                 ap = schema.get("additionalProperties", True)
                 if ap is False:
                     raise SchemaError(path, f"additional property {key!r} is not allowed")
                 if isinstance(ap, dict):
-                    validate(value, ap, root_schema, f"{path}.{key}")
+                    _validate(value, ap, root_schema, f"{path}.{key}", as_2020_12)
 
 
 TYPES = ("object", "array", "string", "integer", "number", "boolean", "null")
 
 
-def _is_type(instance: Any, t: str) -> bool:
+def _is_type(instance: Any, t: str, as_2020_12: bool = False) -> bool:
     if t == "object":
         return isinstance(instance, dict)
     if t == "array":
@@ -447,6 +528,8 @@ def _is_type(instance: Any, t: str) -> bool:
     if t == "string":
         return isinstance(instance, str)
     if t == "integer":
+        if as_2020_12 and isinstance(instance, float):
+            return instance.is_integer()  # 2020-12: a number whose fractional part is zero
         return isinstance(instance, int) and not isinstance(instance, bool)
     if t == "number":
         return isinstance(instance, (int, float)) and not isinstance(instance, bool)
@@ -558,12 +641,28 @@ def unsupported_keywords(schema: Any, where: str = "#", root: Any = None) -> lis
     return found
 
 
+def linked_component(root: Path, relpath: str) -> str | None:
+    """The first of root/<relpath>'s path components below root, the last one
+    included, that is a symbolic link, as a path relative to root; or None.
+    A link anywhere on the way would let a read leave the tree."""
+    here = root
+    for part in Path(relpath).parts:
+        here = here / part
+        if here.is_symlink():
+            return here.relative_to(root).as_posix()
+    return None
+
+
 def load_schema(name: str, root: Path = ROOT) -> dict[str, Any]:
     path = root / SCHEMA_RELDIR / name
     if path.is_symlink():
         raise SystemExit(f"schema_check.py: {name} is a symbolic link; a schema is a plain file in the tree")
+    linked = linked_component(root, f"{SCHEMA_RELDIR}/{name}")
+    if linked:
+        raise SystemExit(f"schema_check.py: {linked} is a symbolic link on the way to {name}; every folder from the "
+                         "repository root down is a plain folder")
     try:
-        schema = load_json(path.read_text(encoding="utf-8"))
+        schema = read_json(path)
     except (OSError, ValueError) as e:
         raise SystemExit(f"schema_check.py: {name} cannot be read: {type(e).__name__}: {e}")
     bad = unsupported_keywords(schema)
@@ -578,7 +677,7 @@ def load_schema(name: str, root: Path = ROOT) -> dict[str, Any]:
 def validate_file(path: Path, schema: dict[str, Any], root: Path = ROOT) -> list[str]:
     where = _rel(path, root)
     try:
-        instance = load_json(path.read_text(encoding="utf-8"))
+        instance = read_json(path)
     except (OSError, ValueError) as e:
         return [f"{where}: not JSON this script reads: {type(e).__name__}: {e}"]
     try:
@@ -640,6 +739,12 @@ def run_checks(root: Path = ROOT) -> tuple[list[str], dict[str, int]]:
             return False
         return True
 
+    for relpath in READ_RELPATHS:
+        linked = linked_component(root, relpath)
+        if linked:
+            problems.append(f"{linked}: is a symbolic link on the way to {relpath}; every folder from the repository "
+                            "root down, and what this check reads there, is plain")
+
     constants_path = root / CONSTANTS_RELPATH
     if document(constants_path):
         check(constants_path, load_schema("constants.schema.json", root), "constants")
@@ -666,7 +771,7 @@ def run_checks(root: Path = ROOT) -> tuple[list[str], dict[str, int]]:
             # Deliberately not lock3-valid (see the module docstring), so held to
             # the opposite: strict JSON that lock3.schema.json refuses.
             try:
-                validate(load_json(p.read_text(encoding="utf-8")), lock_schema, lock_schema)
+                validate(read_json(p), lock_schema, lock_schema)
             except (OSError, ValueError) as e:
                 problems.append(f"{_rel(p, root)}: an exempt invalid-* lock that is not JSON this script reads: {e}")
             except SchemaError:
@@ -855,6 +960,49 @@ def selftest() -> int:
            "missing required property: ['x']")
     expect("a non-ASCII digit for [\\d]", _validate_refusals("\u0663", {"pattern": "^[\\d]$"}),
            "'\u0663' does not match pattern")
+    # Arrays compare item by item AND by length, in const and in enum, both ways.
+    expect("a const array with an extra item", _validate_refusals([1, 2, 3], {"const": [1, 2]}),
+           "expected const [1, 2], got [1, 2, 3]")
+    expect("a const array one item short", _validate_refusals([1, 2], {"const": [1, 2, 3]}),
+           "expected const [1, 2, 3], got [1, 2]")
+    expect("an enum array with an extra item", _validate_refusals([1, 2, 3], {"enum": [[1, 2]]}),
+           "[1, 2, 3] is not one of [[1, 2]]")
+    expect("an extra item inside a const object", _validate_refusals({"a": [1, 1]}, {"const": {"a": [1]}}),
+           "expected const {'a': [1]}")
+    # oneOf counts its branches as 2020-12 reads them: a stricter read of one
+    # branch must not leave a value two branches match there matching one.
+    expect("150.0 that an integer branch and a number branch both match under 2020-12",
+           _validate_refusals(150.0, {"oneOf": [{"type": "integer", "minimum": 100, "maximum": 599},
+                                                {"type": "number", "minimum": 100, "maximum": 199}]}),
+           "matched 2 of 2 oneOf branches, as JSON Schema 2020-12 reads them")
+    expect("1.0 that const 1 and a number branch both match under 2020-12",
+           _validate_refusals(1.0, {"oneOf": [{"const": 1}, {"type": "number"}]}), "matched 2 of 2 oneOf branches")
+    expect("1.0 that enum [1] and a number branch both match under 2020-12",
+           _validate_refusals(1.0, {"oneOf": [{"enum": [1, "x"]}, {"type": "number"}]}), "matched 2 of 2 oneOf branches")
+    expect("1.0 under a nested oneOf that 2020-12 refuses",
+           _validate_refusals(1.0, {"oneOf": [{"oneOf": [{"type": "integer"}, {"type": "number"}]}, {"type": "string"}]}),
+           "matched 0 of 2 oneOf branches")
+    expect("1.0 for the one integer branch 2020-12 matches",
+           _validate_refusals(1.0, {"oneOf": [{"type": "integer"}, {"type": "string"}]}),
+           "oneOf branch 0, the one JSON Schema 2020-12 matches, fails this validator's stricter read: expected type "
+           "'integer', got float")
+    accept("an integer for the one integer branch", _validate_refusals(7, {"oneOf": [{"type": "integer"}, {"type": "string"}]}))
+    # ... and 2020-12's reads reach every subschema a branch applies.
+    expect("[1.0] that both items branches match under 2020-12",
+           _validate_refusals([1.0], {"oneOf": [{"items": {"type": "integer"}}, {"items": {"type": "number"}}]}),
+           "matched 2 of 2 oneOf branches")
+    expect("{a: 1.0} that both properties branches match under 2020-12",
+           _validate_refusals({"a": 1.0}, {"oneOf": [{"properties": {"a": {"type": "integer"}}},
+                                                     {"properties": {"a": {"type": "number"}}}]}),
+           "matched 2 of 2 oneOf branches")
+    expect("{a: 1.0} that both additionalProperties branches match under 2020-12",
+           _validate_refusals({"a": 1.0}, {"oneOf": [{"additionalProperties": {"type": "integer"}},
+                                                     {"additionalProperties": {"type": "number"}}]}),
+           "matched 2 of 2 oneOf branches")
+    expect("1.0 that a $ref branch and a number branch both match under 2020-12",
+           _validate_refusals(1.0, {"$defs": {"i": {"type": "integer"}},
+                                    "oneOf": [{"$ref": "#/$defs/i"}, {"type": "number"}]}),
+           "matched 2 of 2 oneOf branches")
 
     # 2. Reading JSON strictly.
     expect("NaN", _load_refusals('{"a": NaN}'), "NaN is not a JSON number")
@@ -866,6 +1014,12 @@ def selftest() -> int:
     expect("2^53", _load_refusals(f'{{"a": {2**53}}}'), f"the integer {2**53} is outside")
     expect("-2^53", _load_refusals(f'{{"a": {-2**53}}}'), f"the integer {-2**53} is outside")
     accept("2^53 - 1", _load_refusals(f'{{"a": {2**53 - 1}, "b": {-(2**53 - 1)}}}'))
+    expect("a raw tab inside a string", _load_refusals('{"a": "x\ty"}'), "Invalid control character")
+    expect("a byte order mark", _load_refusals('\ufeff{"a": 1}'), "Unexpected UTF-8 BOM")
+    expect("a lone high surrogate in a value", _load_refusals('{"a": "x\\ud800"}'), "U+D800, a lone surrogate")
+    expect("a lone low surrogate in a key", _load_refusals('{"\\udfff": 1}'), "U+DFFF, a lone surrogate")
+    expect("a lone surrogate in an array item", _load_refusals('[1, ["\\udbff"]]'), "U+DBFF, a lone surrogate")
+    accept("a surrogate pair, one code point", _load_refusals('["\\ud83d\\ude00"]'))
     for what, pattern, text in [
         ("\\w and é", "^\\w$", "é"), ("[\\w] and é", "^[\\w]$", "é"),
         ("\\d and an Arabic-Indic digit", "^\\d$", "\u0663"),
@@ -1015,6 +1169,8 @@ def selftest() -> int:
         def linked(rel: str) -> Any:
             def plant(d: Path) -> None:
                 target = d.parent / ("linked-" + Path(rel).name)
+                if target.is_dir():
+                    shutil.rmtree(target)  # an earlier plant's, in the same temporary folder
                 if (d / rel).is_dir():
                     shutil.copytree(d / rel, target)
                     shutil.rmtree(d / rel)
@@ -1066,6 +1222,18 @@ def selftest() -> int:
             p = d / SCHEMA_RELDIR / "lock3.schema.json"
             text = p.read_text(encoding="utf-8")
             p.write_text(text.replace('"type": "object",', '"type": "array", "type": "object",', 1), encoding="utf-8")
+
+        def raw_edit(rel: str, edit: Any) -> Any:
+            def plant(d: Path) -> None:
+                p = d / rel
+                raw = p.read_bytes()
+                new = edit(raw)
+                if new == raw:
+                    raise SystemExit(f"schema_check --selftest: a plant changed nothing in {rel}")
+                p.write_bytes(new)
+            return plant
+
+        http_one = f"{v1}/http/{first_http(base).name}"
 
         def schema_unknown_keyword(d: Path) -> None:
             p = d / SCHEMA_RELDIR / "verified.schema.json"
@@ -1155,16 +1323,75 @@ def selftest() -> int:
             ("a record one folder down", record_moved(("unpacked", "sha256", "0" * 64, "sub", "verified.json")),
              "matches no rule", "/sub/verified.json"),
             ("a canonical layout with nothing unpacked", no_unpacked, "carries no verified.json", canonical),
+            ("an http script with a byte order mark", raw_edit(http_one, lambda b: b"\xef\xbb\xbf" + b),
+             "Unexpected UTF-8 BOM", http_one),
+            ("an http script with a byte that is not UTF-8", raw_edit(http_one, lambda b: b.replace(b'"', b'"\xff', 1)),
+             "UnicodeDecodeError", http_one),
+            ("an http script with a raw tab in a string",
+             raw_edit(http_one, lambda b: b.replace(b'"schema": 1', b'"schema": 1, "x\ty": 1', 1)),
+             "Invalid control character", http_one),
+            ("an http script with a lone surrogate",
+             raw_edit(http_one, lambda b: b.replace(b'"schema": 1', b'"schema": 1, "\\ud800": 1', 1)),
+             "a lone surrogate", http_one),
+            ("a schema with a byte order mark",
+             raw_edit(f"{SCHEMA_RELDIR}/lock3.schema.json", lambda b: b"\xef\xbb\xbf" + b),
+             "Unexpected UTF-8 BOM", "lock3.schema.json"),
+            ("a schema with a byte that is not UTF-8",
+             raw_edit(f"{SCHEMA_RELDIR}/lock3.schema.json", lambda b: b.replace(b'"', b'"\xc3', 1)),
+             "UnicodeDecodeError", "lock3.schema.json"),
+            ("a lock with a lone surrogate",
+             rewrite(lock, lambda t: t.replace('"schema": 3', '"schema": 3, "\\udc00": 1', 1)), "a lone surrogate", lock),
+            ("the schema folder a symbolic link", linked(SCHEMA_RELDIR),
+             "spec/fetch-v1/schema is a symbolic link on the way to", "constants.schema.json"),
+            ("spec/ a symbolic link", linked("spec"), "spec is a symbolic link on the way to", "constants.schema.json"),
+            ("tests/fixtures a symbolic link", linked("tests/fixtures"), "is a symbolic link on the way to",
+             "tests/fixtures: "),
+            ("the layouts folder a symbolic link", linked(f"{v1}/layouts"),
+             f"is a symbolic link on the way to {v1}/layouts", f"{v1}/layouts: "),
+            ("the generation-2 corpus a symbolic link", linked(v2), f"is a symbolic link on the way to {v2}/cases.json",
+             f"{v2}: "),
         ]:
             refusals = _tree_refusals(base, work, plant)
             expect(label, [r for r in refusals if where in r], needle)
+
+        # 5. The script itself, run as CI runs it, on a copy with the script
+        # beside the fixtures: a clean copy exits 0 with its ok line, and a
+        # planted fault exits non-zero with the verdict line and the fault.
+        run_dir = Path(tmp) / "run"
+        for label, plant, want_rc, lines in [
+            ("a clean copy, run as a script", lambda d: None, 0,
+             ["schema_check.py: every checked fixture matches its schema ("]),
+            ("constants.json with schema 2, run as a script",
+             rewrite(CONSTANTS_RELPATH, lambda t: t.replace('"schema": 1', '"schema": 2', 1)), 1,
+             ["schema_check.py: fixtures do not match their schemas:", "expected const 1, got 2"]),
+            ("an http script with a lone surrogate, run as a script",
+             raw_edit(http_one, lambda b: b.replace(b'"schema": 1', b'"schema": 1, "\\ud800": 1', 1)), 1,
+             ["schema_check.py: fixtures do not match their schemas:", "a lone surrogate"]),
+            ("the schema folder a symbolic link, run as a script", linked(SCHEMA_RELDIR), 1,
+             ["schema_check.py: spec/fetch-v1/schema is a symbolic link on the way to"]),
+        ]:
+            if run_dir.exists():
+                shutil.rmtree(run_dir)
+            shutil.copytree(base, run_dir, symlinks=True)
+            (run_dir / "scripts" / "fetch-v1").mkdir(parents=True)
+            shutil.copy2(Path(__file__), run_dir / "scripts" / "fetch-v1" / "schema_check.py")
+            plant(run_dir)
+            r = subprocess.run([sys.executable, "-I", str(run_dir / "scripts" / "fetch-v1" / "schema_check.py")],
+                               capture_output=True, text=True, cwd=run_dir, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+            said = (r.stdout + r.stderr).splitlines()
+            missing = [want for want in lines if not any(want in line for line in said)]
+            if r.returncode != want_rc or missing:
+                failures.append(f"{label}: exited {r.returncode}, not {want_rc}, or did not say {missing}: {said[-4:]}")
+            else:
+                print(f"schema_check --selftest: {label} exited {r.returncode} and said: {lines[-1]}")
 
     if failures:
         for f in failures:
             print(f"schema_check --selftest: FAIL — {f}", file=sys.stderr)
         print(f"schema_check --selftest: FAIL, {len(failures)} plant(s) not refused as required", file=sys.stderr)
         return 1
-    print("schema_check --selftest: OK, every plant was refused with its own message and the real fixtures pass")
+    print("schema_check --selftest: OK, every plant was refused with its own message, the real fixtures pass, and "
+          "the script exits non-zero with its verdict on a planted fault")
     return 0
 
 
