@@ -32,21 +32,19 @@ package ocifetch
 //
 // The v1 contract itself stays in this package, unchanged, because the fetch-v1
 // conformance cases (tests/fixtures/fetch-v1) are its specification and the
-// dev channel shares every other rule with it. Only a test binary reaches it:
-// UseFetchV1ForTests and AllowOverridesForTests panic anywhere else
-// (testing.Testing), so neither is an override a user can reach.
+// dev channel shares every other rule with it. Only this module's own tests
+// reach it, through test-only selectors compiled only under the
+// chtypes_testseams build tag (seams.go): a build without the tag, which is
+// every consumer's, has no selector and speaks the dev channel
+// (active_default.go), so no selector is an override a user can reach.
 
 import (
 	"fmt"
 	"io"
 	"os"
-	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
-	"testing"
 )
 
 // The dev channel's registry and key (spec/abi-v2/docs.md, rule r6).
@@ -122,28 +120,12 @@ var devChannel = channel{
 	revocation:     true,
 }
 
-// fetchV1Channel is the v1 contract the conformance cases specify, from the
-// generated constants. Only UseFetchV1ForTests selects it.
-var fetchV1Channel = channel{
-	name:         "v1",
-	abi:          ABIGeneration,
-	recordSchema: SchemaVersion,
-	rootLeaf:     "v1",
-	subroot:      "",
-	systemDirs:   SystemCacheDirs,
-	bases:        DefaultBases,
-	keys:         ReleaseKeys,
-	overridable:  true,
-	pinnable:     true,
-}
-
 // prodV2Channel is the production generation-2 channel a 2.0.0 SDK speaks
 // after the lock: the v1 contract with v2 values, from the generated
 // constants (docs/guides/fetch-v1.md, "Generation 2 after the lock"). It
 // trusts the release key, honors every override and pin, and has no alias step
-// and no own-fingerprint filter. It is NOT the default; only
-// UseProdV2ForTests selects it, until the lock change makes it active()'s
-// fallback.
+// and no own-fingerprint filter. It is NOT the default; only a test selects it
+// (seams.go), until the lock change makes it active()'s fallback.
 var prodV2Channel = channel{
 	name:         ProdV2Name,
 	abi:          ProdV2ABIGeneration,
@@ -157,82 +139,6 @@ var prodV2Channel = channel{
 	pinnable:     true,
 	revocation:   true,
 }
-
-var current atomic.Pointer[channel]
-
-// active is the contract this process fetches under: the dev channel, unless
-// a test binary selected another.
-func active() *channel {
-	if c := current.Load(); c != nil {
-		return c
-	}
-	return &devChannel
-}
-
-func testOnly(what string) {
-	if !testing.Testing() {
-		panic("ocifetch: " + what + " is test-only; a 2.0.0-dev SDK has no override (spec/abi-v2/docs.md, rule r6)")
-	}
-}
-
-func use(c *channel) func() {
-	prev := current.Swap(c)
-	return func() { current.Store(prev) }
-}
-
-// UseFetchV1ForTests makes this TEST binary speak the v1 fetch contract
-// (docs/guides/fetch-v1.md): overrides, locks, schema-1 records and abi-1
-// predicates. The fetch-v1 conformance cases and the v1-protocol tests run
-// under it; every case names its own fixture registry and the test key. It
-// returns the function that restores the previous contract, and panics outside
-// a test binary.
-func UseFetchV1ForTests() (restore func()) {
-	testOnly("UseFetchV1ForTests")
-	c := fetchV1Channel
-	return use(&c)
-}
-
-// UseProdV2ForTests makes this TEST binary speak the production generation-2
-// channel (prodV2Channel): the v1 contract with abi 2, schema-2 records and
-// the v2 subroot. It returns the restore function, and panics outside a test
-// binary.
-func UseProdV2ForTests() (restore func()) {
-	testOnly("UseProdV2ForTests")
-	c := prodV2Channel
-	return use(&c)
-}
-
-// AllowOverridesForTests makes this TEST binary's dev channel honor the base,
-// trust and unsigned overrides, so a test can reach a fixture registry signed
-// with the test key; everything else stays the dev channel's (abi 2, schema-2
-// records, the v2-dev cache, no pinning). It returns the restore function, and
-// panics outside a test binary.
-func AllowOverridesForTests() (restore func()) {
-	testOnly("AllowOverridesForTests")
-	c := devChannel
-	c.overridable = true
-	return use(&c)
-}
-
-// UseOwnFingerprintForTests makes this TEST binary's active contract speak
-// fingerprint (64 lowercase hex) as the dev channel speaks its own: a version
-// request resolves that fingerprint's alias tag first, and the cache lookups
-// see only records signed with it. The fetch-v1 conformance cases that carry
-// request.own_fingerprint run under it, against fixtures that name a fixture
-// fingerprint. Everything else stays the active contract's. It returns the
-// restore function, and panics outside a test binary or on a fingerprint that
-// is not 64 lowercase hex.
-func UseOwnFingerprintForTests(fingerprint string) (restore func()) {
-	testOnly("UseOwnFingerprintForTests")
-	if !fingerprintHex.MatchString(fingerprint) {
-		panic("ocifetch: UseOwnFingerprintForTests: " + strconv.Quote(fingerprint) + " is not 64 lowercase hex")
-	}
-	c := *active()
-	c.ownFingerprint = fingerprint
-	return use(&c)
-}
-
-var fingerprintHex = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // aliasTag is the alias a version request for tag resolves first under a
 // contract with an own fingerprint, or "" when it resolves tag alone: under
@@ -314,15 +220,6 @@ func aheadMessage(own string, pred map[string]any) string {
 		msg += " (build " + build + ")"
 	}
 	return msg
-}
-
-// UseDevChannelForTests makes this TEST binary speak the dev channel exactly
-// as a non-test binary does (undoing either function above, for a test that
-// checks the dev channel itself). It returns the restore function.
-func UseDevChannelForTests() (restore func()) {
-	testOnly("UseDevChannelForTests")
-	c := devChannel
-	return use(&c)
 }
 
 // ChannelName is the fetch contract this process speaks: "v2-dev" in every

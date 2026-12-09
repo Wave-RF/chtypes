@@ -76,7 +76,7 @@ jobs:
           scripts/release-channel.sh gate go "$TAG" "$RELEASE_DRY_RUN"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: { go-version-file: go/go.mod }
-      - run: cd go && go build ./... && go vet ./...
+      - run: cd go && go build ./... && go vet -tags chtypes_testseams ./...
       # The built-package check (scripts/check-test-material.py) on Go's
       # equivalent of the uploaded file. Go uploads no file: the module proxy
       # serves a zip of the tagged commit's go/ tree, test source included by
@@ -126,7 +126,7 @@ jobs:
           	}
           }
           EOF
-          out="$(cd go && RELEASE_VERSION="$version" go test ./internal/ocifetch -count=1 -run '^TestReleaseUserAgentMatchesTag$' -v)"
+          out="$(cd go && RELEASE_VERSION="$version" go test -tags chtypes_testseams ./internal/ocifetch -count=1 -run '^TestReleaseUserAgentMatchesTag$' -v)"
           printf '%s\n' "$out"
           grep -q -- '--- PASS: TestReleaseUserAgentMatchesTag' <<<"$out" || { echo "::error::the User-Agent assertion did not run and pass"; exit 1; }
           rm go/internal/ocifetch/zz_release_useragent_test.go

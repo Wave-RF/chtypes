@@ -466,7 +466,7 @@ jobs:
           go-version-file: go/go.mod
           cache: false          # the module is stdlib-only: there is no go.sum to cache
       - name: build and vet, dlopen-only
-        run: cd go && go build ./... && go vet ./...
+        run: cd go && go build ./... && go vet -tags chtypes_testseams ./...
       # The standalone check below runs from a bare copy of go/, which has no
       # tests/fixtures, so the shared-fixture tests skip there by design. They
       # run here, in the full tree, under CHTYPES_REQUIRE_FIXTURES=1 (the
@@ -474,7 +474,7 @@ jobs:
       # test did not pass: a -run filter that matches nothing exits 0.
       - name: the shared fixture tests, in the full tree
         run: |
-          (cd go && go test -count=1 -v -run '^(TestInsertProjectionFixture|TestInsertOutputAbsentUnlessAccepted)$' ./chtypes/) | tee "$RUNNER_TEMP/fixture-tests.log"
+          (cd go && go test -tags chtypes_testseams -count=1 -v -run '^(TestInsertProjectionFixture|TestInsertOutputAbsentUnlessAccepted)$' ./chtypes/) | tee "$RUNNER_TEMP/fixture-tests.log"
           grep -q -- '^--- PASS: TestInsertProjectionFixture ' "$RUNNER_TEMP/fixture-tests.log" || { echo "::error::TestInsertProjectionFixture did not pass in the full tree"; exit 1; }
           grep -q -- '^--- PASS: TestInsertOutputAbsentUnlessAccepted ' "$RUNNER_TEMP/fixture-tests.log" || { echo "::error::TestInsertOutputAbsentUnlessAccepted did not pass in the full tree"; exit 1; }
       - name: the ABI major this job tests, derived and asserted against the Go binding's compiled-in identity
@@ -482,7 +482,7 @@ jobs:
           python3 scripts/abi-v1/majors.py announce go --what "build, vet, standalone"
           python3 scripts/abi-v1/majors.py assert-layer go
           dir="$(python3 scripts/abi-v1/majors.py layer-dir go)"
-          (cd go && go test -count=1 -v -run '^TestABIIdentity$' "./${dir#go/}/") > "$RUNNER_TEMP/abi-identity.log"
+          (cd go && go test -tags chtypes_testseams -count=1 -v -run '^TestABIIdentity$' "./${dir#go/}/") > "$RUNNER_TEMP/abi-identity.log"
           cat "$RUNNER_TEMP/abi-identity.log"
           python3 scripts/abi-v1/majors.py assert-identity go "$RUNNER_TEMP/abi-identity.log"
       # Selftest first, same rule as everywhere else in this job: needs no
@@ -503,7 +503,7 @@ jobs:
       - name: the default trust is the pinned keys, by name
         run: |
           rc=0
-          (cd go && go test -count=1 -v -run '^TestDefaultTrustIsThePinnedKeys$' ./internal/ocifetch/) > "$RUNNER_TEMP/default-trust.log" 2>&1 || rc=$?
+          (cd go && go test -tags chtypes_testseams -count=1 -v -run '^TestDefaultTrustIsThePinnedKeys$' ./internal/ocifetch/) > "$RUNNER_TEMP/default-trust.log" 2>&1 || rc=$?
           cat "$RUNNER_TEMP/default-trust.log"
           [ "$rc" -eq 0 ] || { echo "::error::go test exited $rc on TestDefaultTrustIsThePinnedKeys"; exit 1; }
           grep -q -- '^--- PASS: TestDefaultTrustIsThePinnedKeys (' "$RUNNER_TEMP/default-trust.log" || { echo "::error::TestDefaultTrustIsThePinnedKeys did not pass by name"; exit 1; }
