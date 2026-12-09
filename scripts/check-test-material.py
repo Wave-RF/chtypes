@@ -114,7 +114,10 @@ ENCODINGS, per key K, in every member:
                       a split line
   0x-bytes            K among the bytes of the member's `0x..` and `\x..`
                       tokens, read in order
-  decimal-bytes       K inside a comma-separated run of decimal integers 0-255
+  decimal-bytes       K inside a run of decimal integers 0-255, separated by
+                      commas or by whitespace alone (Go's `%v`), each with or
+                      without a Rust `u8`/`_u8` suffix; a value over 255 splits
+                      the run
   base64, base64url   for each byte alignment of K inside a larger blob, the
                       run of characters that depends on K alone (so padded,
                       unpadded, PEM, SPKI and JWK forms are all found)
@@ -514,8 +517,15 @@ NOT_HEX = re.compile(rb"[^0-9a-fA-F]+")
 NOT_B64 = re.compile(rb"[^A-Za-z0-9+/]+")
 NOT_B64URL = re.compile(rb"[^A-Za-z0-9_-]+")
 BYTE_TOKEN = re.compile(rb"0[xX]([0-9a-fA-F]{1,2})(?![0-9a-fA-F])|\\x([0-9a-fA-F]{2})")
-DECIMAL_RUN = re.compile(rb"(?<![0-9A-Za-z_.])\d{1,3}(?:_?u8)?(?:\s*,\s*\d{1,3}(?:_?u8)?(?![0-9A-Za-z_.])){15,}")
-DECIMAL_TOKEN = re.compile(rb"\d{1,3}")
+# A run of 16 or more decimal integers of up to three digits, each with an
+# optional Rust `u8`/`_u8` suffix, separated by a comma or by whitespace alone
+# (Go's `%v` of a byte slice: `[185 179 …]`). Exactly one separator form
+# matches between two elements, so a run that falls short fails fast.
+DECIMAL_RUN = re.compile(
+    rb"(?<![0-9A-Za-z_.])\d{1,3}(?:_?u8)?"
+    rb"(?:(?:\s*,\s*|\s+)\d{1,3}(?:_?u8)?(?![0-9A-Za-z_.])){15,}")
+# An element's own digits: never the `8` of a `u8` suffix.
+DECIMAL_TOKEN = re.compile(rb"(?<![0-9A-Za-z_])\d{1,3}")
 
 
 def offset_in_order(data: bytes, char: re.Pattern[bytes], k: int) -> int:
@@ -1534,6 +1544,10 @@ def plants() -> list[Plant]:
     xs = ", ".join(f"0x{b:02x}" for b in K_TEST).encode()
     esc = "".join(f"\\x{b:02X}" for b in K_TEST).encode()
     dec = ", ".join(str(b) for b in K_TEST).encode()
+    dec_u8 = ", ".join(f"{b}u8" for b in K_TEST).encode()
+    dec_u8_first = ", ".join(f"{b}u8" if i == 0 else str(b) for i, b in enumerate(K_TEST)).encode()
+    dec_u8_under = ", ".join(f"{b}_u8" for b in K_TEST).encode()
+    dec_spaced = " ".join(str(b) for b in K_TEST).encode()
     std = base64.b64encode(b"\x00" + K_TEST)
     url = base64.urlsafe_b64encode(b"\x00\x00" + K_TEST).rstrip(b"=")
     pem = b"-----BEGIN PUBLIC KEY-----\n" + b"\n".join(
@@ -1545,6 +1559,11 @@ def plants() -> list[Plant]:
             ("0x bytes", b"[" + xs + b"]\n", xs, "0x-bytes", "key-0x"),
             ("\\x escapes", b"b'" + esc + b"'\n", esc, "0x-bytes", "key-0x"),
             ("decimal bytes", b"[" + dec + b"]\n", dec, "decimal-bytes", "key-decimal"),
+            ("decimal bytes, each u8-suffixed", b"[" + dec_u8 + b"]\n", dec_u8, "decimal-bytes", "key-decimal"),
+            ("decimal bytes, the first u8-suffixed", b"[" + dec_u8_first + b"]\n", dec_u8_first, "decimal-bytes",
+             "key-decimal"),
+            ("decimal bytes, each _u8-suffixed", b"[" + dec_u8_under + b"]\n", dec_u8_under, "decimal-bytes",
+             "key-decimal"),
             ("base64 at offset 1", b"x = '" + std + b"'\n", std, "base64", "key-base64"),
             ("base64url unpadded at offset 2", b"x = '" + url + b"'\n", url, "base64url", "key-base64"),
             ("base64 wrapped (PEM)", pem, pem, "base64-in-order", "key-base64-in-order"),
@@ -1556,6 +1575,14 @@ def plants() -> list[Plant]:
     ):
         P.append(Plant(f"encoding: {label}", "wheel", {"chtypes/enc.bin": content}, needle, "FAIL",
                        (f" key {enc} {kt}",), (guard,)))
+    # Go's `%v` of a byte slice: decimals separated by single spaces, in a text
+    # member and in a Go file.
+    P.append(Plant("encoding: decimal bytes, space-separated, in a .txt member", "wheel",
+                   {"chtypes/enc.txt": b"key: [" + dec_spaced + b"]\n"}, dec_spaced, "FAIL",
+                   (f"chtypes/enc.txt:1 key decimal-bytes {kt}",), ("key-decimal",)))
+    P.append(Plant("encoding: decimal bytes, space-separated, in a .go file", "go",
+                   {"p/zz.go": b"package p\n\n// key: [" + dec_spaced + b"]\n"}, dec_spaced, "FAIL",
+                   (f"p/zz.go:3 key decimal-bytes {kt}",), ("key-decimal",)))
     # Names that say private key, never read.
     for name in ("chtypes/private.pem", "chtypes/keys/PRIVATE_key.txt", "chtypes/signer.key"):
         P.append(Plant(f"name: {name}", "wheel", {name: b"anything"}, name.encode(), "FAIL",
