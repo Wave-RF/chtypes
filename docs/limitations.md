@@ -440,6 +440,26 @@ A filter that does not read the float column keeps the row. On `26.8`, `26.9` an
 
 **Fix**: the 2.0.0 library keeps such a row.
 
+### A filter that the server refuses only when it reads the body in parallel segments is accepted
+
+**Over-accept, in build 2.0.0-dev.15, through `chs_preview_batch` and `chs_preview_insert` with a filter, on `26.3`, `26.8` and `26.9`.** A server reads a CSV, TSV, JSONEachRow or JSONCompactEachRow body in parallel segments when `max_parsing_threads` is above 1 (its default, `auto`, is the server's CPU count), and runs the `INSERT`'s `WHERE` on each segment's rows. Some filters throw only on some groupings of rows, so a server with many CPUs refuses such an `INSERT` while a server with one CPU stores it. The library accepts the body.
+
+The `parseDateTime` cells use `INSERT INTO t SELECT … FROM input('id UInt32, s Nullable(String)') WHERE toYear(parseDateTime(s)) > 1990 FORMAT JSONEachRow` and a body of 2,000 rows in which `s` is `NULL` in runs of 100 rows, alternating with runs holding `'2020-01-01 00:00:00'`. The `Enum` cells use `INSERT INTO t SELECT * FROM input('id UInt32, e Nullable(Enum8(''a'' = 1, ''b'' = 2))') WHERE NOT (e LIKE 'zz%') FORMAT JSONEachRow` into `t (id UInt32, e Nullable(Enum8('a' = 1, 'b' = 2)))` and a body of 2,000 rows in which `e` is `NULL` in runs of 100 rows, alternating with runs holding `'a'`. Every cell runs at `async_insert=0`, with `max_insert_block_size=100` and `min_chunk_bytes_for_parallel_parsing=1500`, so that the body is cut into segments (with default settings that needs about 10 MiB or a million rows).
+
+| line   | filter                            | a server with many CPUs | a server with one CPU | 2.0.0-dev.15, both calls |
+| ------ | --------------------------------- | ----------------------- | --------------------- | ------------------------ |
+| `26.3` | `toYear(parseDateTime(s)) > 1990` | refuses with **243**    | stores                | accepts                  |
+| `26.3` | `NOT (e LIKE 'zz%')`              | refuses with **691**    | stores                | accepts                  |
+| `26.8` | `toYear(parseDateTime(s)) > 1990` | refuses with **41**     | stores                | accepts                  |
+| `26.8` | `NOT (e LIKE 'zz%')`              | refuses with **691**    | stores                | accepts                  |
+| `26.9` | `toYear(parseDateTime(s)) > 1990` | refuses with **41**     | stores                | accepts                  |
+
+In these cases, both server configurations store the body for the `Enum` filter on `26.9` and for both filters on `26.10`, so the preview's accept agrees.
+
+**Measured**: by the artifact producer, against the published 2.0.0-dev.15 packages, with a server of each line run with many CPUs and with one CPU, on `26.3`, `26.8`, `26.9` and `26.10`.
+
+**Fix**: the 2.0.0 library declines such a body through both calls.
+
 ## Known gaps in 1.0
 
 Each item is a place where 1.0 does less than you might expect, or answers differently from a server. None of them returns a wrong answer without saying so, and every one is planned. Each entry says what happens, what to do today, and that a fix is planned.

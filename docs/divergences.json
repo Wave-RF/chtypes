@@ -97,6 +97,12 @@
       "heading": "On 26.3, a filtered batch preview drops a row whose float column holds `-0.0` when the filter reads that column",
       "note": "no check is written for this entry: the divergence is on 26.3 only, and the checker that drove this register is retired. Retirement: on the artifact producer's measured re-run against the library build that ships the fix, never on CI.",
       "checks": []
+    },
+    {
+      "id": "filter-parallel-segments-over-accept",
+      "heading": "A filter that the server refuses only when it reads the body in parallel segments is accepted",
+      "note": "no check is written for this entry: the divergence needs a server reading the body in parallel segments, which depends on the server's CPU count, and the checker that drove this register is retired. Retirement: on the artifact producer's measured re-run against the library build that ships the fix, never on CI.",
+      "checks": []
     }
   ]
 }
