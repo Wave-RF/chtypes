@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "source": {
-    "generator_commit": "6f69fdfd6e4240e4dd9fed89a1372b2f99b63603",
+    "generator_commit": "37dc7d7ed4c970844e1ea637237f9138d0b1d08d",
     "go_sum_sha256": "e998462ee1660f7d0b42c45fd0e16ddef8c688e81aaa22c466ada3c69565eec9"
   },
   "cases": [

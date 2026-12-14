@@ -7,6 +7,12 @@
       "digest": "sha256:8f3ba435088cae8671b2c50c22e495f7af330ca42cd451742db22fe4c77935f3",
       "size": 746,
       "artifactType": "application/vnd.dev.sigstore.bundle.v0.3+json"
+    },
+    {
+      "mediaType": "application/vnd.oci.image.manifest.v1+json",
+      "digest": "sha256:6417c064b883cada6702348987a988c94c37a141cddd8e5aa7b9c11c0d838fbf",
+      "size": 746,
+      "artifactType": "application/vnd.dev.sigstore.bundle.v0.3+json"
     }
   ]
 }
