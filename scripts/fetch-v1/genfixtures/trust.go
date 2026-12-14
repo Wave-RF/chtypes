@@ -748,6 +748,7 @@ const (
 	msgConfigNotObj  = "config blob is not a JSON object"
 	msgConfigBuild   = "config blob missing string field build"
 	msgConfigBytes   = "config blob missing integer field library_bytes"
+	msgConfigABIType = "config blob abi is not an integer"
 )
 
 // printedServerValue is how a refusal prints a value a server sent: bare when
@@ -828,10 +829,10 @@ func unsignedConfigVariants() []unsignedConfigVariant {
 			return spliceBefore(c, `"build":`, `"build": "20260901.999999",`+"\n  ")
 		}}, message: text(msgConfigNotJSON)},
 		{name: "tampered", n: 11, opts: ArtifactOptions{TamperConfig: true}},
-		{name: "abi-bool", n: 12, opts: editMember("abi", true), message: text("config blob abi=")},
+		{name: "abi-bool", n: 12, opts: editMember("abi", true), message: text(msgConfigABIType)},
 		{name: "abi-float", n: 13, opts: ArtifactOptions{ConfigRewrite: func(c []byte) []byte {
 			return replaceOnce(c, fmt.Sprintf(`"abi": %d,`, fixtureABI), fmt.Sprintf(`"abi": %d.0,`, fixtureABI))
-		}}, message: text("config blob abi=")},
+		}}, message: text(msgConfigABIType)},
 		{name: "library-bytes-negative", n: 14, opts: editMember("library_bytes", -1), message: text(msgConfigBytes)},
 		{name: "library-bytes-bool", n: 15, opts: editMember("library_bytes", true), message: text(msgConfigBytes)},
 	}
