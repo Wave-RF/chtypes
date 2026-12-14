@@ -1010,17 +1010,27 @@ func buildPinPredicateCases(fs *FileSet) []Case {
 	frozen.Expect.Requests.NoneMatching = []string{"GET .*/blobs/" + art.LayerDesc.Digest, "GET .*/referrers/"}
 	cases = append(cases, frozen)
 
-	// frozen-cached-install-pin-disagrees: the cache already holds this build
-	// (installed through the signed path), and the lock pins its manifest,
-	// layer and bundle under another version and build: --frozen refuses the
-	// pin and never reuses the cached install.
+	// frozen-cached-install-pin-disagrees: the cache holds this build
+	// installed under its first signature bundle, X. The build carries a
+	// second valid bundle, Y (same statement, same key, another hint), and
+	// the lock pins the build's manifest and layer with Y and another version
+	// and build. The warm path misses on the bundle, so --frozen takes the
+	// cold path, verifies Y and refuses the pin; it never reuses the cached
+	// install.
 	cachedArt := buildPlatformArtifact(tree, testKey, "linux-arm64", "26.9.4.3", "20260904.000003", "lts",
 		ArtifactOptions{LibraryContentSeed: "pin-predicate-cached"})
+	cachedStatement := buildStatement(libraryNameFor(cachedArt.PlatformKey)+"-"+cachedArt.PlatformKey+".tar.zst",
+		digestHexPart(cachedArt.LayerDesc.Digest), C.PredicateTypes.Artifact, cachedArt.PredicateDoc)
+	bundleY := attachSignatureReferrer(tree, cachedArt.ManifestDesc,
+		signBundle("second-bundle-hint", testKey.Private, cachedStatement))
+	if bundleY == cachedArt.BundleDigest {
+		panic("genfixtures: the second bundle is the first")
+	}
 	cachedLayout := NewLayout("frozen-cached-install-pin-disagrees")
 	copyArtifactIntoLayout(cachedLayout, tree, cachedArt, cachedArt.Predicate.ClickHouseVersion)
 	cachedLayout.SetInstalled(cachedArt.ManifestDesc.Digest)
 	cachedLayout.Flush(fs)
-	cachedPin := pinFor(cachedArt, cachedArt.BundleDigest, "")
+	cachedPin := pinFor(cachedArt, bundleY, "")
 	cachedPin.Version, cachedPin.Build = "26.9.4.2", "20260904.000002"
 	const cachedID = "frozen-cached-install-pin-disagrees"
 	putInputLock(fs, cachedID, Lock3{Schema: 3, ABI: fixtureABI, Platforms: []string{cachedArt.PlatformKey},
