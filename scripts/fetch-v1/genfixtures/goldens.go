@@ -37,6 +37,9 @@ type GoldensSpec struct {
 	// SecondBundle attaches a second, differently hinted bundle of the same
 	// statement (the same document signed twice, never a different one).
 	SecondBundle bool
+	// Unsigned attaches no signature referrer, so the document verifies under
+	// no key.
+	Unsigned bool
 }
 
 // attachGoldens attaches one goldens referrer at revision 1 with the standard
@@ -64,6 +67,9 @@ func attachGoldensSpec(tree *Tree, subjectManifestDesc Descriptor, spec GoldensS
 		bundle = signBundleCorruptSignature(testKey.KeyID, testKey.Private, statement)
 	} else {
 		bundle = signBundle(testKey.KeyID, testKey.Private, statement)
+	}
+	if spec.Unsigned {
+		return goldensManifestDesc
 	}
 	attachSignatureReferrer(tree, goldensManifestDesc, bundle)
 	if spec.SecondBundle {

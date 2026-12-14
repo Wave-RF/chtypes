@@ -66,6 +66,16 @@ func buildResolveBuildCases(fs *FileSet) []Case {
 	untrustedCase.Expect.Requests.NoneMatching = []string{"GET .*/blobs/" + untrusted.LayerDesc.Digest}
 	cases = append(cases, untrustedCase)
 
+	// 4b. The same build with allow_unsigned: its row, and one warning for the
+	// platform taken unsigned, still before any layer.
+	untrustedAllow := mk("resolve-build-allow-unsigned", "26.5")
+	untrustedAllow.Request.AllowUnsigned = true
+	untrustedAllow.Expect.Resolutions = []Resolution{resolutionOf(untrusted)}
+	untrustedAllow.Expect.Warnings = []string{warnUnsignedReferrer}
+	untrustedAllow.Expect.WarningsMax = intp(1)
+	untrustedAllow.Expect.Requests.NoneMatching = []string{"GET .*/blobs/" + untrusted.LayerDesc.Digest}
+	cases = append(cases, untrustedAllow)
+
 	// 5. A line the registry never published.
 	unpublished := mk("resolve-build-unpublished", "26.11")
 	refused(&unpublished, "CHTYPES_ARTIFACT_UNPUBLISHED")
