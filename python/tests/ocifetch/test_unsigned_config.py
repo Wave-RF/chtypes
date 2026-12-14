@@ -156,6 +156,9 @@ def test_request_check_texts(what) -> None:
         (_predicate(build=...), f"{what} missing string field build"),
         (_predicate(library=7), f"{what} missing string field library"),
         (_predicate(library_sha256=...), f"{what} missing string field library_sha256"),
+        (_predicate(build=""), f"{what} missing string field build"),
+        (_predicate(library=""), f"{what} missing string field library"),
+        (_predicate(library_sha256=""), f"{what} missing string field library_sha256"),
         (_predicate(library_bytes=...), f"{what} missing integer field library_bytes"),
         (_predicate(library_bytes=-1), f"{what} missing integer field library_bytes"),
         (_predicate(library_bytes=True), f"{what} missing integer field library_bytes"),
@@ -256,6 +259,24 @@ def test_library_texts_name_their_source(tmp_path, edit, text) -> None:
             what="config blob",
         )
     assert str(e.value) == text.format(actual=hashlib.sha256(LIBRARY_BYTES).hexdigest())
+
+
+def test_library_sha256_is_checked_before_size(tmp_path) -> None:
+    layer = tmp_path / "layer.tar.zst"
+    layer.write_bytes(_compress(_basic_tar_bytes()))
+    with pytest.raises(ArtifactCorruptError) as e:
+        unpack_tar_zst(
+            str(layer),
+            str(tmp_path / "out"),
+            library_name=LIBRARY_NAME,
+            library_sha256="b" * 64,
+            library_bytes=len(LIBRARY_BYTES) + 1,
+            what="config blob",
+        )
+    assert str(e.value) == (
+        f"library sha256 {hashlib.sha256(LIBRARY_BYTES).hexdigest()} "
+        f"disagreed with the config blob's {'b' * 64}"
+    )
 
 
 def test_library_text_defaults_to_the_signed_predicate(tmp_path) -> None:
