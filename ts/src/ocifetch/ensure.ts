@@ -773,7 +773,7 @@ export async function verifyManifestTrust(
       );
     }
     const predicate = await unsignedPredicateFallback(repositoryRoot, manifest, request, info, baseReqOptions);
-    return { trust, predicate, signedBy: '', warnings: ['chtypes: proceeding with an unsigned artifact (CHTYPES_ALLOW_UNSIGNED)'], listing };
+    return { trust, predicate, signedBy: '', warnings: [WARN_UNSIGNED_REFERRER], listing };
   }
   const predicate = trust.statement.predicate as unknown as ArtifactPredicate;
   await aheadOfRegistry(aliasAbsent, predicate, () => cachedOwnBuild(options, platform, request));
@@ -953,7 +953,7 @@ async function ensureFrozen(request: string, platform: PlatformKey, options: Fet
     }
     predicate = await unsignedPredicateFallback(bases[0]!, manifest, request, info, baseReqOptions);
     signedBy = '';
-    warnings = ['chtypes: proceeding with an unsigned artifact (CHTYPES_ALLOW_UNSIGNED)'];
+    warnings = [WARN_UNSIGNED_LOCKED];
   } else {
     const statement = parseStatement(verified.payload);
     predicate = checkArtifactStatement(statement, PREDICATE_TYPE_ARTIFACT, manifest.layer.digest, {
@@ -1153,10 +1153,20 @@ function isLikelyPlatformKey(key: string): boolean {
 
 // ------------------------------------------------------------------ fetchSigned
 
+/** The warning when a platform manifest has no verified signature and the call goes on unsigned (`ensure`, `resolveBuilds`). */
+export const WARN_UNSIGNED_REFERRER = 'chtypes: no referrer signature verified under a trusted key; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned';
+/** The warning when the bundle a lock pins does not verify and the call goes on unsigned (`frozen`). */
+export const WARN_UNSIGNED_LOCKED = 'chtypes: the locked bundle is unsigned or untrusted; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned';
+/** The warning when a signed-artifact fetch (fixtures, goldens) finds no signature and goes on unsigned. */
+export const WARN_UNSIGNED_SIGNED = 'chtypes: no signature found; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned';
+
+
 export interface FetchSignedResult {
   readonly path: string;
   readonly statement: unknown;
   readonly digests: { readonly manifest: string; readonly layer: string };
+  /** Empty when a signature verified; one warning when the call went on unsigned (allow-unsigned). */
+  readonly warnings: readonly string[];
 }
 
 /**
@@ -1216,6 +1226,7 @@ export async function fetchSigned(
     path: dest,
     statement: trust?.statement,
     digests: { manifest: manifest.digest, layer: manifest.layer.digest },
+    warnings: trust === undefined ? [WARN_UNSIGNED_SIGNED] : [],
   };
 }
 
@@ -1327,10 +1338,12 @@ async function fetchGoldens(
   }
 
   let chosen: { manifest: string; blob: string; bytes: Buffer; predicate: unknown };
+  let warnings: readonly string[] = [];
   if (verified.length > 0) {
     chosen = selectGoldens(verified);
   } else if (allowUnsigned && unsigned.length === 1) {
     chosen = { ...unsigned[0]!, predicate: undefined };
+    warnings = [WARN_UNSIGNED_SIGNED];
   } else if (allowUnsigned && unsigned.length > 1) {
     throw new ArtifactCorruptError(
       `chtypes: ${unsigned.length} unsigned goldens documents of ${subject}: no signature to read a revision from, so none can be chosen`,
@@ -1342,7 +1355,7 @@ async function fetchGoldens(
   }
 
   const dest = await installBlob(root, hexOfDigest(chosen.blob), chosen.bytes);
-  return { path: dest, statement: chosen.predicate, digests: { manifest: chosen.manifest, layer: chosen.blob } };
+  return { path: dest, statement: chosen.predicate, digests: { manifest: chosen.manifest, layer: chosen.blob }, warnings };
 }
 
 // ---------------------------------------------------------------------- listTags

@@ -32,6 +32,15 @@ describe('withEnvironment', () => {
     expect(withEnvironment({})).toEqual({});
   });
 
+  it('reads CHTYPES_ALLOW_UNSIGNED as exactly "1": "true", "yes" and "on" leave it off', () => {
+    for (const v of ['true', 'yes', 'on', 'TRUE', ' 1', '1 ', '0', '']) {
+      vi.stubEnv('CHTYPES_ALLOW_UNSIGNED', v);
+      expect(withEnvironment({}).allowUnsigned, `CHTYPES_ALLOW_UNSIGNED=${JSON.stringify(v)}`).toBeUndefined();
+    }
+    vi.stubEnv('CHTYPES_ALLOW_UNSIGNED', '1');
+    expect(withEnvironment({}).allowUnsigned).toBe(true);
+  });
+
   it('reads the token, the allow-unsigned flag and the target platform', () => {
     vi.stubEnv('CHTYPES_DOWNLOAD_TOKEN', 'tok');
     vi.stubEnv('CHTYPES_ALLOW_UNSIGNED', '1');
