@@ -227,7 +227,7 @@ fn fetch_inputs() -> Result<Option<Inputs>, String> {
         ocifetch::constants::PREDICATE_TYPE_GOLDENS,
         &mut options(),
     );
-    let (document, _predicate, _digests) = match fetched {
+    let document = match fetched {
         Err(ocifetch::error::Error::ArtifactUnpublished(e))
             if ocifetch::channel::active().name == "v2-dev" =>
         {
@@ -239,12 +239,16 @@ fn fetch_inputs() -> Result<Option<Inputs>, String> {
             ));
             return Ok(None);
         }
-        other => other.map_err(|e| {
-            format!(
-                "fetch_signed goldens for {}: {e}",
-                resolved.digests.manifest
-            )
-        })?,
+        other => {
+            other
+                .map_err(|e| {
+                    format!(
+                        "fetch_signed goldens for {}: {e}",
+                        resolved.digests.manifest
+                    )
+                })?
+                .bytes
+        }
     };
     Ok(Some(Inputs {
         library: resolved.library_path.clone(),
