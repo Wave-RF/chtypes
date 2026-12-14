@@ -164,8 +164,8 @@ fn one_unsigned_goldens_document_is_taken_with_the_no_signature_text_alone() {
 }
 
 /// Two goldens documents with no signature to read a revision from: none can
-/// be chosen, so the fetch is corrupt, whatever allow-unsigned says, and
-/// without it the fetch is refused as untrusted.
+/// be chosen, so under allow-unsigned the fetch is corrupt. Without it the
+/// fetch is refused as untrusted, as before.
 #[test]
 fn two_unsigned_goldens_documents_are_corrupt() {
     let _v1 = channel::use_fetch_v1_for_tests();
