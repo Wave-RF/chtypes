@@ -41,6 +41,12 @@ type unpackResult struct {
 // half-unpacked directory is ever left where a later --offline read could
 // find it.
 func unpackLibrary(layerBytes []byte, parentDir, libraryRelPath string) (result *unpackResult, err error) {
+	return unpackLibraryFor(layerBytes, parentDir, libraryRelPath, whatSignedPredicate)
+}
+
+// unpackLibraryFor is unpackLibrary naming, in its refusals, the document
+// (what: the signed predicate or the config blob) that gave the library's path.
+func unpackLibraryFor(layerBytes []byte, parentDir, libraryRelPath, what string) (result *unpackResult, err error) {
 	tmp, err := mkdirTemp(parentDir, "unpack-")
 	if err != nil {
 		return nil, fmt.Errorf("chtypes: creating a temp unpack directory: %w", err)
@@ -110,7 +116,7 @@ func unpackLibrary(layerBytes []byte, parentDir, libraryRelPath string) (result 
 		}
 	}
 	if !foundLib {
-		return nil, newError(CodeArtifactCorrupt, "", "", "", nil, "tarball contains no file at %q (the signed predicate's library path)", libraryRelPath)
+		return nil, newError(CodeArtifactCorrupt, "", "", "", nil, "tarball contains no file at %q (the %s's library path)", libraryRelPath, what)
 	}
 	ok = true
 	return &unpackResult{dir: tmp, libraryPath: wantName, librarySize: libSize, librarySHA256: hex.EncodeToString(libSum[:])}, nil

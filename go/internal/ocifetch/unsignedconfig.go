@@ -6,7 +6,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"strconv"
 )
@@ -61,7 +63,8 @@ func printableJSON(v any, present bool) string {
 }
 
 // numberDecode parses data (already known to hold no repeated key) keeping
-// every number as written, so an integer is told from a float.
+// every number as written, so an integer is told from a float. Anything but
+// whitespace after the one value is an error.
 func numberDecode(data []byte) (any, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
@@ -69,7 +72,18 @@ func numberDecode(data []byte) (any, error) {
 	if err := dec.Decode(&v); err != nil {
 		return nil, err
 	}
+	if err := noTrailingData(dec); err != nil {
+		return nil, err
+	}
 	return v, nil
+}
+
+// noTrailingData reports an error when dec has more input after its value.
+func noTrailingData(dec *json.Decoder) error {
+	if _, err := dec.Token(); err != io.EOF {
+		return errors.New("unexpected data after the top-level value")
+	}
+	return nil
 }
 
 // integerValue reports the value of a JSON number written as an integer.
@@ -111,7 +125,7 @@ func checkDocumentAgainstRequest(doc map[string]any, what, source string, platfo
 			printableJSON(versionVal, versionPresent), request)
 	}
 	for _, name := range [...]string{"build", "library", "library_sha256"} {
-		if _, ok := doc[name].(string); !ok {
+		if str, ok := doc[name].(string); !ok || str == "" {
 			return corrupt("%s missing string field %s", what, name)
 		}
 	}
@@ -129,7 +143,7 @@ func checkSignedPredicateFields(pred map[string]any, request string, platform Pl
 		return newError(CodeArtifactCorrupt, request, platform.Key, source, nil, format, args...)
 	}
 	for _, name := range [...]string{"build", "library", "library_sha256"} {
-		if _, ok := pred[name].(string); !ok {
+		if str, ok := pred[name].(string); !ok || str == "" {
 			return corrupt("%s missing string field %s", whatSignedPredicate, name)
 		}
 	}
@@ -151,18 +165,19 @@ func (s *session) unsignedConfig(ctx context.Context, bases []string, manifest *
 		return nil, "", newError(CodeArtifactCorrupt, request, platform.Key, "", nil,
 			"no trusted signature and no config blob to identify the library")
 	}
-	result, _, err := s.fetchAcrossBases(ctx, bases, "blobs/"+string(manifest.Config.Digest), notFoundRetryOnLast, requestOptions{})
+	result, _, err := s.fetchAcrossBases(ctx, bases, "blobs/"+string(manifest.Config.Digest), notFoundRetryOnLast, requestOptions{maxBytes: ManifestMaxBytes})
 	if err != nil {
 		return nil, "", err
 	}
 	if verr := verifyDescriptor(result.body, manifest.Config); verr != nil {
 		return nil, "", newError(CodeArtifactCorrupt, request, platform.Key, result.url, verr, "config blob: %v", verr)
 	}
-	if derr := checkNoDuplicateKeys(result.body); derr != nil {
-		return nil, "", newError(CodeArtifactCorrupt, request, platform.Key, result.url, derr, "config blob is not valid JSON: %v", derr)
-	}
+	// Trailing bytes are refused before any field or request check.
 	exact, derr := numberDecode(result.body)
 	if derr != nil {
+		return nil, "", newError(CodeArtifactCorrupt, request, platform.Key, result.url, derr, "config blob is not valid JSON: %v", derr)
+	}
+	if derr := checkNoDuplicateKeys(result.body); derr != nil {
 		return nil, "", newError(CodeArtifactCorrupt, request, platform.Key, result.url, derr, "config blob is not valid JSON: %v", derr)
 	}
 	doc, ok := exact.(map[string]any)

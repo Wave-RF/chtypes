@@ -753,7 +753,11 @@ func (s *session) installManifest(l *layout, req Request, platform Platform, man
 	if err := os.MkdirAll(unpackParent, dirMode); err != nil {
 		return nil, err
 	}
-	up, err := unpackLibrary(layerBody, unpackParent, libraryRelPath)
+	unpackWhat := whatSignedPredicate
+	if stmt == nil {
+		unpackWhat = whatConfigBlob
+	}
+	up, err := unpackLibraryFor(layerBody, unpackParent, libraryRelPath, unpackWhat)
 	if err != nil {
 		return nil, err
 	}
