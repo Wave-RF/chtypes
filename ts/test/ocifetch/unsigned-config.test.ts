@@ -61,7 +61,7 @@ describe('config blob refusal texts', () => {
     expect(refusal(Buffer.from('null'))).toBe('config blob is not a JSON object');
     expect(refusal(Buffer.from('{"build":"a","build":"b"}'))).toBe('config blob is not valid JSON: duplicate key build');
     expect(refusal(config((c) => (c['abi'] = ABI + 1)))).toBe(`config blob abi=${ABI + 1}, want ${ABI}`);
-    expect(refusal(config((c) => delete c['abi']))).toBe(`config blob abi=null, want ${ABI}`);
+    expect(refusal(config((c) => delete c['abi']))).toBe('config blob abi is not an integer');
     expect(refusal(config((c) => (c['os'] = 'darwin')))).toBe('config blob platform darwin-arm64 disagreed with requested linux-arm64');
     expect(refusal(config((c) => delete c['arch']))).toBe('config blob platform linux-null disagreed with requested linux-arm64');
     expect(refusal(config((c) => (c['clickhouse_version'] = '26.7.1.1')))).toBe(
@@ -75,8 +75,9 @@ describe('config blob refusal texts', () => {
   });
 
   it('refuses an abi or a library_bytes of the wrong JSON type', () => {
-    expect(refusal(Buffer.from(config().toString().replace(`"abi":${ABI}`, '"abi":true')))).toBe(`config blob abi=true, want ${ABI}`);
-    expect(refusal(Buffer.from(config().toString().replace(`"abi":${ABI}`, `"abi":${ABI}.0`)))).toBe(`config blob abi=${ABI}.0, want ${ABI}`);
+    expect(refusal(Buffer.from(config().toString().replace(`"abi":${ABI}`, '"abi":true')))).toBe('config blob abi is not an integer');
+    expect(refusal(Buffer.from(config().toString().replace(`"abi":${ABI}`, `"abi":${ABI}.0`)))).toBe('config blob abi is not an integer');
+    expect(refusal(Buffer.from(config().toString().replace(`"abi":${ABI}`, '"abi":"2"')))).toBe('config blob abi is not an integer');
     for (const bad of ['-1', 'true', '1.5', '"3"', '1e2']) {
       const bytes = Buffer.from(config().toString().replace('"library_bytes":12', `"library_bytes":${bad}`));
       expect(refusal(bytes)).toBe('config blob missing integer field library_bytes');

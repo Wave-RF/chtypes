@@ -109,7 +109,10 @@ export function checkPredicateFields(
   const info = platformInfo(platform);
   const want = activeChannel().abi;
   const abi = field(doc, 'abi');
-  if (!isJsonInteger(abi) || Number(abi.raw.toString('utf8')) !== want) {
+  if (!isJsonInteger(abi)) {
+    throw new ArtifactCorruptError(`${what} abi is not an integer`);
+  }
+  if (Number(abi.raw.toString('utf8')) !== want) {
     throw new ArtifactCorruptError(`${what} abi=${printJsonValue(abi)}, want ${want}`);
   }
   const os = field(doc, 'os');
