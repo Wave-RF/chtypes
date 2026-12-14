@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "source": {
-    "generator_commit": "60e3e5e8ac371ad7e99efc9137030a4043a3aa4a",
+    "generator_commit": "6470068e0b2d10627da12bb6663e98691d91ed5b",
     "go_sum_sha256": "e998462ee1660f7d0b42c45fd0e16ddef8c688e81aaa22c466ada3c69565eec9"
   },
   "cases": [
@@ -5698,7 +5698,9 @@
         "warnings": [],
         "requests": {
           "max": null,
-          "none_matching": [],
+          "none_matching": [
+            "GET .*/blobs/sha256:62255316bfeefa128fa5cd7c9826735554a695942b780f87df90f7e426d2ee66"
+          ],
           "auth_on_second_origin": false,
           "redirects_followed": []
         },
@@ -5822,6 +5824,69 @@
           "max": null,
           "none_matching": [
             "GET .*/blobs/sha256:bc63d0f7baf897bcc0d4dd0a6eb9ae50288fcd41a48de7e077fe4e5e49bb889b"
+          ],
+          "auth_on_second_origin": false,
+          "redirects_followed": []
+        },
+        "lock_after": null,
+        "tags": null,
+        "records_intact": [],
+        "message_contains": "signed predicate missing string field build",
+        "message_excludes": [],
+        "resolutions": null,
+        "prune": null,
+        "warnings_max": null,
+        "stored_revocations": []
+      }
+    },
+    {
+      "id": "frozen-signed-predicate-missing-build",
+      "tree": "trust-pin-predicate",
+      "transports": [
+        "file",
+        "http"
+      ],
+      "http_script": null,
+      "setup": {
+        "cache": "empty",
+        "system_dirs": [],
+        "lock": "frozen-signed-predicate-missing-build",
+        "before_index_rename_hook": null,
+        "held": []
+      },
+      "request": {
+        "spelling": "26.9.4.4",
+        "platform": "linux-arm64",
+        "offline": false,
+        "frozen": true,
+        "lock_write": false,
+        "update": false,
+        "allow_unsigned": false,
+        "trust": "test",
+        "bases": [
+          "{base}"
+        ],
+        "own_fingerprint": null,
+        "prune": null,
+        "allow_revoked": false,
+        "require_revocation_check": false,
+        "opens": null
+      },
+      "env": {},
+      "expect": {
+        "ok": false,
+        "version": null,
+        "build": null,
+        "manifest": null,
+        "library_sha256": null,
+        "code": "CHTYPES_ARTIFACT_CORRUPT",
+        "sleeps": [],
+        "warnings": [],
+        "requests": {
+          "max": null,
+          "none_matching": [
+            "GET .*/blobs/sha256:bc63d0f7baf897bcc0d4dd0a6eb9ae50288fcd41a48de7e077fe4e5e49bb889b",
+            "GET .*/referrers/"
           ],
           "auth_on_second_origin": false,
           "redirects_followed": []

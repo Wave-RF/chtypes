@@ -1052,6 +1052,7 @@ func buildPinPredicateCases(fs *FileSet) []Case {
 	cached.Expect.OK = false
 	cached.Expect.Code = strp("CHTYPES_ARTIFACT_PINNED")
 	cached.Expect.MessageContains = strp("the signed predicate's version/build 26.9.4.3/20260904.000003 disagreed with the lock's 26.9.4.2/20260904.000002")
+	cached.Expect.Requests.NoneMatching = []string{"GET .*/blobs/" + cachedArt.LayerDesc.Digest}
 	cases = append(cases, cached)
 
 	// signed-predicate-missing-library-sha256: the statement the key signed,
@@ -1081,7 +1082,7 @@ func buildPinPredicateCases(fs *FileSet) []Case {
 	dropBuild(docB)
 	subjectB := libraryNameFor(artB.PlatformKey) + "-" + artB.PlatformKey + ".tar.zst"
 	statementB := buildStatement(subjectB, digestHexPart(artB.LayerDesc.Digest), C.PredicateTypes.Artifact, docB)
-	attachSignatureReferrer(tree, artB.ManifestDesc, signBundle(testKey.KeyID, testKey.Private, statementB))
+	bundleB := attachSignatureReferrer(tree, artB.ManifestDesc, signBundle(testKey.KeyID, testKey.Private, statementB))
 	tree.PutManifest(artB.Predicate.ClickHouseVersion, ociManifestMediaType, artifactIndexBytes(tree, artB))
 	missingBuild := newCase("signed-predicate-missing-build", tree.Name, "file", "http")
 	missingBuild.Request.Spelling = artB.Predicate.ClickHouseVersion
@@ -1090,6 +1091,22 @@ func buildPinPredicateCases(fs *FileSet) []Case {
 	missingBuild.Expect.MessageContains = strp("signed predicate missing string field build")
 	missingBuild.Expect.Requests.NoneMatching = []string{"GET .*/blobs/" + artB.LayerDesc.Digest}
 	cases = append(cases, missingBuild)
+
+	// frozen-signed-predicate-missing-build: --frozen refuses the same
+	// predicate before the revocation listing and the layer, though the lock's
+	// pin agrees with the version.
+	const frozenBuildID = "frozen-signed-predicate-missing-build"
+	putInputLock(fs, frozenBuildID, Lock3{Schema: 3, ABI: fixtureABI, Platforms: []string{artB.PlatformKey},
+		Requests: map[string]map[string]LockPin{artB.Predicate.ClickHouseVersion: {artB.PlatformKey: pinFor(artB, bundleB, "")}}})
+	frozenBuild := newCase(frozenBuildID, tree.Name, "file", "http")
+	frozenBuild.Request.Spelling = artB.Predicate.ClickHouseVersion
+	frozenBuild.Request.Frozen = true
+	frozenBuild.Setup.Lock = strp(frozenBuildID)
+	frozenBuild.Expect.OK = false
+	frozenBuild.Expect.Code = strp("CHTYPES_ARTIFACT_CORRUPT")
+	frozenBuild.Expect.MessageContains = strp("signed predicate missing string field build")
+	frozenBuild.Expect.Requests.NoneMatching = []string{"GET .*/blobs/" + artB.LayerDesc.Digest, "GET .*/referrers/"}
+	cases = append(cases, frozenBuild)
 
 	// resolve-build-signed-predicate-missing-library-sha256: resolve refuses
 	// the same predicate, with the same text.
