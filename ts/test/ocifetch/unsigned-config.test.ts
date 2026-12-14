@@ -15,6 +15,7 @@ import { MEDIA_TYPE_EMPTY_CONFIG } from '../../src/ocifetch/constants.gen.js';
 import { ArtifactCorruptError, SourceRetiredError, SourceUnreachableError } from '../../src/ocifetch/errors.js';
 import type { Clock } from '../../src/ocifetch/types.js';
 import {
+  checkSignedPredicateFields,
   checkUnsignedConfigBytes,
   pinDisagreement,
   printServerValue,
@@ -72,6 +73,9 @@ describe('config blob refusal texts', () => {
     expect(refusal(config((c) => delete c['library']))).toBe('config blob missing string field library');
     expect(refusal(config((c) => (c['library_sha256'] = 7)))).toBe('config blob missing string field library_sha256');
     expect(refusal(config((c) => delete c['library_bytes']))).toBe('config blob missing integer field library_bytes');
+    expect(refusal(config((c) => (c['build'] = '')))).toBe('config blob missing string field build');
+    expect(refusal(config((c) => (c['library'] = '')))).toBe('config blob missing string field library');
+    expect(refusal(config((c) => (c['library_sha256'] = '')))).toBe('config blob missing string field library_sha256');
   });
 
   it('refuses an abi or a library_bytes of the wrong JSON type', () => {
@@ -236,5 +240,31 @@ describe('readUnsignedConfig', () => {
       expect(p.library_bytes).toBe(4096);
       expect(typeof p.library_bytes).toBe('number');
     });
+  });
+});
+
+describe('signed predicate member check', () => {
+  const base = {
+    build: '20260901.000008',
+    library: 'libchtypes.so',
+    library_sha256: 'a'.repeat(64),
+    library_bytes: 12,
+  };
+  const signedRefusal = (edit: (p: Record<string, unknown>) => void): string => {
+    const p: Record<string, unknown> = { ...base };
+    edit(p);
+    try {
+      checkSignedPredicateFields(p as never);
+    } catch (err) {
+      expect(err).toBeInstanceOf(ArtifactCorruptError);
+      return (err as Error).message;
+    }
+    throw new Error('expected a refusal');
+  };
+
+  it('pins the texts, an empty string included', () => {
+    expect(signedRefusal((p) => delete p['library_sha256'])).toBe('signed predicate missing string field library_sha256');
+    expect(signedRefusal((p) => (p['build'] = ''))).toBe('signed predicate missing string field build');
+    expect(signedRefusal((p) => delete p['library_bytes'])).toBe('signed predicate missing integer field library_bytes');
   });
 });
