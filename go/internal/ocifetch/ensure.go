@@ -642,10 +642,10 @@ func (s *session) resolveAndInstall(ctx context.Context, ro resolvedOptions, l *
 	// for another. Refused from the signed statement, before the layer is
 	// requested, so nothing is downloaded or installed.
 	if stmt != nil {
-		if err := ro.ch.aheadOfRegistry(l, aliasAbsent, stmt.Statement.Predicate, req.Spelling, platform.Key); err != nil {
+		if err := checkSignedPredicateFields(stmt.Statement.Predicate, req.Spelling, platform, base); err != nil {
 			return nil, nil, err
 		}
-		if err := checkSignedPredicateFields(stmt.Statement.Predicate, req.Spelling, platform, base); err != nil {
+		if err := ro.ch.aheadOfRegistry(l, aliasAbsent, stmt.Statement.Predicate, req.Spelling, platform.Key); err != nil {
 			return nil, nil, err
 		}
 	}

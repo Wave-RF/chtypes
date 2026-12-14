@@ -88,10 +88,10 @@ func resolveBuilds(ctx context.Context, ro resolvedOptions, spelling string) ([]
 		warnings = append(warnings, w...)
 		var predicate map[string]any
 		if stmt != nil {
-			if err := ro.ch.aheadOfRegistry(cache, aliasAbsent, stmt.Statement.Predicate, spelling, p.Key); err != nil {
+			if err := checkSignedPredicateFields(stmt.Statement.Predicate, spelling, p, ""); err != nil {
 				return nil, nil, err
 			}
-			if err := checkSignedPredicateFields(stmt.Statement.Predicate, spelling, p, ""); err != nil {
+			if err := ro.ch.aheadOfRegistry(cache, aliasAbsent, stmt.Statement.Predicate, spelling, p.Key); err != nil {
 				return nil, nil, err
 			}
 			predicate = stmt.Statement.Predicate

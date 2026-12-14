@@ -412,6 +412,15 @@ func TestSignedPredicateMissingLibraryFieldsIsRefused(t *testing.T) {
 			t.Errorf("without %s: %q (%s), want %q", tc.drop, msg, code, tc.want)
 		}
 	}
+	for _, name := range []string{"build", "library", "library_sha256"} {
+		p := full()
+		p[name] = ""
+		want := "chtypes: signed predicate missing string field " + name
+		code, msg := fetchErrorCode(checkSignedPredicateFields(p, "26.8", plat, ""))
+		if code != CodeArtifactCorrupt || !strings.HasPrefix(msg, want) {
+			t.Errorf("empty %s: %q (%s), want %q", name, msg, code, want)
+		}
+	}
 	for _, bad := range []any{float64(-1), true, 1.5, "3"} {
 		p := full()
 		p["library_bytes"] = bad

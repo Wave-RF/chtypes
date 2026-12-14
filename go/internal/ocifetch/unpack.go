@@ -116,7 +116,7 @@ func unpackLibraryFor(layerBytes []byte, parentDir, libraryRelPath, what string)
 		}
 	}
 	if !foundLib {
-		return nil, newError(CodeArtifactCorrupt, "", "", "", nil, "tarball contains no file at %q (the %s's library path)", libraryRelPath, what)
+		return nil, newError(CodeArtifactCorrupt, "", "", "", nil, "tarball contains no file at %s (the %s's library path)", printableValue(libraryRelPath), what)
 	}
 	ok = true
 	return &unpackResult{dir: tmp, libraryPath: wantName, librarySize: libSize, librarySHA256: hex.EncodeToString(libSum[:])}, nil
