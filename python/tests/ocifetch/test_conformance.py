@@ -688,10 +688,16 @@ def _preinstall_listed(layout_dir: Path, label: str, trusted_keys: tuple[Trusted
     layout. No installed.json means nothing to pre-install; a file that cannot
     be read, parsed or installed from is a setup failure naming it."""
     listing = layout_dir / "installed.json"
-    if not listing.is_file():
-        return
     try:
-        document = json.loads(listing.read_text())
+        text = listing.read_text()
+    except Exception as e:
+        if isinstance(e, FileNotFoundError) and not listing.is_symlink():
+            return  # nothing at that path: nothing to pre-install
+        raise _SetupError(
+            f"pre-installing {label} from installed.json failed: {type(e).__name__}: {e}"
+        ) from e
+    try:
+        document = json.loads(text)
         digests = document["installed"]
         if not isinstance(digests, list):
             raise ValueError("`installed` is not a list")
@@ -2311,6 +2317,25 @@ def test_plant_system_dir_preinstall_error(
         capsys,
         replace_planted={"layouts": layouts},
     )
+
+
+def test_plant_installed_json_must_be_a_readable_file(tmp_path) -> None:
+    """Only a missing installed.json means nothing to pre-install: a directory
+    or a broken symlink in its place fails setup, naming it."""
+    absent = tmp_path / "absent"
+    absent.mkdir()
+    _preinstall_listed(absent, "plant", ())
+
+    as_dir = tmp_path / "as-dir"
+    (as_dir / "installed.json").mkdir(parents=True)
+    with pytest.raises(_SetupError, match="installed.json"):
+        _preinstall_listed(as_dir, "plant", ())
+
+    dangling = tmp_path / "dangling"
+    dangling.mkdir()
+    (dangling / "installed.json").symlink_to(tmp_path / "nowhere")
+    with pytest.raises(_SetupError, match="installed.json"):
+        _preinstall_listed(dangling, "plant", ())
 
 
 def test_plant_cache_preinstall_error(
