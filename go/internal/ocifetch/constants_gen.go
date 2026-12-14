@@ -188,19 +188,6 @@ const (
 var ProdV2Bases = []string{`https://registry.wavehouse.dev/chtypes/v2`}
 var ProdV2SystemDirs = []string{`/usr/local/share/chtypes/v2`, `/opt/chtypes/v2`}
 
-// TestKey is a fixture-only ed25519 public key, never in the default trust list.
-type TestKey struct {
-	KeyID            string
-	Ed25519Hex       string
-	TrustedByDefault bool
-}
-
-// TestKeys are the fixture-generator's signing keys (tests/fixtures/fetch-v1/
-// test-key/). A conformance case trusts one only by explicitly naming it.
-var TestKeys = []TestKey{
-	{KeyID: `6c3468e4ec653ac0`, Ed25519Hex: `b9b314491f92f6c4b93fc69f932164739a619965ed79dbbcea7a4ae2da611ce2`, TrustedByDefault: false},
-}
-
 // ErrorExitCodes maps each shared error code to its process exit status
 // (docs/guides/fetch-v1.md §8). The six v0 codes carry v0's own real, measured
 // mapping (go/chtypes/fetch_errors.go ExitCode; Python, TypeScript and Rust

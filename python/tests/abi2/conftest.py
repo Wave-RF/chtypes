@@ -28,9 +28,9 @@ from typing import Any
 
 import pytest
 
+from _fetch_seams import allow_overrides_for_tests
 from chtypes import _setup, library
 from chtypes._abi2 import _decls
-from chtypes._ocifetch import _channel
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 CASES_PATH = REPO_ROOT / "tests" / "fixtures" / "abi-v2" / "cases.json"
@@ -218,7 +218,7 @@ def _dev_channel_with_overrides():
     with exactly those overrides honored, and nothing else changed. A test of
     the dev channel's own refusals switches to it exactly
     (`use_dev_channel_for_tests`)."""
-    restore = _channel.allow_overrides_for_tests()
+    restore = allow_overrides_for_tests()
     try:
         yield
     finally:

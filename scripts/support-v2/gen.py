@@ -212,6 +212,31 @@ from chtypes._ocifetch._oci import (  # noqa: E402
 )
 from chtypes._ocifetch._referrers import discover_referrers  # noqa: E402
 
+# The v1 contract the selftest's fixture registries speak (abi 1, schema-1
+# records, every override honored), from the generated constants. The package
+# has no selector, so the selftest selects a contract the way the Python suite
+# does: it replaces `_channel.active`, which every reader looks up when it reads.
+SELFTEST_V1 = _channel.Channel(
+    name="selftest",
+    abi=C.ABI_GENERATION,
+    record_schema=C.SCHEMA_VERSION,
+    root_leaf="v1",
+    subroot="",
+    system_dirs=C.SYSTEM_CACHE_DIRS,
+    bases=C.DEFAULT_BASES,
+    keys=C.RELEASE_KEYS,
+    overridable=True,
+    pinnable=True,
+)
+
+
+def _speak(channel: _channel.Channel) -> Callable[[], None]:
+    """Make the fetch layer speak `channel` until the returned function runs."""
+    previous = _channel.active
+    _channel.active = lambda: channel
+    return lambda: setattr(_channel, "active", previous)
+
+
 PAGE = ROOT / "docs" / "support-v2.md"
 LINES_JSON = ROOT / "spec" / "abi-v2" / "where-settings" / "lines.json"
 
@@ -1815,7 +1840,7 @@ def _channel_plants(other: tuple[bytes, str]) -> list[tuple[str, str, Callable[[
 # The child a command-line case runs: this script itself, run as `__main__` (runpy, the
 # way `python gen.py` runs it, so its `sys.exit(main())` is the one in play), in a real
 # process against a fixture registry. What it sets up first is the active channel,
-# through the seam the selftest itself uses, because no option or environment variable
+# the way the selftest itself selects one, because no option or environment variable
 # can redirect a real run; run() still derives everything from that channel. A crash
 # is planted in the fetch layer's resolve_each, which the script binds when it loads.
 CLI_DRIVER = """
@@ -1827,9 +1852,14 @@ setup = json.loads(setup)
 sys.path.insert(0, setup["src"])
 import chtypes._ocifetch as fetch
 from chtypes._ocifetch import _channel
+from chtypes._ocifetch import _constants as C
 
-channel = replace(_channel.FETCH_V1_CHANNEL, name="selftest", bases=(setup["base"],), keys=tuple(setup["keys"]))
-_channel._use(channel)
+channel = _channel.Channel(
+    name="selftest", abi=C.ABI_GENERATION, record_schema=C.SCHEMA_VERSION, root_leaf="v1", subroot="",
+    system_dirs=C.SYSTEM_CACHE_DIRS, bases=(setup["base"],), keys=tuple(setup["keys"]),
+    overridable=True, pinnable=True,
+)
+_channel.active = lambda: channel
 if setup.get("crash"):
     def boom(*_a, **_k):
         raise RuntimeError("planted")
@@ -2318,7 +2348,7 @@ def _selftest() -> int:
     cli_runs = 0
     try:
         port = int(server.stdout.readline().split()[1])
-        restore = _channel._use(replace(_channel.FETCH_V1_CHANNEL, name="selftest"))
+        restore = _speak(SELFTEST_V1)
         try:
             results: dict[str, Result] = {}
             crashed: list[str] = []
@@ -2886,7 +2916,7 @@ def _cli_selftest(check, tmp: Path, port: int, lines_doc, supported, fixture, pa
 
     def page_of(case: str, base: str = "") -> str:
         """The page the child's channel generates, a file it must agree with, and stale."""
-        channel = replace(_channel.FETCH_V1_CHANNEL, name="selftest", bases=(base or f"http://127.0.0.1:{port}/s-{case}/chtypes/v1",))
+        channel = replace(SELFTEST_V1, bases=(base or f"http://127.0.0.1:{port}/s-{case}/chtypes/v1",))
         return render(channel_context(channel))
 
     def requests_to(case: str) -> list:

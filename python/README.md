@@ -94,7 +94,7 @@ except asyncio.CancelledError:
 
 ## Tests
 
-`uv run pytest -q`. Tests that need an artifact **skip loudly by name** without a registry on the search path, and a suite that ran nothing fails. The fetch conformance suite runs offline against the repository's `tests/fixtures/fetch-v1/` cases, served by a loopback registry the suite starts itself, under the fixture test key (`docs/guides/fetch-v1.md` §10).
+`uv run pytest -q`, in `python/` of a clone of the repository: the sdist and the wheel carry the package only, never the test suite. Tests that need an artifact **skip loudly by name** without a registry on the search path, and a suite that ran nothing fails. The fetch conformance suite runs offline against the repository's `tests/fixtures/fetch-v1/` cases, served by a loopback registry the suite starts itself, under the fixture test key (`docs/guides/fetch-v1.md` §10).
 
 ## License
 

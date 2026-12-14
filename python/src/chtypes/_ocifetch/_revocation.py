@@ -37,7 +37,6 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from chtypes._advisory import Advisory, Revocation
-from chtypes._ocifetch import _channel
 from chtypes._ocifetch import _constants as C
 from chtypes._ocifetch._dsse import (
     TrustedKey,
@@ -86,7 +85,6 @@ __all__ = [
     "check_listing",
     "check_stored",
     "outcome_of_listing",
-    "reset_memo_for_tests",
     "revoked_text",
     "settle",
     "store_pending",
@@ -548,15 +546,6 @@ class _MemoEntry:
 
 _memo_lock = threading.Lock()
 _memo: dict[str, _MemoEntry] = {}
-
-
-def reset_memo_for_tests() -> None:
-    """Forget every kept outcome, as a new process would. A conformance runner
-    calls it before every case, because the cases reuse manifests across cache
-    directories, which one process never sees in use. Raises outside a test."""
-    _channel._test_only("reset_revocation_memo_for_tests")
-    with _memo_lock:
-        _memo.clear()
 
 
 def _keep(manifest: str, out: Outcome) -> None:

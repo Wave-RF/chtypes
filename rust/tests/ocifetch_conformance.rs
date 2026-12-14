@@ -835,7 +835,7 @@ fn execute_case(
 ) -> Result<(), String> {
     // Every case starts as a new process would: no kept revocation outcome (the
     // cases reuse manifests across cache directories).
-    ensure::reset_revocation_memo_for_tests();
+    ocifetch::revocation::reset_revocation_memo_for_tests();
 
     // `{base}`/`{base2}`'s per-transport expansion (docs/guides/fetch-v1.md
     // §10, "{base2}" decided 2026-10-02 by lane 0B). `{base}` is the primary

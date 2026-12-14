@@ -325,8 +325,8 @@ jobs:
             # At ABI v2 the Go binding's dev channel narrows the contract these
             # cases specify (spec/abi-v2/docs.md r5, r6): its own tests run
             # here too, in the same no-network sandbox.
-            go) (cd go && go test -count=1 -run '^TestConformance(V1|ProdV2)$' ./internal/ocifetch/ \
-                  && if [ "$(python3 ../scripts/abi-v1/majors.py get go)" != "1" ]; then go test -count=1 -v -run '^TestDevChannel' ./internal/ocifetch/; fi) ;;
+            go) (cd go && go test -tags chtypes_testseams -count=1 -run '^TestConformance(V1|ProdV2)$' ./internal/ocifetch/ \
+                  && if [ "$(python3 ../scripts/abi-v1/majors.py get go)" != "1" ]; then go test -tags chtypes_testseams -count=1 -v -run '^TestDevChannel' ./internal/ocifetch/; fi) ;;
             python)
               # steps.runner_file's own path (repo-root-relative) with the
               # "python/" prefix stripped at runtime — `cd python` first so
@@ -784,7 +784,7 @@ jobs:
           }
           echo "### v1-network: registry-transport results per binding" >> "$GITHUB_STEP_SUMMARY"
           if [ "${{ steps.runners.outputs.go }}" = true ]; then
-            run_one go bash -c "cd go && go test -count=1 -run '^TestConformanceV1\$' ./internal/ocifetch/"
+            run_one go bash -c "cd go && go test -tags chtypes_testseams -count=1 -run '^TestConformanceV1\$' ./internal/ocifetch/"
           fi
           if [ "${{ steps.runners.outputs.python }}" = true ]; then
             # the detected repo-root-relative path, "python/" stripped
@@ -1570,7 +1570,7 @@ jobs:
           CHTYPES_V1_REPORT: ${{ runner.temp }}/staging-report-${{ matrix.binding }}.json
         run: |
           case "${{ matrix.binding }}" in
-            go) (cd go && go test -count=1 -run '^TestConformanceV1$' ./internal/ocifetch/) ;;
+            go) (cd go && go test -tags chtypes_testseams -count=1 -run '^TestConformanceV1$' ./internal/ocifetch/) ;;
             python)
               rel="${{ steps.gate.outputs.runner_file_path }}"
               (cd python && uv run --offline --python "${{ matrix.toolchain }}" pytest -q "${rel#python/}")

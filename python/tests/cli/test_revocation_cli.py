@@ -12,17 +12,16 @@ from pathlib import Path
 
 import pytest
 
+from _fetch_seams import reset_revocation_memo_for_tests, use_prod_v2_for_tests
 from chtypes import __main__ as cli
-from chtypes._ocifetch import _channel
 from chtypes._ocifetch import _constants as C
-from chtypes._ocifetch._ensure import reset_revocation_memo_for_tests
 
 FETCH_V2 = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "fetch-v2"
 
 
 @pytest.fixture(autouse=True)
 def _prod_v2_contract() -> Iterator[None]:
-    restore = _channel.use_prod_v2_for_tests()
+    restore = use_prod_v2_for_tests()
     reset_revocation_memo_for_tests()
     try:
         yield

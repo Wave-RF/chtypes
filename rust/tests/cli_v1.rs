@@ -14,6 +14,12 @@
 // the hand-written records below are the binary's own fingerprint's.
 #[path = "../src/ocifetch/abi_fingerprint.rs"]
 mod abi_fingerprint;
+// The fixture test keys, generated beside the tests from
+// spec/fetch-v1/constants.json's `test_keys`, so this suite holds no copy.
+#[allow(dead_code)]
+#[rustfmt::skip]
+#[path = "unit/fixture_keys.rs"]
+mod fixture_keys;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -233,8 +239,8 @@ fn lock_frozen_and_update_are_refused() {
 fn every_override_is_ignored_and_named_once() {
     let base = scratch("overrides");
     let cache = base.join("cache");
-    // The fixture key (tests/fixtures/fetch-v1/test-key/public.hex).
-    let test_key = "b9b314491f92f6c4b93fc69f932164739a619965ed79dbbcea7a4ae2da611ce2";
+    // The fixture key (tests/fixtures/fetch-v1/test-key/public.hex), generated.
+    let test_key = fixture_keys::TEST_KEYS[0].ed25519_hex;
     let (code, out, err) = run_env(
         &["fetch", "26.8", "--offline", "--platform", "linux-amd64"],
         &[

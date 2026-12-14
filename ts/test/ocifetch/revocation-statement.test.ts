@@ -15,13 +15,13 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { useProdV2ForTests } from '../../src/ocifetch/channel.js';
+import { resetRevocationMemoForTests, useProdV2ForTests } from '../support/active.js';
 import { MEDIA_TYPE_BUNDLE, MEDIA_TYPE_INDEX, MEDIA_TYPE_MANIFEST, REVOCATION_ARTIFACT_TYPE } from '../../src/ocifetch/constants.gen.js';
 import { keyIdOfRawKey } from '../../src/ocifetch/dsse.js';
 import { checkInstalled } from '../../src/ocifetch/ensure.js';
 import { ArtifactRevokedError } from '../../src/ocifetch/errors.js';
 import type { Advisory } from '../../src/ocifetch/errors.js';
-import { resetRevocationMemoForTests, revokedText, verifyRevocation } from '../../src/ocifetch/revocation.js';
+import { revokedText, verifyRevocation } from '../../src/ocifetch/revocation.js';
 import type { RevocationSubject } from '../../src/ocifetch/revocation.js';
 import type { Clock, Resolved } from '../../src/ocifetch/types.js';
 

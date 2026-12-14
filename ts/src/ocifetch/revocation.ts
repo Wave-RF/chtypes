@@ -24,7 +24,7 @@
 import { randomBytes } from 'node:crypto';
 import { readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { activeChannel, testOnly } from './channel.js';
+import { activeChannel } from './channel.js';
 import {
   BUNDLE_MAX_BYTES,
   CACHE_REVOCATION_RECORD,
@@ -32,7 +32,6 @@ import {
   CODE_SOURCE_UNAUTHORIZED,
   CODE_SOURCE_UNREACHABLE,
   PREDICATE_TYPE_REVOCATION,
-  REVOCATION_CHECK_S,
   STATEMENT_TYPE,
 } from './constants.gen.js';
 import { parseStatement, verifyBundleSignature } from './dsse.js';
@@ -460,21 +459,22 @@ interface MemoEntry {
   found: FoundRevocation | undefined;
 }
 
-/** The installed-build check's in-process outcomes, by platform manifest digest: at most one check per build per process. */
-const memo = new Map<string, MemoEntry>();
+/**
+ * The installed-build check's in-process outcomes, by platform manifest digest:
+ * at most one check per build per process. They are filed under the active
+ * channel's `revocationMemoKey`, which every channel this package defines
+ * shares, so a process keeps one set.
+ */
+const memos = new WeakMap<object, Map<string, MemoEntry>>();
 
-let deadlineSeconds = REVOCATION_CHECK_S as number;
-
-/** Forgets every kept outcome, as a new process would. A conformance runner calls it before every case. Test-only. */
-export function resetRevocationMemoForTests(): void {
-  testOnly('resetRevocationMemoForTests');
-  memo.clear();
-}
-
-/** Shortens (or, with `undefined`, restores) the installed-build check's one deadline. Test-only. */
-export function setRevocationCheckDeadlineForTests(seconds: number | undefined): void {
-  testOnly('setRevocationCheckDeadlineForTests');
-  deadlineSeconds = seconds ?? REVOCATION_CHECK_S;
+function memo(): Map<string, MemoEntry> {
+  const key = activeChannel().revocationMemoKey;
+  let m = memos.get(key);
+  if (m === undefined) {
+    m = new Map<string, MemoEntry>();
+    memos.set(key, m);
+  }
+  return m;
 }
 
 function newEntry(): MemoEntry {
@@ -487,6 +487,7 @@ function newEntry(): MemoEntry {
 
 /** One network check under the installed-build check's budget. Passing the deadline is an unread status. */
 async function checkWithDeadline(ctx: RevocationContext, sub: RevocationSubject): Promise<RevocationOutcome> {
+  const deadlineSeconds = activeChannel().revocationCheckSeconds;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), deadlineSeconds * 1000);
   try {
@@ -501,7 +502,7 @@ async function checkWithDeadline(ctx: RevocationContext, sub: RevocationSubject)
 }
 
 function keep(manifest: string, out: RevocationOutcome): void {
-  const e = memo.get(manifest);
+  const e = memo().get(manifest);
   if (e === undefined) return;
   if (out.verified !== undefined) {
     e.state = 'revoked';
@@ -523,16 +524,17 @@ export async function checkInstalledOnce(ctx: RevocationContext, res: Resolved, 
   const sub = subjectOf(ctx, res);
   if ((await checkStored(ctx, sub, warn)) || ctx.offline) return;
   for (;;) {
-    let e = memo.get(sub.manifest);
+    const kept = memo();
+    let e = kept.get(sub.manifest);
     const lead = e === undefined;
     if (e === undefined) {
       e = newEntry();
-      memo.set(sub.manifest, e);
+      kept.set(sub.manifest, e);
     }
 
     if (!lead) {
       await e.done;
-      const current = memo.get(sub.manifest) === e;
+      const current = memo().get(sub.manifest) === e;
       const { state, found } = e;
       if (!current) continue; // that check kept nothing: check again
       if (state === 'revoked') {
@@ -564,7 +566,7 @@ export async function checkInstalledOnce(ctx: RevocationContext, res: Resolved, 
         e.state = 'revoked';
         e.found = out.verified;
       } else {
-        memo.delete(sub.manifest); // a 410 or a strict failure: keep nothing
+        memo().delete(sub.manifest); // a 410 or a strict failure: keep nothing
       }
       throw err;
     } finally {

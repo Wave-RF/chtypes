@@ -55,6 +55,7 @@ jobs:
       contents: read
     outputs:
       default: ${{ steps.record.outputs.default }}
+      material_sha256: ${{ steps.material.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Before anything is installed or built: the channel's own selftest, then
@@ -102,6 +103,28 @@ jobs:
           got="$(cd rust && cargo run --locked --quiet --bin chtypes -- --version)"
           echo "binary: $got"
           [ "$got" = "chtypes $tag" ] || { echo "::error::the built binary reports '$got', the tag says chtypes $tag"; exit 1; }
+      # The built-package check (scripts/check-test-material.py) on the crate
+      # file, as `cargo package` writes it: no fixture key, test switch, test
+      # hook or private key name in any of its members. `cargo publish`
+      # packages again and uploads the file it writes to the same path
+      # (--no-verify here leaves the file unchanged; measured with cargo
+      # 1.100.1, as is that `cargo publish --dry-run` writes the same bytes).
+      - name: no fixture key or test switch in the packaged crate, and the sha256 of the crate checked
+        id: material
+        run: |
+          (cd rust && cargo package --locked --no-verify)
+          shopt -s nullglob
+          crate=(rust/target/package/*.crate)
+          [ "${#crate[@]}" -eq 1 ] || { echo "::error::wanted one crate in rust/target/package"; exit 1; }
+          rc=0
+          scripts/check-test-material.py --only crate --crate "${crate[0]}" --sums "$RUNNER_TEMP/tm-checked.sha256" > "$RUNNER_TEMP/tm-release.log" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/tm-release.log"
+          v="$(grep '^VERDICT: ' "$RUNNER_TEMP/tm-release.log" | tail -n 1 || true)"
+          [ "$rc" -eq 0 ] && [ "$v" = "VERDICT: PASS" ] || { echo "::error::check-test-material exited $rc with '$v'"; exit 1; }
+          sha256="$(cut -d' ' -f1 "$RUNNER_TEMP/tm-checked.sha256")"
+          [ "${#sha256}" -eq 64 ] || { echo "::error::the check recorded no sha256 for the crate"; exit 1; }
+          echo "checked: $sha256  ${crate[0]##*/}"
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
       # The record the never-default job compares against: crates.io's
       # max_stable_version right now. In the dev mode it must already be a
       # stable 1.x, or nothing is published over it; in the stable mode it
@@ -117,6 +140,19 @@ jobs:
       - name: dry run, the publish rehearsal
         if: github.event_name == 'workflow_dispatch' && inputs.dry_run
         run: cd rust && cargo publish --dry-run --locked
+      # The rehearsal packaged the crate again, into the file a publish
+      # uploads: it must be the crate the built-package check read.
+      - name: the crate a publish would upload is the crate the built-package check read (dry run)
+        if: github.event_name == 'workflow_dispatch' && inputs.dry_run
+        env:
+          CHECKED: ${{ steps.material.outputs.sha256 }}
+        run: |
+          shopt -s nullglob
+          crate=(rust/target/package/*.crate)
+          [ "${#crate[@]}" -eq 1 ] || { echo "::error::wanted one crate in rust/target/package"; exit 1; }
+          got="$(sha256sum "${crate[0]}" | cut -d' ' -f1)"
+          echo "${crate[0]##*/}: $got; checked: $CHECKED"
+          [ "${#CHECKED}" -eq 64 ] && [ "$got" = "$CHECKED" ] || { echo "::error::the crate the rehearsal wrote is not the crate the built-package check read"; exit 1; }
   # The only job with `environment:`. It runs for a real publish alone: a tag
   # push, or a dispatch with dry_run=false (and not verify_only). `cargo publish`
   # builds and verifies the crate itself; every check already passed in `build`.
@@ -128,6 +164,8 @@ jobs:
     permissions:
       id-token: write
       contents: read
+    outputs:
+      material_sha256: ${{ steps.material.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch
@@ -135,11 +173,45 @@ jobs:
           toolchain: "1.100.1"
       - name: the Rust toolchain that runs is the pinned one (release, commit, host), with no override, cargo config or toolchain file
         run: scripts/assert-rust-toolchain.sh stable
+      # This job checks out again, so the built-package check runs again, on
+      # this checkout's crate, before a token is minted; the crate must also
+      # be the build job's.
+      - name: no fixture key or test switch in this checkout's packaged crate, and it is the build job's crate
+        id: material
+        env:
+          BUILD_SHA256: ${{ needs.build.outputs.material_sha256 }}
+        run: |
+          (cd rust && cargo package --locked --no-verify)
+          shopt -s nullglob
+          crate=(rust/target/package/*.crate)
+          [ "${#crate[@]}" -eq 1 ] || { echo "::error::wanted one crate in rust/target/package"; exit 1; }
+          rc=0
+          scripts/check-test-material.py --only crate --crate "${crate[0]}" --sums "$RUNNER_TEMP/tm-checked.sha256" > "$RUNNER_TEMP/tm-release.log" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/tm-release.log"
+          v="$(grep '^VERDICT: ' "$RUNNER_TEMP/tm-release.log" | tail -n 1 || true)"
+          [ "$rc" -eq 0 ] && [ "$v" = "VERDICT: PASS" ] || { echo "::error::check-test-material exited $rc with '$v'"; exit 1; }
+          sha256="$(cut -d' ' -f1 "$RUNNER_TEMP/tm-checked.sha256")"
+          echo "checked here: $sha256; checked in the build job: $BUILD_SHA256"
+          [ "${#sha256}" -eq 64 ] && [ "$sha256" = "$BUILD_SHA256" ] || { echo "::error::this job's crate is not the one the build job checked"; exit 1; }
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
       - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
         id: auth
       - run: cd rust && cargo publish --locked
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+      # `cargo publish` packaged the crate again and uploaded the file it
+      # wrote: that file is the crate the built-package check read.
+      - name: the crate cargo publish uploaded is the crate the built-package check read
+        env:
+          CHECKED: ${{ steps.material.outputs.sha256 }}
+          TAG_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          shopt -s nullglob
+          crate=(rust/target/package/*.crate)
+          [ "${#crate[@]}" -eq 1 ] || { echo "::error::wanted one crate in rust/target/package"; exit 1; }
+          got="$(sha256sum "${crate[0]}" | cut -d' ' -f1)"
+          echo "${crate[0]##*/}: $got; checked: $CHECKED"
+          [ "${#CHECKED}" -eq 64 ] && [ "$got" = "$CHECKED" ] || { echo "::error::SECURITY: the uploaded crate is not the crate the built-package check read. A crate owner must yank it now: cargo yank --version ${TAG_NAME#rust/v} chtypes"; exit 1; }
   # What Cargo installs by default, asserted against crates.io and Cargo
   # themselves, never left to a comment. Dev mode, "never installed by
   # default": after a publish, crates.io's max_stable_version is still the 1.x
@@ -232,4 +304,52 @@ jobs:
             scripts/release-verify.sh rust "$MODE" "$version" rust
           else
             scripts/release-verify.sh rust registry "$version"
+          fi
+      # crates.io serves the crate the built-package check read: the sparse
+      # index's cksum (the sha256 crates.io recorded for the upload) equals the
+      # publish job's checked sha256, and the crate served from static.crates.io
+      # hashes to it. A dry run uploads nothing, so it runs the same read
+      # against the version crates.io installs by default now (the build job
+      # recorded it): the read's positive control, served bytes against the
+      # index. verify_only checks no package in this run, so it skips this by
+      # name.
+      - name: crates.io serves the crate the built-package check read (a dry run reads the recorded default version, the read's positive control)
+        if: ${{ !inputs.verify_only }}
+        env:
+          TAG_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          DRY: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'true' || 'false' }}
+          PUBLISHED_SHA256: ${{ needs.publish.outputs.material_sha256 }}
+          RECORDED: ${{ needs.build.outputs.default }}
+        run: |
+          name="$(cd rust && cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["packages"][0]["name"])')"
+          if [ "$DRY" = true ]; then
+            version="$RECORDED"; want=""
+          else
+            version="${TAG_NAME#rust/v}"; want="$PUBLISHED_SHA256"
+            [ "${#want}" -eq 64 ] || { echo "::error::the publish job recorded no checked sha256"; exit 1; }
+          fi
+          [ -n "$version" ] && [ "${#name}" -ge 4 ] || { echo "::error::no version to read, or a crate name the index path below does not cover"; exit 1; }
+          index="https://index.crates.io/${name:0:2}/${name:2:2}/$name"
+          cksum=""
+          for _ in $(seq 1 20); do
+            if body="$(curl -fsSL --retry 3 "$index")"; then
+              cksum="$(VERSION="$version" python3 -c 'import json,os,sys
+          for line in sys.stdin:
+              d = json.loads(line)
+              if d["vers"] == os.environ["VERSION"]:
+                  print(d["cksum"])' <<<"$body")"
+              [ -z "$cksum" ] || break
+            fi
+            sleep 30
+          done
+          [ "${#cksum}" -eq 64 ] || { echo "::error::the crates.io index has no cksum for $name $version after 10 minutes"; exit 1; }
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/tm-served.crate" "https://static.crates.io/crates/$name/$name-$version.crate"
+          served="$(sha256sum "$RUNNER_TEMP/tm-served.crate" | cut -d' ' -f1)"
+          echo "$name $version: the index records $cksum; static.crates.io serves $served"
+          [ "$served" = "$cksum" ] || { echo "::error::SECURITY: the crate crates.io serves does not match its index cksum. A crate owner must yank it now: cargo yank --version $version $name"; exit 1; }
+          if [ -n "$want" ]; then
+            [ "$cksum" = "$want" ] || { echo "::error::SECURITY: crates.io recorded $cksum, the built-package check read $want. A crate owner must yank it now: cargo yank --version $version $name"; exit 1; }
+            echo "crates.io serves the crate the built-package check read"
+          else
+            echo "positive control: the read works on $name $version (a dry run publishes nothing)"
           fi

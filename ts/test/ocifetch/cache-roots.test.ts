@@ -24,7 +24,7 @@ import {
   writeVerifiedRecord,
 } from '../../src/ocifetch/layout.js';
 import type { ArtifactPredicate } from '../../src/ocifetch/types.js';
-import { useFetchV1ForTests } from '../../src/ocifetch/channel.js';
+import { useFetchV1ForTests } from '../support/active.js';
 
 // This file tests the v1 fetch contract that the ABI v2 dev channel narrows
 // (src/ocifetch/channel.ts): its fixtures name their own registry and key, and

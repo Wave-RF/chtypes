@@ -601,17 +601,6 @@ var revocationMemo = struct {
 	m map[Digest]*memoEntry
 }{m: map[Digest]*memoEntry{}}
 
-// ResetRevocationMemoForTests forgets every kept outcome, as a new process
-// would. A conformance runner calls it before every case, because the cases
-// reuse manifests across cache directories, which one process never sees in
-// use. It panics outside a test binary.
-func ResetRevocationMemoForTests() {
-	testOnly("ResetRevocationMemoForTests")
-	revocationMemo.Lock()
-	revocationMemo.m = map[Digest]*memoEntry{}
-	revocationMemo.Unlock()
-}
-
 // checkInstalledOnce is the installed-build check (item 12): the stored record,
 // then, unless offline, the kept outcome or one check of its own, with one
 // attempt per base, no backoff and one deadline. Concurrent checks of one

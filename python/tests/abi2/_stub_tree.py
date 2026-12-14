@@ -16,8 +16,9 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
+from _fetch_seams import fixture_trusted_keys
 from chtypes._ocifetch import _constants as C
-from chtypes._ocifetch._dsse import TrustedKey, fixture_trusted_keys
+from chtypes._ocifetch._dsse import TrustedKey
 from ocifetch._bundle_support import build_bundle
 from ocifetch._registry_support import EMPTY_CONFIG_DIGEST, _digest, _tar_zst, _write
 

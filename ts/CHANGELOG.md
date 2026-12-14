@@ -114,6 +114,7 @@ In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. 
 
 - `SchemaServer.filterDeclinedSettings` (a breaking change inside v2 dev, #588): the server member no longer carries the list. Read `SchemaDescription.filterDeclinedSettings`, whose `server`-layer entries are the profile's.
 - **`RowResult.unsupportedSettings`** (ABI v2 dev): the row document no longer carries `unsupported_settings`; the batch's and the filter result's lists stay.
+- The package no longer contains the fixture test key or the test-only channel selectors.
 
 ### Fixed
 

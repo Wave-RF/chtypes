@@ -265,16 +265,6 @@ RELEASE_KEYS: Final[tuple[dict[str, str], ...]] = (
     },
 )
 
-# Fixture-only keys. A conformance case trusts one only by explicitly naming
-# it; TRUSTED_BY_DEFAULT is always False and never consulted for real trust.
-TEST_KEYS: Final[tuple[dict[str, object], ...]] = (
-    {
-        "keyid": "6c3468e4ec653ac0",
-        "ed25519_hex": "b9b314491f92f6c4b93fc69f932164739a619965ed79dbbcea7a4ae2da611ce2",
-        "trusted_by_default": False,
-    },
-)
-
 RETRY_ATTEMPTS: Final[int] = 5
 RETRY_FIRST_WAIT_S: Final[float] = 4.0
 RETRY_MULTIPLIER: Final[float] = 2.0

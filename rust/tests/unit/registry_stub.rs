@@ -49,7 +49,6 @@ pub(crate) const PAYLOAD_TYPE: &str = "application/vnd.in-toto+json";
 pub(crate) const STATEMENT_TYPE: &str = "https://in-toto.io/Statement/v1";
 pub(crate) const PREDICATE_TYPE: &str = "https://artifacts.wavehouse.dev/spec/artifact/v1";
 pub(crate) const LIBRARY_NAME: &str = "libchtypes.so";
-const TEST_KEYID: &str = "6c3468e4ec653ac0";
 
 pub(crate) fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -88,9 +87,15 @@ pub(crate) fn test_signing_key() -> (SigningKey, String, String) {
         want.trim(),
         "the PEM and public.hex are one key"
     );
-    // The id the fetch constants give the test key (`constants.json`'s `test_keys`),
-    // which is what a verified statement reports as `signed_by`.
-    (key, public_hex, TEST_KEYID.to_string())
+    // The id the fetch constants give the test key (`constants.json`'s `test_keys`,
+    // generated into tests/unit/fixture_keys.rs), which is what a verified
+    // statement reports as `signed_by`.
+    let generated = &crate::ocifetch::constants::TEST_KEYS[0];
+    assert_eq!(
+        generated.ed25519_hex, public_hex,
+        "the generated test key is the fixture's"
+    );
+    (key, public_hex, generated.keyid.to_string())
 }
 
 /// DSSE's pre-authentication encoding.

@@ -35,12 +35,11 @@
 //! The v1 contract itself stays in this module tree, unchanged, because the
 //! fetch-v1 conformance cases (tests/fixtures/fetch-v1) are its specification
 //! and the dev channel shares every other rule with it. Only a test build
-//! reaches it: [`use_fetch_v1_for_tests`] and its siblings exist only under
-//! `cfg(test)` (a unit test, or a `rust/tests/` suite that recompiles this
-//! module with `#[path]`), so neither is an override a user can reach. The
-//! seam is per THREAD: libtest runs each test on its own thread, so one test's
-//! contract never leaks into another's, and every call a test makes on its
-//! own thread sees it.
+//! reaches it: the selectors that choose another contract for one test thread
+//! are compiled only under `cfg(test)` (a unit test, or a `rust/tests/` suite
+//! that recompiles this module with `#[path]`), and their source sits under
+//! `rust/tests/unit/`, outside the published crate, so none is an override a
+//! user can reach.
 
 use std::collections::BTreeSet;
 use std::sync::Mutex;
@@ -129,58 +128,15 @@ pub const DEV_CHANNEL: Channel = Channel {
     revocation: true,
 };
 
-/// The v1 contract the fetch-v1 conformance cases specify, from the generated
-/// constants. Only [`use_fetch_v1_for_tests`] selects it.
+// The selectors a test uses to speak another contract on its own thread, and
+// the warnings capture: compiled only under `cfg(test)`, from a file under
+// tests/unit/ outside the published crate.
 #[cfg(test)]
-const FETCH_V1_CHANNEL: Channel = Channel {
-    name: "v1",
-    abi: constants::ABI_GENERATION,
-    record_schema: constants::SCHEMA_VERSION as u64,
-    root_leaf: "v1",
-    subroot: None,
-    system_dirs: constants::SYSTEM_CACHE_DIRS,
-    bases: constants::DEFAULT_BASES,
-    keys: &[(
-        constants::RELEASE_KEYS[0].keyid,
-        constants::RELEASE_KEYS[0].ed25519_hex,
-    )],
-    overridable: true,
-    pinnable: true,
-    own_fingerprint: None,
-    revocation: false,
-};
-
-/// The production generation-2 channel a 2.0.0 SDK speaks after the lock: the
-/// v1 contract with v2 values, from the generated constants
-/// (docs/guides/fetch-v1.md, "Generation 2 after the lock"). It trusts the
-/// release key, honors every override and pin, and has no alias step. NOT the
-/// default: only [`use_prod_v2_for_tests`] selects it, until the lock change
-/// makes it [`active`]'s fallback.
+#[path = "../../tests/unit/channel_support.rs"]
+mod test_support;
 #[cfg(test)]
-const PROD_V2_CHANNEL: Channel = Channel {
-    name: constants::PROD_V2_NAME,
-    abi: constants::PROD_V2_ABI_GENERATION,
-    record_schema: constants::PROD_V2_RECORD_SCHEMA as u64,
-    root_leaf: constants::PROD_V2_CACHE_DIR,
-    subroot: Some(constants::PROD_V2_CACHE_DIR),
-    system_dirs: constants::PROD_V2_SYSTEM_DIRS,
-    bases: constants::PROD_V2_BASES,
-    keys: &[(
-        constants::RELEASE_KEYS[0].keyid,
-        constants::RELEASE_KEYS[0].ed25519_hex,
-    )],
-    overridable: true,
-    pinnable: true,
-    own_fingerprint: None,
-    revocation: true,
-};
-
-#[cfg(test)]
-thread_local! {
-    static TEST_CHANNEL: std::cell::Cell<Option<Channel>> = const { std::cell::Cell::new(None) };
-    static TEST_WARNINGS: std::cell::RefCell<Option<(BTreeSet<String>, String)>> =
-        const { std::cell::RefCell::new(None) };
-}
+#[allow(unused_imports)]
+pub use test_support::*;
 
 /// The contract this thread fetches under: the dev channel, unless a test
 /// selected another.
@@ -190,82 +146,12 @@ pub fn active() -> Channel {
 
 #[cfg(test)]
 fn test_channel() -> Option<Channel> {
-    TEST_CHANNEL.with(std::cell::Cell::get)
+    test_support::selected()
 }
 
 #[cfg(not(test))]
 fn test_channel() -> Option<Channel> {
     None
-}
-
-/// Restores the contract a test seam replaced, when dropped.
-#[cfg(test)]
-#[must_use = "the contract is restored when this guard drops"]
-pub struct ChannelGuard(Option<Channel>);
-
-#[cfg(test)]
-impl Drop for ChannelGuard {
-    fn drop(&mut self) {
-        TEST_CHANNEL.with(|c| c.set(self.0));
-    }
-}
-
-#[cfg(test)]
-fn use_channel(c: Channel) -> ChannelGuard {
-    ChannelGuard(TEST_CHANNEL.with(|cell| cell.replace(Some(c))))
-}
-
-/// Make this TEST thread speak the v1 fetch contract (docs/guides/fetch-v1.md):
-/// overrides, locks, schema-1 records, abi-1 predicates and the v1 cache root.
-/// The fetch-v1 conformance cases and the v1-protocol unit tests run under it;
-/// every case names its own fixture registry and the test key.
-#[cfg(test)]
-pub fn use_fetch_v1_for_tests() -> ChannelGuard {
-    use_channel(FETCH_V1_CHANNEL)
-}
-
-/// Make this TEST thread speak the production generation-2 channel: the v1
-/// contract with abi 2, schema-2 records and the `v2` subroot.
-#[cfg(test)]
-pub fn use_prod_v2_for_tests() -> ChannelGuard {
-    use_channel(PROD_V2_CHANNEL)
-}
-
-/// Make this TEST thread's dev channel honor the base, trust and unsigned
-/// overrides, so a test can reach a fixture registry signed with the test key;
-/// everything else stays the dev channel's (abi 2, schema-2 records, the v2-dev
-/// cache, no pinning).
-#[cfg(test)]
-pub fn allow_overrides_for_tests() -> ChannelGuard {
-    use_channel(Channel {
-        overridable: true,
-        ..DEV_CHANNEL
-    })
-}
-
-/// Make this TEST thread's active contract speak `fingerprint` (64 lowercase
-/// hex) as the dev channel speaks its own: a version request resolves that
-/// fingerprint's alias tag first, and the cache lookups see only records
-/// signed with it. The fetch-v1 conformance cases that carry
-/// `request.own_fingerprint` run under it, against fixtures that name a
-/// fixture fingerprint. Everything else stays the active contract's. Panics on
-/// a fingerprint that is not 64 lowercase hex.
-#[cfg(test)]
-pub fn use_own_fingerprint_for_tests(fingerprint: &str) -> ChannelGuard {
-    assert!(
-        fingerprint.len() == 64
-            && fingerprint
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
-        "use_own_fingerprint_for_tests: {fingerprint:?} is not 64 lowercase hex"
-    );
-    // A test-only seam: the leaked copy lives as long as the process, as the
-    // `&'static str` every other channel field is.
-    let fingerprint: &'static str = Box::leak(fingerprint.to_string().into_boxed_str());
-    use_channel(Channel {
-        own_fingerprint: Some(fingerprint),
-        ..active()
-    })
 }
 
 /// The alias a version request resolves first under the active contract, or
@@ -363,45 +249,6 @@ fn ahead_message(own: &str, predicate: &serde_json::Value) -> String {
     }
 }
 
-/// Make this TEST thread speak the dev channel exactly as a non-test build does
-/// (undoing either seam above, for a test of the dev channel itself).
-#[cfg(test)]
-pub fn use_dev_channel_for_tests() -> ChannelGuard {
-    use_channel(DEV_CHANNEL)
-}
-
-/// Collect this TEST thread's ignored-setting warnings instead of printing
-/// them, starting from none warned: [`warned_for_tests`] and
-/// [`warning_text_for_tests`] read them back.
-#[cfg(test)]
-pub fn capture_warnings_for_tests() {
-    TEST_WARNINGS.with(|w| *w.borrow_mut() = Some((BTreeSet::new(), String::new())));
-}
-
-/// The settings warned about on this TEST thread since
-/// [`capture_warnings_for_tests`], sorted.
-#[cfg(test)]
-pub fn warned_for_tests() -> Vec<String> {
-    TEST_WARNINGS.with(|w| {
-        w.borrow()
-            .as_ref()
-            .map(|(set, _)| set.iter().cloned().collect())
-            .unwrap_or_default()
-    })
-}
-
-/// Every warning text printed on this TEST thread since
-/// [`capture_warnings_for_tests`].
-#[cfg(test)]
-pub fn warning_text_for_tests() -> String {
-    TEST_WARNINGS.with(|w| {
-        w.borrow()
-            .as_ref()
-            .map(|(_, text)| text.clone())
-            .unwrap_or_default()
-    })
-}
-
 /// The settings already warned about in this process.
 static WARNED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
@@ -425,20 +272,9 @@ pub fn warn_ignored(setting: &str) {
     }
 }
 
-/// Under [`capture_warnings_for_tests`], record the warning on this TEST
-/// thread instead of printing it.
 #[cfg(test)]
 fn captured(setting: &str) -> bool {
-    TEST_WARNINGS.with(|w| match w.borrow_mut().as_mut() {
-        Some((set, text)) => {
-            if set.insert(setting.to_string()) {
-                text.push_str(&warning_text(setting));
-                text.push('\n');
-            }
-            true
-        }
-        None => false,
-    })
+    test_support::capture(setting)
 }
 
 #[cfg(not(test))]

@@ -29,7 +29,26 @@ between markers in docs/guides/fetch-v1.md:
 
 and the code vocabulary's own files, go/chtypes/codes_gen.go (Go's public
 package) and python/src/chtypes/_codes.py (imported by both `chtypes.errors`
-and the fetch layer, which cannot import each other). The error codes
+and the fetch layer, which cannot import each other). These are the shipped
+outputs: what a consumer's build compiles or a package carries.
+
+The fixture test keys (`test_keys`) are in none of them. They are generated
+into the test-only outputs, beside the suites that read them, in files no
+consumer's build compiles and no package carries:
+
+    go/internal/ocifetch/testkeys_gen_test.go   (package ocifetch)
+    go/cmd/chtypes/testkeys_gen_test.go         (package main: a _test.go file
+                                                  is visible to its own
+                                                  package's tests only)
+    python/tests/_fixture_keys.py
+    ts/test/support/fixture-keys.gen.ts
+    rust/tests/unit/fixture_keys.rs             (a module of constants.rs
+                                                  under cfg(test) alone:
+                                                  RUST_TEST_LINK)
+
+Each keeps the names the shipped files used (Go TestKey and TestKeys, Python
+and TypeScript TEST_KEYS, Rust TestKey and TEST_KEYS), so a test in the same
+package reads them as before. The error codes
 (`errors`) are generated as named constants in every binding: Go `Code…`
 (ocifetch's and the public package's `ErrorCode`), Python `CODE_…`, TypeScript
 `CODE_…` and the `ErrorCode` union, Rust `code::…`. Each binding's public code
@@ -40,6 +59,16 @@ WHAT THE CHECKS ARE FOR. They catch accidents:
 
   - a committed fixture key copied into a default trust list or into the dev
     channel;
+  - a fixture key, of any class (a test key or an untrusted one), or its key
+    id, written into a shipped output, in any case, inside a longer run or
+    split over literals or lines: the test keys are generated into the
+    test-only outputs, and a shipped output holds none (the class rule);
+  - a test-only output that carries anything beyond its header line and its
+    test-key table: another declaration, a default trust table, a known
+    answer, another run of 64 or more hex digits, or a fixture key or key id
+    outside its table;
+  - constants.rs reaching the test keys other than by its one cfg(test) link
+    (RUST_TEST_LINK), or not at all;
   - a renderer bug that writes a wrong key into a table, or a value into a
     comment;
   - a constants value that would change the meaning of the generated code;
@@ -51,8 +80,23 @@ Not covered:
 
   - a renderer change that also changes the pinned id set and the bindings'
     run-time tests in the same change (the pull request process's job);
+  - a deliberate edit of this script's tables (OUTPUT_RELPATHS,
+    TEST_OUTPUT_RELPATHS, RUST_TEST_LINK, FIXTURE_KEYS, the class rule's
+    functions) or of its CI job: the pull request process's job, and the
+    script is a protected path;
   - trust assembled in ways the run-time tests do not exercise;
-  - anything the built-package check will hold later.
+  - whether a test-only output is really left out of every build and package
+    (a Go file whose name does not end _test.go, a package's file list):
+    the built-package check's job, as is anything else it will hold later;
+  - a fixture key in an encoding other than hex (base64, a byte array) in a
+    generated file: the built-package check reads those; the renderers here
+    write keys as hex only;
+  - the composite signature algorithm's known answer, which stays in the
+    shipped outputs (KNOWN_ANSWER_LINES, KNOWN_ANSWER_BLOCKS) until the hybrid
+    wiring gives it a class of its own: a FIXTURE_KEYS class and the
+    known-answer tables re-keyed to the test-only outputs, a table edit, since
+    every rule here is length-generic. A dev-channel key moving into the
+    constants would likewise be a shipped table beside TRUST_TABLES.
 
 VALIDATION. The source is read strictly with scripts/fetch-v1/schema_check.py's
 reader (bytes that are not UTF-8, a byte order mark, a raw control character in
@@ -136,15 +180,23 @@ The generated files are read back as well: each default trust table a
 generated file carries (ReleaseKeys or RELEASE_KEYS in each binding, the
 default trust table in the guide) is sliced from its exact opener to its exact
 closer, and must hold exactly the source's release keys, entry by entry, and
-each binding's test-key table, sliced the same way, exactly `test_keys`. So
-that nothing outside those tables adds trust, each generated file (the guide:
-its block) names the default trust list, in either case, on its fixed lines
-only (RELEASE_LIST_LINES); holds no fixture key outside its test-key table,
-even split over literals; runs nothing at init (Go: no `func init`) and binds
-each constant once, from literals (Python); and holds a run of 64 or more hex
-digits only in those tables, on its header line as the source's sha256, or as
-the known answer's own value on its own line (HEADER_LINES,
-KNOWN_ANSWER_LINES, KNOWN_ANSWER_BLOCKS). A generated Python file must be
+each test-only output's test-key table, sliced the same way, exactly
+`test_keys`. So that nothing outside those tables adds trust, each generated
+file (the guide: its block) names the default trust list, in either case, on
+its fixed lines only (RELEASE_LIST_LINES); runs nothing at init (Go: no `func
+init`) and binds each constant once, from literals (Python). Then by class.
+A shipped output (the six above and the guide's block) holds no fixture key
+of any class, nor its key id, anywhere: every hex digit in it is read in
+order, so a key inside a longer run, split over literals or over lines, or
+with a separator between its bytes, is found (shipped_key_problems, the rule
+the channel files get), and constants.rs holds RUST_TEST_LINK's lines exactly
+once; it holds a run of 64 or more hex digits only in its default trust
+table, on its header line as the source's sha256, or as the known answer's own
+value on its own line (HEADER_LINES, KNOWN_ANSWER_LINES, KNOWN_ANSWER_BLOCKS).
+A test-only output holds its header line and its test-key table and nothing
+else: it declares that table alone (DECLARED), no fixture key or key id is
+outside it, and a run of 64 or more hex digits is in it or on the header line
+only. A generated Python file must be
 read by Python as UTF-8 (tokenize.detect_encoding on its bytes: no coding
 cookie naming another encoding, no byte order mark), the encoding every check
 here reads it in. And every literal of each generated code file reads back
@@ -186,7 +238,10 @@ docstring that spans lines, or the comment after code) or leaves a literal or
 a code span, and renderers that write a value into a comment are planted to
 prove that run names each one; and the script itself is run on a planted copy,
 as CI runs it (and through a symbolic link at scripts/), and must exit
-non-zero with its verdict line.
+non-zero with its verdict line. Each renderer that goes wrong must change its
+output (a plant that changes nothing proves nothing), and the class rule's
+plants are run again with each of its rules deleted in turn (_mutants): each
+plant that rule is for must then go red.
 """
 
 from __future__ import annotations
@@ -219,6 +274,10 @@ ROOT = SCRIPT_PATH.parent.parent.parent
 SOURCE_RELPATH = "spec/fetch-v1/constants.json"
 GUIDE_RELPATH = "docs/guides/fetch-v1.md"
 
+# The shipped outputs: files a consumer's build compiles or a package carries.
+# None holds a fixture key (of any class, nor its key id), and every run of 64
+# or more hex digits in one is a release-table entry, its header's source
+# sha256 or a known-answer line.
 OUTPUT_RELPATHS: dict[str, str] = {
     "go": "go/internal/ocifetch/constants_gen.go",
     "python": "python/src/chtypes/_ocifetch/_constants.py",
@@ -227,6 +286,38 @@ OUTPUT_RELPATHS: dict[str, str] = {
     "go_public": "go/chtypes/codes_gen.go",
     "python_codes": "python/src/chtypes/_codes.py",
 }
+
+# The test-only outputs: the fixture test keys (`test_keys`), each beside the
+# suites that read it, in a file no consumer's build compiles and no package
+# carries: Go `_test.go` files (in the two packages whose tests name the key),
+# Python's and TypeScript's own test folders, and Rust's tests/, which
+# constants.rs reaches under cfg(test) alone (RUST_TEST_LINK). Each holds
+# exactly its header line and its test-key table.
+TEST_OUTPUT_RELPATHS: dict[str, str] = {
+    "go": "go/internal/ocifetch/testkeys_gen_test.go",
+    "go_cmd": "go/cmd/chtypes/testkeys_gen_test.go",
+    "python": "python/tests/_fixture_keys.py",
+    "ts": "ts/test/support/fixture-keys.gen.ts",
+    "rust": "rust/tests/unit/fixture_keys.rs",
+}
+
+# The one way constants.rs reaches its test-only key table: under cfg(test)
+# alone, by its path from constants.rs's own folder (a `#[path]` outside an
+# inline module resolves from the declaring file's folder, so the integration
+# tests that recompile src/ocifetch through `#[path]` find it too). The glob
+# re-export allows unused_imports: a test target that names no test key (the
+# binary's, and the suites that recompile src/ocifetch without one) would warn
+# otherwise, and clippy runs with -D warnings. Fixed text, never the renderer's
+# own: the read-back requires exactly these lines once, in this order, and
+# reads every other line of the file.
+RUST_TEST_LINK: tuple[str, ...] = (
+    "#[cfg(test)]",
+    f'#[path = "{os.path.relpath(TEST_OUTPUT_RELPATHS["rust"], os.path.dirname(OUTPUT_RELPATHS["rust"]))}"]',
+    "mod fixture_keys;",
+    "#[cfg(test)]",
+    "#[allow(unused_imports)]",
+    "pub use fixture_keys::*;",
+)
 
 GUIDE_BEGIN = "<!-- BEGIN GENERATED: fetch-v1 constants -->"
 GUIDE_END = "<!-- END GENERATED: fetch-v1 constants -->"
@@ -1523,6 +1614,33 @@ def render_go(data: dict[str, Any], sha: str) -> str:
     lines.append(f"var ProdV2Bases = []string{{{', '.join(_go_string(v) for v in pv2['default_bases'])}}}")
     lines.append(f"var ProdV2SystemDirs = []string{{{', '.join(_go_string(v) for v in pv2['system_dirs'])}}}")
     lines.append("")
+    lines.append("// ErrorExitCodes maps each shared error code to its process exit status")
+    lines.append("// (docs/guides/fetch-v1.md §8). The six v0 codes carry v0's own real, measured")
+    lines.append("// mapping (go/chtypes/fetch_errors.go ExitCode; Python, TypeScript and Rust")
+    lines.append("// agree); the four new v1-only codes are assigned here, not inherited.")
+    lines.append("var ErrorExitCodes = map[string]int{")
+    key_w = max(len(f"{_go_string(code)}:") for code in data["errors"]) if data["errors"] else 0
+    for code, exit_code in data["errors"].items():
+        key = f"{_go_string(code)}:"
+        lines.append(f"\t{key.ljust(key_w)} {exit_code},")
+    lines.append("}")
+    lines.append("")
+    lines.append("// The shared error codes, one per entry of ErrorExitCodes, in its order.")
+    lines.extend(_go_code_consts(data))
+    lines.append("")
+    return "\n".join(lines)
+
+
+def _go_test_keys(data: dict[str, Any], sha: str, package: str) -> str:
+    """A test-only Go file of package `package`: its header and the fixture
+    test keys' table, nothing else. A `_test.go` file is compiled into its
+    package's own tests only, never into a build of the module."""
+    lines: list[str] = []
+    lines.append("// Code generated by scripts/fetch-v1/gen-constants.py from")
+    lines.append(f"// {GENERATED_NOTICE} (sha256:{sha}). DO NOT EDIT.")
+    lines.append("")
+    lines.append(f"package {package}")
+    lines.append("")
     lines.append("// TestKey is a fixture-only ed25519 public key, never in the default trust list.")
     lines.append("type TestKey struct {")
     field_names = ["KeyID", "Ed25519Hex", "TrustedByDefault"]
@@ -1542,21 +1660,18 @@ def render_go(data: dict[str, Any], sha: str) -> str:
         )
     lines.append("}")
     lines.append("")
-    lines.append("// ErrorExitCodes maps each shared error code to its process exit status")
-    lines.append("// (docs/guides/fetch-v1.md §8). The six v0 codes carry v0's own real, measured")
-    lines.append("// mapping (go/chtypes/fetch_errors.go ExitCode; Python, TypeScript and Rust")
-    lines.append("// agree); the four new v1-only codes are assigned here, not inherited.")
-    lines.append("var ErrorExitCodes = map[string]int{")
-    key_w = max(len(f"{_go_string(code)}:") for code in data["errors"]) if data["errors"] else 0
-    for code, exit_code in data["errors"].items():
-        key = f"{_go_string(code)}:"
-        lines.append(f"\t{key.ljust(key_w)} {exit_code},")
-    lines.append("}")
-    lines.append("")
-    lines.append("// The shared error codes, one per entry of ErrorExitCodes, in its order.")
-    lines.extend(_go_code_consts(data))
-    lines.append("")
     return "\n".join(lines)
+
+
+def render_go_test_keys(data: dict[str, Any], sha: str) -> str:
+    """go/internal/ocifetch/testkeys_gen_test.go: the fetch layer's own tests."""
+    return _go_test_keys(data, sha, "ocifetch")
+
+
+def render_go_cmd_test_keys(data: dict[str, Any], sha: str) -> str:
+    """go/cmd/chtypes/testkeys_gen_test.go: the command line's tests, which
+    cannot see another package's `_test.go` files."""
+    return _go_test_keys(data, sha, "main")
 
 
 def _py_str(s: str) -> str:
@@ -1718,17 +1833,6 @@ def render_python(data: dict[str, Any], sha: str) -> str:
         lines.append("    },")
     lines.append(")")
     lines.append("")
-    lines.append("# Fixture-only keys. A conformance case trusts one only by explicitly naming")
-    lines.append("# it; TRUSTED_BY_DEFAULT is always False and never consulted for real trust.")
-    lines.append("TEST_KEYS: Final[tuple[dict[str, object], ...]] = (")
-    for k in data["test_keys"]:
-        lines.append("    {")
-        lines.append(f'        "keyid": {_py_str(k["keyid"])},')
-        lines.append(f'        "ed25519_hex": {_py_str(k["ed25519_hex"])},')
-        lines.append(f'        "trusted_by_default": {_bool_word(k["trusted_by_default"], "True", "False")},')
-        lines.append("    },")
-    lines.append(")")
-    lines.append("")
     lines.append(f"RETRY_ATTEMPTS: Final[int] = {retry['attempts']}")
     lines.append(f"RETRY_FIRST_WAIT_S: Final[float] = {float(retry['first_wait_s'])}")
     lines.append(f"RETRY_MULTIPLIER: Final[float] = {float(retry['multiplier'])}")
@@ -1806,6 +1910,33 @@ def render_python_codes(data: dict[str, Any], sha: str) -> str:
     lines.append("")
     for code in data["errors"]:
         lines.append(f"CODE_{code_suffix(code)}: Final[str] = {_py_str(code)}")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def render_python_test_keys(data: dict[str, Any], sha: str) -> str:
+    """python/tests/_fixture_keys.py: the fixture test keys, beside the suite
+    (tests/ is on the suite's import path); no package carries tests/."""
+    lines: list[str] = []
+    lines.append("# Code generated by scripts/fetch-v1/gen-constants.py from")
+    lines.append(f"# {GENERATED_NOTICE}. DO NOT EDIT.")
+    lines.append(f"# Source sha256: {sha}")
+    lines.append('"""The fixture test keys, generated, for this suite alone: no package carries them."""')
+    lines.append("")
+    lines.append("from __future__ import annotations")
+    lines.append("")
+    lines.append("from typing import Final")
+    lines.append("")
+    lines.append("# Fixture-only keys. A conformance case trusts one only by explicitly naming")
+    lines.append("# it; TRUSTED_BY_DEFAULT is always False and never consulted for real trust.")
+    lines.append("TEST_KEYS: Final[tuple[dict[str, object], ...]] = (")
+    for k in data["test_keys"]:
+        lines.append("    {")
+        lines.append(f'        "keyid": {_py_str(k["keyid"])},')
+        lines.append(f'        "ed25519_hex": {_py_str(k["ed25519_hex"])},')
+        lines.append(f'        "trusted_by_default": {_bool_word(k["trusted_by_default"], "True", "False")},')
+        lines.append("    },")
+    lines.append(")")
     lines.append("")
     return "\n".join(lines)
 
@@ -1933,16 +2064,6 @@ def render_ts(data: dict[str, Any], sha: str) -> str:
         lines.append(f"  {{ keyid: {ts_literal(k['keyid'])}, ed25519Hex: {ts_literal(k['ed25519_hex'])} }},")
     lines.append("] as const;")
     lines.append("")
-    lines.append("// Fixture-only keys. A conformance case trusts one only by explicitly naming")
-    lines.append("// it; trustedByDefault is always false and never consulted for real trust.")
-    lines.append("export const TEST_KEYS = [")
-    for k in data["test_keys"]:
-        lines.append(
-            f"  {{ keyid: {ts_literal(k['keyid'])}, ed25519Hex: {ts_literal(k['ed25519_hex'])}, "
-            f"trustedByDefault: {_bool_word(k['trusted_by_default'], 'true', 'false')} }},"
-        )
-    lines.append("] as const;")
-    lines.append("")
     lines.append(f"export const RETRY_ATTEMPTS = {retry['attempts']} as const;")
     lines.append(f"export const RETRY_FIRST_WAIT_S = {float(retry['first_wait_s'])} as const;")
     lines.append(f"export const RETRY_MULTIPLIER = {float(retry['multiplier'])} as const;")
@@ -2010,6 +2131,26 @@ def render_ts(data: dict[str, Any], sha: str) -> str:
     lines.append("// The shared error codes, one per entry of ERROR_EXIT_CODES, in its order.")
     for code in codes:
         lines.append(f"export const CODE_{code_suffix(code)} = {ts_literal(code)} satisfies ErrorCode;")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def render_ts_test_keys(data: dict[str, Any], sha: str) -> str:
+    """ts/test/support/fixture-keys.gen.ts: the fixture test keys, beside the
+    suite; the build compiles src/ only, and the package carries dist/."""
+    lines: list[str] = []
+    lines.append("// Code generated by scripts/fetch-v1/gen-constants.py from")
+    lines.append(f"// {GENERATED_NOTICE} (sha256:{sha}). DO NOT EDIT.")
+    lines.append("")
+    lines.append("// Fixture-only keys. A conformance case trusts one only by explicitly naming")
+    lines.append("// it; trustedByDefault is always false and never consulted for real trust.")
+    lines.append("export const TEST_KEYS = [")
+    for k in data["test_keys"]:
+        lines.append(
+            f"  {{ keyid: {ts_literal(k['keyid'])}, ed25519Hex: {ts_literal(k['ed25519_hex'])}, "
+            f"trustedByDefault: {_bool_word(k['trusted_by_default'], 'true', 'false')} }},"
+        )
+    lines.append("] as const;")
     lines.append("")
     return "\n".join(lines)
 
@@ -2152,22 +2293,9 @@ def render_rust(data: dict[str, Any], sha: str) -> str:
         lines.append(f"    ReleaseKey {{ keyid: {rs_str(k['keyid'])}, ed25519_hex: {rs_str(k['ed25519_hex'])} }},")
     lines.append("];")
     lines.append("")
-    lines.append("/// A fixture-only ed25519 public key, never in the default trust list.")
-    lines.append("pub struct TestKey {")
-    lines.append("    pub keyid: &'static str,")
-    lines.append("    pub ed25519_hex: &'static str,")
-    lines.append("    pub trusted_by_default: bool,")
-    lines.append("}")
-    lines.append("")
-    lines.append("/// Fixture-generator signing keys (tests/fixtures/fetch-v1/test-key/). A")
-    lines.append("/// conformance case trusts one only by explicitly naming it.")
-    lines.append("pub const TEST_KEYS: &[TestKey] = &[")
-    for k in data["test_keys"]:
-        lines.append(
-            f"    TestKey {{ keyid: {rs_str(k['keyid'])}, ed25519_hex: {rs_str(k['ed25519_hex'])}, "
-            f"trusted_by_default: {_bool_word(k['trusted_by_default'], 'true', 'false')} }},"
-        )
-    lines.append("];")
+    lines.append("// The fixture keys are generated beside the tests, not here: only a test")
+    lines.append("// build compiles them.")
+    lines.extend(RUST_TEST_LINK)
     lines.append("")
     lines.append(f"pub const RETRY_ATTEMPTS: u32 = {retry['attempts']};")
     lines.append(f"pub const RETRY_FIRST_WAIT_S: f64 = {float(retry['first_wait_s'])};")
@@ -2238,6 +2366,35 @@ def render_rust(data: dict[str, Any], sha: str) -> str:
         lines.append("    /// A shared error code: `CHTYPES_` and then this constant's name.")
         lines.append(f"    pub const {code_suffix(code)}: &str = {rs_str(code)};")
     lines.append("}")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def render_rust_test_keys(data: dict[str, Any], sha: str) -> str:
+    """rust/tests/unit/fixture_keys.rs: the fixture test keys, a module of
+    constants.rs under cfg(test) alone (RUST_TEST_LINK), and of any test that
+    declares it itself."""
+    rs_str = rust_literal
+    lines: list[str] = []
+    lines.append("// Code generated by scripts/fetch-v1/gen-constants.py from")
+    lines.append(f"// {GENERATED_NOTICE} (sha256:{sha}). DO NOT EDIT.")
+    lines.append("")
+    lines.append("/// A fixture-only ed25519 public key, never in the default trust list.")
+    lines.append("pub struct TestKey {")
+    lines.append("    pub keyid: &'static str,")
+    lines.append("    pub ed25519_hex: &'static str,")
+    lines.append("    pub trusted_by_default: bool,")
+    lines.append("}")
+    lines.append("")
+    lines.append("/// Fixture-generator signing keys (tests/fixtures/fetch-v1/test-key/). A")
+    lines.append("/// conformance case trusts one only by explicitly naming it.")
+    lines.append("pub const TEST_KEYS: &[TestKey] = &[")
+    for k in data["test_keys"]:
+        lines.append(
+            f"    TestKey {{ keyid: {rs_str(k['keyid'])}, ed25519_hex: {rs_str(k['ed25519_hex'])}, "
+            f"trusted_by_default: {_bool_word(k['trusted_by_default'], 'true', 'false')} }},"
+        )
+    lines.append("];")
     lines.append("")
     return "\n".join(lines)
 
@@ -2432,9 +2589,10 @@ def render_guide_block(data: dict[str, Any], sha: str) -> str:
 
 
 def render_all(data: dict[str, Any], sha: str) -> dict[str, str]:
-    """Every generated file but the guide, as text. Refuses (ValueError) a
-    source holding any value the rendered-value rules refuse, so no renderer
-    ever sees one, whichever caller skipped validate()."""
+    """Every generated file but the guide, as text: the shipped outputs, then
+    the test-only ones. Refuses (ValueError) a source holding any value the
+    rendered-value rules refuse, so no renderer ever sees one, whichever caller
+    skipped validate()."""
     refused = rendered_value_problems(data)
     if refused:
         raise ValueError("the renderers refuse the source: " + "; ".join(refused))
@@ -2445,6 +2603,11 @@ def render_all(data: dict[str, Any], sha: str) -> dict[str, str]:
         OUTPUT_RELPATHS["rust"]: render_rust(data, sha),
         OUTPUT_RELPATHS["go_public"]: render_go_public(data, sha),
         OUTPUT_RELPATHS["python_codes"]: render_python_codes(data, sha),
+        TEST_OUTPUT_RELPATHS["go"]: render_go_test_keys(data, sha),
+        TEST_OUTPUT_RELPATHS["go_cmd"]: render_go_cmd_test_keys(data, sha),
+        TEST_OUTPUT_RELPATHS["python"]: render_python_test_keys(data, sha),
+        TEST_OUTPUT_RELPATHS["ts"]: render_ts_test_keys(data, sha),
+        TEST_OUTPUT_RELPATHS["rust"]: render_rust_test_keys(data, sha),
     }
 
 
@@ -2490,7 +2653,11 @@ SCHEMA_RELPATH = f"spec/fetch-v1/schema/{SCHEMA_NAME}"
 INIT_RELPATH = "python/src/chtypes/_ocifetch/__init__.py"
 # Every path --write writes: each one is absent or a regular file, and every
 # folder on the way to it is a folder, before anything is written.
-WRITTEN_RELPATHS = (*OUTPUT_RELPATHS.values(), GUIDE_RELPATH, INIT_RELPATH)
+WRITTEN_RELPATHS = (*OUTPUT_RELPATHS.values(), *TEST_OUTPUT_RELPATHS.values(), GUIDE_RELPATH, INIT_RELPATH)
+# What a consumer's build compiles or a package carries, of what this script
+# writes (the guide: its generated block), and what only the suites read.
+SHIPPED_RELPATHS = (*OUTPUT_RELPATHS.values(), GUIDE_RELPATH)
+TEST_ONLY_RELPATHS = tuple(TEST_OUTPUT_RELPATHS.values())
 # Every path this script reads or writes, each checked for a symbolic link at
 # every component from the repository root down before anything is read.
 TOUCHED_RELPATHS = (SOURCE_RELPATH, SCHEMA_RELPATH, VECTOR_RELPATH, *FIXTURE_KEYS, *CHANNEL_RELPATHS,
@@ -2659,18 +2826,23 @@ def trust_table_problems(relpath: str, raw: bytes, release_keys: list[dict[str, 
 # Each binding's test-key table, read back the way its default trust table is:
 # fixed text, never the renderers' own. test_keys is always trusted_by_default
 # false, so each entry spells false.
+_GO_TEST_TABLE = TrustTable(
+    ("var TestKeys = []TestKey{",), "}",
+    rf"\t\{{KeyID: `{_KEYID_RE}`, Ed25519Hex: `{_KEY_RE}`, TrustedByDefault: false\}},")
+# Only a test-only output has one, and only there do its lines hold a key: a
+# shipped output's every run of hex digits is a release-table entry, its
+# header's source sha256 or a known-answer line, and no fixture key is in it.
 TEST_TABLES: dict[str, TrustTable] = {
-    OUTPUT_RELPATHS["go"]: TrustTable(
-        ("var TestKeys = []TestKey{",), "}",
-        rf"\t\{{KeyID: `{_KEYID_RE}`, Ed25519Hex: `{_KEY_RE}`, TrustedByDefault: false\}},"),
-    OUTPUT_RELPATHS["python"]: TrustTable(
+    TEST_OUTPUT_RELPATHS["go"]: _GO_TEST_TABLE,
+    TEST_OUTPUT_RELPATHS["go_cmd"]: _GO_TEST_TABLE,
+    TEST_OUTPUT_RELPATHS["python"]: TrustTable(
         ("TEST_KEYS: Final[tuple[dict[str, object], ...]] = (",), ")",
         r"    \{", rf'        "keyid": "{_KEYID_RE}",', rf'        "ed25519_hex": "{_KEY_RE}",',
         r'        "trusted_by_default": False,', r"    \},"),
-    OUTPUT_RELPATHS["ts"]: TrustTable(
+    TEST_OUTPUT_RELPATHS["ts"]: TrustTable(
         ("export const TEST_KEYS = [",), "] as const;",
         rf'  \{{ keyid: "{_KEYID_RE}", ed25519Hex: "{_KEY_RE}", trustedByDefault: false \}},'),
-    OUTPUT_RELPATHS["rust"]: TrustTable(
+    TEST_OUTPUT_RELPATHS["rust"]: TrustTable(
         ("pub const TEST_KEYS: &[TestKey] = &[",), "];",
         rf'    TestKey \{{ keyid: "{_KEYID_RE}", ed25519_hex: "{_KEY_RE}", trusted_by_default: false \}},'),
 }
@@ -2693,6 +2865,7 @@ RELEASE_LIST_LINES: dict[str, tuple[str, ...]] = {
     OUTPUT_RELPATHS["go_public"]: (),
     OUTPUT_RELPATHS["python_codes"]: (),
     GUIDE_RELPATH: (),
+    **{relpath: () for relpath in TEST_OUTPUT_RELPATHS.values()},
 }
 
 # The only places a generated file may hold a run of 64 or more hex digits,
@@ -2711,6 +2884,11 @@ HEADER_LINES: dict[str, tuple[int, str]] = {
     OUTPUT_RELPATHS["rust"]: (1, _CODE_HEADER),
     OUTPUT_RELPATHS["go_public"]: (1, _CODE_HEADER),
     OUTPUT_RELPATHS["python_codes"]: (2, _PY_HEADER),
+    TEST_OUTPUT_RELPATHS["go"]: (1, _CODE_HEADER),
+    TEST_OUTPUT_RELPATHS["go_cmd"]: (1, _CODE_HEADER),
+    TEST_OUTPUT_RELPATHS["python"]: (2, _PY_HEADER),
+    TEST_OUTPUT_RELPATHS["ts"]: (1, _CODE_HEADER),
+    TEST_OUTPUT_RELPATHS["rust"]: (1, _CODE_HEADER),
     # Counted from the block's BEGIN marker.
     GUIDE_RELPATH: (2, "Generated from `spec/fetch-v1/constants.json` (sha256:`{sha}`) by "
                        "`scripts/fetch-v1/gen-constants.py`; do not hand-edit between the markers. Covers this guide's "
@@ -2744,8 +2922,9 @@ KNOWN_ANSWER_BLOCKS: dict[str, dict[str, str]] = {
     },
 }
 _PY_HEX_CHUNK_LINE = re.compile(r'    "([0-9a-f]+)"')
-GO_OUTPUTS = (OUTPUT_RELPATHS["go"], OUTPUT_RELPATHS["go_public"])
-PYTHON_OUTPUTS = (OUTPUT_RELPATHS["python"], OUTPUT_RELPATHS["python_codes"])
+GO_OUTPUTS = (OUTPUT_RELPATHS["go"], OUTPUT_RELPATHS["go_public"], TEST_OUTPUT_RELPATHS["go"],
+              TEST_OUTPUT_RELPATHS["go_cmd"])
+PYTHON_OUTPUTS = (OUTPUT_RELPATHS["python"], OUTPUT_RELPATHS["python_codes"], TEST_OUTPUT_RELPATHS["python"])
 # `func`, then whitespace or comments, then `init`: a package initializer.
 GO_INIT = re.compile(r"\bfunc(?:\s|/\*.*?\*/|//[^\n]*\n)+init\b", re.DOTALL)
 
@@ -2784,22 +2963,52 @@ def release_name_problems(relpath: str, lines: list[str], offset: int) -> list[s
             f"{'; '.join(why or ['they are in another order'])}"]
 
 
+def fixture_needles(named: dict[bytes, list[str]]) -> list[tuple[str, str]]:
+    """(hex digits, what they are) for every committed fixture key, whatever
+    its class: the key, and its key id (the first 16 hex of sha256 over the
+    key, trust.keyid_algorithm), so a renderer that writes only an id is found
+    too. Length-generic: a longer key is found the same way."""
+    needles: list[tuple[str, str]] = []
+    for key, relpaths in named.items():
+        files = " and ".join(relpaths)
+        needles.append((key.hex(), f"the committed fixture key {files}"))
+        needles.append((hashlib.sha256(key).hexdigest()[:16], f"the key id of the committed fixture key {files}"))
+    return needles
+
+
+def _needle_places(lines: list[str], skip: range | None, named: dict[bytes, list[str]]) -> list[tuple[str, int]]:
+    """(what, the index of the line its first digit is on) for every place a
+    fixture key or key id is among the hex digits of `lines` read in order,
+    the lines in `skip` left out (hex_digits): in either case, inside a longer
+    run, or split over literals or over lines."""
+    flat, at = hex_digits(lines, skip)
+    places = []
+    for needle, what in fixture_needles(named):
+        start = flat.find(needle)
+        while start != -1:
+            places.append((what, at[start]))
+            start = flat.find(needle, start + 1)
+    return places
+
+
 def fixture_hex_problems(relpath: str, lines: list[str], offset: int, test_span: range | None,
                          named: dict[bytes, list[str]]) -> list[str]:
-    """No fixture key, in either case, anywhere in the file outside its
-    test-key table: its hex digits are read in order across every other line,
-    so a key split over two literals is found too (hex_digits). One refusal
-    per place, naming the line its first digit is on."""
-    flat, at = hex_digits(lines, test_span)
-    problems = []
-    for key, relpaths in named.items():
-        start = flat.find(key.hex())
-        while start != -1:
-            problems.append(f"{relpath} holds the committed fixture key {' and '.join(relpaths)} on line "
-                            f"{at[start] + 1 + offset}, outside its test-key table: a generated file writes a fixture "
-                            "key there only")
-            start = flat.find(key.hex(), start + 1)
-    return problems
+    """A test-only output: no fixture key, nor a fixture key's id, anywhere
+    outside its test-key table (_needle_places). One refusal per place, naming
+    the line its first digit is on."""
+    return [f"{relpath} holds {what} on line {i + 1 + offset}, outside its test-key table: a generated file writes a "
+            "fixture key there only" for what, i in _needle_places(lines, test_span, named)]
+
+
+def shipped_key_problems(relpath: str, lines: list[str], offset: int, named: dict[bytes, list[str]]) -> list[str]:
+    """A shipped output (SHIPPED_RELPATHS; the guide, its generated block):
+    no fixture key of any class, nor its key id, anywhere in it, read as the
+    channel files are (every hex digit in order, no line left out). The test
+    keys are generated into the test-only outputs instead. One refusal per
+    place, naming the line its first digit is on."""
+    return [f"{relpath} is a shipped output and holds {what} on line {i + 1 + offset}: a shipped output holds no "
+            "fixture key of any class, nor its key id (the test keys are generated into the test-only outputs)"
+            for what, i in _needle_places(lines, None, named)]
 
 
 def go_init_problems(relpath: str, text: str) -> list[str]:
@@ -2904,7 +3113,10 @@ def hex_run_problems(relpath: str, lines: list[str], offset: int, spans: tuple[r
     """Every run of 64 or more hex digits, in either case, is in one of the
     file's key tables, on its header line naming the source's sha256, or on a
     known answer's own line equal to its source member; one refusal per run
-    that is anywhere else."""
+    that is anywhere else. The tables say which by class: a shipped output's
+    key table is its default trust table (TRUST_TABLES) and it may hold the
+    known answer (KNOWN_ANSWER_LINES, KNOWN_ANSWER_BLOCKS); a test-only
+    output's is its test-key table (TEST_TABLES), and nothing else."""
     claimed: set[int] = set()
     for span in spans:
         if span is not None:
@@ -3254,6 +3466,37 @@ def _rust_declarations(text: str) -> dict[str, tuple[Any, int]]:
     return out
 
 
+def _rust_test_link_at(lines: list[str]) -> list[int]:
+    """The index of the first line of each place RUST_TEST_LINK's lines stand
+    together, in order."""
+    n = len(RUST_TEST_LINK)
+    return [i for i in range(len(lines) - n + 1) if tuple(lines[i : i + n]) == RUST_TEST_LINK]
+
+
+def _rust_shipped_declarations(text: str) -> dict[str, tuple[Any, int]]:
+    """constants.rs read as _rust_declarations reads it, but for the first
+    place RUST_TEST_LINK's lines stand together, which declare no value and
+    are blanked (so every other line keeps its number). A second copy, or any
+    other attribute, is read and raises Unread."""
+    lines = text.split("\n")
+    places = _rust_test_link_at(lines)
+    if places:
+        at = places[0]
+        lines[at : at + len(RUST_TEST_LINK)] = [""] * len(RUST_TEST_LINK)
+    return _rust_declarations("\n".join(lines))
+
+
+def rust_test_link_problems(relpath: str, lines: list[str]) -> list[str]:
+    """constants.rs reaches its test-only key table exactly once, by
+    RUST_TEST_LINK's fixed lines (under cfg(test) alone, by that path): [] or
+    the one refusal."""
+    places = _rust_test_link_at(lines)
+    if len(places) == 1:
+        return []
+    return [f"{relpath} holds the cfg(test) link to {TEST_OUTPUT_RELPATHS['rust']} (RUST_TEST_LINK's "
+            f"{len(RUST_TEST_LINK)} lines, together, in order) {len(places)} times, not once"]
+
+
 def _python_declarations(text: str) -> dict[str, tuple[Any, int]]:
     """{name: (value, line)} for every `NAME: annotation = literal` of a
     generated Python file, read by ast.literal_eval; the other statements are
@@ -3395,6 +3638,9 @@ TABLE_FIELDS: dict[str, tuple[tuple[str, str, str, str, str], ...]] = {
                   ("architecture", "Architecture", "architecture", "architecture", "architecture")),
     "trust.release_keys": (("keyid", "KeyID", "keyid", "keyid", "keyid"),
                            ("ed25519_hex", "Ed25519Hex", "ed25519_hex", "ed25519Hex", "ed25519_hex")),
+}
+# The test-key table's, declared by the test-only outputs alone (DECLARED).
+TEST_TABLE_FIELDS: dict[str, tuple[tuple[str, str, str, str, str], ...]] = {
     "test_keys": (("keyid", "KeyID", "keyid", "keyid", "keyid"),
                   ("ed25519_hex", "Ed25519Hex", "ed25519_hex", "ed25519Hex", "ed25519_hex"),
                   ("trusted_by_default", "TrustedByDefault", "trusted_by_default", "trustedByDefault",
@@ -3417,9 +3663,7 @@ def _declared_bindings(data: dict[str, Any], language: str) -> dict[str, tuple[s
     for path, go_name, name, as_float in SCALARS:
         value = _member(data, path)
         want[name if upper else go_name] = (path, float(value) if as_float else value)
-    for path, fields in TABLE_FIELDS.items():
-        rows = [{field[column]: entry[field[0]] for field in fields} for entry in _member(data, path)]
-        want[TABLE_NAMES[path][1 if upper else 0]] = (path, rows)
+    want.update(_declared_tables(data, language, TABLE_FIELDS))
     table = data["signature_algorithms"]
     for algorithm, entry in table.items():
         where = f"signature_algorithms.{algorithm}"
@@ -3455,6 +3699,22 @@ def _declared_bindings(data: dict[str, Any], language: str) -> dict[str, tuple[s
     return want
 
 
+def _declared_tables(data: dict[str, Any], language: str, tables: dict[str, Any]) -> dict[str, tuple[str, Any]]:
+    """{name: (the source member, the rows)} for each table of `tables`, as
+    the file in `language` declares it."""
+    upper = language != "go"
+    column = _LANGUAGES.index(language) + 1
+    return {TABLE_NAMES[path][1 if upper else 0]: (path, [{field[column]: entry[field[0]] for field in fields}
+                                                          for entry in _member(data, path)])
+            for path, fields in tables.items()}
+
+
+def _declared_test_keys(data: dict[str, Any], language: str) -> dict[str, tuple[str, Any]]:
+    """{name: (member, rows)} for a test-only output: its test-key table, and
+    nothing else."""
+    return _declared_tables(data, language, TEST_TABLE_FIELDS)
+
+
 def _declared_codes(data: dict[str, Any], language: str) -> dict[str, tuple[str, Any]]:
     """{name: (the member, the code)} for each error code's own constant."""
     name = {"go": lambda code: f"Code{code_pascal(code)}", "python": lambda code: f"CODE_{code_suffix(code)}",
@@ -3467,9 +3727,16 @@ DECLARED: dict[str, tuple[Any, Any]] = {
     OUTPUT_RELPATHS["go"]: (_go_declarations, lambda data: _declared_bindings(data, "go")),
     OUTPUT_RELPATHS["python"]: (_python_declarations, lambda data: _declared_bindings(data, "python")),
     OUTPUT_RELPATHS["ts"]: (_ts_declarations, lambda data: _declared_bindings(data, "ts")),
-    OUTPUT_RELPATHS["rust"]: (_rust_declarations, lambda data: _declared_bindings(data, "rust")),
+    OUTPUT_RELPATHS["rust"]: (_rust_shipped_declarations, lambda data: _declared_bindings(data, "rust")),
     OUTPUT_RELPATHS["go_public"]: (_go_declarations, lambda data: _declared_codes(data, "go")),
     OUTPUT_RELPATHS["python_codes"]: (_python_declarations, lambda data: _declared_codes(data, "python")),
+    # The test keys (`test_keys`), in the test-only outputs and nowhere else:
+    # each declares its test-key table and nothing more.
+    TEST_OUTPUT_RELPATHS["go"]: (_go_declarations, lambda data: _declared_test_keys(data, "go")),
+    TEST_OUTPUT_RELPATHS["go_cmd"]: (_go_declarations, lambda data: _declared_test_keys(data, "go")),
+    TEST_OUTPUT_RELPATHS["python"]: (_python_declarations, lambda data: _declared_test_keys(data, "python")),
+    TEST_OUTPUT_RELPATHS["ts"]: (_ts_declarations, lambda data: _declared_test_keys(data, "ts")),
+    TEST_OUTPUT_RELPATHS["rust"]: (_rust_declarations, lambda data: _declared_test_keys(data, "rust")),
 }
 
 
@@ -3499,10 +3766,15 @@ def declared_value_problems(relpath: str, text: str, data: dict[str, Any]) -> li
 def output_problems(relpath: str, raw: bytes, data: dict[str, Any], sha: str, named: dict[bytes, list[str]]) -> list[str]:
     """A generated file read back for what a renderer could add outside the
     tables the trust table check reads (for the guide, its generated block):
-    the test-key table holds exactly test_keys; only the fixed lines name the
-    default trust list; no fixture key is outside the test-key table; Go runs
-    nothing at init and Python binds each constant once from literals; and
-    every run of 64 or more hex digits is where one may be."""
+    only the fixed lines name the default trust list; Go runs nothing at init
+    and Python binds each constant once from literals; and every run of 64 or
+    more hex digits is where one may be. By its class: a shipped output
+    (SHIPPED_RELPATHS) holds no fixture key of any class, nor its key id,
+    anywhere (shipped_key_problems), and constants.rs reaches the test keys by
+    RUST_TEST_LINK alone; a test-only output (TEST_ONLY_RELPATHS) holds its
+    header line, its test-key table, exactly test_keys, and nothing else: it
+    declares that table alone (DECLARED), no fixture key or key id is outside
+    it, and no other run of hex digits is in it."""
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
@@ -3523,7 +3795,12 @@ def output_problems(relpath: str, raw: bytes, data: dict[str, Any], sha: str, na
                                       f"{relpath}'s test-key table", "test_keys'")
         problems += found
     problems += release_name_problems(relpath, lines, offset)
-    problems += fixture_hex_problems(relpath, lines, offset, test_span, named)
+    if relpath in TEST_ONLY_RELPATHS:
+        problems += fixture_hex_problems(relpath, lines, offset, test_span, named)
+    else:
+        problems += shipped_key_problems(relpath, lines, offset, named)
+    if relpath == OUTPUT_RELPATHS["rust"]:
+        problems += rust_test_link_problems(relpath, lines)
     if relpath in GO_OUTPUTS:
         problems += go_init_problems(relpath, text)
     if relpath in PYTHON_OUTPUTS:
@@ -4318,6 +4595,8 @@ def _check_only_plants() -> list[tuple[str, Any, str, str]]:
     ]
 
     answer = source["signature_algorithms"][COMPOSITE]["known_answer"]["public_key_hex"]
+    shipped_holds = "a shipped output holds no fixture key of any class, nor its key id"
+    shipped = " is a shipped output and holds "
     fresh, fixture_test = _FRESH_KEY, " and ".join(
         relpath for relpath, kind in FIXTURE_KEYS.items()
         if kind == TEST_KEY and (ROOT / relpath).read_text(encoding="ascii").strip() == test["ed25519_hex"])
@@ -4329,30 +4608,35 @@ def _check_only_plants() -> list[tuple[str, Any, str, str]]:
         return _text_plant(relpath, lambda s: s + tail)
 
     test_holds = "'s test-key table holds the keys whose ids are "
+    tgo, tgo_cmd, tpy, tts, trs = (TEST_OUTPUT_RELPATHS[lang] for lang in ("go", "go_cmd", "python", "ts", "rust"))
     test_table_plants = [
         (f"a key no fixture holds swapped into {relpath}'s test-key table", test_swapped(relpath, test["ed25519_hex"], fresh),
          f"{relpath}{test_holds}['{_key_id(fresh)}']", f"not test_keys' ['{test['keyid']}']")
         for relpath in TEST_TABLES
     ] + [
-        ("the Go test-key table's opener changed", edited(go, "var TestKeys = []TestKey{", "var TestKeys = []TestKey{ "),
-         f"{go}'s test-key table: its opener 'var TestKeys = []TestKey{{' is there 0 times, not once", ""),
-        ("a second TypeScript test-key table", appended(ts, "export const TEST_KEYS = [\n] as const;\n"),
-         f"{ts}'s test-key table: its opener 'export const TEST_KEYS = [' is there 2 times, not once", ""),
+        ("the Go test-key table's opener changed", edited(tgo, "var TestKeys = []TestKey{", "var TestKeys = []TestKey{ "),
+         f"{tgo}'s test-key table: its opener 'var TestKeys = []TestKey{{' is there 0 times, not once", ""),
+        ("a second TypeScript test-key table", appended(tts, "export const TEST_KEYS = [\n] as const;\n"),
+         f"{tts}'s test-key table: its opener 'export const TEST_KEYS = [' is there 2 times, not once", ""),
         ("the Rust test-key table's closer changed",
-         edited(rs, f'{test["ed25519_hex"]}", trusted_by_default: false }},\n];\n',
+         edited(trs, f'{test["ed25519_hex"]}", trusted_by_default: false }},\n];\n',
                 f'{test["ed25519_hex"]}", trusted_by_default: false }},\n]; \n'),
-         f"{rs}'s test-key table: its closer '];' is there 0 times", ""),
+         f"{trs}'s test-key table: its closer '];' is there 0 times", ""),
         ("the Python test-key table ending inside an entry",
-         edited(py, '"trusted_by_default": False,\n    },\n)\n', '"trusted_by_default": False,\n)\n'),
-         f"{py}'s test-key table ends inside an entry: '    {{'", ""),
+         edited(tpy, '"trusted_by_default": False,\n    },\n)\n', '"trusted_by_default": False,\n)\n'),
+         f"{tpy}'s test-key table ends inside an entry: '    {{'", ""),
         ("a comment inside the Python test-key table",
-         edited(py, "TEST_KEYS: Final[tuple[dict[str, object], ...]] = (\n",
+         edited(tpy, "TEST_KEYS: Final[tuple[dict[str, object], ...]] = (\n",
                 "TEST_KEYS: Final[tuple[dict[str, object], ...]] = (\n    # x\n"),
-         f"{py}'s test-key table holds a line that is not one entry's: '    # x'", ""),
-        ("a test key trusted by default in the Go test-key table", edited(go, "TrustedByDefault: false},", "TrustedByDefault: true},"),
-         f"{go}'s test-key table holds a line that is not one entry's: ", ""),
-        ("another key id in the TypeScript test-key table", test_swapped(ts, test["keyid"], release["keyid"]),
-         f"{ts}'s test-key table's entries are not test_keys' (key id, key) pairs, in order", ""),
+         f"{tpy}'s test-key table holds a line that is not one entry's: '    # x'", ""),
+        ("a test key trusted by default in the Go test-key table",
+         edited(tgo_cmd, "TrustedByDefault: false},", "TrustedByDefault: true},"),
+         f"{tgo_cmd}'s test-key table holds a line that is not one entry's: ", ""),
+        ("another key id in the TypeScript test-key table", test_swapped(tts, test["keyid"], release["keyid"]),
+         f"{tts}'s test-key table's entries are not test_keys' (key id, key) pairs, in order", ""),
+        ("the test-key table removed from the Rust test-only file",
+         _text_plant(trs, lambda s: s[: s.index("/// Fixture-generator")]),
+         f"{trs}'s test-key table: its opener 'pub const TEST_KEYS: &[TestKey] = &[' is there 0 times, not once", ""),
     ]
     readback_plants = [
         ("a Go line naming ReleaseKeys outside the fixed ones", appended(go, "var _ = ReleaseKeys\n"),
@@ -4362,13 +4646,23 @@ def _check_only_plants() -> list[tuple[str, Any, str, str]]:
         ("a TypeScript comment naming release_keys in lower case", appended(ts, "// see release_keys\n"),
          f"{ts} names the default trust list on lines other than its 1 fixed one(s): line(s) ", "are not among them"),
         ("the test key in a Go comment", appended(go, f"// {test['ed25519_hex']}\n"),
-         f"{go} holds the committed fixture key {fixture_test} on line ", "outside its test-key table"),
+         f"{go}{shipped}the committed fixture key {fixture_test} on line ", shipped_holds),
         ("the test key in upper case in the guide's block",
          edited(GUIDE_RELPATH, "## Reference\n", f"## Reference\n\n`{test['ed25519_hex'].upper()}`\n"),
-         f"{GUIDE_RELPATH} holds the committed fixture key {fixture_test} on line ", "outside its test-key table"),
+         f"{GUIDE_RELPATH}{shipped}the committed fixture key {fixture_test} on line ", shipped_holds),
         ("the test key split over two Go literals",
          appended(go, f'const Other = "{test["ed25519_hex"][:32]}" +\n\t"{test["ed25519_hex"][32:]}"\n'),
-         f"{go} holds the committed fixture key {fixture_test} on line ", "outside its test-key table"),
+         f"{go}{shipped}the committed fixture key {fixture_test} on line ", shipped_holds),
+        ("the test key's id in a TypeScript comment", appended(ts, f"// {test['keyid']}\n"),
+         f"{ts}{shipped}the key id of the committed fixture key {fixture_test} on line ", shipped_holds),
+        ("the test key in a Go test-only file's comment", appended(tgo, f"// {test['ed25519_hex']}\n"),
+         f"{tgo} holds the committed fixture key {fixture_test} on line ", "outside its test-key table"),
+        ("the release key in the Rust test-only file", appended(trs, f"// {release['ed25519_hex']}\n"),
+         f"{trs} holds a 64-hex-digit run (key id {release['keyid']}) on line ", "outside its key tables"),
+        ("the cfg(test) link to the Rust test keys removed",
+         edited(rs, "\n".join(RUST_TEST_LINK) + "\n", ""),
+         f"{rs} holds the cfg(test) link to {trs} (RUST_TEST_LINK's {len(RUST_TEST_LINK)} lines, together, in "
+         "order) 0 times, not once", ""),
         ("a key no fixture holds in a Rust comment", appended(rs, f"// {fresh}\n"),
          f"{rs} holds a 64-hex-digit run (key id {_key_id(fresh)}) on line ", "outside its key tables"),
         ("the source sha256 on another line of the Go file",
@@ -4621,6 +4915,144 @@ def _render_plants() -> list[tuple[str, Any, str, str]]:
     ]
 
 
+# Each test-only output's renderer.
+TEST_RENDERERS: tuple[tuple[str, str], ...] = (
+    ("render_go_test_keys", TEST_OUTPUT_RELPATHS["go"]),
+    ("render_go_cmd_test_keys", TEST_OUTPUT_RELPATHS["go_cmd"]),
+    ("render_python_test_keys", TEST_OUTPUT_RELPATHS["python"]),
+    ("render_ts_test_keys", TEST_OUTPUT_RELPATHS["ts"]),
+    ("render_rust_test_keys", TEST_OUTPUT_RELPATHS["rust"]),
+)
+
+
+def _fixture_files(key_hex: str) -> str:
+    """Every FIXTURE_KEYS file holding the key `key_hex`, as a refusal names
+    them. Public keys only: FIXTURE_KEYS names no private key file."""
+    return " and ".join(relpath for relpath in FIXTURE_KEYS
+                        if (ROOT / relpath).read_text(encoding="ascii").strip() == key_hex)
+
+
+def _class_plants(appended: Any, names_list: Any, fixture_in: Any, fixture_id_in: Any,
+                  run_in: Any) -> list[tuple[str, str, Any, tuple[str, ...]]]:
+    """The class rule's guard plants: a renderer that writes a fixture key, of
+    any class, or its key id, into a shipped output (SHIPPED_RELPATHS); the
+    composite known answer's key inside a default trust table (G6); a
+    test-only output carrying anything beyond its header and its test-key
+    table; and constants.rs without its one cfg(test) link. Each is named in
+    _MUTANTS by the rule whose deletion must turn it red."""
+    source = json.loads((ROOT / SOURCE_RELPATH).read_text(encoding="utf-8"))
+    release, test = source["trust"]["release_keys"][0], source["test_keys"][0]
+    answer = source["signature_algorithms"][COMPOSITE]["known_answer"]["public_key_hex"]
+    go, py, ts, rs = (OUTPUT_RELPATHS[lang] for lang in ("go", "python", "ts", "rust"))
+    tgo, tgo_cmd, tpy, tts, trs = (TEST_OUTPUT_RELPATHS[lang] for lang in ("go", "go_cmd", "python", "ts", "rust"))
+    keys = {kind: [] for kind in (TEST_KEY, UNTRUSTED_KEY)}
+    for relpath, kind in FIXTURE_KEYS.items():
+        key = (ROOT / relpath).read_text(encoding="ascii").strip()
+        if key not in keys[kind]:
+            keys[kind].append(key)
+    other, revocation = keys[UNTRUSTED_KEY][0], keys[UNTRUSTED_KEY][-1]
+    test_files, other_files, revocation_files = (_fixture_files(k) for k in (test["ed25519_hex"], other, revocation))
+
+    def table_into(renderer: str, test_renderer: str, after: str) -> Any:
+        """The shipped renderer with the test-key table appended, as its
+        test-only twin writes it (everything after `after`): the table back
+        where it was before it moved."""
+        real, twin = globals()[renderer], globals()[test_renderer]
+
+        def wrong(data: dict[str, Any], sha: str) -> str:
+            table = twin(data, sha)
+            return real(data, sha) + table[table.index(after) + len(after):]
+
+        return wrong
+
+    def without(renderer: str, *drop: str) -> Any:
+        real = globals()[renderer]
+
+        def wrong(data: dict[str, Any], sha: str) -> str:
+            text = real(data, sha)
+            for part in drop:
+                if text.count(part) != 1:
+                    raise ValueError(f"{part!r} is not in {renderer}'s output once")
+                text = text.replace(part, "")
+            return text
+
+        return wrong
+
+    real_guide = render_guide_block
+
+    def answer_in_trust_table(renderer: str, relpath: str) -> Any:
+        real = globals()[renderer]
+        return lambda data, sha: _swap_in_table(relpath, real(data, sha), release["ed25519_hex"], answer)
+
+    def split(key: str, mark: str) -> str:
+        return f"{mark} {key[: len(key) // 2]}\n{mark} {key[len(key) // 2:]}\n"
+
+    plants: list[tuple[str, str, Any, tuple[str, ...]]] = [
+        # (a) A fixture key, of any class, or its key id, in a shipped output.
+        ("render_go writing the test-key table back into its shipped file", "render_go",
+         table_into("render_go", "render_go_test_keys", "\npackage ocifetch\n"),
+         (fixture_in(go), run_in(go, test["ed25519_hex"]), f"{go}'s TestKeys, on line ")),
+        ("render_python writing the test-key table back into its shipped file", "render_python",
+         table_into("render_python", "render_python_test_keys", "\nfrom typing import Final\n"),
+         (fixture_in(py), run_in(py, test["ed25519_hex"]), f"{py}'s TEST_KEYS, on line ")),
+        ("render_ts writing the test-key table back into its shipped file", "render_ts",
+         table_into("render_ts", "render_ts_test_keys", "DO NOT EDIT.\n"),
+         (fixture_in(ts), run_in(ts, test["ed25519_hex"]), f"{ts}'s TEST_KEYS, on line ")),
+        ("render_rust writing the test-key table back into its shipped file", "render_rust",
+         table_into("render_rust", "render_rust_test_keys", "DO NOT EDIT.\n"),
+         (fixture_in(rs), run_in(rs, test["ed25519_hex"]), f"{rs}'s TEST_KEYS, on line ")),
+        ("render_go_public writing the test key in halves, over two comment lines", "render_go_public",
+         appended("render_go_public", "\n" + split(test["ed25519_hex"], "//")),
+         (fixture_in(OUTPUT_RELPATHS["go_public"]),)),
+        ("render_ts writing the test key's id alone, in a comment", "render_ts",
+         appended("render_ts", f"\n// {test['keyid']}\n"), (fixture_id_in(ts, test_files),)),
+        ("render_rust writing an untrusted fixture key with a colon between bytes", "render_rust",
+         appended("render_rust", "\n// " + ":".join(other[i : i + 2] for i in range(0, len(other), 2)) + "\n"),
+         (fixture_in(rs, other_files),)),
+        ("render_python_codes writing the revocation-statement key's id in a comment", "render_python_codes",
+         appended("render_python_codes", f"\n# {_key_id(revocation)}\n"),
+         (fixture_id_in(OUTPUT_RELPATHS["python_codes"], revocation_files),)),
+        ("render_guide_block writing the test key's id in a code span", "render_guide_block",
+         lambda data, sha: real_guide(data, sha).replace(
+             "## Reference\n", f"## Reference\n\n`{test['keyid']}`\n", 1),
+         (fixture_id_in(GUIDE_RELPATH, test_files),)),
+        # (c) A test-only output carrying anything beyond its header line and its test-key table.
+        ("render_ts_test_keys writing the default trust table too", "render_ts_test_keys",
+         appended("render_ts_test_keys", f'\nexport const RELEASE_KEYS = [\n  {{ keyid: "{release["keyid"]}", '
+                                         f'ed25519Hex: "{release["ed25519_hex"]}" }},\n] as const;\n'),
+         (f"{tts}'s RELEASE_KEYS, on line ", names_list(tts), run_in(tts, release["ed25519_hex"]))),
+        ("render_go_test_keys declaring a constant beside its table", "render_go_test_keys",
+         appended("render_go_test_keys", "\nconst (\n\tRetryAttempts = 5\n)\n"),
+         (f"{tgo}'s RetryAttempts, on line ",)),
+        ("render_rust_test_keys writing the known answer's public key", "render_rust_test_keys",
+         appended("render_rust_test_keys", f'\npub const KNOWN_ANSWER: &str = "{answer}";\n'),
+         (f"{trs}'s KNOWN_ANSWER, on line ", f"{trs} holds a {len(answer)}-hex-digit run on line ")),
+        ("render_python_test_keys writing a key no fixture holds in a comment", "render_python_test_keys",
+         appended("render_python_test_keys", f"\n# {_FRESH_KEY}\n"), (run_in(tpy, _FRESH_KEY),)),
+        ("render_ts_test_keys writing an untrusted fixture key's id in a comment", "render_ts_test_keys",
+         appended("render_ts_test_keys", f"\n// {_key_id(other)}\n"), (fixture_id_in(tts, other_files),)),
+        ("render_go_cmd_test_keys writing the test key in halves outside its table", "render_go_cmd_test_keys",
+         appended("render_go_cmd_test_keys", "\n" + split(test["ed25519_hex"], "//")), (fixture_in(tgo_cmd),)),
+        # constants.rs reaches the test keys by its one cfg(test) link, and no other way.
+        ("render_rust without its cfg(test) link to the test keys", "render_rust",
+         without("render_rust", "\n".join(RUST_TEST_LINK) + "\n"),
+         (f"{rs} holds the cfg(test) link to {trs} (RUST_TEST_LINK's {len(RUST_TEST_LINK)} lines, together, in "
+          "order) 0 times, not once",)),
+        ("render_rust linking the test keys outside cfg(test)", "render_rust",
+         without("render_rust", "#[cfg(test)]\n#[path", "#[cfg(test)]\n#[allow(unused_imports)]"),
+         (f"{rs} holds the cfg(test) link to {trs} (RUST_TEST_LINK's {len(RUST_TEST_LINK)} lines, together, in "
+          "order) 0 times, not once", f"{rs} cannot be read back as the code the renderers write: ")),
+    ]
+    # (b) G6: the composite known answer's public key inside a default trust table.
+    for renderer, relpath in (("render_go", go), ("render_python", py), ("render_ts", ts), ("render_rust", rs),
+                              ("render_guide_block", GUIDE_RELPATH)):
+        plants.append((f"{renderer} writing the known answer's public key into {relpath}'s default trust table",
+                       renderer, answer_in_trust_table(renderer, relpath),
+                       (f"{relpath}'s default trust table holds the keys whose ids are ['a run of {len(answer)} hex "
+                        f"digits'], not trust.release_keys' ['{release['keyid']}']",)))
+    return plants
+
+
 def _guard_plants() -> list[tuple[str, str, Any, tuple[str, ...]]]:
     """(name, the renderer replaced, its replacement, the refusals): a renderer
     that goes wrong on a source every rule accepts. --write must refuse, with
@@ -4695,8 +5127,15 @@ def _guard_plants() -> list[tuple[str, str, Any, tuple[str, ...]]]:
     def names_list(relpath: str) -> str:
         return f"{relpath} names the default trust list on lines other than its {len(RELEASE_LIST_LINES[relpath])} fixed one(s)"
 
-    def fixture_in(relpath: str) -> str:
-        return f"{relpath} holds the committed fixture key {test_files} on line "
+    def fixture_in(relpath: str, files: str = test_files) -> str:
+        if relpath in TEST_ONLY_RELPATHS:
+            return f"{relpath} holds the committed fixture key {files} on line "
+        return f"{relpath} is a shipped output and holds the committed fixture key {files} on line "
+
+    def fixture_id_in(relpath: str, files: str) -> str:
+        if relpath in TEST_ONLY_RELPATHS:
+            return f"{relpath} holds the key id of the committed fixture key {files} on line "
+        return f"{relpath} is a shipped output and holds the key id of the committed fixture key {files} on line "
 
     def run_in(relpath: str, key: str) -> str:
         return f"{relpath} holds a 64-hex-digit run (key id {_key_id(key)}) on line "
@@ -4721,7 +5160,7 @@ def _guard_plants() -> list[tuple[str, str, Any, tuple[str, ...]]]:
                        (fixture_in(relpath), run_in(relpath, test["ed25519_hex"]))))
         plants.append((f"{renderer} writing a key no fixture holds under an unrelated name", renderer,
                        appended(renderer, form.format(key=_FRESH_KEY)), (run_in(relpath, _FRESH_KEY),)))
-    for renderer, relpath in (("render_go", go), ("render_python", py), ("render_ts", ts), ("render_rust", rs)):
+    for renderer, relpath in TEST_RENDERERS:
         plants.append((
             f"{renderer} writing a key no fixture holds into {relpath}'s test-key table", renderer,
             fresh_key_in_test_table(renderer, relpath),
@@ -4737,6 +5176,7 @@ def _guard_plants() -> list[tuple[str, str, Any, tuple[str, ...]]]:
             (f"{relpath}'s default trust table holds the keys whose ids are ['{test['keyid']}'], not "
              f"trust.release_keys' ['{release['keyid']}']",),
         ))
+    plants += _class_plants(appended, names_list, fixture_in, fixture_id_in, run_in)
 
     # The Python file read by Python in another encoding than the checks read it in.
     real_python = render_python
@@ -5075,41 +5515,128 @@ def _run_patched_plants(tmp: Path) -> bool:
     return True
 
 
+def _guard_miss(tmp: Path, name: str, renderer: str, replacement: Any, wants: tuple[str, ...],
+                mutant: dict[str, Any] | None = None) -> str | None:
+    """One guard plant on a fresh copy: None when it is caught (the replaced
+    renderer's output differs from the real one's; --write refuses with every
+    one of `wants` and writes nothing; and that output, landed, draws every
+    one of them from --check), else what went wrong. With `mutant` ({a
+    global: its replacement}), a rule deleted: in place once the copy is
+    made, and only until this returns."""
+    _copy_tree_for_selftest(tmp)
+    if mutant:
+        real_rules = {rule: globals()[rule] for rule in mutant}
+        globals().update(mutant)
+        try:
+            return _guard_outcome(tmp, name, renderer, replacement, wants)
+        finally:
+            globals().update(real_rules)
+    return _guard_outcome(tmp, name, renderer, replacement, wants)
+
+
+def _guard_outcome(tmp: Path, name: str, renderer: str, replacement: Any, wants: tuple[str, ...]) -> str | None:
+    """_guard_miss on the copy as it is."""
+    data, sha = load_constants(tmp)
+    real = globals()[renderer]
+    if replacement(data, sha) == real(data, sha):
+        return f"the plant changed nothing: {name}"
+    before = _snapshot(tmp)
+    globals()[renderer] = replacement
+    try:
+        write_tree(tmp)
+    except SystemExit as refusal:
+        said = str(refusal)
+    else:
+        said = None
+    finally:
+        globals()[renderer] = real
+    missing = [want for want in wants if said is None or f"{WRITE_WOULD_FAIL}{want}" not in said]
+    if missing:
+        return f"--write did not refuse {name} with {missing}: {said}"
+    if _snapshot(tmp) != before:
+        return f"--write refused {name} but wrote"
+    # As a change would land it: the renderer's output committed beside it.
+    globals()[renderer] = replacement
+    try:
+        _land(tmp)
+        landed = check_tree(tmp)
+    finally:
+        globals()[renderer] = real
+    missing = [want for want in wants if not any(problem.startswith(want) for problem in landed)]
+    if missing:
+        return f"--check passed {name}, its output written to the tree, without {missing}: {landed}"
+    return None
+
+
 def _run_guard_plants(tmp: Path) -> bool:
     for name, renderer, replacement, wants in _guard_plants():
-        _copy_tree_for_selftest(tmp)
-        before = _snapshot(tmp)
-        real = globals()[renderer]
-        globals()[renderer] = replacement
-        try:
-            write_tree(tmp)
-        except SystemExit as refusal:
-            said = str(refusal)
-        else:
-            said = None
-        finally:
-            globals()[renderer] = real
-        missing = [want for want in wants if said is None or f"{WRITE_WOULD_FAIL}{want}" not in said]
-        if missing:
-            print(f"gen-constants --selftest: FAIL — --write did not refuse {name} with {missing}: {said}", file=sys.stderr)
-            return False
-        if _snapshot(tmp) != before:
-            print(f"gen-constants --selftest: FAIL — --write refused {name} but wrote", file=sys.stderr)
-            return False
-        # As a change would land it: the renderer's output committed beside it.
-        globals()[renderer] = replacement
-        try:
-            _land(tmp)
-            landed = check_tree(tmp)
-        finally:
-            globals()[renderer] = real
-        missing = [want for want in wants if not any(problem.startswith(want) for problem in landed)]
-        if missing:
-            print(f"gen-constants --selftest: FAIL — --check passed {name}, its output written to the tree, without "
-                  f"{missing}: {landed}", file=sys.stderr)
+        miss = _guard_miss(tmp, name, renderer, replacement, wants)
+        if miss is not None:
+            print(f"gen-constants --selftest: FAIL — {miss}", file=sys.stderr)
             return False
         print(f"gen-constants --selftest: --write refused a renderer that went wrong, and --check its output — {name}: "
               f"{'; '.join(want[:120] for want in wants)}")
+    _copy_tree_for_selftest(tmp)
+    return True
+
+
+def _mutants() -> list[tuple[str, dict[str, Any], tuple[str, ...]]]:
+    """(a rule of the class rule, deleted: {the global replaced: its
+    replacement}, the guard plants that deletion must turn red). Each plant
+    passes with the rule in place (_run_guard_plants), so a red one here is
+    that rule's doing: a rule no plant needs is a rule no plant tests."""
+    def unless_test_only(function: str) -> Any:
+        real = globals()[function]
+        return lambda relpath, *rest: [] if relpath in TEST_ONLY_RELPATHS else real(relpath, *rest)
+
+    old_tables = {OUTPUT_RELPATHS[lang]: TEST_TABLES[TEST_OUTPUT_RELPATHS[lang]]
+                  for lang in ("go", "python", "ts", "rust")}
+    def keys_only(named: dict[bytes, list[str]]) -> list[tuple[str, str]]:
+        return [(key.hex(), f"the committed fixture key {' and '.join(files)}") for key, files in named.items()]
+
+    shipped_back = "writing the test-key table back into its shipped file"
+    return [
+        ("a shipped output's fixture keys (shipped_key_problems)", {"shipped_key_problems": lambda *a: []},
+         (f"render_go {shipped_back}", "render_go_public writing the test key in halves, over two comment lines",
+          "render_rust writing an untrusted fixture key with a colon between bytes",
+          "render_python_codes writing the revocation-statement key's id in a comment",
+          "render_guide_block writing the test key's id in a code span")),
+        ("the key ids among the fixture keys looked for (fixture_needles)", {"fixture_needles": keys_only},
+         ("render_ts writing the test key's id alone, in a comment",
+          "render_ts_test_keys writing an untrusted fixture key's id in a comment")),
+        ("the test-key tables' leaving the shipped outputs (TEST_TABLES, the shipped outputs' tables again)",
+         {"TEST_TABLES": {**TEST_TABLES, **old_tables}},
+         tuple(f"{renderer} {shipped_back}" for renderer in ("render_go", "render_python", "render_ts", "render_rust"))),
+        ("the test-only outputs' declarations (DECLARED, their entries)",
+         {"DECLARED": {relpath: entry for relpath, entry in DECLARED.items() if relpath not in TEST_ONLY_RELPATHS}},
+         ("render_go_test_keys declaring a constant beside its table",)),
+        ("the test-only outputs' runs of hex digits (hex_run_problems on them)",
+         {"hex_run_problems": unless_test_only("hex_run_problems")},
+         ("render_python_test_keys writing a key no fixture holds in a comment",)),
+        ("the test-only outputs' fixture keys outside their table (fixture_hex_problems)",
+         {"fixture_hex_problems": lambda *a: []},
+         ("render_ts_test_keys writing an untrusted fixture key's id in a comment",
+          "render_go_cmd_test_keys writing the test key in halves outside its table")),
+        ("constants.rs's one cfg(test) link (rust_test_link_problems)", {"rust_test_link_problems": lambda *a: []},
+         ("render_rust without its cfg(test) link to the test keys",)),
+    ]
+
+
+def _run_mutants(tmp: Path) -> bool:
+    """Each rule of _mutants() deleted in turn: every plant it names must then
+    go red, and with the rule back, green (the run before this one)."""
+    plants = {name: (renderer, replacement, wants) for name, renderer, replacement, wants in _guard_plants()}
+    for rule, replaced, targets in _mutants():
+        unknown = [name for name in targets if name not in plants]
+        if unknown:
+            print(f"gen-constants --selftest: FAIL — the deletion of {rule} names no plant {unknown}", file=sys.stderr)
+            return False
+        green = [name for name in targets if _guard_miss(tmp, name, *plants[name], mutant=replaced) is None]
+        if green:
+            print(f"gen-constants --selftest: FAIL — with {rule} deleted, these plants are still caught: {green}",
+                  file=sys.stderr)
+            return False
+        print(f"gen-constants --selftest: deleting {rule} turns {len(targets)} plant(s) red: {'; '.join(targets)}")
     _copy_tree_for_selftest(tmp)
     return True
 
@@ -5811,7 +6338,7 @@ def cmd_selftest() -> int:
         check_only = _check_only_plants()
         if not _run_plants(tmp, both, write_too=True) or not _run_plants(tmp, check_only, write_too=False):
             return 1
-        if not _run_guard_plants(tmp) or not _run_patched_plants(tmp):
+        if not _run_guard_plants(tmp) or not _run_mutants(tmp) or not _run_patched_plants(tmp):
             return 1
         failures = (_write_failure_selftest(tmp) + _literal_selftest() + _canary_selftest()
                     + _canary_plant_selftest() + _subprocess_selftest(tmp))
@@ -5822,7 +6349,8 @@ def cmd_selftest() -> int:
 
     print(f"gen-constants --selftest: ok — a clean tree passes, {len(both)} plants were refused by --check and by "
           f"--write (writing nothing) with their own messages, {len(check_only)} drift plants by --check, "
-          f"{len(_guard_plants())} renderers that went wrong by --write before writing, {len(_patched_plants())} "
+          f"{len(_guard_plants())} renderers that went wrong by --write before writing, the deletion of each of "
+          f"{len(_mutants())} rules of the class rule turns its plants red, {len(_patched_plants())} "
           "replaced readers or pins by both, every escaper reads back, no value reaches a comment and "
           f"{len(_canary_plants())} renderers writing one into a comment are named, and the script run as CI runs it "
           "exits non-zero on a planted fault")
@@ -5845,7 +6373,8 @@ def main(argv: list[str]) -> int:
 
     if args.write:
         write_tree(ROOT)
-        print("gen-constants: wrote go/python/ts/rust constants and the docs/guides/fetch-v1.md block")
+        print("gen-constants: wrote go/python/ts/rust constants, their test-only key tables and the "
+              "docs/guides/fetch-v1.md block")
         return 0
 
     # --check
@@ -5856,8 +6385,9 @@ def main(argv: list[str]) -> int:
         print(f"gen-constants: --check refused the tree, {len(problems)} problem(s) above", file=sys.stderr)
         return 1
     print(f"gen-constants: ok, every generated output and the guide's block match spec/fetch-v1/constants.json, "
-          "each default trust table holds exactly trust.release_keys and each test-key table exactly test_keys, "
-          "nothing else names a default trust list or holds a key, and the "
+          "each default trust table holds exactly trust.release_keys and each test-only output's test-key table "
+          "exactly test_keys, no shipped output holds a fixture key or its key id, nothing else names a default "
+          "trust list or holds a key, and the "
           f"{len(FIXTURE_KEYS)} committed fixture keys (every key file under {FIXTURE_ROOT}) are as FIXTURE_KEYS "
           "names them: the test keys exactly test_keys, none in a default trust list or a channel's own key")
     return 0

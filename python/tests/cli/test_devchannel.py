@@ -16,6 +16,8 @@ from pathlib import Path
 
 import pytest
 
+from _fetch_seams import use_dev_channel_for_tests
+from _fixture_keys import TEST_KEYS
 from chtypes import __main__ as cli
 from chtypes._ocifetch import _channel
 from chtypes._ocifetch import _constants as C
@@ -31,7 +33,7 @@ PINNING = (
 
 @pytest.fixture
 def dev_channel(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    restore = _channel.use_dev_channel_for_tests()
+    restore = use_dev_channel_for_tests()
     for name in (C.ENV_BASES_NAME, C.ENV_TRUSTED_KEYS_NAME, C.ENV_ALLOW_UNSIGNED_NAME):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.delenv(C.ENV_CACHE_NAME, raising=False)
@@ -137,7 +139,7 @@ def test_the_real_cli_speaks_the_dev_channel(tmp_path: Path) -> None:
     overrides = {
         C.ENV_CACHE_NAME: str(cache),
         C.ENV_BASES_NAME: "http://127.0.0.1:9/chtypes/v1",
-        C.ENV_TRUSTED_KEYS_NAME: str(C.TEST_KEYS[0]["ed25519_hex"]),
+        C.ENV_TRUSTED_KEYS_NAME: str(TEST_KEYS[0]["ed25519_hex"]),
         C.ENV_ALLOW_UNSIGNED_NAME: "1",
     }
     code, out, err = real(overrides, "fetch", "26.8", "--offline", "--platform", "linux-amd64")

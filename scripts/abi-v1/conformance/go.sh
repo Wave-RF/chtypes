@@ -29,7 +29,7 @@
 # CHTYPES_ABI<N>_STUBS and CHTYPES_ABI<N>_REPORT are required; without
 # CHTYPES_ABI<N>_STUBS, the test itself skips LOUDLY by name (TestConformance)
 # rather than this script refusing — exactly as every other no-registry test
-# in this repository behaves, so `go test ./...` with no stub directory set
+# in this repository behaves, so `go test -tags chtypes_testseams ./...` with no stub directory set
 # (scripts/check-standalone.sh's own run) still passes, having run nothing
 # for this suite and said so.
 #
@@ -38,6 +38,11 @@
 # change directory itself beyond `cd go`, so a caller's CHTYPES_ABI<N>_STUBS/
 # CHTYPES_ABI<N>_REPORT must be absolute paths (the workflow's own
 # ${{ runner.temp }}-rooted paths already are).
+#
+# Every `go test` here passes `-tags chtypes_testseams` explicitly: the fetch
+# layer's test-only channel selectors (go/internal/ocifetch/seams.go) are
+# compiled only under that tag, and without it this module's tests do not
+# compile.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -66,7 +71,7 @@ cd "$ROOT/go"
 if [ -z "${!STUBS_VAR:-}" ]; then
     # No stubs: nothing stub-backed can run. Keep the old loud, exit-0 shape.
     echo "go.sh: $STUBS_VAR is unset; go test ./internal/abi$MAJOR/... -run TestConformance skips loudly by name"
-    go test "./internal/abi$MAJOR/..." -run TestConformance -v
+    go test -tags chtypes_testseams "./internal/abi$MAJOR/..." -run TestConformance -v
     exit 0
 fi
 
@@ -79,9 +84,9 @@ fi
 # concurrent stub tests (pooled buffers filled from C memory) run under the race detector.
 LOG="$(mktemp "${TMPDIR:-/tmp}/go-stub-census.XXXXXX")"
 trap 'rm -f "$LOG"' EXIT
-echo "go.sh: ABI v$MAJOR: go test -race ./... -count=1 -json ($STUBS_VAR=${!STUBS_VAR})"
+echo "go.sh: ABI v$MAJOR: go test -race -tags chtypes_testseams ./... -count=1 -json ($STUBS_VAR=${!STUBS_VAR})"
 rc=0
-go test -race ./... -count=1 -json >"$LOG" 2>&1 || rc=$?
+go test -race -tags chtypes_testseams ./... -count=1 -json >"$LOG" 2>&1 || rc=$?
 
 echo "go.sh: stub census"
 census_rc=0

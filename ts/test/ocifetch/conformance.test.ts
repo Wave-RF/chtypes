@@ -29,17 +29,18 @@ import type { Readable } from 'node:stream';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { withEnvironment } from '../../src/env.js';
 import { checkInstalled, ensure, fetchSigned, listTags, resolveInstalled } from '../../src/ocifetch/ensure.js';
-import { FIXTURES_REPO_SUFFIX, PREDICATE_TYPE_FIXTURES, PREDICATE_TYPE_GOLDENS, RELEASE_KEYS, TEST_KEYS } from '../../src/ocifetch/constants.gen.js';
+import { FIXTURES_REPO_SUFFIX, PREDICATE_TYPE_FIXTURES, PREDICATE_TYPE_GOLDENS, RELEASE_KEYS } from '../../src/ocifetch/constants.gen.js';
+import { TEST_KEYS } from '../support/fixture-keys.gen.js';
 import { ArtifactMissingError, type FetchV1ErrorCode } from '../../src/ocifetch/errors.js';
 import { hold } from '../../src/ocifetch/hold.js';
 import { readIndexEntries } from '../../src/ocifetch/layout.js';
 import { verifyAndInstallFromLocalBlobs } from '../../src/ocifetch/localverify.js';
 import { readLock, type LockFile } from '../../src/ocifetch/lock.js';
 import { prune, type Superseded } from '../../src/ocifetch/prune.js';
-import { resetRevocationMemoForTests } from '../../src/ocifetch/revocation.js';
+import { resetRevocationMemoForTests, useFetchV1ForTests, useOwnFingerprintForTests, useProdV2ForTests } from '../support/active.js';
 import { resolveBuilds } from '../../src/ocifetch/resolve.js';
 import { type Clock, isPlatformKey, type PlatformKey } from '../../src/ocifetch/types.js';
-import { channelName, useOwnFingerprintForTests, useFetchV1ForTests, useProdV2ForTests } from '../../src/ocifetch/channel.js';
+import { channelName } from '../../src/ocifetch/channel.js';
 
 // This file tests the v1 fetch contract that the ABI v2 dev channel narrows
 // (src/ocifetch/channel.ts): its fixtures name their own registry and key, and

@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
-import { useFetchV1ForTests } from '../../src/ocifetch/channel.js';
+import { useFetchV1ForTests } from '../support/active.js';
 import { CACHE_VERIFIED_RECORD } from '../../src/ocifetch/constants.gen.js';
 import { claim, hold } from '../../src/ocifetch/hold.js';
 import { buildRecord, writeVerifiedRecord } from '../../src/ocifetch/layout.js';

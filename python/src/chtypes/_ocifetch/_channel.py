@@ -31,12 +31,12 @@ are unchanged, and a listing never shows an alias. The fingerprint
 is the generated `CHS_ABI_FINGERPRINT` of the ABI layer (`chtypes._abi2._decls`),
 never a hand-written copy.
 
-The v1 contract itself stays in this package, unchanged, because the fetch-v1
-conformance cases (tests/fixtures/fetch-v1) are its specification and the dev
-channel shares every other rule with it. Only a test run reaches it:
-`use_fetch_v1_for_tests` and `allow_overrides_for_tests` raise anywhere but
-under pytest (the counterpart of Go's `testing.Testing()`), so neither is an
-override a user can reach.
+The v1 contract's rules stay in this package, unchanged, because the
+fetch-v1 conformance cases (tests/fixtures/fetch-v1) are their specification and
+the dev channel and the production channel share every other rule with them.
+This module holds no selector and no state: `active()` returns the dev channel,
+and nothing a user installs can make it return another contract. The test suite
+selects the other contracts from its own files, outside the package.
 """
 
 from __future__ import annotations
@@ -46,7 +46,7 @@ import re
 import sys
 import threading
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Final, Protocol
 
 from chtypes._abi2._decls import CHS_ABI_FINGERPRINT
@@ -69,17 +69,12 @@ __all__ = [
     "active",
     "ahead_of_registry",
     "alias_tag",
-    "allow_overrides_for_tests",
     "channel_name",
     "enforce",
     "ignored_settings_warned",
     "pinning_requested",
     "trusted_keys",
-    "use_own_fingerprint_for_tests",
     "visible",
-    "use_dev_channel_for_tests",
-    "use_fetch_v1_for_tests",
-    "use_prod_v2_for_tests",
 ]
 
 # The dev channel's registry and key (spec/abi-v2/docs.md, rule r6).
@@ -139,8 +134,7 @@ class Channel:
     revocation: bool = False
 
 
-# What a 2.0.0-dev SDK speaks, and what every process speaks unless a test
-# selected another contract.
+# What a 2.0.0-dev SDK speaks: the contract `active()` returns.
 DEV_CHANNEL: Final = Channel(
     name="v2-dev",
     abi=DEV_ABI_GENERATION,
@@ -156,27 +150,11 @@ DEV_CHANNEL: Final = Channel(
     revocation=True,
 )
 
-# The v1 contract the fetch-v1 conformance cases specify, from the generated
-# constants. Only use_fetch_v1_for_tests selects it.
-FETCH_V1_CHANNEL: Final = Channel(
-    name="v1",
-    abi=C.ABI_GENERATION,
-    record_schema=C.SCHEMA_VERSION,
-    root_leaf="v1",
-    subroot="",
-    system_dirs=C.SYSTEM_CACHE_DIRS,
-    bases=C.DEFAULT_BASES,
-    keys=C.RELEASE_KEYS,
-    overridable=True,
-    pinnable=True,
-)
-
 # The production generation-2 channel a 2.0.0 SDK speaks after the lock: the v1
 # contract with v2 values, from the generated constants (docs/guides/fetch-v1.md,
 # "Generation 2 after the lock"). It trusts the release key, honors every
-# override and pin, and has no alias step. NOT the default: only
-# use_prod_v2_for_tests selects it, until the lock change makes it active()'s
-# fallback.
+# override and pin, and has no alias step. NOT the default: nothing in this
+# package selects it until the lock change makes it active()'s fallback.
 PROD_V2_CHANNEL: Final = Channel(
     name=C.PROD_V2_NAME,
     abi=C.PROD_V2_ABI_GENERATION,
@@ -191,19 +169,16 @@ PROD_V2_CHANNEL: Final = Channel(
     revocation=True,
 )
 
-_lock = threading.Lock()
-_current: Channel | None = None
-
 
 def active() -> Channel:
-    """The contract this process fetches under: the dev channel, unless a test
-    selected another."""
-    current = _current
-    return DEV_CHANNEL if current is None else current
+    """The contract this process fetches under: the dev channel, the only one a
+    2.0.0-dev SDK speaks. Every reader in this package looks it up as
+    `_channel.active` each time it reads, never binding the function itself."""
+    return DEV_CHANNEL
 
 
 def channel_name() -> str:
-    """The fetch contract this process speaks: "v2-dev" outside a test run."""
+    """The fetch contract this process speaks: "v2-dev"."""
     return active().name
 
 
@@ -211,78 +186,6 @@ def abi() -> int:
     """The abi a predicate must carry under the active contract, and the
     generation a `Resolved` names."""
     return active().abi
-
-
-def _test_only(what: str) -> None:
-    # A seam opens only while pytest is RUNNING a test: pytest imported AND
-    # PYTEST_CURRENT_TEST set (pytest sets it for each test's setup, call and
-    # teardown, and unsets it between tests). pytest merely being importable,
-    # or imported by a production process, opens nothing; neither does the
-    # variable alone (anyone can export it). Go's equivalent is testing.Testing().
-    if "_pytest" not in sys.modules or not os.environ.get("PYTEST_CURRENT_TEST"):
-        raise RuntimeError(
-            f"chtypes._ocifetch: {what} is test-only; a 2.0.0-dev SDK has no override "
-            "(spec/abi-v2/docs.md, rule r6)"
-        )
-
-
-def _use(channel: Channel) -> Callable[[], None]:
-    global _current
-    with _lock:
-        previous = _current
-        _current = channel
-
-    def restore() -> None:
-        global _current
-        with _lock:
-            _current = previous
-
-    return restore
-
-
-def use_fetch_v1_for_tests() -> Callable[[], None]:
-    """Make this TEST run speak the v1 fetch contract (docs/guides/fetch-v1.md):
-    overrides, locks, schema-1 records and abi-1 predicates. The fetch-v1
-    conformance cases and the v1-protocol tests run under it; every case names
-    its own fixture registry and the test key. Returns the function that
-    restores the previous contract; raises outside a test run."""
-    _test_only("use_fetch_v1_for_tests")
-    return _use(FETCH_V1_CHANNEL)
-
-
-def use_prod_v2_for_tests() -> Callable[[], None]:
-    """Make this TEST run speak the production generation-2 channel
-    (`PROD_V2_CHANNEL`): the v1 contract with abi 2, schema-2 records and the
-    `v2` subroot. Returns the restore function; raises outside a test run."""
-    _test_only("use_prod_v2_for_tests")
-    return _use(PROD_V2_CHANNEL)
-
-
-def allow_overrides_for_tests() -> Callable[[], None]:
-    """Make this TEST run's dev channel honor the base, trust and unsigned
-    overrides, so a test can reach a fixture registry signed with the test key;
-    everything else stays the dev channel's (abi 2, schema-2 records, the v2-dev
-    cache, no pinning). Returns the restore function; raises outside a test run."""
-    _test_only("allow_overrides_for_tests")
-    return _use(replace(DEV_CHANNEL, overridable=True))
-
-
-_FINGERPRINT_HEX = re.compile(r"[0-9a-f]{64}")
-
-
-def use_own_fingerprint_for_tests(fingerprint: str) -> Callable[[], None]:
-    """Make this TEST run's active contract speak `fingerprint` (64 lowercase
-    hex) as the dev channel speaks its own: a version request resolves that
-    fingerprint's alias tag first, and the cache lookups see only records
-    signed with it. The fetch-v1 conformance cases that carry
-    `request.own_fingerprint` run under it, against fixtures that name a
-    fixture fingerprint. Everything else stays the active contract's. Returns
-    the restore function; raises outside a test run or on a fingerprint that is
-    not 64 lowercase hex."""
-    _test_only("use_own_fingerprint_for_tests")
-    if not _FINGERPRINT_HEX.fullmatch(fingerprint):
-        raise ValueError(f"use_own_fingerprint_for_tests: {fingerprint!r} is not 64 lowercase hex")
-    return _use(replace(active(), own_fingerprint=fingerprint))
 
 
 def alias_tag(tag: str, channel: Channel | None = None) -> str | None:
@@ -373,17 +276,9 @@ def _ahead_message(own: str, predicate: object) -> str:
     return message
 
 
-def use_dev_channel_for_tests() -> Callable[[], None]:
-    """Make this TEST run speak the dev channel exactly as a user's process does
-    (undoing either function above, for a test of the dev channel itself).
-    Returns the restore function."""
-    _test_only("use_dev_channel_for_tests")
-    return _use(DEV_CHANNEL)
-
-
 def trusted_keys(channel: Channel | None = None) -> tuple[TrustedKey, ...]:
     """The contract's default trust list: the staging key alone on the dev
-    channel, the release key(s) under the v1 contract."""
+    channel, the release key(s) under the v1 contract and the production one."""
     channel = channel or active()
     return tuple(
         TrustedKey(keyid=k["keyid"], public_key=bytes.fromhex(k["ed25519_hex"]))
@@ -416,21 +311,6 @@ def ignored_settings_warned() -> list[str]:
     """The settings warned about so far, sorted; for tests."""
     with _warn_lock:
         return sorted(_warned)
-
-
-def _forget_warnings_for_tests() -> set[str]:
-    """Forget which settings were warned about, returning the old set; for tests."""
-    global _warned
-    _test_only("_forget_warnings_for_tests")
-    with _warn_lock:
-        old, _warned = _warned, set()
-    return old
-
-
-def _restore_warnings_for_tests(old: set[str]) -> None:
-    global _warned
-    with _warn_lock:
-        _warned = old
 
 
 # ---------------------------------------------------------------- the checks

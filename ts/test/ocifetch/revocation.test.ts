@@ -10,12 +10,11 @@ import { readFileSync } from 'node:fs';
 import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { useFetchV1ForTests, useProdV2ForTests } from '../../src/ocifetch/channel.js';
+import { resetRevocationMemoForTests, setRevocationCheckDeadlineForTests, useFetchV1ForTests, useProdV2ForTests } from '../support/active.js';
 import { ERROR_EXIT_CODES, REVOCATION_CHECK_S } from '../../src/ocifetch/constants.gen.js';
 import { checkInstalled, revocationContext } from '../../src/ocifetch/ensure.js';
 import { ArtifactRevokedError, SourceRetiredError, SourceUnreachableError } from '../../src/ocifetch/errors.js';
 import { goneError } from '../../src/ocifetch/retired.js';
-import { resetRevocationMemoForTests, setRevocationCheckDeadlineForTests } from '../../src/ocifetch/revocation.js';
 import type { Clock, Resolved } from '../../src/ocifetch/types.js';
 
 interface TableRow {

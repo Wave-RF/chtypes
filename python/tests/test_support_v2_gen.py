@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from _fetch_seams import use_prod_v2_for_tests
 from chtypes._ocifetch import _channel
 from chtypes._ocifetch import _constants as C
 
@@ -39,7 +40,7 @@ def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def prod_v2() -> Iterator[None]:
-    restore = _channel.use_prod_v2_for_tests()
+    restore = use_prod_v2_for_tests()
     try:
         yield
     finally:

@@ -46,15 +46,13 @@ import {
   MEDIA_TYPE_MANIFEST,
   PREDICATE_TYPE_ARTIFACT,
   STATEMENT_TYPE,
-  TEST_KEYS,
 } from '../../src/ocifetch/constants.gen.js';
+import { TEST_KEYS } from '../support/fixture-keys.gen.js';
 import {
-  allowOverridesForTests,
-  captureIgnoredForTests,
   DEV_CACHE_DIR,
   ignoredSettingsWarned,
-  useDevChannelForTests,
 } from '../../src/ocifetch/channel.js';
+import { allowOverridesForTests, captureIgnoredForTests, useDevChannelForTests } from '../support/active.js';
 import { cacheRoot } from '../../src/ocifetch/layout.js';
 import { resetSetupForTests } from '../../src/setup.js';
 

@@ -113,18 +113,14 @@ pub const RELEASE_KEYS: &[ReleaseKey] = &[
     ReleaseKey { keyid: "deb275922dbff76e", ed25519_hex: "fdb5f06a8d4c9918d049a5f1748fa2e3b3238c3f2000986d5bb9e31beff778fc" },
 ];
 
-/// A fixture-only ed25519 public key, never in the default trust list.
-pub struct TestKey {
-    pub keyid: &'static str,
-    pub ed25519_hex: &'static str,
-    pub trusted_by_default: bool,
-}
-
-/// Fixture-generator signing keys (tests/fixtures/fetch-v1/test-key/). A
-/// conformance case trusts one only by explicitly naming it.
-pub const TEST_KEYS: &[TestKey] = &[
-    TestKey { keyid: "6c3468e4ec653ac0", ed25519_hex: "b9b314491f92f6c4b93fc69f932164739a619965ed79dbbcea7a4ae2da611ce2", trusted_by_default: false },
-];
+// The fixture keys are generated beside the tests, not here: only a test
+// build compiles them.
+#[cfg(test)]
+#[path = "../../tests/unit/fixture_keys.rs"]
+mod fixture_keys;
+#[cfg(test)]
+#[allow(unused_imports)]
+pub use fixture_keys::*;
 
 pub const RETRY_ATTEMPTS: u32 = 5;
 pub const RETRY_FIRST_WAIT_S: f64 = 4.0;

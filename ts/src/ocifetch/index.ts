@@ -38,7 +38,6 @@ export {
   withNotes,
 } from './ensure.js';
 export type { FetchSignedResult, InstalledCheck } from './ensure.js';
-export { resetRevocationMemoForTests } from './revocation.js';
 export { hold, type HoldState, removedWhileHeld } from './hold.js';
 export { SpellingRefusedError } from './oci.js';
 export { isLine, lineOf, prune, type PruneOptions, type Superseded } from './prune.js';

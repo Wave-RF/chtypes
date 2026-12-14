@@ -99,3 +99,8 @@ linters:
 
 run:
   timeout: 5m
+  # The fetch layer's test-only channel selectors (internal/ocifetch/seams.go)
+  # are compiled only under this tag, and this module's tests do not compile
+  # without it. The tag is named here, never through GOFLAGS.
+  build-tags:
+    - chtypes_testseams

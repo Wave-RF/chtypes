@@ -86,12 +86,6 @@ export const RELEASE_KEYS = [
   { keyid: "deb275922dbff76e", ed25519Hex: "fdb5f06a8d4c9918d049a5f1748fa2e3b3238c3f2000986d5bb9e31beff778fc" },
 ] as const;
 
-// Fixture-only keys. A conformance case trusts one only by explicitly naming
-// it; trustedByDefault is always false and never consulted for real trust.
-export const TEST_KEYS = [
-  { keyid: "6c3468e4ec653ac0", ed25519Hex: "b9b314491f92f6c4b93fc69f932164739a619965ed79dbbcea7a4ae2da611ce2", trustedByDefault: false },
-] as const;
-
 export const RETRY_ATTEMPTS = 5 as const;
 export const RETRY_FIRST_WAIT_S = 4.0 as const;
 export const RETRY_MULTIPLIER = 2.0 as const;

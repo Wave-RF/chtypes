@@ -12,10 +12,10 @@ from pathlib import Path
 import pytest
 
 import chtypes._ocifetch._http as http_module
+from _fetch_seams import fixture_trusted_keys, forget_warnings_for_tests, restore_warnings_for_tests
 from chtypes import FetchOptions, Registry, UsageError
 from chtypes._ocifetch import _channel
 from chtypes._ocifetch import _constants as C
-from chtypes._ocifetch._dsse import fixture_trusted_keys
 
 
 @pytest.fixture(autouse=True)
@@ -69,7 +69,7 @@ def test_registry_refuses_pinning_as_misuse_before_any_request(
 def test_fetch_options_overrides_are_ignored_and_named_once(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
-    old = _channel._forget_warnings_for_tests()
+    old = forget_warnings_for_tests()
     try:
         monkeypatch.setenv(C.ENV_ALLOW_UNSIGNED_NAME, "1")
         fetch = FetchOptions(
@@ -95,4 +95,4 @@ def test_fetch_options_overrides_are_ignored_and_named_once(
         ):
             assert err.count(f"WARNING: {name} is set and IGNORED") == 1, err
     finally:
-        _channel._restore_warnings_for_tests(old)
+        restore_warnings_for_tests(old)

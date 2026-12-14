@@ -13,6 +13,20 @@ documentation = "https://docs.rs/chtypes"
 keywords = ["clickhouse", "types", "schema", "validation", "ffi"]
 categories = ["database", "api-bindings"]
 description = "ClickHouse's own type system, schema validation, DEFAULT/TTL semantics and coercion, per ClickHouse version, over the frozen chs_* C ABI"
+# What the published crate carries: the library and command-line source, the
+# example, and the manifest, lockfile, readme, license and changelog. Nothing
+# under tests/ is packaged: the test suites, their fixtures, and the unit tests
+# and test-only helpers that src/ compiles in only under cfg(test), through
+# #[path], all stay in this repository.
+include = [
+    "/src/**",
+    "/examples/demo.rs",
+    "/Cargo.toml",
+    "/Cargo.lock",
+    "/README.md",
+    "/LICENSE",
+    "/CHANGELOG.md",
+]
 
 [dependencies]
 libloading = "0.8"

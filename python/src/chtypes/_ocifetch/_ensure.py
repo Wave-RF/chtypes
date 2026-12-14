@@ -108,7 +108,6 @@ __all__ = [
     "fetch_signed",
     "list_installed",
     "missing_notes",
-    "reset_revocation_memo_for_tests",
     "resolve_installed",
     "verify_installed",
     "with_notes",
@@ -1732,12 +1731,6 @@ def check_installed(resolved: Resolved, options: Options) -> list[str]:
             raise
         raise typed from e
     return warnings
-
-
-def reset_revocation_memo_for_tests() -> None:
-    """Forget every kept revocation outcome, as a new process would. A conformance
-    runner calls it before every case. Raises outside a test run."""
-    _rev.reset_memo_for_tests()
 
 
 def fetch_signed(repository: str, ref: str, predicate_type: str, options: Options) -> dict:
