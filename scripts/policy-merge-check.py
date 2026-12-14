@@ -307,9 +307,12 @@ scripts/lint-public.sh's one exemption (the literal `runner` segment in its
 LOCAL_PATH_PLACEHOLDERS allowlist) lives inside the script itself, so
 scripts/** already covers it; there is no exemption file outside that glob.
 
-Tests, examples, docs and CHANGELOGs are deliberately NOT protected: the
-protected gates (`checks`) judge them, and `test-counts` catches a test
-removed or turned into a skip. Fixtures that decide an outcome by themselves
+Tests, the tours' source under examples/, docs and CHANGELOGs are
+deliberately NOT protected: the protected gates (`checks`) judge them, and
+`test-counts` catches a test removed or turned into a skip. The tours'
+manifests and lockfiles are the exception, unconditional above: users copy
+and run the tours, so a dependency bump there is reviewed like a binding's.
+Fixtures that decide an outcome by themselves
 are the exception (chtypes#344): tests/fixtures/fetch-v1/**,
 tests/fixtures/api-surface/** and tests/fixtures/abi-v2/stub-census/**, all
 unconditional, above.
@@ -603,6 +606,21 @@ PROTECTED_GLOBS: tuple[ProtectedGlob, ...] = (
     ProtectedGlob("rust/Cargo.toml", "a release input: the crate manifest", dependabot_ecosystem="rust"),
     ProtectedGlob("rust/Cargo.lock", "a release input: the crate dependency lockfile",
                   dependabot_ecosystem="rust"),
+    # The four tours' manifests and lockfiles. Users copy and run the tours,
+    # so a dependency bump there gets the same review as a binding's, and it
+    # is UNCONDITIONAL: no dependabot ecosystem exempts it, since each
+    # ecosystem's conditional pass is proven for its binding's own pair only.
+    # The tours' source stays unprotected; the required `examples` job runs it.
+    ProtectedGlob("examples/go/go.mod", "a tour's dependency manifest: users copy and run the Go tour"),
+    ProtectedGlob("examples/go/go.sum", "a tour's dependency lockfile: users copy and run the Go tour"),
+    ProtectedGlob("examples/python/pyproject.toml",
+                  "a tour's dependency manifest: users copy and run the Python tour"),
+    ProtectedGlob("examples/python/uv.lock", "a tour's dependency lockfile: users copy and run the Python tour"),
+    ProtectedGlob("examples/ts/package.json", "a tour's dependency manifest: users copy and run the TypeScript tour"),
+    ProtectedGlob("examples/ts/pnpm-lock.yaml",
+                  "a tour's dependency lockfile: users copy and run the TypeScript tour"),
+    ProtectedGlob("examples/rust/Cargo.toml", "a tour's dependency manifest: users copy and run the Rust tour"),
+    ProtectedGlob("examples/rust/Cargo.lock", "a tour's dependency lockfile: users copy and run the Rust tour"),
     ProtectedGlob("RELEASING.md", "the release procedure itself"),
     # Configures a required check's own tool, found by a sweep of every
     # ci.yml run: line for --config/-c flags and each tool's name, cross-
@@ -2635,6 +2653,16 @@ def selftest() -> int:
             expect(f"{g.pattern} refuses whatever every binding's api-surface verdict says",
                    decide(**_with(files=one, api_verdicts=dict(all_unchanged), test_counts=equal_counts)),
                    "protected")
+    # A tour's lockfile alone is held even when the binding's own ecosystem is
+    # proven a dependabot patch bump: that proof covers the binding's pair, not
+    # the tour's. A tour's source beside it stays unprotected.
+    expect("a tour-lockfile-only pull request is held, even with the rust ecosystem proven",
+           decide(**_with(pr=_pr(changed_files=1),
+                          files=[{"filename": "examples/rust/Cargo.lock", "status": "modified"}],
+                          dependabot_ecosystem="rust", api_verdicts=dict(all_unchanged), test_counts=equal_counts)),
+           "protected")
+    expect("a tour's source file is not protected (its required job judges it)",
+           decide(**_with(files=[{"filename": "examples/rust/src/main.rs", "status": "modified"}])), None)
     expect("a go test file is the *_test.go exception, not protected (test-counts holds too)",
            decide(**_with(files=[{"filename": "go/chtypes/client_test.go", "status": "modified"}],
                           test_counts=_tc(dict(ALL_SUITE_GOOD), dict(ALL_SUITE_GOOD)))), None)
