@@ -8,6 +8,7 @@ use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 
 use super::constants;
+use super::ensure::shown_text;
 use super::error::{Error, Result, unwritable};
 
 /// Decompress a (possibly multi-frame) zstd stream, enforcing
@@ -47,14 +48,18 @@ pub fn decompress_zstd(compressed: &[u8]) -> Result<Vec<u8>> {
 }
 
 /// Unpack a tar byte stream into `dest` (already an empty temp directory the
-/// caller will rename into place). Refuses anything but regular files and
-/// directories, an absolute path, a `..` component, or a path repeated by a
-/// second entry — each refusal is `ArtifactCorrupt`, matching
-/// `tar-symlink`/`tar-hardlink`/`tar-device`/`tar-abs-path`/`tar-dotdot`/
-/// `tar-duplicate-entry` in the conformance suite.
-pub fn unpack_tar(data: &[u8], dest: &Path) -> Result<()> {
+/// caller will rename into place), and return the relative paths of the
+/// regular files it wrote: the only places the caller may look for the
+/// library. Refuses anything but regular files and directories, an absolute
+/// path, a `..` component, or a path repeated by a second entry — each
+/// refusal is `ArtifactCorrupt`, matching `tar-symlink`/`tar-hardlink`/
+/// `tar-device`/`tar-abs-path`/`tar-dotdot`/`tar-duplicate-entry` in the
+/// conformance suite. An entry's name is printed by [`shown_text`], so a name
+/// carrying a terminal escape never reaches a message as it is.
+pub fn unpack_tar(data: &[u8], dest: &Path) -> Result<HashSet<PathBuf>> {
     let mut archive = tar::Archive::new(data);
     let mut seen = HashSet::new();
+    let mut files = HashSet::new();
     let entries = archive
         .entries()
         .map_err(|e| Error::ArtifactCorrupt(format!("tar: {e}")))?;
@@ -68,7 +73,7 @@ pub fn unpack_tar(data: &[u8], dest: &Path) -> Result<()> {
         if !seen.insert(rel.clone()) {
             return Err(Error::ArtifactCorrupt(format!(
                 "tar entry {} appears more than once",
-                rel.display()
+                shown_path(&rel)
             )));
         }
         let header = entry.header().clone();
@@ -83,27 +88,36 @@ pub fn unpack_tar(data: &[u8], dest: &Path) -> Result<()> {
                 std::fs::create_dir_all(parent).map_err(unwritable(parent))?;
             }
             let mut out_file = std::fs::File::create(&out_path).map_err(unwritable(&out_path))?;
-            std::io::copy(&mut entry, &mut out_file)
-                .map_err(|e| Error::ArtifactCorrupt(format!("writing {}: {e}", rel.display())))?;
+            std::io::copy(&mut entry, &mut out_file).map_err(|e| {
+                Error::ArtifactCorrupt(format!("writing {}: {e}", shown_path(&rel)))
+            })?;
+            files.insert(rel);
             continue;
         }
         return Err(Error::ArtifactCorrupt(format!(
             "tar entry {} has type {:?}; only regular files and directories are allowed",
-            rel.display(),
+            shown_path(&rel),
             header.entry_type()
         )));
     }
-    Ok(())
+    Ok(files)
+}
+
+/// A path from the layer (a tar entry's name, or the library a predicate
+/// names) as a refusal prints it: [`shown_text`] of its text.
+fn shown_path(p: &Path) -> String {
+    shown_text(&p.to_string_lossy())
 }
 
 /// Refuse an absolute path or one with a `..` component; return the path
 /// with any leading `./`/`/` and trailing slash stripped, as the key used
-/// for both the filesystem join and duplicate-entry detection.
-fn safe_relative_path(p: &Path) -> Result<PathBuf> {
+/// for both the filesystem join and duplicate-entry detection. The same rule
+/// finds the library among the unpacked files (`ensure.rs`).
+pub(super) fn safe_relative_path(p: &Path) -> Result<PathBuf> {
     if p.is_absolute() {
         return Err(Error::ArtifactCorrupt(format!(
             "tar entry {} is an absolute path",
-            p.display()
+            shown_path(p)
         )));
     }
     let mut out = PathBuf::new();
@@ -114,13 +128,13 @@ fn safe_relative_path(p: &Path) -> Result<PathBuf> {
             Component::ParentDir => {
                 return Err(Error::ArtifactCorrupt(format!(
                     "tar entry {} contains a '..' component",
-                    p.display()
+                    shown_path(p)
                 )));
             }
             Component::RootDir | Component::Prefix(_) => {
                 return Err(Error::ArtifactCorrupt(format!(
                     "tar entry {} is an absolute path",
-                    p.display()
+                    shown_path(p)
                 )));
             }
         }
