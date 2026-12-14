@@ -835,6 +835,16 @@ func unsignedConfigVariants() []unsignedConfigVariant {
 		}}, message: text(msgConfigABIType)},
 		{name: "library-bytes-negative", n: 14, opts: editMember("library_bytes", -1), message: text(msgConfigBytes)},
 		{name: "library-bytes-bool", n: 15, opts: editMember("library_bytes", true), message: text(msgConfigBytes)},
+		{name: "library-sha256-and-bytes-mismatch", n: 16, layerFetched: true, opts: ArtifactOptions{ConfigEdit: func(d map[string]any) {
+			d["library_sha256"] = otherSHA
+			d["library_bytes"] = d["library_bytes"].(float64) + 1
+		}}, message: func(a PlatformArtifact) string {
+			return fmt.Sprintf("library sha256 %s disagreed with the config blob's %s", a.Predicate.LibrarySHA256, otherSHA)
+		}},
+		{name: "empty-library-sha256", n: 17, opts: editMember("library_sha256", ""),
+			message: text("config blob missing string field library_sha256")},
+		{name: "empty-library", n: 18, opts: editMember("library", ""),
+			message: text("config blob missing string field library")},
 	}
 }
 
@@ -997,7 +1007,33 @@ func buildPinPredicateCases(fs *FileSet) []Case {
 	frozen.Expect.OK = false
 	frozen.Expect.Code = strp("CHTYPES_ARTIFACT_PINNED")
 	frozen.Expect.MessageContains = strp("the signed predicate's version/build 26.9.4.1/20260904.000001 disagreed with the lock's 26.9.4.0/20260904.000000")
+	frozen.Expect.Requests.NoneMatching = []string{"GET .*/blobs/" + art.LayerDesc.Digest, "GET .*/referrers/"}
 	cases = append(cases, frozen)
+
+	// frozen-cached-install-pin-disagrees: the cache already holds this build
+	// (installed through the signed path), and the lock pins its manifest,
+	// layer and bundle under another version and build: --frozen refuses the
+	// pin and never reuses the cached install.
+	cachedArt := buildPlatformArtifact(tree, testKey, "linux-arm64", "26.9.4.3", "20260904.000003", "lts",
+		ArtifactOptions{LibraryContentSeed: "pin-predicate-cached"})
+	cachedLayout := NewLayout("frozen-cached-install-pin-disagrees")
+	copyArtifactIntoLayout(cachedLayout, tree, cachedArt, cachedArt.Predicate.ClickHouseVersion)
+	cachedLayout.SetInstalled(cachedArt.ManifestDesc.Digest)
+	cachedLayout.Flush(fs)
+	cachedPin := pinFor(cachedArt, cachedArt.BundleDigest, "")
+	cachedPin.Version, cachedPin.Build = "26.9.4.2", "20260904.000002"
+	const cachedID = "frozen-cached-install-pin-disagrees"
+	putInputLock(fs, cachedID, Lock3{Schema: 3, ABI: fixtureABI, Platforms: []string{cachedArt.PlatformKey},
+		Requests: map[string]map[string]LockPin{cachedArt.Predicate.ClickHouseVersion: {cachedArt.PlatformKey: cachedPin}}})
+	cached := newCase(cachedID, tree.Name, "file", "http")
+	cached.Request.Spelling = cachedArt.Predicate.ClickHouseVersion
+	cached.Request.Frozen = true
+	cached.Setup.Cache = cachedID
+	cached.Setup.Lock = strp(cachedID)
+	cached.Expect.OK = false
+	cached.Expect.Code = strp("CHTYPES_ARTIFACT_PINNED")
+	cached.Expect.MessageContains = strp("the signed predicate's version/build 26.9.4.3/20260904.000003 disagreed with the lock's 26.9.4.2/20260904.000002")
+	cases = append(cases, cached)
 
 	// signed-predicate-missing-library-sha256: the statement the key signed,
 	// and the config blob, omit library_sha256.
@@ -1014,7 +1050,37 @@ func buildPinPredicateCases(fs *FileSet) []Case {
 	missing.Request.Spelling = art.Predicate.ClickHouseVersion
 	missing.Expect.OK = false
 	missing.Expect.Code = strp("CHTYPES_ARTIFACT_CORRUPT")
+	missing.Expect.MessageContains = strp("signed predicate missing string field library_sha256")
+	missing.Expect.Requests.NoneMatching = []string{"GET .*/blobs/" + art.LayerDesc.Digest}
 	cases = append(cases, missing)
+
+	// signed-predicate-missing-build: the same, for the build.
+	dropBuild := func(d map[string]any) { delete(d, "build") }
+	artB := buildPlatformArtifact(tree, testKey, "linux-arm64", "26.9.4.4", "20260904.000004", "lts",
+		ArtifactOptions{SkipSigning: true, LibraryContentSeed: "pin-predicate-4", ConfigEdit: dropBuild})
+	docB := predicateAsMap(artB.Predicate)
+	dropBuild(docB)
+	subjectB := libraryNameFor(artB.PlatformKey) + "-" + artB.PlatformKey + ".tar.zst"
+	statementB := buildStatement(subjectB, digestHexPart(artB.LayerDesc.Digest), C.PredicateTypes.Artifact, docB)
+	attachSignatureReferrer(tree, artB.ManifestDesc, signBundle(testKey.KeyID, testKey.Private, statementB))
+	tree.PutManifest(artB.Predicate.ClickHouseVersion, ociManifestMediaType, artifactIndexBytes(tree, artB))
+	missingBuild := newCase("signed-predicate-missing-build", tree.Name, "file", "http")
+	missingBuild.Request.Spelling = artB.Predicate.ClickHouseVersion
+	missingBuild.Expect.OK = false
+	missingBuild.Expect.Code = strp("CHTYPES_ARTIFACT_CORRUPT")
+	missingBuild.Expect.MessageContains = strp("signed predicate missing string field build")
+	missingBuild.Expect.Requests.NoneMatching = []string{"GET .*/blobs/" + artB.LayerDesc.Digest}
+	cases = append(cases, missingBuild)
+
+	// resolve-build-signed-predicate-missing-library-sha256: resolve refuses
+	// the same predicate, with the same text.
+	resolveMissing := newCase("resolve-build-signed-predicate-missing-library-sha256", tree.Name, "file", "http")
+	resolveMissing.Request.Spelling = art.Predicate.ClickHouseVersion
+	resolveMissing.Expect.OK = false
+	resolveMissing.Expect.Code = strp("CHTYPES_ARTIFACT_CORRUPT")
+	resolveMissing.Expect.MessageContains = strp("signed predicate missing string field library_sha256")
+	resolveMissing.Expect.Requests.NoneMatching = []string{"GET .*/blobs/" + art.LayerDesc.Digest}
+	cases = append(cases, resolveMissing)
 
 	flushTrees(fs, tree)
 	return cases
