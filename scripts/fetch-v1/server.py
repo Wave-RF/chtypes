@@ -379,9 +379,12 @@ class Handler(BaseHTTPRequestHandler):
         script = load_script(FIXTURES, case_id)
         if script is not None:
             routes = script["second_origin_routes"] if self.origin_label == "second" else script["routes"]
+            # A HEAD asks for what the GET of the same path would answer, so it
+            # takes the GET route's next scripted response.
+            route_method = "GET" if method == "HEAD" else method
             for route in routes:
-                if route["method"] == method and route["path"] == script_path:
-                    resp = self.state.next_response(case_id, self.origin_label, method, script_path, route["responses"])
+                if route["method"] == route_method and route["path"] == script_path:
+                    resp = self.state.next_response(case_id, self.origin_label, route_method, script_path, route["responses"])
                     self._serve_scripted(case, resp)
                     return
 
@@ -718,6 +721,17 @@ def _run_selftest(tmp: Path) -> None:
     tree_dir = tmp / "trees" / "basic" / "v2" / "chtypes" / "v1" / "manifests"
     tree_dir.mkdir(parents=True)
     (tree_dir / "26.8").write_text('{"ok":true}')
+    import hashlib
+
+    blob_bytes = b"blob-bytes\n"
+    blob_name = "sha256:" + hashlib.sha256(blob_bytes).hexdigest()
+    blob_dir = tmp / "trees" / "basic" / "v2" / "chtypes" / "v1" / "blobs"
+    blob_dir.mkdir()
+    (blob_dir / blob_name).write_bytes(blob_bytes)
+    tags_doc = {"name": "chtypes/v1", "tags": ["26.8"]}
+    tags_dir = tmp / "trees" / "basic" / "v2" / "chtypes" / "v1" / "tags"
+    tags_dir.mkdir()
+    (tags_dir / "list").write_text(json.dumps(tags_doc))
 
     http_dir = tmp / "http"
     http_dir.mkdir()
@@ -1107,6 +1121,55 @@ def _run_selftest(tmp: Path) -> None:
                         assert r.status == 200, f"{token_path}: the second origin answered {r.status}"
                 except urllib.error.HTTPError as e:
                     raise AssertionError(f"{token_path}: the second origin asked for the token ({e.code})") from e
+
+        # 11. A blob is served byte for byte, with its own length declared.
+        blob_path = f"/v2/s-no-script/chtypes/v1/blobs/{blob_name}"
+        with get(origin + blob_path) as r:
+            data = r.read()
+            assert r.status == 200, f"blob GET: expected 200, got {r.status}"
+            assert data == blob_bytes, f"blob GET: expected the tree's {len(blob_bytes)} bytes, got {data!r}"
+            assert int(r.headers["Content-Length"]) == len(blob_bytes), (
+                f"blob GET: Content-Length {r.headers['Content-Length']}, want {len(blob_bytes)}"
+            )
+
+        # 12. The tag listing is the tree's own document.
+        with get(f"{origin}/v2/s-no-script/chtypes/v1/tags/list") as r:
+            got = json.loads(r.read())
+            assert got == tags_doc, f"tags/list: expected {tags_doc}, got {got}"
+
+        # 13. HEAD answers the status and headers of the GET and no body, and
+        # the log records it as a HEAD: a manifest and a blob from the tree
+        # (the declared length is the GET's), and a scripted 410.
+        def head(path: str) -> tuple[int, dict[str, str], int]:
+            """One HEAD over a raw socket, read to the end of the connection:
+            the status, the headers, and how many bytes follow them."""
+            with socket.create_connection(("127.0.0.1", port1), timeout=5) as sock:
+                sock.sendall(
+                    f"HEAD {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nUser-Agent: chtypes-go/1.0.0\r\nConnection: close\r\n\r\n".encode()
+                )
+                raw = b""
+                while chunk := sock.recv(65536):
+                    raw += chunk
+            head_text, _, rest = raw.partition(b"\r\n\r\n")
+            lines = head_text.decode("iso-8859-1").split("\r\n")
+            fields = dict(line.split(": ", 1) for line in lines[1:])
+            return int(lines[0].split()[1]), {k.lower(): v for k, v in fields.items()}, len(rest)
+
+        manifest_path = "/v2/s-no-script/chtypes/v1/manifests/26.8"
+        for path, want_status, want_length in (
+            (manifest_path, 200, len(b'{"ok":true}')),
+            (blob_path, 200, len(blob_bytes)),
+            ("/v2/s-gone/chtypes/v1/manifests/26.8", 410, None),
+        ):
+            status, headers, extra = head(path)
+            assert status == want_status, f"HEAD {path}: status {status}, want {want_status}"
+            assert extra == 0, f"HEAD {path}: sent {extra} body bytes, want none"
+            if want_length is not None:
+                length = headers.get("content-length")
+                assert length == str(want_length), f"HEAD {path}: Content-Length {length}, want {want_length}"
+        for path in (manifest_path, blob_path):
+            methods = [e["method"] for e in json.loads(get(f"{origin}/_log/s-no-script").read()) if e["path"] == path]
+            assert methods[-1] == "HEAD", f"HEAD {path}: logged as {methods[-1]}, want HEAD"
     finally:
         srv1.shutdown()
         srv2.shutdown()
