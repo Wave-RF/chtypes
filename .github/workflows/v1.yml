@@ -412,7 +412,7 @@ jobs:
   v1-network:
     name: "v1-network — registry:2 over TLS via the system CA store, through HTTPS_PROXY"
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     # This job needs the local registry:2, a throwaway CA, tinyproxy and (for
     # the binding steps) the package registries, so it does NOT run inside the
     # no-network sandbox that v1-conformance uses (scripts/fetch-v1/sandbox.sh).
@@ -677,6 +677,20 @@ jobs:
           echo "trees: $trees"
           # shellcheck disable=SC2086 # word-splitting the list is the point
           python3 scripts/fetch-v1/push_tree.py --registry registry.test:5443 --repo chtypes/v1 $trees
+      - name: push every tree a fetch-v2 registry-transport case names, to the fetch-v2/chtypes/v1 repository
+        # The fetch-v2 trees hold the same tags as the fetch-v1 trees at other
+        # digests, so they cannot share chtypes/v1: each tree's own v2/chtypes/v1
+        # folder is pushed to fetch-v2/chtypes/v1 on the same registry. The tree
+        # list is derived from the fetch-v2 cases.json the same way.
+        run: |
+          trees=$(python3 -c '
+          import json
+          d = json.load(open("tests/fixtures/fetch-v2/cases.json"))
+          print(" ".join(sorted({"tests/fixtures/fetch-v2/trees/" + c["tree"] for c in d["cases"] if "registry" in c["transports"]})))')
+          echo "trees: $trees"
+          # shellcheck disable=SC2086 # word-splitting the list is the point
+          python3 scripts/fetch-v1/push_tree.py --registry registry.test:5443 --repo chtypes/v1 \
+            --target-repo fetch-v2/chtypes/v1 $trees
       - name: start tinyproxy with logging
         run: |
           sudo install -d -m 755 /var/log/tinyproxy
@@ -738,27 +752,21 @@ jobs:
         env:
           CHTYPES_V1_CONFORMANCE: ${{ github.workspace }}/tests/fixtures/fetch-v1
           CHTYPES_V1_REGISTRY_BASE: https://registry.test:5443/chtypes/v1
+          CHTYPES_V2_CONFORMANCE: ${{ github.workspace }}/tests/fixtures/fetch-v2
+          CHTYPES_V2_REGISTRY_BASE: https://registry.test:5443/fetch-v2/chtypes/v1
           CHTYPES_V1_TOOLCHAIN: registry
           HTTPS_PROXY: http://127.0.0.1:8888
           NO_PROXY: 127.0.0.1,localhost
         run: |
           failed=0
-          run_one() {
-            local b="$1"; shift
-            local raw="$RUNNER_TEMP/report-$b-raw.json" out="$RUNNER_TEMP/report-$b-registry.json"
-            local before; before=$(sudo grep -c CONNECT /var/log/tinyproxy/tinyproxy.log || true)
-            echo "::group::v1-network ($b): conformance runner, registry transport"
-            set +e
-            CHTYPES_V1_REPORT="$raw" "$@"
-            local rc=$?
-            set -e
-            echo "::endgroup::"
-            python3 scripts/fetch-v1/parity.py --write-status "$RUNNER_TEMP/status-$b-registry.json" \
-              --job v1-network --binding "$b" --toolchain registry --exit-code "$rc"
-            local after; after=$(sudo grep -c CONNECT /var/log/tinyproxy/tinyproxy.log || true)
+          # derive_registry <corpus> <binding> <exit code> <raw report> <derived report>:
+          # the report v1-parity reads, from the transport=="registry" rows of
+          # the runner's own. Returns 1, after naming why, when it cannot.
+          derive_registry() {
+            local corpus="$1" b="$2" rc="$3" raw="$4" out="$5"
             if [ ! -s "$raw" ]; then
-              echo "::error::v1-network ($b): the runner wrote no report (exit $rc)" >&2
-              failed=1; return
+              echo "::error::v1-network ($b): the runner wrote no $corpus report (exit $rc)" >&2
+              return 1
             fi
             local n pass nfail
             # A report jq cannot read or derive from fails this binding and
@@ -767,24 +775,43 @@ jobs:
                || ! n=$(jq '.results | length' "$out") \
                || ! pass=$(jq '[.results[] | select(.verdict == "pass")] | length' "$out") \
                || ! [[ "$n" =~ ^[0-9]+$ && "$pass" =~ ^[0-9]+$ ]]; then
-              echo "::error::v1-network ($b): the runner's report is malformed (exit $rc)" >&2
+              echo "::error::v1-network ($b): the runner's $corpus report is malformed (exit $rc)" >&2
               rm -f "$out"
-              failed=1; return
+              return 1
             fi
             nfail=$((n - pass))
-            echo "v1-network ($b): $n registry-transport results, $pass pass, $nfail fail; proxy CONNECTs during the run: $((after - before)) (report only)"
-            echo "- \`$b\`: $n registry results, $pass pass, $nfail fail, proxy CONNECTs $((after - before))" >> "$GITHUB_STEP_SUMMARY"
+            echo "v1-network ($b): $corpus: $n registry-transport results, $pass pass, $nfail fail"
+            echo "- \`$b\` $corpus: $n registry results, $pass pass, $nfail fail" >> "$GITHUB_STEP_SUMMARY"
             if [ "$n" -eq 0 ]; then
-              echo "::error::v1-network ($b): the runner ran zero registry-transport cases (a run that tested nothing is a failure)" >&2
-              failed=1
+              echo "::error::v1-network ($b): the runner ran zero $corpus registry-transport cases (a run that tested nothing is a failure)" >&2
+              return 1
             elif [ "$nfail" -ne 0 ]; then
               jq -r '.results[] | select(.verdict != "pass") | "  \(.id) [\(.transport)]: \(.detail)"' "$out" >&2
-              failed=1
+              return 1
             fi
+          }
+          run_one() {
+            local b="$1"; shift
+            local raw="$RUNNER_TEMP/report-$b-raw.json" out="$RUNNER_TEMP/report-$b-registry.json"
+            local v2raw="$RUNNER_TEMP/v2-report-$b-raw.json" v2out="$RUNNER_TEMP/v2-report-$b-registry.json"
+            local before; before=$(sudo grep -c CONNECT /var/log/tinyproxy/tinyproxy.log || true)
+            echo "::group::v1-network ($b): conformance runner, registry transport"
+            set +e
+            CHTYPES_V1_REPORT="$raw" CHTYPES_V2_REPORT="$v2raw" "$@"
+            local rc=$?
+            set -e
+            echo "::endgroup::"
+            python3 scripts/fetch-v1/parity.py --write-status "$RUNNER_TEMP/status-$b-registry.json" \
+              --job v1-network --binding "$b" --toolchain registry --exit-code "$rc"
+            local after; after=$(sudo grep -c CONNECT /var/log/tinyproxy/tinyproxy.log || true)
+            echo "v1-network ($b): proxy CONNECTs during the run: $((after - before)) (report only)"
+            echo "- \`$b\`: proxy CONNECTs $((after - before))" >> "$GITHUB_STEP_SUMMARY"
+            derive_registry fetch-v1 "$b" "$rc" "$raw" "$out" || failed=1
+            derive_registry fetch-v2 "$b" "$rc" "$v2raw" "$v2out" || failed=1
           }
           echo "### v1-network: registry-transport results per binding" >> "$GITHUB_STEP_SUMMARY"
           if [ "${{ steps.runners.outputs.go }}" = true ]; then
-            run_one go bash -c "cd go && go test -tags chtypes_testseams -count=1 -run '^TestConformanceV1\$' ./internal/ocifetch/"
+            run_one go bash -c "cd go && go test -tags chtypes_testseams -count=1 -run '^(TestConformanceV1|TestConformanceProdV2)\$' ./internal/ocifetch/"
           fi
           if [ "${{ steps.runners.outputs.python }}" = true ]; then
             # the detected repo-root-relative path, "python/" stripped
@@ -803,13 +830,14 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          # One artifact holding every binding's report-<binding>-registry.json
-          # and status-<binding>-registry.json; v1-parity downloads `report-*`
-          # with merge-multiple, so the file names (not the artifact name) are
-          # what keep the bindings apart.
+          # One artifact holding every binding's report-<binding>-registry.json,
+          # v2-report-<binding>-registry.json and status-<binding>-registry.json;
+          # v1-parity downloads `report-*` with merge-multiple, so the file
+          # names (not the artifact name) are what keep the bindings apart.
           name: report-network-registry
           path: |
             ${{ runner.temp }}/report-*-registry.json
+            ${{ runner.temp }}/v2-report-*-registry.json
             ${{ runner.temp }}/status-*-registry.json
           if-no-files-found: ignore
       - name: registry up, fixtures pushed, proxy logging

@@ -52,7 +52,7 @@ enrolled binding uploads, by these names:
     report-<binding>-<toolchain>.json     the fetch-v1 report (CHTYPES_V1_REPORT;
                                           in v1-network, its registry rows only)
     v2-report-<binding>-<toolchain>.json  the fetch-v2 report (CHTYPES_V2_REPORT;
-                                          v1-conformance legs only)
+                                          in v1-network, its registry rows only)
     status-<binding>-<toolchain>.json     the exit-status record:
         {"schema": 1, "job": <job>, "binding": <binding>,
          "toolchain": <toolchain>, "exit": <the runner command's exit status>}
@@ -81,11 +81,11 @@ WHAT "PASS" MEANS, for every enrolled binding:
      stands in for another's), with no extras (a toolchain-leg report is
      never expected to attempt the "registry" transport, so one is never an
      "extra" relative to those reports alone — see point 5);
-  5. every fetch-v1 (case, transport="registry") pair is present, with
-     verdict "pass", in some report for that binding whose toolchain is
-     exactly "registry" (the v1-network job's own report). The fetch-v2
-     registry pairs are run by no leg (v1-network serves the fetch-v1 trees
-     only); this script names how many there are, and judges none of them;
+  5. every (case, transport="registry") pair of each corpus is present, with
+     verdict "pass", in some report of that corpus for that binding whose
+     toolchain is exactly "registry" (the v1-network job's own report; it
+     serves the fetch-v1 trees and the fetch-v2 trees from two repositories
+     on one registry);
   6. no file in the reports directory is one no leg writes;
   7. a toolchain leg's report carries no "registry" row (only the v1-network
      leg's report may), in either corpus;
@@ -160,16 +160,15 @@ class Leg:
         return f"report-{self.binding}-{self.toolchain}.json"
 
     @property
-    def v2_report(self) -> str | None:
-        # v1-network runs the fetch-v1 corpus only.
-        return f"v2-report-{self.binding}-{self.toolchain}.json" if self.job == CONFORMANCE_JOB else None
+    def v2_report(self) -> str:
+        return f"v2-report-{self.binding}-{self.toolchain}.json"
 
     @property
     def status(self) -> str:
         return f"status-{self.binding}-{self.toolchain}.json"
 
     def files(self) -> tuple[str, ...]:
-        return tuple(f for f in (self.report, self.v2_report, self.status) if f)
+        return (self.report, self.v2_report, self.status)
 
 
 def legs_of(binding: str) -> list[Leg]:
@@ -391,21 +390,18 @@ def check_binding(
                 )
             problems += _check_pairs(f"{tag}/{toolchain}", [r], non_registry_required, allow_registry=False)
 
-    if corpus != V1_CORPUS:
-        return problems  # no leg runs the fetch-v2 registry pairs (see point 5 above); a registry row is refused above
-
     network_reports = [r for r in own_reports if r.get("toolchain") == NETWORK_TOOLCHAIN]
     if registry_required and not network_reports:
-        problems.append(f"{binding}: registry-transport cases are required but no report with toolchain "
+        problems.append(f"{tag}: registry-transport cases are required but no report with toolchain "
                          f"{NETWORK_TOOLCHAIN!r} (the v1-network job) was found")
     else:
         for r in network_reports:
             if r.get("cases_sha256") != cases_sha256:
                 problems.append(
-                    f"{binding}/{NETWORK_TOOLCHAIN}: cases_sha256 {r.get('cases_sha256')!r} does not match the "
-                    f"head's cases.json — stale report"
+                    f"{tag}/{NETWORK_TOOLCHAIN}: cases_sha256 {r.get('cases_sha256')!r} does not match the "
+                    f"head's {of_cases} — stale report"
                 )
-        problems += _check_pairs(f"{binding} (registry)", network_reports, registry_required, allow_registry=True)
+        problems += _check_pairs(f"{tag} (registry)", network_reports, registry_required, allow_registry=True)
 
     return problems
 
@@ -458,7 +454,6 @@ def evaluate(
     v2_cases_doc = load_cases(v2_cases_path)
     v2_cases_sha256 = sha256_of(v2_cases_path)
     v2_required_pairs = case_transport_pairs(v2_cases_doc)
-    v2_registry_pairs = sorted(p for p in v2_required_pairs if p[1] == "registry")
 
     enrolled = enrolled_bindings(enrolled_dir)
     lines.append(f"cases.json ({V1_CORPUS}): {len(cases_doc['cases'])} cases, sha256 {cases_sha256}")
@@ -525,8 +520,7 @@ def evaluate(
 
     # 3. The fetch-v2 rows.
     lines.append("")
-    lines.append(f"{V2_CORPUS} reports ({len(v2_registry_pairs)} registry-transport pair(s) are run by no leg "
-                 "and not judged: v1-network serves the fetch-v1 trees only):")
+    lines.append(f"{V2_CORPUS} reports:")
     v2_reports = load_reports(reports_dir, "v2-report-*.json")
     for r in v2_reports:
         if "_parse_error" in r:
@@ -547,14 +541,8 @@ def evaluate(
         lines.append(f"v1-parity: FAIL ({len(all_problems)} problem(s), each named above)")
         return 1, "\n".join(lines), all_problems
     n_legs = sum(len(legs_of(b)) for b in enrolled)
-    # A green check must not read as covering pairs nothing ran: name them.
-    not_run = ""
-    if v2_registry_pairs:
-        ids = ", ".join(cid for cid, _ in v2_registry_pairs)
-        not_run = (f"; {len(v2_registry_pairs)} {V2_CORPUS} registry-transport pair(s) NOT RUN "
-                   f"(no leg pushes the {V2_CORPUS} trees): {ids}")
     lines.append(f"v1-parity: pass ({len(enrolled)} enrolled binding(s), {n_legs} leg(s) exited 0, "
-                 f"every {V1_CORPUS} and {V2_CORPUS} pair judged here passed{not_run})")
+                 f"every {V1_CORPUS} and {V2_CORPUS} pair passed)")
     return 0, "\n".join(lines), []
 
 
@@ -600,9 +588,9 @@ def selftest() -> None:
         cases_sha = sha256_of(cases_path)
         # The fetch-v2 corpus: the same two cases (without b's registry
         # transport), one only it has ("r", as its revocation cases are), and
-        # two multi-letter cases with a registry pair no leg runs, which the
-        # fetch-v1 corpus does not have (so computing the NOT RUN list from
-        # the wrong corpus names different ids).
+        # two multi-letter cases with a registry pair, which the fetch-v1
+        # corpus does not have (so judging the registry pairs against the
+        # wrong corpus names different ids).
         v2_cases_path = tmp / "v2-cases.json"
         v2_cases_doc = {
             "schema": 1,
@@ -662,11 +650,12 @@ def selftest() -> None:
         for leg in all_legs:
             if leg.job == CONFORMANCE_JOB:
                 dump(green, leg.report, report(leg.binding, leg.toolchain, rows(cases_doc, registry=False), cases_sha))
-                assert leg.v2_report
                 dump(green, leg.v2_report,
                      report(leg.binding, leg.toolchain, rows(v2_cases_doc, registry=False), v2_sha))
             else:
                 dump(green, leg.report, report(leg.binding, leg.toolchain, rows(cases_doc, registry=True), cases_sha))
+                dump(green, leg.v2_report,
+                     report(leg.binding, leg.toolchain, rows(v2_cases_doc, registry=True), v2_sha))
             cli_write_status(green / leg.status, leg, 0)
         py_last = legs_of("python")[-2]  # the last of python's toolchain legs
         assert py_last.job == CONFORMANCE_JOB and py_last.toolchain == TOOLCHAINS["python"][-1], py_last
@@ -682,12 +671,8 @@ def selftest() -> None:
         assert out.splitlines()[-1].startswith("v1-parity: pass ("), f"the last line is not the pass verdict:\n{out}"
         assert f"{conf_leg.name}: exit 0" in out and f"{net_leg.name}: exit 0" in out, out
         assert "v1-parity: pass (4 enrolled binding(s), 12 leg(s) exited 0" in out, out
-        assert "2 registry-transport pair(s) are run by no leg" in out, out
+        assert "NOT RUN" not in out and "run by no leg" not in out, out
         assert f"{CONFORMANCE_JOB}: job result success" in out and f"{NETWORK_JOB}: job result success" in out, out
-        last = out.splitlines()[-1]
-        assert last.endswith("; 2 fetch-v2 registry-transport pair(s) NOT RUN (no leg pushes the fetch-v2 trees): "
-                             "reg-one, reg-two)"), (
-            f"the pass line does not name the fetch-v2 registry pairs nothing ran:\n{last}")
         v1_registry_ids = {cid for cid, t in case_transport_pairs(cases_doc) if t == "registry"}
         assert not ({"reg-one", "reg-two"} & v1_registry_ids), "the fetch-v1 corpus must not hold the fetch-v2 ids"
 
@@ -807,7 +792,8 @@ def selftest() -> None:
         plant("network-leg-missing-entirely", remove(*net_leg.files()),
               must=["v1-network (go registry): wrote nothing: no report and no exit-status record"],
               allowed=["v1-network (go registry): wrote nothing",
-                       "go: registry-transport cases are required but no report"])
+                       "go: registry-transport cases are required but no report",
+                       "fetch-v2 go: registry-transport cases are required but no report"])
         plant("unexpected-leg-file",
               lambda d: cli_write_status(d / "status-go-go1.99.x.json", Leg(CONFORMANCE_JOB, "go", "go1.99.x"), 0),
               must=["unexpected file 'status-go-go1.99.x.json': no leg writes it"])
@@ -837,6 +823,16 @@ def selftest() -> None:
               must=["fetch-v2 go/go1.27.x: cases_sha256", "— stale report",
                     "fetch-v2 go/go1.27.x: missing result for case 'r'"],
               allowed=["fetch-v2 go/go1.27.x: cases_sha256", "fetch-v2 go/go1.27.x: missing result for case"])
+
+        # --- the fetch-v2 registry rows, run by the v1-network leg ---
+        plant("v2-registry-row-missing", edit(net_leg.v2_report, lambda doc: doc.update(
+                  results=[x for x in doc["results"] if x["id"] != "reg-one"])),
+              must=["fetch-v2 go (registry): missing result for case 'reg-one' transport 'registry'"])
+        plant("v2-registry-row-failed", edit(net_leg.v2_report, set_verdict("reg-two", "registry", "fail")),
+              must=["fetch-v2 go (registry): case 'reg-two' transport 'registry' did not pass: ['fail']"])
+        plant("v2-network-report-missing", remove(net_leg.v2_report),
+              must=["fetch-v2 go: registry-transport cases are required but no report with toolchain 'registry' "
+                    "(the v1-network job) was found"])
 
         # --- registry rows only the v1-network leg may carry ---
         plant("v1-registry-row-in-toolchain-leg", edit(conf_leg.report, lambda doc: doc["results"].append(
