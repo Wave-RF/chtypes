@@ -32,7 +32,7 @@ import {
   RETRY_MULTIPLIER,
   RETRY_STATUSES,
 } from './constants.gen.js';
-import { activeChannel } from './channel.js';
+import { activeChannel, type Channel } from './channel.js';
 import { ArtifactCorruptError, SourceForbiddenError, SourceUnauthorizedError, SourceUnreachableError } from './errors.js';
 import { goneError, isRetiredStatus, readRetiredBody } from './retired.js';
 import type { Clock } from './types.js';
@@ -65,7 +65,6 @@ export interface RequestOptions {
   /** Sent as `Authorization: Bearer <token>` — only to a host in this exact list. */
   readonly token?: string;
   readonly tokenHosts?: readonly string[];
-  readonly onRequest?: (url: string) => void;
   /**
    * `docs/guides/fetch-v1.md` §7's digest rule: "a listed digest that 404s is
    * a host fault" — on the **last** configured base only, `oci.ts` retries a
@@ -248,11 +247,46 @@ interface RawResponse {
   readonly stream: http.IncomingMessage;
 }
 
+/** What `onRequestForTests` registers: the observer of each request, and where an error it throws goes. */
+interface RequestObserver {
+  readonly request: (method: string, url: string) => void;
+  readonly error: (err: unknown) => void;
+}
+
+/** The request observers a test registered with `onRequestForTests`, keyed by the channel each one watches. */
+const requestObservers = new WeakMap<Channel, RequestObserver>();
+
+/**
+ * Test only: `observer.request` is called with the method and the absolute URL of every request made while
+ * `channel` is the active channel: each attempt, redirect hop and token exchange (`rawRequest`), and each object
+ * read from a `file:` base, as `GET` (`readFileUrl`). It only observes: what it returns is discarded, and when it
+ * throws, the request goes on exactly as it would without it and the error is handed to `observer.error` on a
+ * microtask of its own. `undefined` removes it. Not part of the public API.
+ *
+ * @internal
+ */
+export function onRequestForTests(channel: Channel, observer: RequestObserver | undefined): void {
+  if (observer === undefined) requestObservers.delete(channel);
+  else requestObservers.set(channel, observer);
+}
+
+/** Tells the observer registered for the active channel, if there is one, of one request; nothing else. */
+function observeRequest(method: string, url: string): void {
+  const observer = requestObservers.get(activeChannel());
+  if (observer === undefined) return;
+  try {
+    observer.request(method, url);
+  } catch (err) {
+    queueMicrotask(() => observer.error(err));
+  }
+}
+
 /** One connection attempt with no retry and no redirect following — the unit `requestBuffered`/`requestToSink` build on. */
 function rawRequest(url: URL, method: 'GET' | 'HEAD', callerHeaders: Record<string, string>, signal?: AbortSignal): Promise<RawResponse> {
   // The one place a request is made: manifests, blobs, referrers, tag lists,
   // token exchanges and every redirect hop come through here, so the agent is
   // set here and nowhere else. It replaces any caller-supplied one.
+  observeRequest(method, url.toString());
   const headers: Record<string, string> = {};
   for (const [k, v] of Object.entries(callerHeaders)) if (k.toLowerCase() !== 'user-agent') headers[k] = v;
   headers['user-agent'] = USER_AGENT;
@@ -388,7 +422,6 @@ export async function requestBuffered(startUrl: string, options: RequestOptions)
     let bearerToken: string | undefined;
     let triedAnonToken = false;
     let authDropped = false;
-    options.onRequest?.(url.toString());
     for (;;) {
       let res: RawResponse;
       try {
@@ -523,7 +556,6 @@ export async function requestToSink(
     let bearerToken: string | undefined;
     let triedAnonToken = false;
     let authDropped = false;
-    options.onRequest?.(url.toString());
     for (;;) {
       let res: RawResponse;
       try {
@@ -662,6 +694,7 @@ export async function requestToSink(
  * same verdict a too-large network response gets.
  */
 export async function readFileUrl(url: string, maxBytes: number): Promise<BufferedResult> {
+  observeRequest('GET', url);
   const filePath = fileURLToPath(url);
   try {
     const body = await readFile(filePath);

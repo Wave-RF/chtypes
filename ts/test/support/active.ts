@@ -31,17 +31,29 @@ let deadlineSeconds: number | undefined;
 let memoKey: object | undefined;
 let sink: ((text: string) => void) | undefined;
 let fetchV1: Channel | undefined;
+/** The channel `activeChannel` last composed, and what it was composed from. */
+let composed:
+  | { readonly base: Channel; readonly deadlineSeconds: number | undefined; readonly memoKey: object | undefined; readonly sink: ((text: string) => void) | undefined; readonly channel: Channel }
+  | undefined;
 
-/** The contract this test process fetches under: the dev channel, unless a test selected another. */
+/**
+ * The contract this test process fetches under: the dev channel, unless a test selected another. The same
+ * selection answers the same object, so what is keyed by the channel (`onRequestForTests`) stays keyed to it until
+ * a selector changes it.
+ */
 export function activeChannel(): Channel {
   const base = current ?? DEV_CHANNEL;
   if (deadlineSeconds === undefined && memoKey === undefined && sink === undefined) return base;
-  return {
+  const c = composed;
+  if (c !== undefined && c.base === base && c.deadlineSeconds === deadlineSeconds && c.memoKey === memoKey && c.sink === sink) return c.channel;
+  const channel: Channel = {
     ...base,
     revocationCheckSeconds: deadlineSeconds ?? base.revocationCheckSeconds,
     revocationMemoKey: memoKey ?? base.revocationMemoKey,
     warn: sink ?? base.warn,
   };
+  composed = { base, deadlineSeconds, memoKey, sink, channel };
+  return channel;
 }
 
 /**
