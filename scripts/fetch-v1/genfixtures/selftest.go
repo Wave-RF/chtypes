@@ -22,6 +22,10 @@ func runSelftest(root string) {
 	selftestCacheLayoutsExist()
 	selftestLocationHeaders()
 	selftestBase2ScriptsCanSucceed()
+	selftestRedirectsNamed()
+	selftestRequestPatterns()
+	selftestExpectFitsKind()
+	selftestCallShape()
 	selftestCompareTwoRealVersions()
 	selftestZstdWindowDeclaration()
 
@@ -396,4 +400,129 @@ func selftestZstdWindowDeclaration() {
 		}()
 		patchZstdWindowDescriptor(append([]byte(nil), singleSegment...), 25)
 	}()
+}
+
+// wantProblem fails the selftest unless got is exactly want.
+func wantProblem(check, got, want string) {
+	if got != want {
+		fatalf("selftest: %s: got %q, want %q", check, got, want)
+	}
+}
+
+// selftestRedirectsNamed proves redirectProblem catches a scripted redirect
+// that its case does not name, a name no Location points to, and a name on a
+// script that never redirects; and passes the well-formed pair.
+func selftestRedirectsNamed() {
+	script := &HTTPScript{Routes: []httpRoute{{Method: "GET", Path: "/v2/chtypes/v1/manifests/26.12", Responses: []httpResponse{
+		{Status: intp(302), Headers: map[string]string{"Location": "{second-origin}/v2/s-planted-redirect/x"}},
+	}}}}
+	plain := &HTTPScript{Routes: []httpRoute{{Method: "GET", Path: "/v2/chtypes/v1/manifests/26.12", Responses: []httpResponse{{FromTree: true}}}}}
+
+	c := newCase("planted-redirect", "http-basic", "http")
+	wantProblem("redirect named", redirectProblem(c, script),
+		"case planted-redirect: its http script redirects (302 at GET /v2/chtypes/v1/manifests/26.12) but expect.requests.redirects_followed is empty")
+
+	c.Expect.Requests.RedirectsFollowed = []RedirectTarget{{Origin: "second", Path: "/v2/s-planted-redirect/y"}}
+	wantProblem("redirect target", redirectProblem(c, script),
+		"case planted-redirect: redirects_followed names second /v2/s-planted-redirect/y, which no scripted Location points to")
+
+	c.Expect.Requests.RedirectsFollowed = []RedirectTarget{{Origin: "primary", Path: "/v2/s-planted-redirect/x"}}
+	wantProblem("redirect origin", redirectProblem(c, script),
+		"case planted-redirect: redirects_followed names primary /v2/s-planted-redirect/x, which no scripted Location points to")
+
+	c.Expect.Requests.RedirectsFollowed = []RedirectTarget{{Origin: "second", Path: "/v2/s-planted-redirect/x"}}
+	wantProblem("redirect well formed", redirectProblem(c, script), "")
+
+	c.Transports = []string{"file", "http"}
+	if redirectProblem(c, script) == "" {
+		fatalf("selftest: a redirecting case on more than the http transport was not caught")
+	}
+
+	plainCase := newCase("planted-plain", "http-basic", "http")
+	plainCase.Expect.Requests.RedirectsFollowed = []RedirectTarget{{Origin: "primary", Path: "/v2/s-planted-plain/x"}}
+	if redirectProblem(plainCase, plain) == "" {
+		fatalf("selftest: a redirects_followed entry on a script with no 3xx was not caught")
+	}
+	plainCase.Expect.Requests.RedirectsFollowed = []RedirectTarget{}
+	wantProblem("no redirect", redirectProblem(plainCase, plain), "")
+	wantProblem("no script", redirectProblem(newCase("planted-file", "t", "file"), nil), "")
+}
+
+// selftestRequestPatterns proves requestPatternProblem accepts the four forms
+// a runner reads and refuses anything else, an unclosed group included.
+func selftestRequestPatterns() {
+	c := newCase("planted", "t", "file")
+	c.Expect.Requests.NoneMatching = []string{"GET .*/manifests/(26"}
+	wantProblem("unparseable pattern", requestPatternProblem(c), `case planted: unparseable request pattern "GET .*/manifests/(26"`)
+
+	for _, ok := range []string{
+		"GET .*/blobs/sha256:0a1b", "GET .*/manifests/26.8$", "GET .*/manifests/(?!sha256:)", "never-contacted", "--fp-",
+	} {
+		c.Expect.Requests.NoneMatching = []string{ok}
+		wantProblem("accepted pattern "+ok, requestPatternProblem(c), "")
+	}
+	for _, bad := range []string{"GET .*/a+", "GET /a", "GET .*", "a b", "", "GET .*/manifests/(?!sha256:)$", "^GET .*/a"} {
+		c.Expect.Requests.NoneMatching = []string{bad}
+		if requestPatternProblem(c) == "" {
+			fatalf("selftest: request pattern %q was not refused", bad)
+		}
+	}
+}
+
+// selftestExpectFitsKind proves expectFitsKindProblem refuses a field the
+// call cannot produce, naming the case, the field and the kind.
+func selftestExpectFitsKind() {
+	c := newCase("list-tags-planted", "t", "file")
+	c.Expect.Version = strp("26.8")
+	wantProblem("version on a listing", expectFitsKindProblem(c),
+		"case list-tags-planted: expect.version is set on a list-tags call, which returns no version")
+
+	c = newCase("list-tags-planted", "t", "file")
+	c.Expect.Build = strp("20261001.183455")
+	wantProblem("build on a listing", expectFitsKindProblem(c),
+		"case list-tags-planted: expect.build is set on a list-tags call, which returns no build")
+
+	c = newCase("resolve-build-planted", "t", "file")
+	c.Expect.Build = strp("20261001.183455")
+	wantProblem("build on a resolve", expectFitsKindProblem(c),
+		"case resolve-build-planted: expect.build is set on a resolve-build call, which returns no build")
+
+	c = newCase("goldens-planted", "t", "file")
+	c.Expect.Version = strp("26.8")
+	if expectFitsKindProblem(c) == "" {
+		fatalf("selftest: a version on a goldens call was not refused")
+	}
+
+	c = newCase("line-ok", "t", "file")
+	c.Expect.Version = strp("26.8")
+	c.Expect.Build = strp("20261001.183455")
+	wantProblem("a build on an ensure", expectFitsKindProblem(c), "")
+}
+
+// selftestCallShape proves callShapeProblem refuses request.opens on a case
+// whose id is not an open- id, and auth_on_second_origin on a case that runs
+// on more than the http transport; and passes the well-formed cases.
+func selftestCallShape() {
+	c := newCase("resolve-build-planted", "t", "file")
+	c.Request.Opens = intp(2)
+	wantProblem("opens on a resolve", callShapeProblem(c),
+		"case resolve-build-planted: request.opens is set on a case whose id does not start with open-")
+
+	c = newCase("open-planted", "t", "file")
+	c.Request.Opens = intp(2)
+	wantProblem("opens on an open", callShapeProblem(c), "")
+
+	c = newCase("planted-auth", "t", "http", "file")
+	c.Expect.Requests.AuthOnSecondOrigin = true
+	wantProblem("auth on two transports", callShapeProblem(c),
+		"case planted-auth: expect.requests.auth_on_second_origin is true on a case that also runs on file")
+
+	c = newCase("planted-auth", "t", "http")
+	c.Expect.Requests.AuthOnSecondOrigin = true
+	wantProblem("auth on http alone", callShapeProblem(c), "")
+
+	c = newCase("resolve-installed-planted", "t", "file")
+	c.Expect.Sleeps = []float64{4}
+	wantProblem("sleeps on a resolve-installed", expectFitsKindProblem(c),
+		"case resolve-installed-planted: expect.sleeps is set on a resolve-installed call, which returns no sleeps")
 }

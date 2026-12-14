@@ -4,6 +4,15 @@
     scripts/fetch-v1/push_tree.py --registry registry.test:5443 --repo chtypes/v1 \
         tests/fixtures/fetch-v1/trees/<tree> [<tree> ...]
 
+    scripts/fetch-v1/push_tree.py --registry registry.test:5443 --repo chtypes/v1 \
+        --target-repo fetch-v2/chtypes/v1 tests/fixtures/fetch-v2/trees/<tree> [...]
+
+`--repo` names the repository inside each tree (the tree's `v2/<repo>`
+folder); `--target-repo`, when given, is the repository the registry stores it
+under. The generation-2 corpus's trees hold the same tags as the first
+corpus's at different digests, so they go to a repository of their own on the
+same registry.
+
 The registry-transport conformance cases name different fixture trees (the
 `tree` field of cases.json), all against ONE base URL, so the v1-network job
 must serve every such tree from one repository. A tree is the file layout the
@@ -57,8 +66,8 @@ def upload_blob(base: str, digest: str, data: bytes) -> None:
         raise urllib.error.URLError(f"blob upload answered HTTP {done.status}, not 201")
 
 
-def push_tree(registry: str, repo: str, tree: Path) -> list[str]:
-    base = f"https://{registry}/v2/{repo}"
+def push_tree(registry: str, repo: str, tree: Path, target_repo: str | None = None) -> list[str]:
+    base = f"https://{registry}/v2/{target_repo or repo}"
     root = tree / "v2" / repo
     problems: list[str] = []
     blobs = sorted((root / "blobs").iterdir())
@@ -111,12 +120,16 @@ def main() -> int:
     ap.add_argument(
         "--registry", required=True, help="host:port of the registry (https)"
     )
-    ap.add_argument("--repo", required=True)
+    ap.add_argument("--repo", required=True, help="the repository folder inside each tree (v2/<repo>)")
+    ap.add_argument(
+        "--target-repo",
+        help="the repository to push to, when it is not --repo (default: --repo)",
+    )
     ap.add_argument("trees", nargs="+", type=Path)
     args = ap.parse_args()
     bad = []
     for t in args.trees:
-        probs = push_tree(args.registry, args.repo, t)
+        probs = push_tree(args.registry, args.repo, t, args.target_repo)
         print(
             f"push_tree: {t.name}: {'ok' if not probs else str(len(probs)) + ' problem(s)'}"
         )

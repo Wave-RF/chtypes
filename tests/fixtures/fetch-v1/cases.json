@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "source": {
-    "generator_commit": "cbe660346b3e60a1db2c9f910dc78b0201fb0ce7",
+    "generator_commit": "851878d0a8071b8850e1e3e61da844fb790d9ec3",
     "go_sum_sha256": "e998462ee1660f7d0b42c45fd0e16ddef8c688e81aaa22c466ada3c69565eec9"
   },
   "cases": [
@@ -52,7 +52,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -111,7 +112,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -171,7 +173,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -230,7 +233,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -289,7 +293,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -348,7 +353,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -407,7 +413,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -466,7 +473,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": [],
@@ -525,7 +533,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -584,7 +593,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -643,7 +653,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -702,7 +713,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -760,7 +772,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -818,7 +831,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -877,7 +891,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -936,7 +951,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -995,7 +1011,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -1054,7 +1071,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -1113,7 +1131,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -1172,7 +1191,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -1231,7 +1251,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -1290,7 +1311,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -1349,7 +1371,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -1408,7 +1431,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -1467,7 +1491,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -1528,7 +1553,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -1588,7 +1614,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -1647,7 +1674,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -1706,7 +1734,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -1765,7 +1794,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -1824,7 +1854,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -1883,7 +1914,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -1944,7 +1976,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -2003,7 +2036,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -2062,7 +2096,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -2121,7 +2156,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -2180,7 +2216,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -2239,7 +2276,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -2298,7 +2336,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -2357,7 +2396,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -2416,7 +2456,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -2475,7 +2516,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -2534,7 +2576,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -2593,7 +2636,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -2652,7 +2696,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -2711,7 +2756,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -2770,7 +2816,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -2829,7 +2876,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -2888,7 +2936,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -2947,7 +2996,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -3006,7 +3056,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -3065,7 +3116,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -3124,7 +3176,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -3183,7 +3236,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -3242,7 +3296,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -3301,7 +3356,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -3360,7 +3416,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -3419,7 +3476,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -3478,7 +3536,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -3537,7 +3596,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -3596,7 +3656,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -3655,7 +3716,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -3714,7 +3776,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -3773,7 +3836,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -3832,7 +3896,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -3891,7 +3956,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -3950,7 +4016,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -4009,7 +4076,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -4068,7 +4136,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -4127,7 +4196,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -4186,7 +4256,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -4245,7 +4316,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -4304,7 +4376,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -4363,7 +4436,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -4424,7 +4498,8 @@
           "none_matching": [
             "GET .*/blobs/sha256:1ddff2bf925e1d4a5a7a9e31a2031c8c9a53d9a7ecf401e6a1fae7a9ac1790e0"
           ],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -4485,7 +4560,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -4546,7 +4622,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -4605,7 +4682,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -4664,7 +4742,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -4723,7 +4802,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -4782,7 +4862,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -4841,7 +4922,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -4900,7 +4982,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -4959,7 +5042,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -5018,7 +5102,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -5077,7 +5162,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -5136,7 +5222,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -5195,7 +5282,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -5254,7 +5342,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -5313,7 +5402,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -5372,7 +5462,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -5431,7 +5522,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -5490,7 +5582,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -5549,7 +5642,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -5608,7 +5702,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -5667,7 +5762,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -5726,7 +5822,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -5785,7 +5882,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -5844,7 +5942,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -5903,7 +6002,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -5962,7 +6062,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -6021,7 +6122,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -6080,7 +6182,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -6141,7 +6244,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -6200,7 +6304,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -6261,7 +6366,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -6320,7 +6426,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -6379,7 +6486,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -6438,7 +6546,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -6497,7 +6606,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -6556,7 +6666,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -6615,7 +6726,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -6674,7 +6786,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -6733,7 +6846,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -6792,7 +6906,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -6851,7 +6966,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -6910,7 +7026,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -6969,7 +7086,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -7028,7 +7146,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -7087,7 +7206,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -7146,7 +7266,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -7205,7 +7326,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -7264,7 +7386,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -7323,7 +7446,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -7384,7 +7508,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -7445,7 +7570,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -7506,7 +7632,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -7567,7 +7694,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -7627,7 +7755,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -7686,7 +7815,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -7745,7 +7875,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -7804,7 +7935,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -7867,7 +7999,8 @@
             "GET .*/blobs/sha256:308fd2737616274205a094675bf790c5919e7a391322742c3597b98174b049c1",
             "GET .*/blobs/sha256:090e9f7e340202f9db2498a9c518f746582bc0d4b83bfb7b7ecd1de6d8341f62"
           ],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": "lock-write-all-platforms",
         "tags": null,
@@ -7926,7 +8059,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": "update-re-resolves",
         "tags": null,
@@ -7986,7 +8120,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -8045,7 +8180,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -8104,7 +8240,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -8163,7 +8300,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -8222,7 +8360,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -8281,7 +8420,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -8342,7 +8482,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -8402,7 +8543,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -8462,7 +8604,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -8522,7 +8665,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -8582,7 +8726,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -8640,7 +8785,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -8703,7 +8849,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -8761,7 +8908,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -8819,7 +8967,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -8877,7 +9026,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -8937,7 +9087,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -8997,7 +9148,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -9057,7 +9209,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -9117,7 +9270,13 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": [
+            {
+              "origin": "second",
+              "path": "/v2/s-redirect-cross-origin-drops-auth/chtypes/v1/manifests/26.12"
+            }
+          ]
         },
         "lock_after": null,
         "tags": null,
@@ -9175,7 +9334,13 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": [
+            {
+              "origin": "primary",
+              "path": "/v2/s-redirect-limit/chtypes/v1/manifests/26.12-hop1"
+            }
+          ]
         },
         "lock_after": null,
         "tags": null,
@@ -9239,7 +9404,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -9298,7 +9464,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -9359,7 +9526,8 @@
           "none_matching": [
             "never-contacted"
           ],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -9418,7 +9586,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -9478,7 +9647,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -9538,7 +9708,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -9601,7 +9772,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -9661,7 +9833,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -9724,7 +9897,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -9782,7 +9956,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -9841,7 +10016,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -9900,7 +10076,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -9959,7 +10136,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -10018,7 +10196,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -10077,7 +10256,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -10136,7 +10316,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -10195,7 +10376,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -10254,7 +10436,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -10313,7 +10496,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -10374,7 +10558,8 @@
           "none_matching": [
             "GET .*/manifests/(?!sha256:)"
           ],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -10435,7 +10620,8 @@
           "none_matching": [
             "GET .*/manifests/26.8$"
           ],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -10496,7 +10682,8 @@
           "none_matching": [
             "GET .*/manifests/26.8.14.2$"
           ],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -10560,7 +10747,8 @@
             "GET .*/blobs/sha256:b34583d36bac2f6607347e5d8502889905d0b567ad763691a06df5e8f8b6a789",
             "GET .*/blobs/sha256:4868b0b854a50659a18b19b42ccf58f5d816e8b1186abd5cd146fff5ae63d51e"
           ],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -10638,7 +10826,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -10699,7 +10888,8 @@
           "none_matching": [
             "GET .*/blobs/sha256:583bded76f0cb85b4d1b5cc8d455b29942e4d6d335fd67a92c8c19acce2c02ce"
           ],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -10760,7 +10950,8 @@
           "none_matching": [
             "--fp-"
           ],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -10821,7 +11012,8 @@
           "none_matching": [
             "GET .*/manifests/26.7$"
           ],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -10882,7 +11074,8 @@
           "none_matching": [
             "GET .*/manifests/26.6$"
           ],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -10947,7 +11140,8 @@
           "none_matching": [
             "GET .*/manifests/26.8$"
           ],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -11008,7 +11202,8 @@
           "none_matching": [
             "GET .*/manifests/26.8$"
           ],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -11074,7 +11269,8 @@
           "none_matching": [
             "GET .*/manifests/26.8$"
           ],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -11135,7 +11331,8 @@
           "none_matching": [
             "GET .*/manifests/26.8$"
           ],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -11196,7 +11393,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -11257,7 +11455,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -11318,7 +11517,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -11381,7 +11581,8 @@
           "none_matching": [
             "GET .*/blobs/sha256:583bded76f0cb85b4d1b5cc8d455b29942e4d6d335fd67a92c8c19acce2c02ce"
           ],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -11444,7 +11645,8 @@
           "none_matching": [
             "GET .*/blobs/sha256:583bded76f0cb85b4d1b5cc8d455b29942e4d6d335fd67a92c8c19acce2c02ce"
           ],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -11505,7 +11707,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -11564,7 +11767,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": [
@@ -11626,7 +11830,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": [
@@ -11688,7 +11893,8 @@
         "requests": {
           "max": 1,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -11749,7 +11955,8 @@
           "none_matching": [
             "GET .*/mirror/"
           ],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -11809,7 +12016,8 @@
           "none_matching": [
             "GET .*/manifests/26.8$"
           ],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -11867,7 +12075,8 @@
         "requests": {
           "max": 1,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -11925,7 +12134,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -11983,7 +12193,8 @@
         "requests": {
           "max": 1,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -12041,7 +12252,8 @@
         "requests": {
           "max": 1,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -12109,7 +12321,8 @@
             "GET .*/blobs/sha256:70dbda904396b10eb289fd12d3d4ddbd828b033ba6b84b74234eb1c0251457f1",
             "GET .*/blobs/sha256:a030d7aa24b9929b4bfc97369e73a0ac47559d864a3583e6a04a41067ec0b253"
           ],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -12191,7 +12404,8 @@
             "GET .*/blobs/sha256:30f7bc76b143b59449da914b630ace1ff94f6fcff5e88427592a81f2ba9a75a8",
             "GET .*/blobs/sha256:6ed616abe52510e441dc3d13d38b6c2df3f1908a0aacbc79cc0d0475ff15740e"
           ],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -12272,7 +12486,8 @@
             "GET .*/blobs/sha256:895677e373119d0bd2f3430f6d4535ecfaa3d1098f7209b5c2e8105e1a586263",
             "GET .*/blobs/sha256:af1d5f8650c3f54fe762e9f499bb6f74a46ae3e6bec77c951f40fe249eff5ab3"
           ],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -12346,7 +12561,8 @@
           "none_matching": [
             "GET .*/blobs/sha256:4d04cf0912c37701c6865b66ea78d2763b2e9471fff81c01ac30d3dbb48e9601"
           ],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -12405,7 +12621,8 @@
         "requests": {
           "max": null,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -12464,7 +12681,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -12530,7 +12748,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -12592,7 +12811,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -12690,7 +12910,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -12778,7 +12999,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -12866,7 +13088,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -12953,7 +13176,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -13050,7 +13274,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -13117,7 +13342,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,
@@ -13199,7 +13425,8 @@
         "requests": {
           "max": 0,
           "none_matching": [],
-          "auth_on_second_origin": false
+          "auth_on_second_origin": false,
+          "redirects_followed": []
         },
         "lock_after": null,
         "tags": null,

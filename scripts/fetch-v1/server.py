@@ -59,7 +59,8 @@ reason). The server:
   4. if an http/<case-id>.json script exists, matches (method, exact path)
      against its `routes` (primary origin) or `second_origin_routes`
      (second origin), consuming one scripted response per request in
-     order — the script's own `path` field is the FULL `/v2/...` path
+     order (a HEAD reads the GET route's next response without consuming
+     it, so only a GET moves the script along) — the script's own `path` field is the FULL `/v2/...` path
      (without the `s-<case-id>` segment), e.g. `/v2/chtypes/v1/manifests/
      26.12`, which is what `path[len("/v2/s-"+case_id):]` reconstructs to
      with `/v2` added back;
@@ -238,6 +239,13 @@ class ScriptState:
             self._cursor[key] = min(i + 1, len(responses) - 1)
         return responses[min(i, len(responses) - 1)]
 
+    def peek_response(self, case_id: str, origin: str, method: str, path: str, responses: list[dict]) -> dict:
+        """The response next_response would return, without moving the cursor."""
+        key = (case_id, origin, method, path)
+        with self._lock:
+            i = self._cursor[key]
+        return responses[min(i, len(responses) - 1)]
+
     def log(self, case_id: str, entry: dict[str, Any]) -> None:
         with self._lock:
             self.request_log[case_id].append(entry)
@@ -379,9 +387,15 @@ class Handler(BaseHTTPRequestHandler):
         script = load_script(FIXTURES, case_id)
         if script is not None:
             routes = script["second_origin_routes"] if self.origin_label == "second" else script["routes"]
+            # A HEAD asks for what the GET of the same path would answer, so it
+            # reads the GET route's next scripted response, and leaves it for
+            # the GET: a truncate answered to a HEAD would otherwise be used up
+            # without a short body ever being sent.
+            route_method = "GET" if method == "HEAD" else method
             for route in routes:
-                if route["method"] == method and route["path"] == script_path:
-                    resp = self.state.next_response(case_id, self.origin_label, method, script_path, route["responses"])
+                if route["method"] == route_method and route["path"] == script_path:
+                    take = self.state.peek_response if method == "HEAD" else self.state.next_response
+                    resp = take(case_id, self.origin_label, route_method, script_path, route["responses"])
                     self._serve_scripted(case, resp)
                     return
 
@@ -718,6 +732,17 @@ def _run_selftest(tmp: Path) -> None:
     tree_dir = tmp / "trees" / "basic" / "v2" / "chtypes" / "v1" / "manifests"
     tree_dir.mkdir(parents=True)
     (tree_dir / "26.8").write_text('{"ok":true}')
+    import hashlib
+
+    blob_bytes = b"blob-bytes\n"
+    blob_name = "sha256:" + hashlib.sha256(blob_bytes).hexdigest()
+    blob_dir = tmp / "trees" / "basic" / "v2" / "chtypes" / "v1" / "blobs"
+    blob_dir.mkdir()
+    (blob_dir / blob_name).write_bytes(blob_bytes)
+    tags_doc = {"name": "chtypes/v1", "tags": ["26.8"]}
+    tags_dir = tmp / "trees" / "basic" / "v2" / "chtypes" / "v1" / "tags"
+    tags_dir.mkdir()
+    (tags_dir / "list").write_text(json.dumps(tags_doc))
 
     http_dir = tmp / "http"
     http_dir.mkdir()
@@ -813,6 +838,24 @@ def _run_selftest(tmp: Path) -> None:
         )
     )
 
+    (http_dir / "truncated-head.json").write_text(
+        json.dumps(
+            {
+                "schema": 1,
+                "id": "truncated-head",
+                "tree": "basic",
+                "routes": [
+                    {
+                        "method": "GET",
+                        "path": "/v2/chtypes/v1/manifests/26.8",
+                        "responses": [{"truncate": 5, "from_tree": True}, {"from_tree": True}],
+                    }
+                ],
+                "second_origin_routes": [],
+            }
+        )
+    )
+
     (http_dir / "truncated-chunked.json").write_text(
         json.dumps(
             {
@@ -868,7 +911,12 @@ def _run_selftest(tmp: Path) -> None:
                             "code": None,
                             "sleeps": [],
                             "warnings": [],
-                            "requests": {"max": None, "none_matching": [], "auth_on_second_origin": False},
+                            "requests": {
+                                "max": None,
+                                "none_matching": [],
+                                "auth_on_second_origin": False,
+                                "redirects_followed": [],
+                            },
                             "lock_after": None,
                         },
                     }
@@ -880,6 +928,7 @@ def _run_selftest(tmp: Path) -> None:
                         "gone",
                         "gated",
                         "truncated",
+                        "truncated-head",
                         "truncated-chunked",
                         *token_cases,
                     )
@@ -1102,6 +1151,68 @@ def _run_selftest(tmp: Path) -> None:
                         assert r.status == 200, f"{token_path}: the second origin answered {r.status}"
                 except urllib.error.HTTPError as e:
                     raise AssertionError(f"{token_path}: the second origin asked for the token ({e.code})") from e
+
+        # 11. A blob is served byte for byte, with its own length declared.
+        blob_path = f"/v2/s-no-script/chtypes/v1/blobs/{blob_name}"
+        with get(origin + blob_path) as r:
+            data = r.read()
+            assert r.status == 200, f"blob GET: expected 200, got {r.status}"
+            assert data == blob_bytes, f"blob GET: expected the tree's {len(blob_bytes)} bytes, got {data!r}"
+            assert int(r.headers["Content-Length"]) == len(blob_bytes), (
+                f"blob GET: Content-Length {r.headers['Content-Length']}, want {len(blob_bytes)}"
+            )
+
+        # 12. The tag listing is the tree's own document.
+        with get(f"{origin}/v2/s-no-script/chtypes/v1/tags/list") as r:
+            got = json.loads(r.read())
+            assert got == tags_doc, f"tags/list: expected {tags_doc}, got {got}"
+
+        # 13. HEAD answers the status and headers of the GET and no body, and
+        # the log records it as a HEAD: a manifest and a blob from the tree
+        # (the declared length is the GET's), and a scripted 410.
+        def head(path: str) -> tuple[int, dict[str, str], int]:
+            """One HEAD over a raw socket, read to the end of the connection:
+            the status, the headers, and how many bytes follow them."""
+            with socket.create_connection(("127.0.0.1", port1), timeout=5) as sock:
+                sock.sendall(
+                    f"HEAD {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nUser-Agent: chtypes-go/1.0.0\r\nConnection: close\r\n\r\n".encode()
+                )
+                raw = b""
+                while chunk := sock.recv(65536):
+                    raw += chunk
+            head_text, _, rest = raw.partition(b"\r\n\r\n")
+            lines = head_text.decode("iso-8859-1").split("\r\n")
+            fields = dict(line.split(": ", 1) for line in lines[1:])
+            return int(lines[0].split()[1]), {k.lower(): v for k, v in fields.items()}, len(rest)
+
+        manifest_path = "/v2/s-no-script/chtypes/v1/manifests/26.8"
+        for path, want_status, want_length in (
+            (manifest_path, 200, len(b'{"ok":true}')),
+            (blob_path, 200, len(blob_bytes)),
+            ("/v2/s-gone/chtypes/v1/manifests/26.8", 410, None),
+        ):
+            status, headers, extra = head(path)
+            assert status == want_status, f"HEAD {path}: status {status}, want {want_status}"
+            assert extra == 0, f"HEAD {path}: sent {extra} body bytes, want none"
+            if want_length is not None:
+                length = headers.get("content-length")
+                assert length == str(want_length), f"HEAD {path}: Content-Length {length}, want {want_length}"
+        for path in (manifest_path, blob_path):
+            methods = [e["method"] for e in json.loads(get(f"{origin}/_log/s-no-script").read()) if e["path"] == path]
+            assert methods[-1] == "HEAD", f"HEAD {path}: logged as {methods[-1]}, want HEAD"
+
+        # 14. A HEAD reads a GET route's next scripted response without using
+        # it up: with [truncate, whole], HEAD (twice) then GET still gets the
+        # short body, and the next GET the whole one.
+        th_path = "/v2/s-truncated-head/chtypes/v1/manifests/26.8"
+        for _ in range(2):
+            status, _headers, extra = head(th_path)
+            assert status == 200 and extra == 0, f"HEAD {th_path}: status {status}, {extra} body bytes"
+        declared, data = read_declared(th_path)
+        assert len(data) < declared, "a HEAD used up the scripted truncate: the GET was sent a whole body"
+        assert data == b'{"ok"', f"truncate after HEADs sent {data!r}, not the first 5 bytes"
+        declared, data = read_declared(th_path)
+        assert len(data) == declared == len(b'{"ok":true}'), "the second GET after HEADs was not whole"
     finally:
         srv1.shutdown()
         srv2.shutdown()

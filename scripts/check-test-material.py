@@ -403,6 +403,11 @@ HOOK_ALLOWLIST: dict[str, dict[str, tuple[str, str]]] = {
         "asyncCallsForTest": (
             "an observer of each native call's return, and a drain of calls in flight",
             "ts/src/cancel.ts:89-98, called at :152 after the call returned"),
+        "onRequestForTests": (
+            "an observer called with the method and URL of each request made while its channel is the active one",
+            "ts/src/ocifetch/http.ts:250-282 (a WeakMap of observers keyed by channel), called at :289 (rawRequest) "
+            "and :697 (readFileUrl) before the request is made, its return value discarded and an error it throws "
+            "handed back on a microtask, never changing the request"),
     },
     "rust": {},
 }

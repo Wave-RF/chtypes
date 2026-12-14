@@ -16,12 +16,14 @@ package ocifetch
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -142,11 +144,48 @@ type confRequestsExpect struct {
 	Max                *int     `json:"max"`
 	NoneMatching       []string `json:"none_matching"`
 	AuthOnSecondOrigin bool     `json:"auth_on_second_origin"`
+	// RedirectsFollowed names places the case's redirects lead; each must show
+	// in the registry's own request log. A nil list is a corpus that does not
+	// say, and is refused (an empty list says there is none).
+	RedirectsFollowed []confRedirect `json:"redirects_followed"`
+}
+
+// confRedirect is one place a redirect leads: the origin ("primary" or
+// "second") and the path as the registry logs it.
+type confRedirect struct {
+	Origin string `json:"origin"`
+	Path   string `json:"path"`
+}
+
+// confSource is the corpus's own provenance record; the runner reads none of it.
+type confSource struct {
+	GeneratorCommit string `json:"generator_commit"`
+	GoSumSHA256     string `json:"go_sum_sha256"`
 }
 
 type casesFile struct {
 	Schema int        `json:"schema"`
+	Source confSource `json:"source"`
 	Cases  []confCase `json:"cases"`
+}
+
+// decodeCorpus decodes cases.json into v with this runner's own decoder: a
+// repeated key is refused (as everywhere in this package), and so is a key the
+// structs above do not declare, at any depth. Only each case's env is a free
+// map. The runner never takes a key it does not implement on trust.
+func decodeCorpus(raw []byte, v any) error {
+	if err := checkNoDuplicateKeys(raw); err != nil {
+		return err
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return fmt.Errorf("trailing data after the corpus")
+	}
+	return nil
 }
 
 type reportResult struct {
@@ -170,7 +209,7 @@ func TestConformanceV1(t *testing.T) {
 	// This package's tests run under the v1 fetch contract (main_test.go):
 	// the cases are its specification. The ABI v2 dev channel narrows it, and
 	// its own rules (r5, r6) are TestDevChannel* in this package.
-	runConformance(t, confRun{envFixtures: "CHTYPES_V1_CONFORMANCE", envReport: "CHTYPES_V1_REPORT", channel: "v1"})
+	runConformance(t, confRun{envFixtures: "CHTYPES_V1_CONFORMANCE", envReport: "CHTYPES_V1_REPORT", envRegistry: envRegistryBaseV1, channel: "v1"})
 	// The runner's own guards, planted, as subtests: they run wherever this
 	// test runs its corpus, and never where it skipped.
 	runConformancePlants(t)
@@ -186,13 +225,14 @@ func TestConformanceProdV2(t *testing.T) {
 		t.Skip("CHTYPES_V2_CONFORMANCE is not set; skipping the production-v2 conformance suite (docs/guides/fetch-v1.md §10)")
 	}
 	defer UseProdV2ForTests()()
-	runConformance(t, confRun{envFixtures: "CHTYPES_V2_CONFORMANCE", envReport: "CHTYPES_V2_REPORT", channel: ProdV2Name, subroot: ProdV2CacheDir})
+	runConformance(t, confRun{envFixtures: "CHTYPES_V2_CONFORMANCE", envReport: "CHTYPES_V2_REPORT", envRegistry: envRegistryBaseV2, channel: ProdV2Name, subroot: ProdV2CacheDir})
 }
 
 // confRun is one conformance run: which corpus, which report, which channel.
 type confRun struct {
 	envFixtures string
 	envReport   string
+	envRegistry string // names the registry the registry transport reads
 	channel     string // the ChannelName() the run must be under
 	subroot     string // where an explicit cache directory's layout lives
 }
@@ -207,7 +247,17 @@ type confT interface {
 	Fatalf(format string, args ...any)
 	Skipf(format string, args ...any)
 	TempDir() string
+	Cleanup(func())
 }
+
+// Two points a plant subtest replaces, each the real one otherwise.
+// confCheckInstalled is the check_installed call the registry-open driver
+// makes. confSystemDirProbe, when set, runs after the system directories are
+// read-only and before the call, and an error from it is the call's.
+var (
+	confCheckInstalled = CheckInstalled
+	confSystemDirProbe func(systemDirs []string) error
+)
 
 // confCaseFunc runs one (case, transport) pair and returns its row.
 type confCaseFunc func(t confT, fixturesDir, subroot string, port, port2 int, registryBase string, c confCase, transport string) reportResult
@@ -224,9 +274,13 @@ type confInputs struct {
 	keepRow func(reportResult) bool
 }
 
-// envRegistryBase is set only by the v1-network and staging jobs: the
-// registry transport is opt-in, and runs only where this names a registry.
-const envRegistryBase = "CHTYPES_V1_REGISTRY_BASE"
+// The registry transport is opt-in, and runs only where the variable of the
+// corpus's generation names a registry: each corpus has its own, since the two
+// are published as different repositories.
+const (
+	envRegistryBaseV1 = "CHTYPES_V1_REGISTRY_BASE"
+	envRegistryBaseV2 = "CHTYPES_V2_REGISTRY_BASE"
+)
 
 func runConformance(t confT, run confRun) {
 	fixturesDir := os.Getenv(run.envFixtures)
@@ -236,12 +290,12 @@ func runConformance(t confT, run confRun) {
 	in := confInputs{
 		fixturesDir:  fixturesDir,
 		reportPath:   os.Getenv(run.envReport),
-		registryBase: os.Getenv(envRegistryBase),
+		registryBase: os.Getenv(run.envRegistry),
 		notRun:       map[string]string{},
 	}
 	if in.registryBase == "" {
-		// the v1-network job produces registry-transport results separately
-		in.notRun["registry"] = envRegistryBase + " is not set"
+		// registry-transport results come from a run that names a registry
+		in.notRun["registry"] = run.envRegistry + " is not set"
 	}
 	runCorpus(t, run, in)
 }
@@ -267,11 +321,14 @@ func runCorpus(t confT, run confRun, in confInputs) {
 	casesSHA256 := hex.EncodeToString(sum[:])
 
 	var cf casesFile
-	if err := strictUnmarshal(raw, &cf); err != nil {
+	if err := decodeCorpus(raw, &cf); err != nil {
 		t.Fatalf("parsing cases.json: %v", err)
 	}
 	if len(cf.Cases) == 0 {
 		t.Fatalf("cases.json names zero cases")
+	}
+	if err := checkCorpusShape(cf.Cases); err != nil {
+		t.Fatalf("%v", err)
 	}
 
 	// Which pairs this run must produce a row for is settled before any runs:
@@ -645,7 +702,7 @@ func expandBase(template, transport, fixturesDir, tree, caseID, registryBase str
 		return out, nil
 	case "registry":
 		if registryBase == "" {
-			return "", fmt.Errorf("registry transport requested with no CHTYPES_V1_REGISTRY_BASE set")
+			return "", fmt.Errorf("registry transport requested with no registry base set")
 		}
 		return strings.ReplaceAll(template, "{base}", registryBase), nil
 	default:
@@ -660,6 +717,20 @@ func runOneCase(t confT, fixturesDir, subroot string, port, port2 int, registryB
 	// Every case starts as a new process would: no kept revocation outcome
 	// (the cases reuse manifests across cache directories).
 	ResetRevocationMemoForTests()
+
+	// What the case asks of the call is read before the call: a request
+	// pattern that does not parse, or an expectation the call cannot produce,
+	// fails the row whether or not any request is made.
+	patterns, perr := parseRequestPatterns(c.Expect.Requests.NoneMatching)
+	if perr != nil {
+		row.Verdict, row.Detail = "fail", perr.Error()
+		return row
+	}
+	kind := callKind(c)
+	if detail := checkExpectFitsKind(c.Expect, kind); detail != "" {
+		row.Verdict, row.Detail = "fail", detail
+		return row
+	}
 
 	bases := make([]string, 0, len(c.Request.Bases))
 	for _, tmpl := range c.Request.Bases {
@@ -713,6 +784,25 @@ func runOneCase(t confT, fixturesDir, subroot string, port, port2 int, registryB
 	// blobs, for every one of this case's cache/system directories.
 	for _, dir := range append([]string{layoutDir}, systemDirs...) {
 		if err := preInstallFromDir(dir, preInstallKeys); err != nil {
+			row.Verdict, row.Detail = "fail", err.Error()
+			return row
+		}
+	}
+
+	// A system directory is read-only to the call: no binding may write into
+	// one. The write bit comes back when the pair is over, ahead of the
+	// temporary directory's removal (a cleanup registered after the first
+	// TempDir call runs before that removal).
+	for _, dir := range systemDirs {
+		if err := setTreeReadOnly(dir, true); err != nil {
+			row.Verdict, row.Detail = "fail", fmt.Sprintf("making the system directory read-only: %v", err)
+			return row
+		}
+		dir := dir
+		t.Cleanup(func() { _ = setTreeReadOnly(dir, false) })
+	}
+	if confSystemDirProbe != nil {
+		if err := confSystemDirProbe(systemDirs); err != nil {
 			row.Verdict, row.Detail = "fail", err.Error()
 			return row
 		}
@@ -831,8 +921,8 @@ func runOneCase(t confT, fixturesDir, subroot string, port, port2 int, registryB
 	var pruned []Superseded
 	var runErr error
 
-	switch {
-	case c.Request.Opens != nil:
+	switch kind {
+	case kindOpen:
 		// The registry-open driver (docs/guides/fetch-v1.md §10): the two calls
 		// a registry makes before it loads a build, resolve_installed then
 		// check_installed, N times in one process; the last open is judged and
@@ -846,8 +936,12 @@ func runOneCase(t confT, fixturesDir, subroot string, port, port2 int, registryB
 			if ferr == nil {
 				warnings = append(warnings, resolved.Warnings...)
 				var w []string
-				w, ferr = CheckInstalled(ctx, resolved, opts)
-				warnings = append(warnings, w...)
+				w, ferr = confCheckInstalled(ctx, resolved, opts)
+				// A failed check contributes no warnings; the opens before
+				// it, and this open's resolve, still count.
+				if ferr == nil {
+					warnings = append(warnings, w...)
+				}
 			}
 			runErr = ferr
 			if ferr == nil {
@@ -856,17 +950,17 @@ func runOneCase(t confT, fixturesDir, subroot string, port, port2 int, registryB
 				resolvedVersion, resolvedBuild = &resolved.Version, &resolved.Build
 			}
 		}
-	case strings.HasPrefix(c.ID, "resolve-build-"):
+	case kindResolveBuild:
 		// What a request resolves to on every platform, never a layer
 		// (docs/guides/fetch-v1.md §10).
 		resolutions, warnings, runErr = Resolve(ctx, c.Request.Spelling, opts)
-	case strings.HasPrefix(c.ID, "prune-"):
+	case kindPrune:
 		p := PruneOptions{Keep: c.Request.Prune.Keep, DryRun: c.Request.Prune.DryRun}
 		if c.Request.Prune.Line != nil {
 			p.Line = *c.Request.Prune.Line
 		}
 		pruned, runErr = Prune(opts, p)
-	case strings.HasPrefix(c.ID, "goldens-"):
+	case kindGoldens:
 		// request.spelling is the SUBJECT (a platform manifest); FetchSigned
 		// itself discovers its goldens referrers, verifies each and returns
 		// the highest revision (docs/guides/fetch-v1.md §9).
@@ -877,7 +971,7 @@ func runOneCase(t confT, fixturesDir, subroot string, port, port2 int, registryB
 			resolvedManifest, resolvedLibrarySHA256 = string(signed.Digests.Manifest), hex.EncodeToString(sum[:])
 			warnings = signed.Warnings
 		}
-	case strings.HasPrefix(c.ID, "fixtures-"):
+	case kindFixtures:
 		// The fixtures repository is a sibling path under the same base
 		// (FixturesRepoSuffix), reached directly by digest — no referrer
 		// indirection, unlike goldens.
@@ -888,11 +982,11 @@ func runOneCase(t confT, fixturesDir, subroot string, port, port2 int, registryB
 			resolvedManifest, resolvedLibrarySHA256 = string(signed.Digests.Manifest), hex.EncodeToString(sum[:])
 			warnings = signed.Warnings
 		}
-	case strings.HasPrefix(c.ID, "list-tags-"):
+	case kindListTags:
 		// The listing (docs/guides/fetch-v1.md §10): what `chtypes list`
 		// names as published, from the registry's tags/list.
 		listedTags, runErr = ListTags(ctx, opts)
-	case strings.HasPrefix(c.ID, "resolve-installed-"):
+	case kindResolveInstalled:
 		// The cache-only seam entry (docs/guides/fetch-v1.md §10): a miss is
 		// reported as CHTYPES_ARTIFACT_MISSING, the code --offline gives.
 		resolved, ferr := ResolveInstalled(Request{Spelling: c.Request.Spelling, Platform: c.Request.Platform}, c.Request.Platform, opts)
@@ -959,7 +1053,7 @@ func runOneCase(t confT, fixturesDir, subroot string, port, port2 int, registryB
 	reqMu.Lock()
 	reqSnapshot := append([]string(nil), reqTexts...)
 	reqMu.Unlock()
-	if detail := checkRequests(c.Expect.Requests, reqSnapshot, sawAuthOnSecondOrigin); detail != "" {
+	if detail := checkRequests(c.Expect.Requests, patterns, reqSnapshot, sawAuthOnSecondOrigin); detail != "" {
 		row.Verdict, row.Detail = "fail", detail
 		return row
 	}
@@ -968,13 +1062,17 @@ func runOneCase(t confT, fixturesDir, subroot string, port, port2 int, registryB
 	// binding's runner reads: what was served, not what this process believes
 	// it asked for.
 	if transport == "http" {
-		logged, authOnSecond, err := serverRequestLog(port, c.ID)
+		entries, err := serverRequestLog(port, c.ID)
 		if err != nil {
 			row.Verdict, row.Detail = "fail", "reading the registry's request log: "+err.Error()
 			return row
 		}
-		if detail := checkRequests(c.Expect.Requests, logged, authOnSecond); detail != "" {
+		if detail := checkRequests(c.Expect.Requests, patterns, entries.lines(), entries.authOnSecondOrigin()); detail != "" {
 			row.Verdict, row.Detail = "fail", "registry log: "+detail
+			return row
+		}
+		if detail := checkRedirectsFollowed(c.Expect.Requests.RedirectsFollowed, entries); detail != "" {
+			row.Verdict, row.Detail = "fail", detail
 			return row
 		}
 	}
@@ -1022,13 +1120,16 @@ func preInstallFromDir(dir string, trustedKeys []ed25519.PublicKey) error {
 		return err
 	}
 	var doc struct {
-		Installed []string `json:"installed"`
+		Installed *[]string `json:"installed"`
 	}
 	if uerr := strictUnmarshal(data, &doc); uerr != nil {
 		return fmt.Errorf("parsing %s/installed.json: %w", dir, uerr)
 	}
+	if doc.Installed == nil {
+		return fmt.Errorf("%s/installed.json has no \"installed\" key", dir)
+	}
 	l := newLayout(dir, false)
-	for _, digestStr := range doc.Installed {
+	for _, digestStr := range *doc.Installed {
 		if err := installPreseededByDigest(l, Digest(digestStr), trustedKeys); err != nil {
 			return fmt.Errorf("pre-installing %s from %s/installed.json: %w", digestStr, dir, err)
 		}
@@ -1182,14 +1283,14 @@ func compareOutcome(expect confExpect, runErr error, version, build *string, man
 // redirect — §10's "GET /_log/s-<id>" need, served here by an OnRequest
 // hook instead, which also works for the file transport, which has no such
 // endpoint).
-func checkRequests(expect confRequestsExpect, reqTexts []string, sawAuthOnSecondOrigin bool) string {
+func checkRequests(expect confRequestsExpect, patterns []requestPattern, reqTexts []string, sawAuthOnSecondOrigin bool) string {
 	if expect.Max != nil && len(reqTexts) > *expect.Max {
 		return fmt.Sprintf("made %d requests, want at most %d: %v", len(reqTexts), *expect.Max, reqTexts)
 	}
-	for _, pattern := range expect.NoneMatching {
+	for _, pattern := range patterns {
 		for _, text := range reqTexts {
-			if noneMatchingViolated(pattern, text) {
-				return fmt.Sprintf("request %q matches the forbidden pattern %q", text, pattern)
+			if pattern.matches(text) {
+				return fmt.Sprintf("request %q matches the forbidden pattern %q", text, pattern.source)
 			}
 		}
 	}
@@ -1297,22 +1398,49 @@ func snapshotInstall(cacheDir, d string) (map[string]string, error) {
 	return out, err
 }
 
+// serverEntry is one request the fixture server logged.
+type serverEntry struct {
+	method, path, origin string
+	authorized           bool // carried an Authorization header, by any spelling
+}
+
+type serverLog []serverEntry
+
+// lines is the log as "METHOD path" lines, the form request patterns judge.
+func (l serverLog) lines() []string {
+	out := make([]string, 0, len(l))
+	for _, e := range l {
+		out = append(out, e.method+" "+e.path)
+	}
+	return out
+}
+
+// authOnSecondOrigin is whether any request to the second origin carried an
+// Authorization header.
+func (l serverLog) authOnSecondOrigin() bool {
+	for _, e := range l {
+		if e.origin == "second" && e.authorized {
+			return true
+		}
+	}
+	return false
+}
+
 // serverRequestLog reads one case's request log from the fixture server
-// (server.py: GET /_log/s-<case-id>, never reset within a run), as
-// "METHOD path" lines, and whether any request to the second origin carried
-// an Authorization header.
-func serverRequestLog(port int, caseID string) ([]string, bool, error) {
+// (server.py: GET /_log/s-<case-id>, never reset within a run): method, path
+// and origin of each request, and whether it carried an Authorization header.
+func serverRequestLog(port int, caseID string) (serverLog, error) {
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/_log/s-%s", port, caseID), nil)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, false, fmt.Errorf("status %d", resp.StatusCode)
+		return nil, fmt.Errorf("status %d", resp.StatusCode)
 	}
 	var entries []struct {
 		Method  string            `json:"method"`
@@ -1321,51 +1449,223 @@ func serverRequestLog(port int, caseID string) ([]string, bool, error) {
 		Headers map[string]string `json:"headers"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&entries); err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	texts := make([]string, 0, len(entries))
-	authOnSecond := false
+	out := make(serverLog, 0, len(entries))
 	for _, e := range entries {
-		texts = append(texts, e.Method+" "+e.Path)
+		entry := serverEntry{method: e.Method, path: e.Path, origin: e.Origin}
 		for k := range e.Headers {
-			if e.Origin == "second" && strings.EqualFold(k, "Authorization") {
-				authOnSecond = true
+			if strings.EqualFold(k, "Authorization") {
+				entry.authorized = true
+			}
+		}
+		out = append(out, entry)
+	}
+	return out, nil
+}
+
+// checkRedirectsFollowed requires every place a case's redirects lead to show
+// in the registry's own log: at least one request on that origin for that
+// path, the query ignored. The log is what was served, so a binding that stops
+// at the 3xx leaves nothing there.
+func checkRedirectsFollowed(want []confRedirect, log serverLog) string {
+	for _, w := range want {
+		found := false
+		for _, e := range log {
+			path, _, _ := strings.Cut(e.path, "?")
+			if e.origin == w.Origin && path == w.Path {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return fmt.Sprintf("redirect not followed: no request logged on the %s origin for %s", w.Origin, w.Path)
+		}
+	}
+	return ""
+}
+
+// checkCorpusShape refuses a corpus that does not say where each case's
+// redirects lead (the field is required; an empty list says there are none).
+func checkCorpusShape(cases []confCase) error {
+	for _, c := range cases {
+		if c.Expect.Requests.RedirectsFollowed == nil {
+			return fmt.Errorf("case %s: expect.requests.redirects_followed is missing", c.ID)
+		}
+		for _, r := range c.Expect.Requests.RedirectsFollowed {
+			if (r.Origin != "primary" && r.Origin != "second") || r.Path == "" {
+				return fmt.Errorf("case %s: expect.requests.redirects_followed entry %+v needs origin primary or second and a path", c.ID, r)
 			}
 		}
 	}
-	return texts, authOnSecond, nil
+	return nil
 }
 
-// noneMatchingViolated reports whether text matches pattern. Go's RE2
-// engine (encoding/regexp) cannot compile a negative lookahead such as
-// "GET .*/manifests/(?!sha256:)" (cases.json's one use of the shape, for
-// fixtures-digest-pin-no-tag-fallback), so that one shape — "<prefix>(?!
-// <negated>)" — is handled by hand: the prefix must match, and what follows
-// it must not start with the negated text. Any other pattern is a plain
-// RE2 regex.
-func noneMatchingViolated(pattern, text string) bool {
-	if idx := strings.Index(pattern, "(?!"); idx >= 0 {
-		end := strings.Index(pattern[idx:], ")")
-		if end < 0 {
-			return false
-		}
-		prefix := pattern[:idx]
-		negated := pattern[idx+3 : idx+end]
-		re, err := regexp.Compile("^" + prefix)
-		if err != nil {
-			return false
-		}
-		loc := re.FindStringIndex(text)
-		if loc == nil {
-			return false
-		}
-		return !strings.HasPrefix(text[loc[1]:], negated)
+// requestPattern is one parsed none_matching entry. A pattern has exactly one
+// of four forms, and the literal in it is matched as text, never as a regular
+// expression:
+//
+//	GET .*<lit>                      some GET line contains lit
+//	GET .*<lit>$                     some GET line ends with lit
+//	GET .*/manifests/(?!sha256:)     some GET of a manifest whose reference
+//	                                 does not start with sha256:
+//	<lit>                            some line contains lit
+//
+// lit is made of letters, digits and / . _ : - only.
+type requestPattern struct {
+	source string
+	form   int
+	lit    string
+}
+
+const (
+	patGETContains = iota
+	patGETSuffix
+	patGETTagManifest
+	patContains
+)
+
+var requestLiteral = regexp.MustCompile(`^[A-Za-z0-9/._:-]+$`)
+
+func parseRequestPattern(p string) (requestPattern, error) {
+	bad := fmt.Errorf("unparseable request pattern %q", p)
+	if p == "GET .*/manifests/(?!sha256:)" {
+		return requestPattern{source: p, form: patGETTagManifest}, nil
 	}
-	re, err := regexp.Compile(pattern)
-	if err != nil {
+	if rest, ok := strings.CutPrefix(p, "GET .*"); ok {
+		if lit, ok := strings.CutSuffix(rest, "$"); ok {
+			if !requestLiteral.MatchString(lit) {
+				return requestPattern{}, bad
+			}
+			return requestPattern{source: p, form: patGETSuffix, lit: lit}, nil
+		}
+		if !requestLiteral.MatchString(rest) {
+			return requestPattern{}, bad
+		}
+		return requestPattern{source: p, form: patGETContains, lit: rest}, nil
+	}
+	if !requestLiteral.MatchString(p) {
+		return requestPattern{}, bad
+	}
+	return requestPattern{source: p, form: patContains, lit: p}, nil
+}
+
+// parseRequestPatterns parses every entry, and names the first that does not.
+func parseRequestPatterns(list []string) ([]requestPattern, error) {
+	out := make([]requestPattern, 0, len(list))
+	for _, p := range list {
+		parsed, err := parseRequestPattern(p)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, parsed)
+	}
+	return out, nil
+}
+
+// matches is whether the request line ("METHOD target") is one the pattern
+// forbids.
+func (p requestPattern) matches(line string) bool {
+	if p.form == patContains {
+		return strings.Contains(line, p.lit)
+	}
+	target, isGET := strings.CutPrefix(line, "GET ")
+	if !isGET {
 		return false
 	}
-	return re.MatchString(text)
+	switch p.form {
+	case patGETContains:
+		return strings.Contains(target, p.lit)
+	case patGETSuffix:
+		return strings.HasSuffix(target, p.lit)
+	default: // patGETTagManifest
+		const marker = "/manifests/"
+		for rest := target; ; {
+			i := strings.Index(rest, marker)
+			if i < 0 {
+				return false
+			}
+			rest = rest[i+len(marker):]
+			if !strings.HasPrefix(rest, "sha256:") {
+				return true
+			}
+		}
+	}
+}
+
+// What a case's call is, from its id and request: the kind decides which
+// call the runner makes and which results the call returns.
+const (
+	kindEnsure           = "ensure"
+	kindOpen             = "open"
+	kindResolveBuild     = "resolve-build"
+	kindPrune            = "prune"
+	kindGoldens          = "goldens"
+	kindFixtures         = "fixtures"
+	kindListTags         = "list-tags"
+	kindResolveInstalled = "resolve-installed"
+)
+
+func callKind(c confCase) string {
+	switch {
+	case c.Request.Opens != nil:
+		return kindOpen
+	case strings.HasPrefix(c.ID, "resolve-build-"):
+		return kindResolveBuild
+	case strings.HasPrefix(c.ID, "prune-"):
+		return kindPrune
+	case strings.HasPrefix(c.ID, "goldens-"):
+		return kindGoldens
+	case strings.HasPrefix(c.ID, "fixtures-"):
+		return kindFixtures
+	case strings.HasPrefix(c.ID, "list-tags-"):
+		return kindListTags
+	case strings.HasPrefix(c.ID, "resolve-installed-"):
+		return kindResolveInstalled
+	}
+	return kindEnsure
+}
+
+// checkExpectFitsKind refuses an expect.version or expect.build on a call that
+// returns no build: such an expectation could never be judged.
+func checkExpectFitsKind(expect confExpect, kind string) string {
+	switch kind {
+	case kindEnsure, kindOpen, kindResolveInstalled:
+		return ""
+	}
+	if expect.Version != nil {
+		return fmt.Sprintf("expect.version is set on a %s call, which returns no version", kind)
+	}
+	if expect.Build != nil {
+		return fmt.Sprintf("expect.build is set on a %s call, which returns no build", kind)
+	}
+	return ""
+}
+
+// setTreeReadOnly takes the write bit off every file (0444) and directory
+// (0555) under root, or puts it back (0644, 0755).
+func setTreeReadOnly(root string, readOnly bool) error {
+	dirMode, fileMode := os.FileMode(0o755), os.FileMode(0o644)
+	if readOnly {
+		dirMode, fileMode = 0o555, 0o444
+	}
+	var dirs []string
+	err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		if info.IsDir() {
+			dirs = append(dirs, path)
+			return nil
+		}
+		return os.Chmod(path, fileMode)
+	})
+	// A directory keeps its search bit either way, so changing its mode after
+	// the walk never leaves one the walk could not enter.
+	for i := len(dirs) - 1; i >= 0 && err == nil; i-- {
+		err = os.Chmod(dirs[i], dirMode)
+	}
+	return err
 }
 
 // checkLockAfter compares the lock file this case wrote (if any) against
@@ -1424,6 +1724,15 @@ func runConformancePlants(t *testing.T) {
 	t.Run("plant-panic-is-a-fail-row", plantPanicIsAFailRow)
 	t.Run("plant-dropped-row-fails-the-run", plantDroppedRowFailsTheRun)
 	t.Run("plant-case-environment", plantCaseEnvironment)
+	t.Run("plant-redirect-not-followed", plantRedirectNotFollowed)
+	t.Run("plant-unknown-key-in-expect", plantUnknownKeyInExpect)
+	t.Run("plant-unknown-key-in-requests", plantUnknownKeyInRequests)
+	t.Run("plant-system-dir-written", plantSystemDirWritten)
+	t.Run("plant-unparseable-request-pattern", plantUnparseableRequestPattern)
+	t.Run("plant-warnings-on-expected-failure", plantWarningsOnExpectedFailure)
+	t.Run("plant-failed-check-installed-warnings", plantFailedCheckInstalledWarnings)
+	t.Run("plant-version-on-a-listing", plantVersionOnAListing)
+	t.Run("plant-build-on-a-listing", plantBuildOnAListing)
 }
 
 // confRecorder stands in for *testing.T in a planted run: it keeps what the
@@ -1490,17 +1799,21 @@ type confPlanted struct {
 // repoCorpus is the repository's own fetch-v1 corpus. A bare copy of go/ has
 // none: the plants then skip by name, and fail instead where
 // CHTYPES_REQUIRE_FIXTURES is "1" (the repository's main CI).
-func repoCorpus(t *testing.T) string {
+func repoCorpus(t *testing.T) string { return repoCorpusOf(t, "fetch-v1") }
+
+// repoCorpusOf is the repository's corpus of one generation ("fetch-v1" or
+// "fetch-v2").
+func repoCorpusOf(t *testing.T, name string) string {
 	t.Helper()
-	dir, err := filepath.Abs(filepath.Join("..", "..", "..", "tests", "fixtures", "fetch-v1"))
+	dir, err := filepath.Abs(filepath.Join("..", "..", "..", "tests", "fixtures", name))
 	if err == nil {
 		_, err = os.Stat(filepath.Join(dir, "cases.json"))
 	}
 	if err != nil {
 		if os.Getenv("CHTYPES_REQUIRE_FIXTURES") == "1" {
-			t.Fatalf("CHTYPES_REQUIRE_FIXTURES=1 and the fetch-v1 corpus is absent: %v", err)
+			t.Fatalf("CHTYPES_REQUIRE_FIXTURES=1 and the %s corpus is absent: %v", name, err)
 		}
-		t.Skipf("the fetch-v1 corpus is absent (%v); this plant did not run", err)
+		t.Skipf("the %s corpus is absent (%v); this plant did not run", name, err)
 	}
 	return dir
 }
@@ -1509,11 +1822,42 @@ func repoCorpus(t *testing.T) string {
 // transport alone, with in's plant, and reads back what the run did.
 func runPlanted(t *testing.T, in confInputs) confPlanted {
 	t.Helper()
+	return runPlantedOn(t, plantSpec{}, in)
+}
+
+// plantSpec says which generation a planted run is under and which transports
+// it runs; the zero value is the v1 corpus on the file transport.
+type plantSpec struct {
+	v2         bool
+	transports []string
+}
+
+// runPlantedOn is runPlanted under spec: the production generation-2 contract
+// for a v2 plant, and the transports the spec names (with the fixture server
+// started where http is one).
+func runPlantedOn(t *testing.T, spec plantSpec, in confInputs) confPlanted {
+	t.Helper()
+	run := confRun{channel: "v1"}
+	if spec.v2 {
+		defer UseProdV2ForTests()()
+		run = confRun{channel: ProdV2Name, subroot: ProdV2CacheDir}
+	}
 	if in.fixturesDir == "" {
-		in.fixturesDir = repoCorpus(t)
+		if spec.v2 {
+			in.fixturesDir = repoCorpusOf(t, "fetch-v2")
+		} else {
+			in.fixturesDir = repoCorpus(t)
+		}
 	}
 	in.reportPath = filepath.Join(t.TempDir(), "report.json")
 	in.notRun = map[string]string{"http": confNotSelected, "registry": confNotSelected}
+	transports := spec.transports
+	if len(transports) == 0 {
+		transports = []string{"file"}
+	}
+	for _, name := range transports {
+		delete(in.notRun, name)
+	}
 	out := confPlanted{rec: &confRecorder{T: t}, produced: -1}
 
 	raw, err := os.ReadFile(filepath.Join(in.fixturesDir, "cases.json"))
@@ -1521,8 +1865,9 @@ func runPlanted(t *testing.T, in confInputs) confPlanted {
 		t.Fatalf("reading the corpus: %v", err)
 	}
 	var cf casesFile
-	if err := strictUnmarshal(raw, &cf); err != nil {
-		t.Fatalf("parsing the corpus: %v", err)
+	if err := decodeCorpus(raw, &cf); err != nil {
+		// A corpus the run itself will refuse: there are no pairs to expect.
+		cf = casesFile{}
 	}
 	if out.expected, err = expectedPairs(cf.Cases, in.notRun); err != nil {
 		t.Fatalf("%v", err)
@@ -1532,7 +1877,7 @@ func runPlanted(t *testing.T, in confInputs) confPlanted {
 	go func() {
 		defer close(done)
 		defer func() { out.aborted = recover() }()
-		runCorpus(out.rec, confRun{channel: "v1"}, in)
+		runCorpus(out.rec, run, in)
 	}()
 	<-done
 
@@ -1545,7 +1890,7 @@ func runPlanted(t *testing.T, in confInputs) confPlanted {
 	}
 	for _, line := range out.rec.logs {
 		var cases int
-		if _, err := fmt.Sscanf(line, "v1 conformance: %d result(s) over %d case(s)", &out.produced, &cases); err == nil {
+		if _, err := fmt.Sscanf(line, run.channel+" conformance: %d result(s) over %d case(s)", &out.produced, &cases); err == nil {
 			break
 		}
 	}
@@ -1806,6 +2151,320 @@ func plantCaseEnvironment(t *testing.T) {
 		if (confPair{r.ID, r.Transport}) != run.expected[i] || r.Verdict != "pass" {
 			t.Fatalf("row %d is %s [%s] %s: %s", i, r.ID, r.Transport, r.Verdict, r.Detail)
 		}
+	}
+}
+
+// plantCorpusOf is the named cases of one of the repository's corpora as a
+// corpus of its own, in a temporary directory: those cases after edit has had
+// them (it may be nil), the http scripts named in scripts after their edit, and
+// every other entry of the corpus linked beside them.
+func plantCorpusOf(t *testing.T, src string, ids []string, edit func(c map[string]any), scripts map[string]func(script map[string]any)) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(src, "cases.json"))
+	if err != nil {
+		t.Fatalf("reading the corpus: %v", err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("parsing the corpus: %v", err)
+	}
+	all, _ := doc["cases"].([]any)
+	var picked []any
+	for _, id := range ids {
+		for _, v := range all {
+			if c, _ := v.(map[string]any); c["id"] == id {
+				if edit != nil {
+					edit(c)
+				}
+				picked = append(picked, c)
+			}
+		}
+	}
+	if len(picked) != len(ids) {
+		t.Fatalf("the corpus names %d of the %d case(s) %v this plant runs", len(picked), len(ids), ids)
+	}
+	doc["cases"] = picked
+	out, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatalf("writing the plant's corpus: %v", err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "cases.json"), out, 0o644); err != nil {
+		t.Fatalf("writing the plant's corpus: %v", err)
+	}
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		t.Fatalf("reading the corpus: %v", err)
+	}
+	for _, e := range entries {
+		if e.Name() == "cases.json" || (e.Name() == "http" && len(scripts) > 0) {
+			continue
+		}
+		if err := os.Symlink(filepath.Join(src, e.Name()), filepath.Join(dir, e.Name())); err != nil {
+			t.Fatalf("linking the corpus: %v", err)
+		}
+	}
+	if len(scripts) > 0 {
+		httpDir := filepath.Join(dir, "http")
+		if err := os.Mkdir(httpDir, 0o755); err != nil {
+			t.Fatalf("writing the plant's scripts: %v", err)
+		}
+		files, err := os.ReadDir(filepath.Join(src, "http"))
+		if err != nil {
+			t.Fatalf("reading the corpus's scripts: %v", err)
+		}
+		for _, f := range files {
+			from := filepath.Join(src, "http", f.Name())
+			id := strings.TrimSuffix(f.Name(), ".json")
+			if edit, planted := scripts[id]; planted {
+				b, err := os.ReadFile(from)
+				if err != nil {
+					t.Fatalf("reading %s: %v", from, err)
+				}
+				var script map[string]any
+				if err := json.Unmarshal(b, &script); err != nil {
+					t.Fatalf("parsing %s: %v", from, err)
+				}
+				edit(script)
+				if b, err = json.Marshal(script); err != nil {
+					t.Fatalf("writing the plant's script: %v", err)
+				}
+				if err := os.WriteFile(filepath.Join(httpDir, f.Name()), b, 0o644); err != nil {
+					t.Fatalf("writing the plant's script: %v", err)
+				}
+				delete(scripts, id)
+				continue
+			}
+			if err := os.Symlink(from, filepath.Join(httpDir, f.Name())); err != nil {
+				t.Fatalf("linking the corpus's scripts: %v", err)
+			}
+		}
+		if len(scripts) > 0 {
+			t.Fatalf("the corpus has no http script for %v", scripts)
+		}
+	}
+	return dir
+}
+
+// expectPlanted is how a plant of one pair is judged. The unplanted run, the
+// same pair with nothing planted, must pass: no failure, every expected pair
+// with a passing row. The planted run must fail, and its failure (a pair's
+// row, or what ended the run) must contain want. A planted run that did not
+// fail, or failed some other way, is not caught.
+type plantedPair struct {
+	spec    plantSpec
+	src     string // the corpus planted from (the repository's, by default)
+	ids     []string
+	edit    func(c map[string]any) // the plant, on each picked case
+	scripts map[string]func(map[string]any)
+	want    string
+	before  func() func() // sets up the plant's process-wide state; returns its undo
+}
+
+func (p plantedPair) run(t *testing.T) {
+	t.Helper()
+	src := p.src
+	if src == "" {
+		if p.spec.v2 {
+			src = repoCorpusOf(t, "fetch-v2")
+		} else {
+			src = repoCorpus(t)
+		}
+	}
+	plantScripts := func() map[string]func(map[string]any) {
+		out := map[string]func(map[string]any){}
+		for id, f := range p.scripts {
+			out[id] = f
+		}
+		return out
+	}
+
+	// Unplanted: the same cases, nothing edited.
+	control := runPlantedOn(t, p.spec, confInputs{fixturesDir: plantCorpusOf(t, src, p.ids, nil, nil)})
+	if control.aborted != nil || control.rec.failed() || len(control.rows) != len(p.ids)*len(p.transports()) {
+		t.Fatalf("the unplanted run does not pass (aborted %v, failed %q %q, %d row(s)): %v", control.aborted, control.rec.fatal, control.rec.errors, len(control.rows), p.ids)
+	}
+	for _, r := range control.rows {
+		if r.Verdict != "pass" {
+			t.Fatalf("the unplanted run's %s [%s] did not pass: %s", r.ID, r.Transport, r.Detail)
+		}
+	}
+
+	// Planted.
+	if p.before != nil {
+		defer p.before()()
+	}
+	scripts := plantScripts()
+	if len(scripts) == 0 {
+		scripts = nil
+	}
+	run := runPlantedOn(t, p.spec, confInputs{fixturesDir: plantCorpusOf(t, src, p.ids, p.edit, scripts)})
+	if run.aborted != nil {
+		t.Fatalf("the run aborted, so the plant cannot be judged: %v", run.aborted)
+	}
+	if !run.rec.failed() {
+		t.Fatalf("NOT CAUGHT: the run passed with the plant in it")
+	}
+	text := run.rec.fatal + "\n" + strings.Join(run.rec.errors, "\n")
+	if !strings.Contains(text, p.want) {
+		t.Fatalf("NOT CAUGHT: the run failed, but not with %q: %q %q", p.want, run.rec.fatal, run.rec.errors)
+	}
+	t.Logf("caught: %s", p.want)
+}
+
+func (p plantedPair) transports() []string {
+	if len(p.spec.transports) == 0 {
+		return []string{"file"}
+	}
+	return p.spec.transports
+}
+
+// setExpect returns an edit that sets one key of a case's expect.
+func setExpect(key string, value any) func(c map[string]any) {
+	return func(c map[string]any) {
+		expect, _ := c["expect"].(map[string]any)
+		expect[key] = value
+	}
+}
+
+// A redirect the binding does not follow is a failure: the planted script
+// answers the request that should have been redirected with the tree's own
+// response, so the second origin is never asked.
+func plantRedirectNotFollowed(t *testing.T) {
+	const id = "redirect-cross-origin-drops-auth"
+	plantedPair{
+		spec: plantSpec{transports: []string{"http"}},
+		ids:  []string{id},
+		scripts: map[string]func(map[string]any){id: func(script map[string]any) {
+			routes, _ := script["routes"].([]any)
+			route, _ := routes[0].(map[string]any)
+			route["responses"] = []any{map[string]any{"from_tree": true}}
+		}},
+		want: "redirect not followed: no request logged on the second origin for /v2/s-" + id + "/chtypes/v1/manifests/26.12",
+	}.run(t)
+}
+
+// A key the runner does not implement refuses the corpus, before any pair.
+func plantUnknownKeyInExpect(t *testing.T) {
+	plantedPair{
+		ids:  []string{"line-ok"},
+		edit: setExpect("planted_unknown", true),
+		want: `unknown field "planted_unknown"`,
+	}.run(t)
+}
+
+func plantUnknownKeyInRequests(t *testing.T) {
+	plantedPair{
+		ids: []string{"line-ok"},
+		edit: func(c map[string]any) {
+			expect, _ := c["expect"].(map[string]any)
+			requests, _ := expect["requests"].(map[string]any)
+			requests["planted_unknown"] = true
+		},
+		want: `unknown field "planted_unknown"`,
+	}.run(t)
+}
+
+// A call that writes into a system directory fails: the directory is read-only
+// to it. The plant is the write, made at the call's own point.
+func plantSystemDirWritten(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("permissions do not bind the superuser; this plant did not run")
+	}
+	plantedPair{
+		ids: []string{"system-dir-readonly"},
+		before: func() func() {
+			confSystemDirProbe = func(dirs []string) error {
+				return os.WriteFile(filepath.Join(dirs[0], "planted"), []byte("x"), 0o644)
+			}
+			return func() { confSystemDirProbe = nil }
+		},
+		want: "permission denied",
+	}.run(t)
+}
+
+// A request pattern outside the four forms fails the pair, though the pair
+// makes no request.
+func plantUnparseableRequestPattern(t *testing.T) {
+	plantedPair{
+		ids: []string{"spelling-refused"},
+		edit: func(c map[string]any) {
+			expect, _ := c["expect"].(map[string]any)
+			requests, _ := expect["requests"].(map[string]any)
+			requests["none_matching"] = []any{"GET .*/manifests/(26"}
+		},
+		want: `unparseable request pattern "GET .*/manifests/(26"`,
+	}.run(t)
+}
+
+// Warnings are judged on a call that fails as expected, not only on one that
+// succeeds.
+func plantWarningsOnExpectedFailure(t *testing.T) {
+	plantedPair{
+		spec: plantSpec{v2: true},
+		ids:  []string{"open-warm-revoked"},
+		edit: setExpect("warnings", []any{"planted-warning"}),
+		want: `do not contain a warning matching "planted-warning"`,
+	}.run(t)
+}
+
+// A check_installed that fails contributes no warnings: the plant has it
+// return one beside its own error, and a case that expects that warning must
+// not see it.
+func plantFailedCheckInstalledWarnings(t *testing.T) {
+	plantedPair{
+		spec: plantSpec{v2: true},
+		ids:  []string{"open-revoked-record"},
+		edit: setExpect("warnings", []any{"planted-warning"}),
+		before: func() func() {
+			confCheckInstalled = func(ctx context.Context, res *Resolved, opts *Options) ([]string, error) {
+				w, err := CheckInstalled(ctx, res, opts)
+				return append(w, "planted-warning"), err
+			}
+			return func() { confCheckInstalled = CheckInstalled }
+		},
+		want: `do not contain a warning matching "planted-warning"`,
+	}.run(t)
+}
+
+// A version or a build expected of a listing is a corpus error: the call
+// returns neither.
+func plantVersionOnAListing(t *testing.T) {
+	plantedPair{
+		ids:  []string{"list-tags-empty-repository"},
+		edit: setExpect("version", "26.8"),
+		want: "expect.version is set on a list-tags call, which returns no version",
+	}.run(t)
+}
+
+func plantBuildOnAListing(t *testing.T) {
+	plantedPair{
+		ids:  []string{"list-tags-empty-repository"},
+		edit: setExpect("build", "20261001.183455"),
+		want: "expect.build is set on a list-tags call, which returns no build",
+	}.run(t)
+}
+
+// TestConformancePreInstallNeedsTheKey plants an installed.json that lost its
+// key: `{}` and `{"installed": null}` must fail by name, while an explicit
+// empty list pre-installs nothing and is valid.
+func TestConformancePreInstallNeedsTheKey(t *testing.T) {
+	for _, body := range []string{`{}`, `{"installed": null}`} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "installed.json"), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		err := preInstallFromDir(dir, nil)
+		if err == nil || !strings.Contains(err.Error(), `has no "installed" key`) {
+			t.Errorf("%s: want an error naming the missing key, got %v", body, err)
+		}
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "installed.json"), []byte(`{"installed": []}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := preInstallFromDir(dir, nil); err != nil {
+		t.Errorf(`"installed": [] must be valid, got %v`, err)
 	}
 }
 

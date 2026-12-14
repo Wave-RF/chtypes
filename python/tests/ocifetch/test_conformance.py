@@ -8,11 +8,12 @@ a directory with no `cases.json`, the run fails: the corpus it was asked for is
 missing.
 
 A run produces one row for every (case, transport) pair it has to execute:
-`file` and `http` always, `registry` only where `CHTYPES_V1_REGISTRY_BASE`
-names a registry. A pair that raises anything the runner has no handling for
-is that pair's FAIL row and the run goes on; rows that are not exactly the
-expected pairs, each once, fail the run. The tests named `test_plant_*` at the
-end of this file plant each of those and require the run's own named failure.
+`file` and `http` always, `registry` only where the corpus's registry variable
+(`CHTYPES_V1_REGISTRY_BASE`, `CHTYPES_V2_REGISTRY_BASE`) names a registry.
+A pair that raises anything the runner has no handling for is that pair's FAIL
+row and the run goes on; rows that are not exactly the expected pairs, each once,
+fail the run. The tests named `test_plant_*` at the end of this file plant each of
+those and require the run's own named failure.
 
 Writes `CHTYPES_V1_REPORT` (schema `spec/fetch-v1/schema/report.schema.json`)
 when both env vars are set, one JSON file per toolchain leg, for the parity
@@ -79,26 +80,42 @@ REPORT_ENV = "CHTYPES_V1_REPORT"
 # (docs/guides/fetch-v1.md, "Generation 2 after the lock").
 V2_FIXTURES_ENV = "CHTYPES_V2_CONFORMANCE"
 V2_REPORT_ENV = "CHTYPES_V2_REPORT"
-# The registry `{base}` expands to on the `registry` transport. That transport
-# is opt-in: unset, its pairs are left out of the run, by name.
+# The registry `{base}` expands to on the `registry` transport, one variable per
+# corpus. That transport is opt-in: unset, its pairs are left out of the run, by
+# name.
 REGISTRY_ENV = "CHTYPES_V1_REGISTRY_BASE"
+V2_REGISTRY_ENV = "CHTYPES_V2_REGISTRY_BASE"
 
 
 class _Corpus:
     """One conformance run: which corpus, which report, which channel."""
 
-    def __init__(self, name: str, fixtures_env: str, report_env: str, channel: str, subroot: str):
+    def __init__(
+        self,
+        name: str,
+        fixtures_env: str,
+        report_env: str,
+        registry_env: str,
+        channel: str,
+        subroot: str,
+    ):
         self.name = name
         self.fixtures_env = fixtures_env
         self.report_env = report_env
+        self.registry_env = registry_env
         self.channel = channel
         self.subroot = subroot  # where an explicit cache directory's layout lives
 
 
 CORPORA = {
-    "v1": _Corpus("v1", FIXTURES_ENV, REPORT_ENV, "v1", ""),
+    "v1": _Corpus("v1", FIXTURES_ENV, REPORT_ENV, REGISTRY_ENV, "v1", ""),
     "prod-v2": _Corpus(
-        "prod-v2", V2_FIXTURES_ENV, V2_REPORT_ENV, C.PROD_V2_NAME, C.PROD_V2_CACHE_DIR
+        "prod-v2",
+        V2_FIXTURES_ENV,
+        V2_REPORT_ENV,
+        V2_REGISTRY_ENV,
+        C.PROD_V2_NAME,
+        C.PROD_V2_CACHE_DIR,
     ),
 }
 
@@ -169,12 +186,12 @@ class _FixtureServer:
 
 
 @contextlib.contextmanager
-def _fixture_server(fixtures_root: Path) -> Iterator[_FixtureServer]:
+def _fixture_server(fixtures_root: Path, repo_root: Path | None = None) -> Iterator[_FixtureServer]:
     """Starts the fixtures/server/parity lane's scripted HTTP server for the
     corpus at `fixtures_root`. A script that is not found, or does not start,
     yields a server that is down with the reason: the run then fails every
     `http` pair by name (`_run_corpus`), it never leaves one out."""
-    server_script = _repo_root(fixtures_root) / "scripts" / "fetch-v1" / "server.py"
+    server_script = (repo_root or _repo_root(fixtures_root)) / "scripts" / "fetch-v1" / "server.py"
     if not server_script.is_file():
         yield _FixtureServer(down=f"{server_script} is not a file")
         return
@@ -242,11 +259,11 @@ def _expand_base(
         else:
             base2 = base
     elif transport == "registry":
-        # The registry transport expands {base} to CHTYPES_V1_REGISTRY_BASE
-        # (the staging run). Unset, the run leaves these pairs out, by name,
+        # The registry transport expands {base} to the corpus's registry base
+        # variable (the staging run). Unset, the run leaves these pairs out, by name,
         # before any is run (`_not_run_from_env`).
         if not registry_base:
-            raise RuntimeError(f"registry transport with no {REGISTRY_ENV} set")
+            raise RuntimeError("registry transport with no registry base set")
         base = registry_base
         base2 = base
     else:
@@ -255,6 +272,112 @@ def _expand_base(
     # substitution, not an exact-match template — a deliberately unreachable
     # mirror ahead of the real one.
     return template.replace("{base2}", base2).replace("{base}", base)
+
+
+# ---------------------------------------------------------------------------
+# The keys this runner implements. A corpus with a key outside these lists is
+# refused before any case runs: a key nobody reads is a check nobody makes.
+# `env` is a free map of variable names, and `http_script` names a script the
+# fixture server reads (its own loader refuses what it does not know).
+# ---------------------------------------------------------------------------
+
+_KNOWN_KEYS: dict[str, frozenset[str]] = {
+    "": frozenset({"schema", "source", "cases"}),
+    "source": frozenset({"generator_commit", "go_sum_sha256"}),
+    "case": frozenset(
+        {"id", "tree", "transports", "http_script", "setup", "request", "env", "expect"}
+    ),
+    "setup": frozenset({"cache", "system_dirs", "lock", "before_index_rename_hook", "held"}),
+    "request": frozenset(
+        {
+            "spelling",
+            "platform",
+            "offline",
+            "frozen",
+            "lock_write",
+            "update",
+            "allow_unsigned",
+            "trust",
+            "bases",
+            "own_fingerprint",
+            "prune",
+            "allow_revoked",
+            "require_revocation_check",
+            "opens",
+        }
+    ),
+    "request.prune": frozenset({"line", "keep", "dry_run"}),
+    "expect": frozenset(
+        {
+            "ok",
+            "version",
+            "build",
+            "manifest",
+            "library_sha256",
+            "code",
+            "sleeps",
+            "warnings",
+            "requests",
+            "lock_after",
+            "tags",
+            "records_intact",
+            "message_contains",
+            "message_excludes",
+            "resolutions",
+            "prune",
+            "warnings_max",
+            "stored_revocations",
+        }
+    ),
+    "expect.requests": frozenset(
+        {"max", "none_matching", "auth_on_second_origin", "redirects_followed"}
+    ),
+    "expect.requests.redirects_followed": frozenset({"origin", "path"}),
+    "expect.prune": frozenset({"removed", "in_use", "gone", "index_after"}),
+    "expect.resolutions": frozenset({"platform", "version", "build", "manifest"}),
+    "expect.stored_revocations": frozenset({"manifest", "bundle"}),
+}
+
+
+def _unknown_keys(node: object, kind: str, where: str) -> list[str]:
+    """Every key under `node` that the runner does not implement, as a named
+    problem each; `kind` selects the list and `where` names the place."""
+    found: list[str] = []
+    if isinstance(node, list):
+        for item in node:
+            found += _unknown_keys(item, kind, where)
+        return found
+    if not isinstance(node, dict):
+        return found
+    for key in node:
+        if key not in _KNOWN_KEYS[kind]:
+            found.append(
+                f"{where}: unknown field {kind + '.' if kind not in ('', 'case') else ''}{key}"
+            )
+    nested = {
+        "": (("source", "source"),),
+        "case": (("setup", "setup"), ("request", "request"), ("expect", "expect")),
+        "request": (("prune", "request.prune"),),
+        "expect": (
+            ("requests", "expect.requests"),
+            ("prune", "expect.prune"),
+            ("resolutions", "expect.resolutions"),
+            ("stored_revocations", "expect.stored_revocations"),
+        ),
+        "expect.requests": (("redirects_followed", "expect.requests.redirects_followed"),),
+    }.get(kind, ())
+    for key, child in nested:
+        if key in node:
+            found += _unknown_keys(node[key], child, where)
+    return found
+
+
+def _check_known_keys(doc: dict) -> list[str]:
+    """The whole cases document against the implemented keys."""
+    found = _unknown_keys(doc, "", "cases.json")
+    for case in doc.get("cases", []):
+        found += _unknown_keys(case, "case", f"cases.json: case {case.get('id')}")
+    return found
 
 
 def _trusted_keys_for(trust: str) -> tuple[TrustedKey, ...]:
@@ -267,10 +390,11 @@ def _trusted_keys_for(trust: str) -> tuple[TrustedKey, ...]:
 # Instrumentation: a fake clock (so retry cases run instantly and `sleeps` is
 # asserted exactly) and a request log (so `requests.max`/`none_matching` can
 # be checked) — both transport-agnostic, wired at `_http.py`'s own two real
-# network/filesystem choke points (`_fetch_file`, `_http_get_once`), which
-# `fetch_from_bases` always calls by bare name from its OWN module, so
-# patching them here intercepts every real attempt regardless of which
-# higher module imported `fetch_from_bases` by reference.
+# network/filesystem choke points: `_single_request`, which every request
+# passes through (each retry, each redirect hop, each token exchange), and
+# `_fetch_file`, one read of a file URL. Both are called by bare name from
+# their OWN module, so patching them here intercepts every real attempt
+# regardless of which higher module imported them by reference.
 # ---------------------------------------------------------------------------
 
 
@@ -299,33 +423,89 @@ class _RequestLog:
 def request_log(monkeypatch: pytest.MonkeyPatch) -> _RequestLog:
     log = _RequestLog()
     real_fetch_file = _http_module._fetch_file
-    real_http_get_once = _http_module._http_get_once
+    real_single_request = _http_module._single_request
 
     def logging_fetch_file(*args, **kwargs):
         base, path = args[0], args[1]
         log.entries.append(f"GET {base}{path}")
         return real_fetch_file(*args, **kwargs)
 
-    def logging_http_get_once(*args, **kwargs):
-        log.entries.append(f"GET {args[0]}")
-        return real_http_get_once(*args, **kwargs)
+    def logging_single_request(*args, **kwargs):
+        url = args[0] if args else kwargs["url"]
+        log.entries.append(f"GET {url}")
+        return real_single_request(*args, **kwargs)
 
     monkeypatch.setattr(_http_module, "_fetch_file", logging_fetch_file)
-    monkeypatch.setattr(_http_module, "_http_get_once", logging_http_get_once)
+    monkeypatch.setattr(_http_module, "_single_request", logging_single_request)
     return log
 
 
-def _check_requests(log: _RequestLog, expect_requests: dict) -> str | None:
-    if expect_requests["max"] is not None and len(log.entries) > expect_requests["max"]:
+# A request pattern is one of four forms, each matched literally (never as a
+# regular expression), where <lit> is one or more of [A-Za-z0-9/._:-]:
+#   GET .*<lit>                       some GET line contains <lit>
+#   GET .*<lit>$                      some GET line ends with <lit>
+#   GET .*/manifests/(?!sha256:)      some GET of a manifest named by a tag
+#   <lit>                             some line contains <lit>
+_LIT = r"[A-Za-z0-9/._:-]+"
+_MANIFEST_BY_TAG = "GET .*/manifests/(?!sha256:)"
+
+
+def _parse_pattern(pattern: str):
+    """The pattern as a function of one log line, or None where it is none of
+    the four forms."""
+    if pattern == _MANIFEST_BY_TAG:
+
+        def by_tag(line: str) -> bool:
+            if not line.startswith("GET "):
+                return False
+            rest = line[4:]
+            at = rest.find("/manifests/")
+            while at != -1:
+                if not rest[at + len("/manifests/") :].startswith("sha256:"):
+                    return True
+                at = rest.find("/manifests/", at + 1)
+            return False
+
+        return by_tag
+    found = re.fullmatch(rf"GET \.\*({_LIT})(\$?)", pattern)
+    if found:
+        lit, anchored = found.group(1), found.group(2) == "$"
+        if anchored:
+            return lambda line: line.startswith("GET ") and line[4:].endswith(lit)
+        return lambda line: line.startswith("GET ") and lit in line[4:]
+    found = re.fullmatch(_LIT, pattern)
+    if found:
+        return lambda line: pattern in line
+    return None
+
+
+def _unparseable_pattern(expect_requests: dict) -> str | None:
+    """The first none_matching pattern that is none of the four forms."""
+    for pattern in expect_requests["none_matching"]:
+        if _parse_pattern(pattern) is None:
+            return f'unparseable request pattern "{pattern}"'
+    return None
+
+
+def _judge_lines(lines: list[str], expect_requests: dict, label: str) -> str | None:
+    """requests.max and requests.none_matching against one log's lines."""
+    if expect_requests["max"] is not None and len(lines) > expect_requests["max"]:
         return (
-            f"requests.max={expect_requests['max']} but {len(log.entries)} request(s) were "
-            f"made: {log.entries}"
+            f"{label}requests.max={expect_requests['max']} but {len(lines)} request(s) were "
+            f"logged: {lines}"
         )
     for pattern in expect_requests["none_matching"]:
-        for entry in log.entries:
-            if re.search(pattern, entry):
-                return f"requests.none_matching {pattern!r} matched {entry!r}"
+        matches = _parse_pattern(pattern)
+        if matches is None:
+            return f'unparseable request pattern "{pattern}"'
+        for line in lines:
+            if matches(line):
+                return f"{label}requests.none_matching {pattern!r} matched {line!r}"
     return None
+
+
+def _check_requests(log: _RequestLog, expect_requests: dict) -> str | None:
+    return _judge_lines(log.entries, expect_requests, "")
 
 
 def _snapshot_install(cache_dir: Path, manifest_digest: str) -> dict[str, str]:
@@ -385,14 +565,19 @@ def _check_registry_log(http_port: int, case_id: str, expect_requests: dict) -> 
     with urllib.request.urlopen(f"http://127.0.0.1:{http_port}/_log/s-{case_id}", timeout=10) as r:
         log = json.loads(r.read())
     lines = [f"{e['method']} {e['path']}" for e in log]
-    if expect_requests["max"] is not None and len(lines) > expect_requests["max"]:
-        return (
-            f"registry log: requests.max={expect_requests['max']} but {len(lines)} logged: {lines}"
+    judged = _judge_lines(lines, expect_requests, "registry log: ")
+    if judged:
+        return judged
+    for target in expect_requests["redirects_followed"]:
+        seen = any(
+            e["origin"] == target["origin"] and e["path"].split("?", 1)[0] == target["path"]
+            for e in log
         )
-    for pattern in expect_requests["none_matching"]:
-        for line in lines:
-            if re.search(pattern, line):
-                return f"registry log: requests.none_matching {pattern!r} matched {line!r}"
+        if not seen:
+            return (
+                f"redirect not followed: no request logged on the {target['origin']} origin"
+                f" for {target['path']}"
+            )
     auth_on_second = any(
         e["origin"] == "second" and any(k.lower() == "authorization" for k in e["headers"])
         for e in log
@@ -494,6 +679,41 @@ def _preinstall_from_layout(
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
+class _SetupError(Exception):
+    """A fixture the runner could not set up: the pair FAILs, naming it."""
+
+
+def _preinstall_listed(layout_dir: Path, label: str, trusted_keys: tuple[TrustedKey, ...]) -> None:
+    """Pre-installs every build the layout's own installed.json lists, into the
+    layout. No installed.json means nothing to pre-install; a file that cannot
+    be read, parsed or installed from is a setup failure naming it."""
+    listing = layout_dir / "installed.json"
+    try:
+        text = listing.read_text()
+    except Exception as e:
+        if isinstance(e, FileNotFoundError) and not listing.is_symlink():
+            return  # nothing at that path: nothing to pre-install
+        raise _SetupError(
+            f"pre-installing {label} from installed.json failed: {type(e).__name__}: {e}"
+        ) from e
+    try:
+        document = json.loads(text)
+        digests = document["installed"]
+        if not isinstance(digests, list):
+            raise ValueError("`installed` is not a list")
+        for digest in digests:
+            _preinstall_from_layout(
+                layout_dir=layout_dir,
+                manifest_digest=digest,
+                cache_root=layout_dir,
+                trusted_keys=trusted_keys,
+            )
+    except Exception as e:
+        raise _SetupError(
+            f"pre-installing {label} from installed.json failed: {type(e).__name__}: {e}"
+        ) from e
+
+
 def _index_race_hook(cache_dir: Path):
     """ "index-race-reapply": simulates a competing writer landing between
     our temp-write and our rename (`_layout.update_index_json`'s own
@@ -519,7 +739,12 @@ def _chmod_tree(root: Path, *, dir_mode: int, file_mode: int) -> None:
         os.chmod(dirpath, dir_mode)
 
 
-def _install_system_dirs(fixtures_root: Path, names: list[str], tmp_path: Path) -> tuple[Path, ...]:
+def _install_system_dirs(
+    fixtures_root: Path,
+    names: list[str],
+    tmp_path: Path,
+    trusted_keys: tuple[TrustedKey, ...],
+) -> tuple[Path, ...]:
     """cases.schema.json `setup.system_dirs` names `layouts/<name>/` fixtures
     to make available as docs/guides/fetch-v1.md §1's "read-only system
     directories, searched after [the cache], never written to" —
@@ -534,12 +759,61 @@ def _install_system_dirs(fixtures_root: Path, names: list[str], tmp_path: Path) 
         src = fixtures_root / "layouts" / name
         dst = tmp_path / f"system-dir-{i}"
         shutil.copytree(src, dst)
-        _chmod_tree(dst, dir_mode=0o555, file_mode=0o444)
+        _preinstall_listed(dst, f"system dir {name}", trusted_keys)
         dirs.append(dst)
+    # Read-only only once every directory is installed: the call under test
+    # must not be able to write into any of them.
+    for dst in dirs:
+        _chmod_tree(dst, dir_mode=0o555, file_mode=0o444)
     return tuple(dirs)
 
 
-def _run_case(
+def _call_kind(case: dict) -> str:
+    """The kind of call a case makes, by the case's own id and request."""
+    if case["request"].get("opens") is not None:
+        return "open"
+    for prefix in (
+        "resolve-build",
+        "prune",
+        "goldens",
+        "fixtures",
+        "list-tags",
+        "resolve-installed",
+    ):
+        if case["id"].startswith(prefix + "-"):
+            return prefix
+    return "ensure"
+
+
+# The kinds whose call returns no version and no build.
+_NO_BUILD_KINDS = ("resolve-build", "prune", "goldens", "fixtures", "list-tags")
+
+
+def _check_expect_fits_kind(case: dict) -> str | None:
+    """`expect.build` and `expect.version` are judged where the call returns a
+    build, and set anywhere else they are a corpus error."""
+    kind = _call_kind(case)
+    if kind in _NO_BUILD_KINDS:
+        for field in ("build", "version"):
+            if case["expect"][field] is not None:
+                return f"expect.{field} is set on a {kind} call, which returns no {field}"
+    return None
+
+
+def _run_case(case: dict, transport: str, *, tmp_path: Path, **kwargs) -> tuple[str, str]:
+    """One pair's verdict. A fixture that cannot be set up is the pair's FAIL,
+    named; system directories are made writable again whatever happened, so
+    the scratch folder can be removed."""
+    try:
+        return _run_case_inner(case, transport, tmp_path=tmp_path, **kwargs)
+    except _SetupError as e:
+        return "fail", str(e)
+    finally:
+        for d in sorted(tmp_path.glob("system-dir-*")):
+            _chmod_tree(d, dir_mode=0o755, file_mode=0o644)
+
+
+def _run_case_inner(
     case: dict,
     transport: str,
     *,
@@ -556,6 +830,11 @@ def _run_case(
     req = case["request"]
     setup = case["setup"]
     expect = case["expect"]
+    # The corpus is judged before anything runs: a pattern that is none of the
+    # four forms, and an expectation of a field the call cannot return.
+    bad = _unparseable_pattern(expect["requests"]) or _check_expect_fits_kind(case)
+    if bad:
+        return "fail", bad
     trusted_keys = _trusted_keys_for(req["trust"])
 
     bases = tuple(
@@ -580,20 +859,13 @@ def _run_case(
         seed = fixtures_root / "layouts" / setup["cache"]
         if seed.is_dir():
             shutil.copytree(seed, layout_dir)
-            installed_doc_path = layout_dir / "installed.json"
-            if installed_doc_path.is_file():
-                installed = json.loads(installed_doc_path.read_text())
-                for digest in installed.get("installed", []):
-                    _preinstall_from_layout(
-                        layout_dir=layout_dir,
-                        manifest_digest=digest,
-                        cache_root=layout_dir,
-                        trusted_keys=trusted_keys,
-                    )
+            _preinstall_listed(layout_dir, f"cache {setup['cache']}", trusted_keys)
 
     system_dir_names = setup.get("system_dirs") or []
     system_dirs = (
-        _install_system_dirs(fixtures_root, system_dir_names, tmp_path) if system_dir_names else ()
+        _install_system_dirs(fixtures_root, system_dir_names, tmp_path, trusted_keys)
+        if system_dir_names
+        else ()
     )
 
     lock_path = tmp_path / "chtypes.lock"
@@ -666,6 +938,7 @@ def _run_case(
     generic_result = None
     listed: list[str] | None = None
     resolutions: list[Resolution] | None = None
+    call_warnings: list[str] = []
     pruned: list[Superseded] | None = None
     # docs/guides/fetch-v1.md §10 "The generic-fetch convention": a case id
     # starting goldens-/fixtures- exercises fetch_signed(), not ensure() —
@@ -707,6 +980,8 @@ def _run_case(
                         raise ArtifactMissingError(
                             f"no installed artifact satisfies {req['spelling']}"
                         )
+                    # resolve_installed returned, so its warnings count even
+                    # if the check then fails; a failed check's own are dropped.
                     open_warnings.extend(opened.warnings)
                     open_warnings.extend(check_installed(opened, options))
                     resolved = opened
@@ -717,7 +992,7 @@ def _run_case(
         elif case["id"].startswith("resolve-build-"):
             # What a request resolves to on every platform, never a layer
             # (docs/guides/fetch-v1.md §10).
-            resolutions, _warnings = resolve(Request(req["spelling"]), options)
+            resolutions, call_warnings = resolve(Request(req["spelling"]), options)
         elif case["id"].startswith("prune-"):
             pruned = prune(
                 options,
@@ -748,6 +1023,7 @@ def _run_case(
             resolved = ensure(Request(req["spelling"]), options)
     except (FetchError, TransportError) as e:
         raised = True
+        # A call that raised returned no warnings, whatever the error carries.
         code = getattr(e, "code", None)
         if expect["ok"] or code != expect["code"]:
             mismatches.append(
@@ -770,8 +1046,6 @@ def _run_case(
         if restore_alias is not None:
             restore_alias()
         _ensure_module.search_roots = saved_search_roots
-        for d in system_dirs:
-            _chmod_tree(d, dir_mode=0o755, file_mode=0o644)
 
     if not expect["ok"] and not raised:
         if resolved is not None or generic_result is not None:
@@ -804,18 +1078,32 @@ def _run_case(
         if expect["manifest"] is not None and actual_manifest != expect["manifest"]:
             mismatches.append(f"manifest {actual_manifest!r} != {expect['manifest']!r}")
         if expect["library_sha256"] is not None:
-            actual = resolved.predicate.get("library_sha256")
-            if actual != expect["library_sha256"]:
-                mismatches.append(f"library_sha256 {actual!r} != {expect['library_sha256']!r}")
-        all_warnings = open_warnings if opens is not None else list(resolved.warnings)
-        for keyword in expect["warnings"]:
-            if not any(keyword in w for w in all_warnings):
-                mismatches.append(f"warnings: no warning contains {keyword!r}: {all_warnings}")
-        warnings_max = expect.get("warnings_max")
-        if warnings_max is not None and len(all_warnings) > warnings_max:
-            mismatches.append(
-                f"{len(all_warnings)} warnings, want at most {warnings_max}: {all_warnings}"
-            )
+            # The file at the path the call returned, read now: what the
+            # predicate says it holds is not what it holds.
+            try:
+                actual = hashlib.sha256(resolved.library_path.read_bytes()).hexdigest()
+            except OSError as e:
+                mismatches.append(f"library file {resolved.library_path} is unreadable: {e}")
+            else:
+                if actual != expect["library_sha256"]:
+                    mismatches.append(f"library_sha256 {actual!r} != {expect['library_sha256']!r}")
+
+    # Warnings are judged on every outcome, against the warnings of every call
+    # that returned: a call that raised returned none.
+    if opens is not None:
+        all_warnings = list(open_warnings)
+    elif resolved is not None:
+        all_warnings = list(resolved.warnings)
+    else:
+        all_warnings = list(call_warnings)
+    for keyword in expect["warnings"]:
+        if not any(keyword in w for w in all_warnings):
+            mismatches.append(f"warnings: no warning contains {keyword!r}: {all_warnings}")
+    warnings_max = expect.get("warnings_max")
+    if warnings_max is not None and len(all_warnings) > warnings_max:
+        mismatches.append(
+            f"{len(all_warnings)} warnings, want at most {warnings_max}: {all_warnings}"
+        )
 
     for stored in expect.get("stored_revocations") or []:
         path = (
@@ -912,13 +1200,13 @@ def test_conformance(
             restore()
 
 
-def _not_run_from_env() -> dict[str, str]:
+def _not_run_from_env(corpus: _Corpus) -> dict[str, str]:
     """The transports a run leaves out, each with its reason. `file` and `http`
-    always run. `registry` is opt-in: it runs only where
-    CHTYPES_V1_REGISTRY_BASE names a registry to run against."""
-    if os.environ.get(REGISTRY_ENV):
+    always run. `registry` is opt-in: it runs only where the corpus's own
+    registry variable names a registry to run against."""
+    if os.environ.get(corpus.registry_env):
         return {}
-    return {"registry": f"{REGISTRY_ENV} is not set"}
+    return {"registry": f"{corpus.registry_env} is not set"}
 
 
 def _expected_pairs(cases: list[dict], not_run: dict[str, str]) -> list[tuple[str, str]]:
@@ -998,6 +1286,7 @@ def _run_pair(
     tmp_path_factory,
     request_log: _RequestLog,
     subroot: str,
+    registry_env: str,
 ) -> tuple[str, str]:
     """One (case, transport) pair's verdict and detail. It never leaves a pair
     without one: anything the pair raises that the runner has no handling for
@@ -1008,7 +1297,7 @@ def _run_pair(
     if transport == "http" and http_server.down:
         return "fail", f"the fixture server is not running: {http_server.down}"
     # The runner's own variable, read before the pair's environment replaces it.
-    registry_base = os.environ.get(REGISTRY_ENV)
+    registry_base = os.environ.get(registry_env)
     try:
         with _case_environment(case["env"]):
             return _run_case(
@@ -1043,11 +1332,16 @@ def _run_corpus(
         f"the {corpus.name} conformance cases must run under the {corpus.channel!r} contract, "
         f"not {_channel.channel_name()!r}"
     )
+    # A corpus with a key this runner does not implement is refused before any
+    # case runs.
+    unknown = _check_known_keys(cases_doc)
+    if unknown:
+        pytest.fail("the corpus has keys this runner does not implement:\n" + "\n".join(unknown))
     cases = cases_doc["cases"]
     # Which pairs this run must produce a row for is settled before any runs:
     # the corpus, less the transports left out, each named here with its reason.
     if not_run is None:
-        not_run = _not_run_from_env()
+        not_run = _not_run_from_env(corpus)
     expected = _expected_pairs(cases, not_run)
     per_transport = collections.Counter(transport for _, transport in expected)
     print(
@@ -1074,6 +1368,7 @@ def _run_corpus(
                 tmp_path_factory=tmp_path_factory,
                 request_log=request_log,
                 subroot=corpus.subroot,
+                registry_env=corpus.registry_env,
             )
             _record_row(
                 results,
@@ -1622,3 +1917,591 @@ def test_check_rows_names_each_kind() -> None:
     assert _check_rows(expected, rows(*expected, ("c", "file"))) == ([], [("c", "file")], [])
     assert _check_rows(expected, rows(*expected, ("b", "file"))) == ([], [], [("b", "file")])
     assert _check_rows(expected, []) == (expected, [], [])
+
+
+# ---------------------------------------------------------------------------
+# Plants for the request, library, key, setup and warning rules. Each builds a
+# one-case corpus beside the repository's own (every entry but the edited ones
+# linked), runs it once as it is and once with the plant, and passes only when
+# the first run passes and the second fails with the named line.
+# ---------------------------------------------------------------------------
+
+
+def _one_case_corpus(
+    tmp_path: Path,
+    real: Path,
+    case_id: str,
+    *,
+    name: str,
+    edit_case=None,
+    edit_doc=None,
+    replace: dict[str, Path | str] | None = None,
+) -> Path:
+    """`case_id` as a corpus of its own under `tmp_path/name`. `edit_case` may
+    change the case, `edit_doc` the document; `replace` maps an entry of the
+    corpus folder to a path to copy over it, or to the text of a file."""
+    doc = json.loads((real / "cases.json").read_bytes())
+    doc["cases"] = [c for c in doc["cases"] if c["id"] == case_id]
+    assert len(doc["cases"]) == 1, f"the corpus has no case {case_id}"
+    if edit_case is not None:
+        edit_case(doc["cases"][0])
+    if edit_doc is not None:
+        edit_doc(doc)
+    short = tmp_path / name / "fixtures" / real.name
+    short.mkdir(parents=True)
+    (short / "cases.json").write_text(json.dumps(doc), encoding="utf-8")
+    replace = replace or {}
+    for entry in real.iterdir():
+        if entry.name == "cases.json" or entry.name in replace:
+            continue
+        (short / entry.name).symlink_to(entry, target_is_directory=entry.is_dir())
+    for entry_name, content in replace.items():
+        if isinstance(content, Path):
+            shutil.copytree(content, short / entry_name, symlinks=True)
+        else:
+            (short / entry_name).write_text(content, encoding="utf-8")
+    return short
+
+
+def _run_one_case(
+    root: Path,
+    real: Path,
+    case_id: str,
+    transport: str,
+    tmp_path: Path,
+    tmp_path_factory,
+    request_log: _RequestLog,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    *,
+    corpus: _Corpus = CORPORA["v1"],
+) -> tuple[_PlantedRun, str]:
+    """A one-case corpus run for one transport. Returns the run and the row's
+    detail ("" when the run passed)."""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    others = {"file", "http", "registry"} - {transport}
+    not_run = {t: _NOT_SELECTED for t in others}
+    restore = use_prod_v2_for_tests() if corpus.name == "prod-v2" else None
+    try:
+        if transport == "http":
+            with _fixture_server(root, repo_root=real.parents[2]) as server:
+                run = _planted_run(
+                    root,
+                    server,
+                    not_run,
+                    tmp_path,
+                    tmp_path_factory,
+                    request_log,
+                    monkeypatch,
+                    capsys,
+                    corpus=corpus,
+                )
+        else:
+            run = _planted_run(
+                root,
+                _FixtureServer(down=_NOT_SELECTED),
+                not_run,
+                tmp_path,
+                tmp_path_factory,
+                request_log,
+                monkeypatch,
+                capsys,
+                corpus=corpus,
+            )
+    finally:
+        if restore is not None:
+            restore()
+    assert run.aborted is None, f"the run aborted, so the plant cannot be judged: {run.aborted!r}"
+    detail = "; ".join(r["detail"] for r in run.report["results"]) if run.report else ""
+    return run, detail
+
+
+def _planted_pair(
+    case_id: str,
+    transport: str,
+    corpus_name: str,
+    plant_case,
+    want: str,
+    tmp_path: Path,
+    tmp_path_factory,
+    request_log: _RequestLog,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    *,
+    replace_planted: dict[str, Path | str] | None = None,
+    edit_doc_planted=None,
+) -> str:
+    """The case unplanted passes; with `plant_case` (and any replaced entry) it
+    fails and its row contains `want`. Returns the planted row's detail."""
+    corpus = CORPORA[corpus_name]
+    real = _repo_corpus("fetch-v1" if corpus_name == "v1" else "fetch-v2")
+    clean = _one_case_corpus(tmp_path, real, case_id, name="clean")
+    run, _ = _run_one_case(
+        clean,
+        real,
+        case_id,
+        transport,
+        tmp_path / "a",
+        tmp_path_factory,
+        request_log,
+        monkeypatch,
+        capsys,
+        corpus=corpus,
+    )
+    assert run.failure is None, f"the unplanted {case_id} [{transport}] fails: {run.failure}"
+    planted = _one_case_corpus(
+        tmp_path,
+        real,
+        case_id,
+        name="planted",
+        edit_case=plant_case,
+        edit_doc=edit_doc_planted,
+        replace=replace_planted,
+    )
+    run, detail = _run_one_case(
+        planted,
+        real,
+        case_id,
+        transport,
+        tmp_path / "b",
+        tmp_path_factory,
+        request_log,
+        monkeypatch,
+        capsys,
+        corpus=corpus,
+    )
+    assert run.failure is not None, f"NOT CAUGHT: the planted {case_id} [{transport}] passed"
+    assert want in (run.failure + detail), f"NOT CAUGHT: want {want!r} in: {run.failure}"
+    return run.failure
+
+
+def test_plant_redirect_not_followed(
+    tmp_path, tmp_path_factory, request_log, monkeypatch, capsys
+) -> None:
+    """The case's primary route answers the manifest itself instead of the
+    redirect: the call succeeds, nothing reaches the second origin, and the row
+    fails naming the request that was never made."""
+    case_id = "redirect-cross-origin-drops-auth"
+    real = _repo_corpus()
+    script = json.loads((real / "http" / f"{case_id}.json").read_text())
+    script["routes"][0]["responses"] = [{"from_tree": True}]
+    planted_http = tmp_path / "planted-http"
+    shutil.copytree(real / "http", planted_http)
+    (planted_http / f"{case_id}.json").write_text(json.dumps(script))
+    _planted_pair(
+        case_id,
+        "http",
+        "v1",
+        None,
+        "redirect not followed: no request logged on the second origin for "
+        f"/v2/s-{case_id}/chtypes/v1/manifests/26.12",
+        tmp_path,
+        tmp_path_factory,
+        request_log,
+        monkeypatch,
+        capsys,
+        replace_planted={"http": planted_http},
+    )
+
+
+def test_plant_library_file_tampered(
+    tmp_path, tmp_path_factory, request_log, monkeypatch, capsys
+) -> None:
+    """The library file the call returned has one byte appended after the call:
+    the row fails naming the digest of what the file now holds, not the
+    predicate's claim."""
+    seen: list[str] = []
+    real_ensure = ensure
+
+    def tampering_ensure(request, options):
+        resolved = real_ensure(request, options)
+        path = resolved.library_path
+        path.chmod(0o644)
+        with open(path, "ab") as f:
+            f.write(b"x")
+        seen.append(hashlib.sha256(path.read_bytes()).hexdigest())
+        return resolved
+
+    # The unplanted run is made first by _planted_pair; arm the plant for the second.
+    real = _repo_corpus()
+    clean = _one_case_corpus(tmp_path, real, "line-ok", name="clean")
+    run, _ = _run_one_case(
+        clean, real, "line-ok", "file", tmp_path / "a", tmp_path_factory, request_log,
+        monkeypatch, capsys,
+    )  # fmt: skip
+    assert run.failure is None, f"the unplanted line-ok [file] fails: {run.failure}"
+    monkeypatch.setattr(sys.modules[__name__], "ensure", tampering_ensure)
+    planted = _one_case_corpus(tmp_path, real, "line-ok", name="planted")
+    run, detail = _run_one_case(
+        planted, real, "line-ok", "file", tmp_path / "b", tmp_path_factory, request_log,
+        monkeypatch, capsys,
+    )  # fmt: skip
+    assert seen, "the plant did not happen: the file was not tampered with"
+    assert run.failure is not None, "NOT CAUGHT: a library file that changed after the call passed"
+    assert f"library_sha256 '{seen[-1]}' !=" in detail, detail
+
+
+@pytest.mark.parametrize("where", ["expect", "expect.requests"])
+def test_plant_unknown_key_refuses_the_corpus(
+    where, tmp_path, tmp_path_factory, request_log, monkeypatch, capsys
+) -> None:
+    """A key the runner does not implement refuses the whole corpus before any
+    case runs: the failure names it and no row is produced."""
+    real = _repo_corpus()
+    doc = json.loads((real / "cases.json").read_bytes())
+    target = next(c for c in doc["cases"] if c["id"] == "line-ok")["expect"]
+    if where == "expect.requests":
+        target = target["requests"]
+    target["planted_unknown"] = True
+    short = tmp_path / "short" / "fixtures" / "fetch-v1"
+    short.mkdir(parents=True)
+    (short / "cases.json").write_text(json.dumps(doc), encoding="utf-8")
+    for entry in real.iterdir():
+        if entry.name != "cases.json":
+            (short / entry.name).symlink_to(entry, target_is_directory=entry.is_dir())
+    run = _planted_run(
+        short,
+        _FixtureServer(down=_NOT_SELECTED),
+        {"http": _NOT_SELECTED, "registry": _NOT_SELECTED},
+        tmp_path,
+        tmp_path_factory,
+        request_log,
+        monkeypatch,
+        capsys,
+    )
+    assert run.aborted is None, f"the run aborted: {run.aborted!r}"
+    assert run.failure is not None, "NOT CAUGHT: a corpus with an unknown key ran"
+    assert f"cases.json: case line-ok: unknown field {where}.planted_unknown" in run.failure
+    assert run.report is None, "NOT CAUGHT: rows were produced before the corpus was refused"
+
+
+def test_known_keys_cover_the_corpora_and_refuse_the_rest() -> None:
+    """Every key either repository corpus uses is one the runner implements,
+    and a key at each level that it does not is named."""
+    for name in ("fetch-v1", "fetch-v2"):
+        doc = json.loads((_repo_corpus(name) / "cases.json").read_bytes())
+        assert _check_known_keys(doc) == [], name
+    doc = {"schema": 1, "source": {"planted": 1}, "cases": [], "extra": 1}
+    assert _check_known_keys(doc) == [
+        "cases.json: unknown field extra",
+        "cases.json: unknown field source.planted",
+    ]
+    case = {
+        "id": "x",
+        "request": {"prune": {"planted": 1}},
+        "expect": {
+            "requests": {"redirects_followed": [{"planted": 1}]},
+            "resolutions": [{"planted": 1}],
+            "stored_revocations": [{"planted": 1}],
+            "prune": {"planted": 1},
+        },
+        "env": {"ANY_NAME": "free"},
+    }
+    named = _check_known_keys({"schema": 1, "source": {}, "cases": [case]})
+    assert [n.rsplit(" ", 1)[1] for n in named] == [
+        "request.prune.planted",
+        "expect.requests.redirects_followed.planted",
+        "expect.prune.planted",
+        "expect.resolutions.planted",
+        "expect.stored_revocations.planted",
+    ]
+
+
+def test_request_patterns_are_four_forms_matched_literally() -> None:
+    """The four forms match as described and nothing else parses."""
+    lines = [
+        "GET http://h/v2/chtypes/v1/manifests/26.8",
+        "GET http://h/v2/chtypes/v1/manifests/sha256:ab",
+    ]
+    tag = _parse_pattern("GET .*/manifests/(?!sha256:)")
+    assert tag is not None and [tag(x) for x in lines] == [True, False]
+    ends = _parse_pattern("GET .*/manifests/26.8$")
+    assert ends is not None and [ends(x) for x in lines] == [True, False]
+    has = _parse_pattern("GET .*/manifests/26.")
+    assert has is not None and [has(x) for x in lines] == [True, False]
+    bare = _parse_pattern("never-contacted")
+    assert bare is not None and not bare(lines[0]) and bare("GET http://never-contacted/x")
+    # `.` is a literal, not a wildcard.
+    dot = _parse_pattern("GET .*/manifests/26.8$")
+    assert dot is not None and not dot("GET http://h/manifests/26x8")
+    for bad in ("GET .*/manifests/(26", "GET .*a|b", "GET .*[a]", "", "GET x", "GET .*"):
+        assert _parse_pattern(bad) is None, bad
+    assert _unparseable_pattern({"none_matching": ["GET .*/manifests/(26"]}) == (
+        'unparseable request pattern "GET .*/manifests/(26"'
+    )
+
+
+def test_plant_unparseable_request_pattern(
+    tmp_path, tmp_path_factory, request_log, monkeypatch, capsys
+) -> None:
+    """A none_matching pattern that is none of the four forms fails the row,
+    though the call made no request at all."""
+
+    def plant(case: dict) -> None:
+        case["expect"]["requests"]["none_matching"] = ["GET .*/manifests/(26"]
+
+    _planted_pair(
+        "spelling-refused",
+        "file",
+        "v1",
+        plant,
+        'unparseable request pattern "GET .*/manifests/(26"',
+        tmp_path,
+        tmp_path_factory,
+        request_log,
+        monkeypatch,
+        capsys,
+    )
+
+
+def test_plant_unseen_file_read(
+    tmp_path, tmp_path_factory, request_log, monkeypatch, capsys
+) -> None:
+    """A case that expects no request, whose call reads one object through the
+    file transport first, fails: file reads are counted like any request."""
+    real = _repo_corpus()
+    clean = _one_case_corpus(tmp_path, real, "spelling-refused", name="clean")
+    run, _ = _run_one_case(
+        clean, real, "spelling-refused", "file", tmp_path / "a", tmp_path_factory, request_log,
+        monkeypatch, capsys,
+    )  # fmt: skip
+    assert run.failure is None, f"the unplanted spelling-refused [file] fails: {run.failure}"
+    real_request = Request
+    read: list[str] = []
+    tree = json.loads((real / "cases.json").read_bytes())["cases"]
+    tree_name = next(c["tree"] for c in tree if c["id"] == "spelling-refused")
+    base = f"file://{real}/trees/{tree_name}/v2/chtypes/v1"
+
+    def reading_request(spelling):
+        # The spelling is refused as the request is built, before any call:
+        # the read happens first.
+        read.append(base)
+        with contextlib.suppress(Exception):
+            _http_module._fetch_file(base, "/tags/list", max_bytes=None)
+        return real_request(spelling)
+
+    monkeypatch.setattr(sys.modules[__name__], "Request", reading_request)
+    planted = _one_case_corpus(tmp_path, real, "spelling-refused", name="planted")
+    run, detail = _run_one_case(
+        planted, real, "spelling-refused", "file", tmp_path / "b", tmp_path_factory, request_log,
+        monkeypatch, capsys,
+    )  # fmt: skip
+    assert read, "the plant did not happen: nothing was read"
+    assert run.failure is not None, "NOT CAUGHT: an unlogged file read passed"
+    assert "requests.max=0 but 1 request(s) were logged" in detail, detail
+
+
+def test_plant_system_dir_preinstall_error(
+    tmp_path, tmp_path_factory, request_log, monkeypatch, capsys
+) -> None:
+    """A system directory whose installed.json cannot be parsed fails the row,
+    naming installed.json: it is no empty directory."""
+    real = _repo_corpus()
+    layouts = tmp_path / "planted-layouts"
+    layouts.mkdir()
+    for entry in (real / "layouts").iterdir():
+        if entry.name != "root-order-newer":
+            (layouts / entry.name).symlink_to(entry, target_is_directory=entry.is_dir())
+    shutil.copytree(real / "layouts" / "root-order-older", layouts / "root-order-newer")
+    (layouts / "root-order-newer" / "installed.json").write_text("{")
+    _planted_pair(
+        "resolve-installed-root-order-system-newer",
+        "file",
+        "v1",
+        None,
+        "installed.json",
+        tmp_path,
+        tmp_path_factory,
+        request_log,
+        monkeypatch,
+        capsys,
+        replace_planted={"layouts": layouts},
+    )
+
+
+def test_plant_installed_json_must_be_a_readable_file(tmp_path) -> None:
+    """Only a missing installed.json means nothing to pre-install: a directory
+    or a broken symlink in its place fails setup, naming it."""
+    absent = tmp_path / "absent"
+    absent.mkdir()
+    _preinstall_listed(absent, "plant", ())
+
+    as_dir = tmp_path / "as-dir"
+    (as_dir / "installed.json").mkdir(parents=True)
+    with pytest.raises(_SetupError, match="installed.json"):
+        _preinstall_listed(as_dir, "plant", ())
+
+    dangling = tmp_path / "dangling"
+    dangling.mkdir()
+    (dangling / "installed.json").symlink_to(tmp_path / "nowhere")
+    with pytest.raises(_SetupError, match="installed.json"):
+        _preinstall_listed(dangling, "plant", ())
+
+
+def test_plant_cache_preinstall_error(
+    tmp_path, tmp_path_factory, request_log, monkeypatch, capsys
+) -> None:
+    """A seeded cache whose installed.json cannot be parsed fails the row."""
+    real = _repo_corpus()
+    layouts = tmp_path / "planted-layouts"
+    layouts.mkdir()
+    for entry in (real / "layouts").iterdir():
+        (layouts / entry.name).symlink_to(entry, target_is_directory=entry.is_dir())
+    shutil.copytree(real / "layouts" / "root-order-older", layouts / "planted-bad")
+    (layouts / "planted-bad" / "installed.json").write_text("{")
+
+    def plant(case: dict) -> None:
+        case["setup"]["cache"] = "planted-bad"
+
+    detail = _planted_pair(
+        "spelling-refused",
+        "file",
+        "v1",
+        plant,
+        "pre-installing cache planted-bad from installed.json failed",
+        tmp_path,
+        tmp_path_factory,
+        request_log,
+        monkeypatch,
+        capsys,
+        replace_planted={"layouts": layouts},
+    )
+    assert "installed.json" in detail
+
+
+def test_plant_retired_listing_returned(
+    tmp_path, tmp_path_factory, request_log, monkeypatch, capsys
+) -> None:
+    """A listing call that returns an empty list where the registry answered
+    410 fails the row: a retired repository is a refusal, not an empty listing."""
+    real = _repo_corpus()
+    clean = _one_case_corpus(tmp_path, real, "list-tags-retired-410", name="clean")
+    run, _ = _run_one_case(
+        clean, real, "list-tags-retired-410", "http", tmp_path / "a", tmp_path_factory,
+        request_log, monkeypatch, capsys,
+    )  # fmt: skip
+    assert run.failure is None, f"the unplanted list-tags-retired-410 fails: {run.failure}"
+    monkeypatch.setattr(sys.modules[__name__], "_published_tags", lambda options: [])
+    planted = _one_case_corpus(tmp_path, real, "list-tags-retired-410", name="planted")
+    run, detail = _run_one_case(
+        planted, real, "list-tags-retired-410", "http", tmp_path / "b", tmp_path_factory,
+        request_log, monkeypatch, capsys,
+    )  # fmt: skip
+    assert run.failure is not None, "NOT CAUGHT: an empty listing passed for a retired repository"
+    assert (
+        "list-tags-retired-410: expected failure 'CHTYPES_SOURCE_RETIRED', got the listing []"
+        in detail
+    )
+
+
+def test_plant_warning_expected_on_a_failure(
+    tmp_path, tmp_path_factory, request_log, monkeypatch, capsys
+) -> None:
+    """A warning the case expects, on a call that is expected to fail and
+    returned none, is judged: the row fails."""
+
+    def plant(case: dict) -> None:
+        case["expect"]["warnings"] = ["planted-warning"]
+
+    _planted_pair(
+        "open-warm-revoked",
+        "file",
+        "prod-v2",
+        plant,
+        "warnings: no warning contains 'planted-warning'",
+        tmp_path,
+        tmp_path_factory,
+        request_log,
+        monkeypatch,
+        capsys,
+    )
+
+
+def test_plant_failed_check_warnings_are_not_counted(
+    tmp_path, tmp_path_factory, request_log, monkeypatch, capsys
+) -> None:
+    """The warnings a failed check carries do not count: with the check made to
+    attach one to its refusal, a case that expects it still fails."""
+    real_check = check_installed
+
+    def attaching_check(opened, options):
+        try:
+            return real_check(opened, options)
+        except (FetchError, TransportError) as e:
+            e.warnings = ["planted-warning"]  # fabricated at the runner's boundary
+            raise
+
+    monkeypatch.setattr(sys.modules[__name__], "check_installed", attaching_check)
+
+    def plant(case: dict) -> None:
+        case["expect"]["warnings"] = ["planted-warning"]
+
+    _planted_pair(
+        "open-revoked-record",
+        "file",
+        "prod-v2",
+        plant,
+        "warnings: no warning contains 'planted-warning'",
+        tmp_path,
+        tmp_path_factory,
+        request_log,
+        monkeypatch,
+        capsys,
+    )
+
+
+@pytest.mark.parametrize(("field", "value"), [("version", "26.8"), ("build", "20261001.183455")])
+def test_plant_version_or_build_on_a_listing(
+    field, value, tmp_path, tmp_path_factory, request_log, monkeypatch, capsys
+) -> None:
+    """A version or build expected of a call that returns neither is a corpus
+    error: the row fails by saying so."""
+
+    def plant(case: dict) -> None:
+        case["expect"][field] = value
+
+    _planted_pair(
+        "list-tags-empty-repository",
+        "file",
+        "v1",
+        plant,
+        f"expect.{field} is set on a list-tags call, which returns no {field}",
+        tmp_path,
+        tmp_path_factory,
+        request_log,
+        monkeypatch,
+        capsys,
+    )
+
+
+def test_plant_failed_opens_resolve_warnings_are_counted(
+    tmp_path, tmp_path_factory, request_log, monkeypatch, capsys
+) -> None:
+    """The warnings of a resolve_installed that returned count even when the
+    same open's check then refuses: a case that expects one passes."""
+    real_resolve = resolve_installed
+    fabricated = "fabricated-resolve-warning"
+
+    def warning_resolve(request, platform, options):
+        opened = real_resolve(request, platform, options)
+        if opened is not None:
+            opened = dataclasses.replace(opened, warnings=(*opened.warnings, fabricated))
+        return opened
+
+    monkeypatch.setattr(sys.modules[__name__], "resolve_installed", warning_resolve)
+    case_id = "open-revoked-record"
+    real = _repo_corpus("fetch-v2")
+    root = _one_case_corpus(
+        tmp_path,
+        real,
+        case_id,
+        name="counted",
+        edit_case=lambda c: c["expect"].__setitem__("warnings", [fabricated]),
+    )
+    run, detail = _run_one_case(
+        root, real, case_id, "file", tmp_path / "a", tmp_path_factory, request_log,
+        monkeypatch, capsys, corpus=CORPORA["prod-v2"],
+    )  # fmt: skip
+    assert run.failure is None, (
+        f"a failed open's resolve_installed warning was not counted: {run.failure}"
+    )

@@ -50,9 +50,8 @@ serves the request, so a binding that moved on to it everywhere would not
 answer RETIRED; without one the case is excluded, loudly) and
 `list-tags-retired-410` (the listing). Each asks for RETIRED_SPELLING, which
 the serving base serves. A real host exposes no request log, so each keeps
-only `requests.max: 1`, which the Go and Python runners check against their
-own client-side log on every transport (TypeScript's and Rust's read only the
-fixture server's, so for them it is vacuous and the code is the proof). The
+only `requests.max: 1`, which every runner checks against its own client-side
+log of the requests it sent, on every transport. The
 message each expects is the real registry's, recorded in RETIRED_OVERRIDES
 with its reason. Every other case is excluded.
 
@@ -161,7 +160,7 @@ def classify(case: dict[str, Any]) -> tuple[bool, str]:
     if req["trust"] != "test":
         return False, "rule 8: does not trust the SDK test key (the staged fixtures are signed with it)"
     rq = exp["requests"]
-    if rq["max"] is not None or rq["none_matching"] or rq["auth_on_second_origin"]:
+    if rq["max"] is not None or rq["none_matching"] or rq["auth_on_second_origin"] or rq["redirects_followed"]:
         return False, "rule 9: asserts on the request log, which a real host does not expose"
     return True, "included"
 
@@ -212,12 +211,15 @@ def derive_retired(
                 excluded.append({"id": cid, "reason": "retired table: no --serving-base to be its second base"})
                 continue
             c["request"]["bases"] = ["{base}", serving_base]
-        # One request, by the client's own count: Go's and Python's runners keep
-        # a client-side request log on every transport, while TypeScript's and
-        # Rust's read only the fixture server's, so for them this is vacuous
-        # here and the code is the proof. No path pattern: the host's paths
-        # are not the fixture server's.
-        c["expect"]["requests"] = {"max": 1, "none_matching": [], "auth_on_second_origin": False}
+        # One request, by the client's own count: every runner keeps a
+        # client-side request log on every transport. No path pattern and no
+        # redirect to follow: the host's paths are not the fixture server's.
+        c["expect"]["requests"] = {
+            "max": 1,
+            "none_matching": [],
+            "auth_on_second_origin": False,
+            "redirects_followed": [],
+        }
         if c["expect"]["code"] != "CHTYPES_SOURCE_RETIRED":
             raise SystemExit(f"staging.py: {cid!r} no longer expects CHTYPES_SOURCE_RETIRED")
         ov = RETIRED_OVERRIDES[cid]
@@ -395,7 +397,7 @@ def selftest() -> None:
             "env": {},
             "expect": {"ok": True, "version": "1", "build": "b", "manifest": "m", "library_sha256": "l", "code": None,
                         "sleeps": [], "warnings": [],
-                        "requests": {"max": None, "none_matching": [], "auth_on_second_origin": False}, "lock_after": None},
+                        "requests": {"max": None, "none_matching": [], "auth_on_second_origin": False, "redirects_followed": []}, "lock_after": None},
         }
         c.update(kw)
         return c
@@ -420,6 +422,7 @@ def selftest() -> None:
         ("o", ("request", "offline"), True, "rule 7"),
         ("k", ("request", "trust"), "none", "rule 8"),
         ("r", ("expect", "requests", "max"), 0, "rule 9"),
+        ("f", ("expect", "requests", "redirects_followed"), [{"origin": "second", "path": "/v2/s-f/x"}], "rule 9"),
     ]:
         ok, why = classify(mutate(cid, path, value))
         assert not ok and why.startswith(rule), f"{cid}: expected {rule}, got {ok} {why}"
@@ -496,7 +499,12 @@ def selftest() -> None:
             assert c["request"]["spelling"] == RETIRED_SPELLING
             assert c["expect"]["code"] == "CHTYPES_SOURCE_RETIRED"
             assert c["expect"]["message_contains"] == RETIRED_REGISTRY_MESSAGE
-            assert c["expect"]["requests"] == {"max": 1, "none_matching": [], "auth_on_second_origin": False}
+            assert c["expect"]["requests"] == {
+                "max": 1,
+                "none_matching": [],
+                "auth_on_second_origin": False,
+                "redirects_followed": [],
+            }
         assert by["retired-410-no-fallthrough"]["request"]["bases"] == ["{base}", serving]
         assert by["retired-410-message"]["request"]["bases"] == ["{base}"]
         assert rm["table"] == "retired" and all(e.get("override") for e in rm["included"])

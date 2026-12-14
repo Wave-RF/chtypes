@@ -57,6 +57,9 @@ func buildAll() *FileSet {
 	checkOnlineTagsExist(cases)
 	checkCacheLayoutsExist(cases, fs)
 	checkBase2ScriptsCanSucceed(cases, fs)
+	checkRedirectsNamed(cases, fs)
+	checkRequestPatterns(cases)
+	checkExpectFitsKind(cases)
 
 	cf := CasesFile{
 		Schema: 1,
