@@ -14,7 +14,7 @@
 import { createHash } from 'node:crypto';
 import { field, type Json, parseJsonValue } from '../json.js';
 import { activeChannel } from './channel.js';
-import { MEDIA_TYPE_EMPTY_CONFIG } from './constants.gen.js';
+import { MEDIA_TYPE_EMPTY_CONFIG, SPELLING_REGEX } from './constants.gen.js';
 import { parseJsonNoDuplicates, versionWithinRequest } from './dsse.js';
 import { ArtifactCorruptError } from './errors.js';
 import type { RequestOptions } from './http.js';
@@ -119,7 +119,7 @@ export function checkPredicateFields(
   }
   const version = field(doc, 'clickhouse_version');
   const versionText = stringValue(version);
-  if (versionText === undefined || !versionWithinRequest(versionText, request)) {
+  if (versionText === undefined || (new RegExp(SPELLING_REGEX).test(request) && !versionWithinRequest(versionText, request))) {
     throw new ArtifactCorruptError(`${what} version ${printJsonValue(version)} does not lie within requested ${printServerValue(request)}`);
   }
   checkPredicateMembers(doc, what);
