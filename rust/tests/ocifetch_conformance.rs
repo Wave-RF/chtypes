@@ -3461,7 +3461,8 @@ fn plant_unknown_key_in_expect_requests() {
 /// for a privileged process (root), which no read-only plant can catch.
 #[cfg(unix)]
 fn read_only_binds() -> bool {
-    let scratch = tempdir::TempDir::new("ocifetch-conformance-read-only").expect("a scratch directory");
+    let scratch =
+        tempdir::TempDir::new("ocifetch-conformance-read-only").expect("a scratch directory");
     let dir = scratch.path().join("read-only");
     std::fs::create_dir(&dir).expect("a directory");
     set_writable(&dir, true, false).expect("making it read-only");
