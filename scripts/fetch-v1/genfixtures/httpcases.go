@@ -193,6 +193,9 @@ func buildHTTPCases(fs *FileSet) []Case {
 	redirectDrops := addCase("redirect-cross-origin-drops-auth", []float64{}, true, "")
 	redirectDrops.Env = map[string]string{"CHTYPES_DOWNLOAD_TOKEN": "test-static-token"}
 	redirectDrops.Expect.Requests.AuthOnSecondOrigin = false
+	redirectDrops.Expect.Requests.RedirectsFollowed = []RedirectTarget{
+		{Origin: "second", Path: "/v2/s-redirect-cross-origin-drops-auth/chtypes/v1/manifests/26.12"},
+	}
 	cases = append(cases, redirectDrops)
 
 	// --- redirect-limit: more redirect hops than limits.max_redirects.
@@ -220,7 +223,12 @@ func buildHTTPCases(fs *FileSet) []Case {
 		scriptPath = nextScriptPath
 	}
 	putScript(redirectLimitID, loopRoutes, nil)
-	cases = append(cases, addCase(redirectLimitID, []float64{}, false, "CHTYPES_SOURCE_UNREACHABLE"))
+	redirectLimit := addCase(redirectLimitID, []float64{}, false, "CHTYPES_SOURCE_UNREACHABLE")
+	// The first hop is the one every runner reaches before it gives up.
+	redirectLimit.Expect.Requests.RedirectsFollowed = []RedirectTarget{
+		{Origin: "primary", Path: "/v2/s-" + redirectLimitID + "/chtypes/v1/manifests/26.12-hop1"},
+	}
+	cases = append(cases, redirectLimit)
 
 	// --- mirror-failover-5xx / mirror-failover-digest-404: base[0] fails
 	// (transiently, or by 404), base[1] serves the real content.

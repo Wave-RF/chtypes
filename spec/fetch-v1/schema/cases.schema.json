@@ -173,11 +173,28 @@
             "requests": {
               "type": "object",
               "additionalProperties": false,
-              "required": ["max", "none_matching", "auth_on_second_origin"],
+              "required": ["max", "none_matching", "auth_on_second_origin", "redirects_followed"],
               "properties": {
                 "max": {"type": ["integer", "null"], "minimum": 0},
-                "none_matching": {"type": "array", "items": {"type": "string"}},
-                "auth_on_second_origin": {"type": "boolean"}
+                "none_matching": {
+                  "type": "array",
+                  "description": "Each entry has exactly one of four forms; <lit> is [A-Za-z0-9/._:-]+, matched literally. `GET .*<lit>`: some GET line contains lit. `GET .*<lit>$`: some GET line ends with lit. `GET .*/manifests/(?!sha256:)`: some GET of a manifest whose reference does not start with sha256:. `<lit>`: some line contains lit. A case lists the lines that must NOT occur.",
+                  "items": {"type": "string", "pattern": "^(GET \\.\\*/manifests/\\(\\?!sha256:\\)|GET \\.\\*[A-Za-z0-9/._:-]+\\$?|[A-Za-z0-9/._:-]+)$"}
+                },
+                "auth_on_second_origin": {"type": "boolean"},
+                "redirects_followed": {
+                  "type": "array",
+                  "description": "Places the case's scripted redirects lead, at least one for every case whose http script answers a 3xx and none otherwise. On http, each entry must appear at least once in the case's server log (same origin, same path, query ignored) whatever the outcome; zero requests fails the case. The path is as the server logs it, including its /v2/s-<id>/ prefix.",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["origin", "path"],
+                    "properties": {
+                      "origin": {"enum": ["primary", "second"]},
+                      "path": {"type": "string", "pattern": "^/v2/s-[a-z0-9-]+/"}
+                    }
+                  }
+                }
               }
             },
             "lock_after": {

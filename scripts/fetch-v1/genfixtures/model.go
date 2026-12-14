@@ -82,10 +82,22 @@ type PruneRequest struct {
 	DryRun bool    `json:"dry_run"`
 }
 
+// RedirectTarget is one place a redirect must lead: the origin that serves
+// the next hop ("primary" or "second") and the path as that server logs it,
+// including its "/v2/s-<case id>/" prefix.
+type RedirectTarget struct {
+	Origin string `json:"origin"`
+	Path   string `json:"path"`
+}
+
 type ExpectRequests struct {
 	Max                *int     `json:"max"`
 	NoneMatching       []string `json:"none_matching"`
 	AuthOnSecondOrigin bool     `json:"auth_on_second_origin"`
+	// RedirectsFollowed lists at least one place the case's scripted redirects
+	// lead; a runner fails the case when its server log shows no request for
+	// an entry. Empty for every case whose script answers no 3xx.
+	RedirectsFollowed []RedirectTarget `json:"redirects_followed"`
 }
 
 type Expect struct {
@@ -192,7 +204,8 @@ func newCase(id, tree string, transports ...string) Case {
 			MessageExcludes:   []string{},
 			StoredRevocations: []StoredRevocation{},
 			Requests: ExpectRequests{
-				NoneMatching: []string{},
+				NoneMatching:      []string{},
+				RedirectsFollowed: []RedirectTarget{},
 			},
 		},
 	}

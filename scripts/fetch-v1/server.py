@@ -868,7 +868,12 @@ def _run_selftest(tmp: Path) -> None:
                             "code": None,
                             "sleeps": [],
                             "warnings": [],
-                            "requests": {"max": None, "none_matching": [], "auth_on_second_origin": False},
+                            "requests": {
+                                "max": None,
+                                "none_matching": [],
+                                "auth_on_second_origin": False,
+                                "redirects_followed": [],
+                            },
                             "lock_after": None,
                         },
                     }
