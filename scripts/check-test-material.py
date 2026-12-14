@@ -59,6 +59,8 @@ Not covered:
   - Go `_test.go` files and `testdata/` in the module zip, which the Go
     toolchain never compiles into a consumer's build (a `testdata/` package
     that shipped code imports is read);
+  - a `.go` file whose one `//go:build` line is exactly `ignore`, which the
+    toolchain never builds (a listing that sets the tag `ignore` is REFUSED);
   - encodings outside ENCODINGS: UTF-16, XOR or other obfuscation, a key split
     across files, data compressed inside another format (a PNG, a PDF stream);
   - a decimal key array with a number between its elements, such as one inside
