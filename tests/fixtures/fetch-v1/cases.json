@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "source": {
-    "generator_commit": "851878d0a8071b8850e1e3e61da844fb790d9ec3",
+    "generator_commit": "b09f30629b2045bcae341acd4333646b7076ef42",
     "go_sum_sha256": "e998462ee1660f7d0b42c45fd0e16ddef8c688e81aaa22c466ada3c69565eec9"
   },
   "cases": [
@@ -1548,7 +1548,7 @@
         "code": null,
         "sleeps": [],
         "warnings": [
-          "unsigned"
+          "chtypes: no referrer signature verified under a trusted key; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned"
         ],
         "requests": {
           "max": null,
@@ -1563,7 +1563,7 @@
         "message_excludes": [],
         "resolutions": null,
         "prune": null,
-        "warnings_max": null,
+        "warnings_max": 1,
         "stored_revocations": []
       }
     },
@@ -1971,7 +1971,7 @@
         "code": null,
         "sleeps": [],
         "warnings": [
-          "unsigned"
+          "chtypes: no referrer signature verified under a trusted key; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned"
         ],
         "requests": {
           "max": null,
@@ -1986,7 +1986,7 @@
         "message_excludes": [],
         "resolutions": null,
         "prune": null,
-        "warnings_max": null,
+        "warnings_max": 1,
         "stored_revocations": []
       }
     },
@@ -2887,6 +2887,68 @@
         "resolutions": null,
         "prune": null,
         "warnings_max": null,
+        "stored_revocations": []
+      }
+    },
+    {
+      "id": "frozen-locked-bundle-unreadable-allow-unsigned",
+      "tree": "trust-referrers-refused",
+      "transports": [
+        "file",
+        "http"
+      ],
+      "http_script": null,
+      "setup": {
+        "cache": "empty",
+        "system_dirs": [],
+        "lock": "frozen-locked-bundle-unreadable",
+        "before_index_rename_hook": null,
+        "held": []
+      },
+      "request": {
+        "spelling": "26.8.3.3",
+        "platform": "linux-arm64",
+        "offline": false,
+        "frozen": true,
+        "lock_write": false,
+        "update": false,
+        "allow_unsigned": true,
+        "trust": "test",
+        "bases": [
+          "{base}"
+        ],
+        "own_fingerprint": null,
+        "prune": null,
+        "allow_revoked": false,
+        "require_revocation_check": false,
+        "opens": null
+      },
+      "env": {},
+      "expect": {
+        "ok": true,
+        "version": "26.8.3.3",
+        "build": "20260803.000003",
+        "manifest": "sha256:12ee30411053042344cb535f5be3ecebb56041baac15f0120aa2d96fb08b775e",
+        "library_sha256": "6d917072c3a8630beefd5acbc2d0423d69ebb42a57e2e10ada635b590a792e58",
+        "code": null,
+        "sleeps": [],
+        "warnings": [
+          "chtypes: the locked bundle is unsigned or untrusted; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned"
+        ],
+        "requests": {
+          "max": null,
+          "none_matching": [],
+          "auth_on_second_origin": false,
+          "redirects_followed": []
+        },
+        "lock_after": null,
+        "tags": null,
+        "records_intact": [],
+        "message_contains": null,
+        "message_excludes": [],
+        "resolutions": null,
+        "prune": null,
+        "warnings_max": 1,
         "stored_revocations": []
       }
     },
@@ -10026,7 +10088,7 @@
         "message_excludes": [],
         "resolutions": null,
         "prune": null,
-        "warnings_max": null,
+        "warnings_max": 0,
         "stored_revocations": []
       }
     },
@@ -10146,7 +10208,7 @@
         "message_excludes": [],
         "resolutions": null,
         "prune": null,
-        "warnings_max": null,
+        "warnings_max": 0,
         "stored_revocations": []
       }
     },
@@ -10326,7 +10388,7 @@
         "message_excludes": [],
         "resolutions": null,
         "prune": null,
-        "warnings_max": null,
+        "warnings_max": 0,
         "stored_revocations": []
       }
     },
@@ -10386,7 +10448,7 @@
         "message_excludes": [],
         "resolutions": null,
         "prune": null,
-        "warnings_max": null,
+        "warnings_max": 0,
         "stored_revocations": []
       }
     },
@@ -10511,6 +10573,128 @@
       }
     },
     {
+      "id": "goldens-allow-unsigned",
+      "tree": "generic",
+      "transports": [
+        "file",
+        "http"
+      ],
+      "http_script": null,
+      "setup": {
+        "cache": "empty",
+        "system_dirs": [],
+        "lock": null,
+        "before_index_rename_hook": null,
+        "held": []
+      },
+      "request": {
+        "spelling": "sha256:44f5d3ae84dbfa91a478aa4cef3dc7063b0de2cb9cad2615000a9bc8291217fd",
+        "platform": "linux-arm64",
+        "offline": false,
+        "frozen": false,
+        "lock_write": false,
+        "update": false,
+        "allow_unsigned": true,
+        "trust": "test",
+        "bases": [
+          "{base}"
+        ],
+        "own_fingerprint": null,
+        "prune": null,
+        "allow_revoked": false,
+        "require_revocation_check": false,
+        "opens": null
+      },
+      "env": {},
+      "expect": {
+        "ok": true,
+        "version": null,
+        "build": null,
+        "manifest": "sha256:2d9f4ef1121a981490cdc34efe05c87fa840fb7fc113c6b21c18f2d4e10dcece",
+        "library_sha256": "9a578b6f7856773ff9976e6ad2edc46e72aee7364a541bdb6ed7cf88dcbf9ada",
+        "code": null,
+        "sleeps": [],
+        "warnings": [
+          "chtypes: no signature found; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned"
+        ],
+        "requests": {
+          "max": null,
+          "none_matching": [],
+          "auth_on_second_origin": false,
+          "redirects_followed": []
+        },
+        "lock_after": null,
+        "tags": null,
+        "records_intact": [],
+        "message_contains": null,
+        "message_excludes": [],
+        "resolutions": null,
+        "prune": null,
+        "warnings_max": 1,
+        "stored_revocations": []
+      }
+    },
+    {
+      "id": "goldens-allow-unsigned-two-documents",
+      "tree": "generic",
+      "transports": [
+        "file",
+        "http"
+      ],
+      "http_script": null,
+      "setup": {
+        "cache": "empty",
+        "system_dirs": [],
+        "lock": null,
+        "before_index_rename_hook": null,
+        "held": []
+      },
+      "request": {
+        "spelling": "sha256:b119dbbd509e6bb382346618d977eece6af29500ca62c234cd04b4cb2b0619c5",
+        "platform": "linux-arm64",
+        "offline": false,
+        "frozen": false,
+        "lock_write": false,
+        "update": false,
+        "allow_unsigned": true,
+        "trust": "test",
+        "bases": [
+          "{base}"
+        ],
+        "own_fingerprint": null,
+        "prune": null,
+        "allow_revoked": false,
+        "require_revocation_check": false,
+        "opens": null
+      },
+      "env": {},
+      "expect": {
+        "ok": false,
+        "version": null,
+        "build": null,
+        "manifest": null,
+        "library_sha256": null,
+        "code": "CHTYPES_ARTIFACT_CORRUPT",
+        "sleeps": [],
+        "warnings": [],
+        "requests": {
+          "max": null,
+          "none_matching": [],
+          "auth_on_second_origin": false,
+          "redirects_followed": []
+        },
+        "lock_after": null,
+        "tags": null,
+        "records_intact": [],
+        "message_contains": "unsigned goldens documents of",
+        "message_excludes": [],
+        "resolutions": null,
+        "prune": null,
+        "warnings_max": 0,
+        "stored_revocations": []
+      }
+    },
+    {
       "id": "fixtures-digest-pin-no-tag-fallback",
       "tree": "fixtures-digest-pin",
       "transports": [
@@ -10568,7 +10752,131 @@
         "message_excludes": [],
         "resolutions": null,
         "prune": null,
-        "warnings_max": null,
+        "warnings_max": 0,
+        "stored_revocations": []
+      }
+    },
+    {
+      "id": "fixtures-allow-unsigned",
+      "tree": "fixtures-allow-unsigned",
+      "transports": [
+        "file",
+        "http"
+      ],
+      "http_script": null,
+      "setup": {
+        "cache": "empty",
+        "system_dirs": [],
+        "lock": null,
+        "before_index_rename_hook": null,
+        "held": []
+      },
+      "request": {
+        "spelling": "sha256:454c479665c5ca4717238abd01709f4486ea015387491551af0291dba2ad818b",
+        "platform": "linux-arm64",
+        "offline": false,
+        "frozen": false,
+        "lock_write": false,
+        "update": false,
+        "allow_unsigned": true,
+        "trust": "test",
+        "bases": [
+          "{base}"
+        ],
+        "own_fingerprint": null,
+        "prune": null,
+        "allow_revoked": false,
+        "require_revocation_check": false,
+        "opens": null
+      },
+      "env": {},
+      "expect": {
+        "ok": true,
+        "version": null,
+        "build": null,
+        "manifest": "sha256:454c479665c5ca4717238abd01709f4486ea015387491551af0291dba2ad818b",
+        "library_sha256": "cf38572364a2a6fd6cfc81075af194086410622afae1f8d38936d0ac2cfe6be4",
+        "code": null,
+        "sleeps": [],
+        "warnings": [
+          "chtypes: no signature found; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned"
+        ],
+        "requests": {
+          "max": null,
+          "none_matching": [],
+          "auth_on_second_origin": false,
+          "redirects_followed": []
+        },
+        "lock_after": null,
+        "tags": null,
+        "records_intact": [],
+        "message_contains": null,
+        "message_excludes": [],
+        "resolutions": null,
+        "prune": null,
+        "warnings_max": 1,
+        "stored_revocations": []
+      }
+    },
+    {
+      "id": "fixtures-allow-unsigned-signed",
+      "tree": "fixtures-allow-unsigned",
+      "transports": [
+        "file",
+        "http"
+      ],
+      "http_script": null,
+      "setup": {
+        "cache": "empty",
+        "system_dirs": [],
+        "lock": null,
+        "before_index_rename_hook": null,
+        "held": []
+      },
+      "request": {
+        "spelling": "sha256:fb977b549649d41c870c85ccf82665b5a0c2f865fe4bb8821f04e1a56738c358",
+        "platform": "linux-arm64",
+        "offline": false,
+        "frozen": false,
+        "lock_write": false,
+        "update": false,
+        "allow_unsigned": true,
+        "trust": "test",
+        "bases": [
+          "{base}"
+        ],
+        "own_fingerprint": null,
+        "prune": null,
+        "allow_revoked": false,
+        "require_revocation_check": false,
+        "opens": null
+      },
+      "env": {},
+      "expect": {
+        "ok": true,
+        "version": null,
+        "build": null,
+        "manifest": "sha256:fb977b549649d41c870c85ccf82665b5a0c2f865fe4bb8821f04e1a56738c358",
+        "library_sha256": "492cfbe128ddde7e39516625e505ef0291f3099a2155280b8567f00b36c28b93",
+        "code": null,
+        "sleeps": [],
+        "warnings": [],
+        "requests": {
+          "max": null,
+          "none_matching": [
+            "GET .*/manifests/(?!sha256:)"
+          ],
+          "auth_on_second_origin": false,
+          "redirects_followed": []
+        },
+        "lock_after": null,
+        "tags": null,
+        "records_intact": [],
+        "message_contains": null,
+        "message_excludes": [],
+        "resolutions": null,
+        "prune": null,
+        "warnings_max": 0,
         "stored_revocations": []
       }
     },
@@ -12572,6 +12880,77 @@
         "resolutions": null,
         "prune": null,
         "warnings_max": null,
+        "stored_revocations": []
+      }
+    },
+    {
+      "id": "resolve-build-allow-unsigned",
+      "tree": "resolve-build",
+      "transports": [
+        "file",
+        "http"
+      ],
+      "http_script": null,
+      "setup": {
+        "cache": "empty",
+        "system_dirs": [],
+        "lock": null,
+        "before_index_rename_hook": null,
+        "held": []
+      },
+      "request": {
+        "spelling": "26.5",
+        "platform": "linux-arm64",
+        "offline": false,
+        "frozen": false,
+        "lock_write": false,
+        "update": false,
+        "allow_unsigned": true,
+        "trust": "test",
+        "bases": [
+          "{base}"
+        ],
+        "own_fingerprint": null,
+        "prune": null,
+        "allow_revoked": false,
+        "require_revocation_check": false,
+        "opens": null
+      },
+      "env": {},
+      "expect": {
+        "ok": true,
+        "version": null,
+        "build": null,
+        "manifest": null,
+        "library_sha256": null,
+        "code": null,
+        "sleeps": [],
+        "warnings": [
+          "chtypes: no referrer signature verified under a trusted key; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned"
+        ],
+        "requests": {
+          "max": null,
+          "none_matching": [
+            "GET .*/blobs/sha256:4d04cf0912c37701c6865b66ea78d2763b2e9471fff81c01ac30d3dbb48e9601"
+          ],
+          "auth_on_second_origin": false,
+          "redirects_followed": []
+        },
+        "lock_after": null,
+        "tags": null,
+        "records_intact": [],
+        "message_contains": null,
+        "message_excludes": [],
+        "resolutions": [
+          {
+            "platform": "linux-arm64",
+            "version": "26.5.1.1",
+            "build": "20260501.000000",
+            "manifest": "sha256:4b927481f59e831707de89bbd8fcbbfd1ff24fc8cb9432c52450e0e5d0351610"
+          }
+        ],
+        "prune": null,
+        "warnings_max": 1,
         "stored_revocations": []
       }
     },

@@ -192,7 +192,9 @@ var expectFields = []expectField{
 //	prune              what it removed and kept; no build, no warnings
 //	list-tags          the published tags; no build, no warnings
 //	goldens, fixtures  the signed document's manifest digest and bytes
-//	                   (library_sha256); no version, no build
+//	                   (library_sha256) and the call's warnings (one per
+//	                   unsigned thing taken under allow_unsigned); no version,
+//	                   no build
 //
 // Every kind that fails may carry code, message_contains and message_excludes;
 // a kind that sends requests may carry sleeps (resolve-installed sends none).

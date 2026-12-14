@@ -21,6 +21,21 @@ import (
 // type (buildTrustLayerTypeCases). "trust-repeated-key" holds the cases of a
 // bundle whose JSON carries one key twice (buildTrustRepeatedKeyCases).
 
+// The warnings an allow-unsigned call returns, exactly as every binding words
+// them. The runners match an expected warning by substring, so a case also
+// pins the count with warnings_max.
+const (
+	// warnUnsignedReferrer: a platform manifest with no verified signature
+	// (ensure, and one per platform for resolve).
+	warnUnsignedReferrer = "chtypes: no referrer signature verified under a trusted key; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned"
+	// warnUnsignedLocked: the bundle a lock pins does not verify (--frozen,
+	// or an ensure that follows a lock).
+	warnUnsignedLocked = "chtypes: the locked bundle is unsigned or untrusted; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned"
+	// warnUnsignedSigned: a signed fetch (goldens, fixtures) with no verified
+	// signature.
+	warnUnsignedSigned = "chtypes: no signature found; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned"
+)
+
 func buildTrustCases(fs *FileSet) []Case {
 	var cases []Case
 	tree := NewTree("trust")
@@ -164,7 +179,8 @@ func buildTrustCases(fs *FileSet) []Case {
 	noBundleAllow.Expect.Build = strp(art12.Predicate.Build)
 	noBundleAllow.Expect.Manifest = strp(art12.ManifestDesc.Digest)
 	noBundleAllow.Expect.LibrarySHA256 = strp(art12.Predicate.LibrarySHA256)
-	noBundleAllow.Expect.Warnings = []string{"unsigned"}
+	noBundleAllow.Expect.Warnings = []string{warnUnsignedReferrer}
+	noBundleAllow.Expect.WarningsMax = intp(1)
 	cases = append(cases, noBundleAllow)
 
 	// no-referrers-api-uses-fallback-tag: referrers/<digest> 404s; the
@@ -247,7 +263,8 @@ func buildTrustCases(fs *FileSet) []Case {
 	configUnknown.Expect.Build = strp(art19.Predicate.Build)
 	configUnknown.Expect.Manifest = strp(art19.ManifestDesc.Digest)
 	configUnknown.Expect.LibrarySHA256 = strp(art19.Predicate.LibrarySHA256)
-	configUnknown.Expect.Warnings = []string{"unsigned"}
+	configUnknown.Expect.Warnings = []string{warnUnsignedReferrer}
+	configUnknown.Expect.WarningsMax = intp(1)
 	cases = append(cases, configUnknown)
 
 	flushTrees(fs, tree)
@@ -459,6 +476,23 @@ func buildTrustReferrerRefusedCases(fs *FileSet) []Case {
 	frozen.Expect.OK = false
 	frozen.Expect.Code = strp("CHTYPES_ARTIFACT_UNTRUSTED")
 	cases = append(cases, frozen)
+
+	// frozen-locked-bundle-unreadable-allow-unsigned: the same lock and
+	// manifest with allow_unsigned. The pinned bundle verifies under no key,
+	// so the install goes on from the manifest's own config blob and says so.
+	frozenAllow := newCase(frozenID+"-allow-unsigned", tree.Name, "file", "http")
+	frozenAllow.Request.Spelling = art.Predicate.ClickHouseVersion
+	frozenAllow.Request.Frozen = true
+	frozenAllow.Request.AllowUnsigned = true
+	frozenAllow.Setup.Lock = strp(frozenID)
+	frozenAllow.Expect.OK = true
+	frozenAllow.Expect.Version = strp(art.Predicate.ClickHouseVersion)
+	frozenAllow.Expect.Build = strp(art.Predicate.Build)
+	frozenAllow.Expect.Manifest = strp(art.ManifestDesc.Digest)
+	frozenAllow.Expect.LibrarySHA256 = strp(art.Predicate.LibrarySHA256)
+	frozenAllow.Expect.Warnings = []string{warnUnsignedLocked}
+	frozenAllow.Expect.WarningsMax = intp(1)
+	cases = append(cases, frozenAllow)
 
 	flushTrees(fs, tree)
 	return cases
