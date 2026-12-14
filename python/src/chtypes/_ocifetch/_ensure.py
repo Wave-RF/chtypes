@@ -392,7 +392,8 @@ def _check_predicate_matches_request(
             f"{what} version {printable_value(version)} does not lie within requested {spelling}"
         )
     for name in ("build", "library", "library_sha256"):
-        if not isinstance(predicate.get(name), str):
+        value = predicate.get(name)
+        if not isinstance(value, str) or value == "":
             raise ArtifactCorruptError(f"{what} missing string field {name}")
     library_bytes = predicate.get("library_bytes")
     if not _is_json_integer(library_bytes) or library_bytes < 0:

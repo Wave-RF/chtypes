@@ -145,14 +145,14 @@ def unpack_tar_zst(
 
     if not found_library:
         raise ArtifactCorruptError(f"the tarball had no entry named {library_name!r}")
-    if library_size != library_bytes:
-        raise ArtifactCorruptError(
-            f"library size {library_size} disagreed with the {what}'s "
-            f"{printable_value(library_bytes)}"
-        )
     actual_sha256 = library_hash.hexdigest()
     if actual_sha256 != library_sha256:
         raise ArtifactCorruptError(
             f"library sha256 {actual_sha256} disagreed with the {what}'s "
             f"{printable_value(library_sha256)}"
+        )
+    if library_size != library_bytes:
+        raise ArtifactCorruptError(
+            f"library size {library_size} disagreed with the {what}'s "
+            f"{printable_value(library_bytes)}"
         )
