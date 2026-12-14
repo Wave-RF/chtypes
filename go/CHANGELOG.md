@@ -54,7 +54,7 @@ In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. 
 
 ### Changed
 
-- `--lock` and `--update` under `AllowUnsigned` now return the warning `chtypes: no referrer signature verified under a trusted key; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned` for each other platform they leave out because its manifest has no verified signature. They skipped it silently before.
+- `--lock` and `--update` under `AllowUnsigned` now return the warning `chtypes: no referrer signature verified under a trusted key; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned` for each platform they leave out of the lock because its manifest has no verified signature (`--lock` checks the platforms other than the host; `--update` checks every platform already in the lock, the host's too). They left it out silently before.
 - **Breaking (vs the 2.0.0-dev releases):** the batch preview's default `doc_flags` is now 0 (the lean result): `(*Schema).Rows` without `WithDocFlags` returns no per-value documents. Pass `WithDocFlags(DocAll)` explicitly to get every column's per-value documents.
 - **Breaking: the public surface the parity gate carried as exceptions is resolved, before the v2 lock (#499, #500).** A convenience exists in every binding or in none (`docs/reference/bindings-v1.md` §1, principle 2). Migration, old → new:
   - `ArtifactError.Msg` → `err.Error()`. `ArtifactError.Err` → `errors.Unwrap(err)`, `errors.Is` or `errors.As` (`Unwrap` stays).

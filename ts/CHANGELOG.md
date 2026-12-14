@@ -59,8 +59,7 @@ In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. 
 
 - The warning a fetch, `resolveBuilds` or `--frozen` returns when it goes on unsigned under `CHTYPES_ALLOW_UNSIGNED` is now the same text in all four bindings: `chtypes: no referrer signature verified under a trusted key; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned` for a manifest with no verified signature, and `chtypes: the locked bundle is unsigned or untrusted; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned` for a locked bundle that does not verify. Both were `chtypes: proceeding with an unsigned artifact (CHTYPES_ALLOW_UNSIGNED)`.
 - The signed-artifact fetch (`fetchSigned`: fixtures and goldens) now returns `warnings`, empty when a signature verified. Under allow-unsigned it warns `chtypes: no signature found; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned` where it said nothing.
-- `CHTYPES_ALLOW_UNSIGNED` is on only when it is exactly `1`, as in the other three bindings. `true`, `yes` and `on` used to turn it on and no longer do.
-
+- `CHTYPES_ALLOW_UNSIGNED` is on only when it is exactly `1`, as in the other three bindings. Any other value now leaves it off; it used to turn on for `true`, `yes` or `on` in any case and for a `1` with spaces around it.
 - **Breaking (vs the 2.0.0-dev releases):** the batch preview's default `docFlags` is now 0 (the lean result): `schema.rows` without `docFlags` returns no per-value documents. Pass `docFlags: DocFlags.All` explicitly to get every column's per-value documents.
 - `chtypes list` and the tag listing name the published lines only (two-part, numeric order), as Go's always did; `chtypes resolve <line>` prints the exact version a line resolves to (#613).
 - `chtypes fetch` of a refused spelling (a `v` prefix, a `-lts`/`-stable` suffix) exits with the usage status, 2, as Go's does, and prints the refusal alone; it exited 1 and printed a stack trace.

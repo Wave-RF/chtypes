@@ -1292,7 +1292,10 @@ fn verify_one_install(dir: &Path, record: &VerifiedRecord) -> VerifyResult {
 /// Under allow-unsigned (where the contract honors it), a fetch whose
 /// manifest no signature referrer verifies goes on: it returns the content
 /// with a `Null` statement, no bundle digests and [`WARN_UNSIGNED_SIGNED`].
-/// A signature that verifies but does not match is refused as without it.
+/// For a fixture, a signature that verifies but does not match is refused as
+/// without it. For goldens, any fetched document with no verified candidate
+/// counts toward the unsigned pick, including one whose signature verifies
+/// over a statement that does not match, as in the other bindings.
 pub fn fetch_signed(
     repository_bases: &[String],
     reference: &str,

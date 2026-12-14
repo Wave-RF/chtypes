@@ -1160,7 +1160,6 @@ export const WARN_UNSIGNED_LOCKED = 'chtypes: the locked bundle is unsigned or u
 /** The warning when a signed-artifact fetch (fixtures, goldens) finds no signature and goes on unsigned. */
 export const WARN_UNSIGNED_SIGNED = 'chtypes: no signature found; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned';
 
-
 export interface FetchSignedResult {
   readonly path: string;
   readonly statement: unknown;
