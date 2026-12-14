@@ -494,26 +494,26 @@ Each binding ships one runner, gated on `CHTYPES_V1_CONFORMANCE=<abs path to tes
 
 **`none_matching` patterns.** An entry has exactly one of four forms, so that a runner needs no regular-expression engine; `<lit>` is `[A-Za-z0-9/._:-]+`, matched literally:
 
-| form | matches |
-|---|---|
-| `GET .*<lit>` | some `GET` line contains `<lit>` |
-| `GET .*<lit>$` | some `GET` line ends with `<lit>` |
+| form                           | matches                                                                |
+| ------------------------------ | ---------------------------------------------------------------------- |
+| `GET .*<lit>`                  | some `GET` line contains `<lit>`                                       |
+| `GET .*<lit>$`                 | some `GET` line ends with `<lit>`                                      |
 | `GET .*/manifests/(?!sha256:)` | some `GET` of a manifest whose reference does not start with `sha256:` |
-| `<lit>` | some line contains `<lit>` |
+| `<lit>`                        | some line contains `<lit>`                                             |
 
 The schema pins this grammar and the generator refuses anything else.
 
 **Which `expect` fields a call can produce.** The generator holds one table from the kind of call (the case id prefix, or `request.opens`) to the fields it can produce, and refuses a case that sets any other, `case <id>: expect.<field> is set on a <kind> call, which returns no <field>`:
 
-| call | `expect` fields besides `ok` and `requests` |
-|---|---|
-| ensure (every other id) | `version`, `build`, `manifest`, `library_sha256`, `code`, `sleeps`, `warnings`, `warnings_max`, `lock_after`, `records_intact`, `message_contains`, `message_excludes`, `stored_revocations` |
-| `open-` (`request.opens`) | the same, without `lock_after` |
-| `resolve-installed-` | `version`, `build`, `manifest`, `library_sha256`, `code`, `warnings`, `warnings_max`, `records_intact`, `message_contains`, `message_excludes` |
-| `resolve-build-` | `resolutions`, `code`, `sleeps`, `warnings`, `warnings_max`, `message_contains`, `message_excludes` |
-| `prune-` | `prune`, `records_intact`, `code`, `message_contains`, `message_excludes` |
-| `list-tags-` | `tags`, `code`, `sleeps`, `message_contains`, `message_excludes` |
-| `goldens-`, `fixtures-` | `manifest`, `library_sha256` (the bytes fetched), `code`, `sleeps`, `warnings`, `warnings_max`, `message_contains`, `message_excludes` |
+| call                      | `expect` fields besides `ok` and `requests`                                                                                                                                                  |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ensure (every other id)   | `version`, `build`, `manifest`, `library_sha256`, `code`, `sleeps`, `warnings`, `warnings_max`, `lock_after`, `records_intact`, `message_contains`, `message_excludes`, `stored_revocations` |
+| `open-` (`request.opens`) | the same, without `lock_after`                                                                                                                                                               |
+| `resolve-installed-`      | `version`, `build`, `manifest`, `library_sha256`, `code`, `warnings`, `warnings_max`, `records_intact`, `message_contains`, `message_excludes`                                               |
+| `resolve-build-`          | `resolutions`, `code`, `sleeps`, `warnings`, `warnings_max`, `message_contains`, `message_excludes`                                                                                          |
+| `prune-`                  | `prune`, `records_intact`, `code`, `message_contains`, `message_excludes`                                                                                                                    |
+| `list-tags-`              | `tags`, `code`, `sleeps`, `message_contains`, `message_excludes`                                                                                                                             |
+| `goldens-`, `fixtures-`   | `manifest`, `library_sha256` (the bytes fetched), `code`, `sleeps`, `warnings`, `warnings_max`, `message_contains`, `message_excludes`                                                       |
 
 The generator also refuses a case that sets `request.opens` while its id does not start `open-` (`case <id>: request.opens is set on a case whose id does not start with open-`), and a case with `expect.requests.auth_on_second_origin` true that runs on any transport but `http` alone (`case <id>: expect.requests.auth_on_second_origin is true on a case that also runs on <transport>`): only the fixture server's log says which origin saw the token.
 
