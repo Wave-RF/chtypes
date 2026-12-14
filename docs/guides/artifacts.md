@@ -37,7 +37,7 @@ One cache, shared by all four bindings: an OCI image layout at `${XDG_CACHE_HOME
 Before anything is unpacked, a fetch checks, in order: the platform manifest's digest against the index, a **Sigstore bundle** signature over the statement under the release key, that the statement names the platform, the version and the ABI generation you asked for, and the layer's size and sha256. After the layer is unpacked, the library file is hashed again against the signed statement. After it is loaded, the binding's own ABI fingerprint is compared with the library's. Any failure removes whatever it produced; nothing half-installed is ever trusted by a later `--offline` read.
 
 - The default trust is the release key alone. `CHTYPES_TRUSTED_KEYS` **replaces** the list, never appends to it.
-- `CHTYPES_ALLOW_UNSIGNED=1` skips signature verification with a warning on every call it applies to, in the call's own result. Never the default, never silent.
+- `CHTYPES_ALLOW_UNSIGNED=1` skips signature verification with a warning on every call it applies to, in the call's own result. Never the default, never silent. The build's config blob then stands in for the signed statement and is checked as one: its platform, version and ABI against your request, its fields, and the library against its digest and size.
 - `CHTYPES_DOWNLOAD_TOKEN`, when set, is sent as a bearer token to the configured registry hosts only, and never across a redirect.
 
 ## Pinning, for CI and production
