@@ -509,11 +509,13 @@ The schema pins this grammar and the generator refuses anything else.
 |---|---|
 | ensure (every other id) | `version`, `build`, `manifest`, `library_sha256`, `code`, `sleeps`, `warnings`, `warnings_max`, `lock_after`, `records_intact`, `message_contains`, `message_excludes`, `stored_revocations` |
 | `open-` (`request.opens`) | the same, without `lock_after` |
-| `resolve-installed-` | `version`, `build`, `manifest`, `library_sha256`, `code`, `sleeps`, `warnings`, `warnings_max`, `records_intact`, `message_contains`, `message_excludes` |
+| `resolve-installed-` | `version`, `build`, `manifest`, `library_sha256`, `code`, `warnings`, `warnings_max`, `records_intact`, `message_contains`, `message_excludes` |
 | `resolve-build-` | `resolutions`, `code`, `sleeps`, `warnings`, `warnings_max`, `message_contains`, `message_excludes` |
 | `prune-` | `prune`, `records_intact`, `code`, `message_contains`, `message_excludes` |
 | `list-tags-` | `tags`, `code`, `sleeps`, `message_contains`, `message_excludes` |
 | `goldens-`, `fixtures-` | `manifest`, `library_sha256` (the bytes fetched), `code`, `sleeps`, `warnings`, `warnings_max`, `message_contains`, `message_excludes` |
+
+The generator also refuses a case that sets `request.opens` while its id does not start `open-` (`case <id>: request.opens is set on a case whose id does not start with open-`), and a case with `expect.requests.auth_on_second_origin` true that runs on any transport but `http` alone (`case <id>: expect.requests.auth_on_second_origin is true on a case that also runs on <transport>`): only the fixture server's log says which origin saw the token.
 
 **The exit-status record.** A report says what its rows were; it cannot say whether everything else the runner's command ran passed, and each runner's planted-guard tests run after its report is written. So every leg also uploads `status-<binding>-<toolchain>.json` (`registry` for a `v1-network` run), `{"schema":1,"job":"v1-conformance","binding":"go","toolchain":"go1.27.x","exit":0}`, written by `parity.py --write-status` with the real exit status of the leg's whole command once it has finished. `parity.py` knows every leg the matrix runs for each enrolled binding (its `TOOLCHAINS`, plus one `v1-network` leg per binding), and refuses, by the leg's name, a record that is missing, unreadable, names another leg, or is not 0; a leg that uploaded nothing at all, as one that never ran; and a file no leg writes, as a matrix and `TOOLCHAINS` that disagree.
 

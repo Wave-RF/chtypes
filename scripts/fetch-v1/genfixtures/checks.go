@@ -195,13 +195,13 @@ var expectFields = []expectField{
 //	                   (library_sha256); no version, no build
 //
 // Every kind that fails may carry code, message_contains and message_excludes;
-// a kind that sends requests may carry sleeps.
+// a kind that sends requests may carry sleeps (resolve-installed sends none).
 var expectFieldsByKind = map[string][]string{
 	"ensure": {"version", "build", "manifest", "library_sha256", "code", "sleeps", "warnings",
 		"warnings_max", "lock_after", "records_intact", "message_contains", "message_excludes", "stored_revocations"},
 	"open": {"version", "build", "manifest", "library_sha256", "code", "sleeps", "warnings",
 		"warnings_max", "records_intact", "message_contains", "message_excludes", "stored_revocations"},
-	"resolve-installed": {"version", "build", "manifest", "library_sha256", "code", "sleeps", "warnings",
+	"resolve-installed": {"version", "build", "manifest", "library_sha256", "code", "warnings",
 		"warnings_max", "records_intact", "message_contains", "message_excludes"},
 	"resolve-build": {"code", "sleeps", "warnings", "warnings_max", "message_contains", "message_excludes", "resolutions"},
 	"prune":         {"code", "records_intact", "message_contains", "message_excludes", "prune"},
@@ -226,9 +226,31 @@ func expectFitsKindProblem(c Case) string {
 	return ""
 }
 
+// callShapeProblem refuses two shapes the four runners would read differently:
+// request.opens on a case whose id does not say it opens (a runner that tests
+// the id prefixes first would take another call), and an auth_on_second_origin
+// of true on a case that also runs on a transport other than http (only the
+// http server's log can say which origin saw a token).
+func callShapeProblem(c Case) string {
+	if c.Request.Opens != nil && !strings.HasPrefix(c.ID, "open-") {
+		return fmt.Sprintf("case %s: request.opens is set on a case whose id does not start with open-", c.ID)
+	}
+	if c.Expect.Requests.AuthOnSecondOrigin {
+		for _, t := range c.Transports {
+			if t != "http" {
+				return fmt.Sprintf("case %s: expect.requests.auth_on_second_origin is true on a case that also runs on %s", c.ID, t)
+			}
+		}
+	}
+	return ""
+}
+
 func checkExpectFitsKind(cases []Case) {
 	for _, c := range cases {
 		if p := expectFitsKindProblem(c); p != "" {
+			panic("genfixtures: " + p)
+		}
+		if p := callShapeProblem(c); p != "" {
 			panic("genfixtures: " + p)
 		}
 	}

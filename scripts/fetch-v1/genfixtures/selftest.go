@@ -25,6 +25,7 @@ func runSelftest(root string) {
 	selftestRedirectsNamed()
 	selftestRequestPatterns()
 	selftestExpectFitsKind()
+	selftestCallShape()
 	selftestCompareTwoRealVersions()
 	selftestZstdWindowDeclaration()
 
@@ -496,4 +497,32 @@ func selftestExpectFitsKind() {
 	c.Expect.Version = strp("26.8")
 	c.Expect.Build = strp("20261001.183455")
 	wantProblem("a build on an ensure", expectFitsKindProblem(c), "")
+}
+
+// selftestCallShape proves callShapeProblem refuses request.opens on a case
+// whose id is not an open- id, and auth_on_second_origin on a case that runs
+// on more than the http transport; and passes the well-formed cases.
+func selftestCallShape() {
+	c := newCase("resolve-build-planted", "t", "file")
+	c.Request.Opens = intp(2)
+	wantProblem("opens on a resolve", callShapeProblem(c),
+		"case resolve-build-planted: request.opens is set on a case whose id does not start with open-")
+
+	c = newCase("open-planted", "t", "file")
+	c.Request.Opens = intp(2)
+	wantProblem("opens on an open", callShapeProblem(c), "")
+
+	c = newCase("planted-auth", "t", "http", "file")
+	c.Expect.Requests.AuthOnSecondOrigin = true
+	wantProblem("auth on two transports", callShapeProblem(c),
+		"case planted-auth: expect.requests.auth_on_second_origin is true on a case that also runs on file")
+
+	c = newCase("planted-auth", "t", "http")
+	c.Expect.Requests.AuthOnSecondOrigin = true
+	wantProblem("auth on http alone", callShapeProblem(c), "")
+
+	c = newCase("resolve-installed-planted", "t", "file")
+	c.Expect.Sleeps = []float64{4}
+	wantProblem("sleeps on a resolve-installed", expectFitsKindProblem(c),
+		"case resolve-installed-planted: expect.sleeps is set on a resolve-installed call, which returns no sleeps")
 }
