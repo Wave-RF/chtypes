@@ -518,6 +518,7 @@ github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestInstalledCheckOncePerBuil
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestInstalledCheckV1ContractNone
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestLayoutBlobRoundTrip
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestLockPinMissingIsNotOK
+github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestLockUnsignedOtherPlatformWarns
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestMergeLockRequestPreservesOtherSpellings
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestMissingCarriesTheZeroXHint
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestNewestMatchingFiltersByRequestAndPlatform
@@ -578,6 +579,7 @@ github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestUnpackLibraryRefusesDotDo
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestUnpackLibraryRefusesDuplicateEntry
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestUnpackLibraryRefusesHardlink
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestUnpackLibraryRefusesSymlink
+github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestUnsignedWarningTextsAreCanonical
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestUserAgentOnEveryHop
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestUserAgentShape
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestValidateArtifactPredicateChecksABIOSArchVersion
