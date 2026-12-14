@@ -93,9 +93,13 @@ THE PACKAGES, and what "shipped" means for each:
              path less its major-version suffix (`/v2`), the path a consumer
              fetches a module in a folder of go/ by; on every port `go tool
              dist list` names, each with no tag and with `chtypes_linked`,
-             cgo on. The go command runs with `-mod=readonly`, GOFLAGS
-             cleared, GOWORK=off and GOENV=off, so no vendor/ folder,
-             workspace or `go env -w` settings file changes what is listed.
+             cgo on. A consumer ignores a `replace`: it fetches a module
+             under that path from go/<the rest of its path> in the published
+             module, so one a `replace` points at any other folder (compared
+             by realpath) is REFUSED. The go command runs with
+             `-mod=readonly`, GOFLAGS cleared, GOWORK=off and GOENV=off, so
+             no vendor/ folder, workspace or `go env -w` settings file
+             changes what is listed.
              So a file only one port compiles is read, and with it what only
              that file embeds or imports, from a `_…` or `testdata/` folder
              too. A port that does not list
@@ -217,6 +221,8 @@ per finding:
                              reason or a true anchor, a Go floor port that
                              does not list cleanly, a port listing below its
                              floor, a nested module's file outside go/, a
+                             nested module replaced by a folder other than
+                             the one a consumer fetches it from, a
                              Go listing that sets the tag `ignore`, a
                              census line naming a file not read, a failed
                              tag control, or a usage error
@@ -255,7 +261,8 @@ windows-only files, a file only darwin embeds, a windows-only package, what
 only a windows file embeds or imports (from `_fixtures/` and `testdata/`), a
 file only a tag of its own compiles, a port that does not list cleanly and
 one where a single package cannot load, a nested module imported from inside
-and from outside the tree, a `/v2` module's nested module, a module at another
+and from outside the tree, a `/v2` module's nested module replaced by its
+folder, by a link to it and by a clean copy elsewhere, a module at another
 path replaced by a folder inside and outside the tree, a module under the
 module's path from the module cache, a vendor/ folder holding a clean copy of
 a nested module, a settings file (GOENV) setting GOFLAGS, the folders the
@@ -501,7 +508,7 @@ GUARDS = (
     "import", "nested", "unread-compressed", "empty", "missing-format", "key-floor",
     "go-control", "go-union", "go-ports", "go-port-list", "go-list-e", "go-walk", "go-seam-expr", "go-tag-read",
     "go-census-read", "go-nested-module", "go-nested-replace", "go-mod-readonly", "go-listed-dirs", "go-unlisted",
-    "go-ignore-exempt", "go-ignore-tag", "go-env-off",
+    "go-ignore-exempt", "go-ignore-tag", "go-env-off", "go-nested-canonical",
     "gate-result", "gate-record",
     "source-test-constraint", "source-outputs",
     "allowlist-reason", "allowlist-anchor", "allowlist-range", "allowlist-path", "allowlist-name",
@@ -1085,6 +1092,9 @@ class GoListing:
     pkgs: list[dict] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     failed: str = ""
+    # (module path, the folder its `replace` names, the folder a consumer
+    # fetches it from) for each nested module replaced by another folder.
+    misplaced: set[tuple[str, str, str]] = field(default_factory=set)
 
     @property
     def where(self) -> str:
@@ -1140,8 +1150,9 @@ def go_list(go_dir: str, goos: str, goarch: str, tags: str) -> GoListing:
     # path lies under the module's path less its major-version suffix, since
     # a module in go/<dir> of a `/v2` module is fetched as `<path>/<dir>`.
     # Either one's files outside go/ are refused below.
-    mains = {o["Module"].get("Path") for o in out if (o.get("Module") or {}).get("Main")}
-    bases = {re.sub(r"/v[0-9]+$", "", m) for m in mains if m}
+    mains = {o["Module"].get("Path"): o["Module"].get("Dir") or go_dir
+             for o in out if (o.get("Module") or {}).get("Main")}
+    bases = {re.sub(r"/v[0-9]+$", "", m): d for m, d in mains.items() if m}  # each with its module's folder
 
     def ours(o: dict) -> bool:
         mod = o.get("Module") or {}
@@ -1154,6 +1165,21 @@ def go_list(go_dir: str, goos: str, goarch: str, tags: str) -> GoListing:
         return on("go-nested-module") and any(path == b or path.startswith(b + "/") for b in bases)
 
     ls.pkgs = [o for o in out if ours(o)]
+    # A consumer ignores a dependency's `replace`: it fetches a module under a
+    # base from the published module, out of the folder at its path less the
+    # base. One a `replace` points at any other folder (by realpath) is not
+    # what a consumer compiles, so the run is refused.
+    if on("go-nested-canonical"):
+        for o in out:
+            mod = o.get("Module") or {}
+            rep, path = mod.get("Replace") or {}, mod.get("Path") or ""
+            if mod.get("Main") or not rep.get("Path") or rep.get("Version"):
+                continue
+            for b, d in bases.items():
+                rest = path[len(b) + 1:] if path.startswith(b + "/") else ""
+                if rest and (os.path.realpath(rep.get("Dir") or os.path.join(d, rep["Path"]))
+                             != os.path.realpath(os.path.join(d, *rest.split("/")))):
+                    ls.misplaced.add((path, rep["Path"], "./" + rest))
     return ls
 
 
@@ -1316,6 +1342,7 @@ def read_go_package(go_dir: str, problems: list[str], tag_sets: tuple[str, ...] 
     compiled: set[str] = set()
     listed_any = False
     nested: set[str] = set()  # the nested modules whose packages are read
+    misplaced: set[tuple[str, str, str]] = set()
     # Every port, with each tag set: then the floor's tagged listings, which
     # find the test seams. The listings run in parallel; each is one `go list`.
     ports = go_ports(go_dir, problems)
@@ -1346,6 +1373,7 @@ def read_go_package(go_dir: str, problems: list[str], tag_sets: tuple[str, ...] 
             if i < len(configs):
                 not_clean.append(ls)
         nested |= {p["Module"].get("Path", "") for p in ls.pkgs if not p["Module"].get("Main")}
+        misplaced |= ls.misplaced
         listed_dirs |= {os.path.realpath(p["Dir"]) for p in ls.pkgs if p.get("Dir")}
         if i >= len(configs):
             tagged |= go_files(ls.pkgs, GO_COMPILED_FIELDS)
@@ -1353,6 +1381,9 @@ def read_go_package(go_dir: str, problems: list[str], tag_sets: tuple[str, ...] 
         listed_any = listed_any or bool(ls.pkgs)
         packages |= {p.get("ImportPath", "") for p in ls.pkgs}
         compiled |= go_files(ls.pkgs, GO_COMPILED_FIELDS)
+    for path, got, want in sorted(misplaced):
+        problems.append(f"{label}: the nested module {path} is replaced by the folder {got}, but a consumer fetches "
+                        f"it from {want} of the published module, so the copy read here is not the one it compiles")
     pkg.census_extra.append(
         f"census: go listed {len(ports)} ports x {len(tag_sets)} tag sets ({len(configs)} listings): "
         f"{len(configs) - len(not_clean)} clean"
@@ -2395,6 +2426,21 @@ def plants() -> list[Plant]:
                         **{"go.mod": v2_mod + b"\nreplace example.com/selftest/fixtures => ./fixtures\n"}),
                    th.encode(), "FAIL", (f"fixtures/keys.go:3 key hex {kt}",
                                          "packages, so read: example.com/selftest/fixtures"), ()))
+    # The same module replaced by a clean copy in another folder, while its
+    # own folder holds the key: a consumer ignores the replace and fetches
+    # ./fixtures, so the run is refused. Replaced by a link to its own folder,
+    # another spelling of the same folder, it is read and FAILs on the key.
+    v2_replace = v2_mod + b"\nreplace example.com/selftest/fixtures => "
+    P.append(Plant("Go: a /v2 module's nested module replaced by a clean copy, its own folder holding the key", "go",
+                   dict(uses, **fixture_mod, **{"go.mod": v2_replace + b"./_clean\n",
+                                                "_clean/go.mod": fixture_mod["fixtures/go.mod"],
+                                                "_clean/keys.go": b"package fixtures\n\nconst K = \"clean\"\n"}),
+                   b"=> ./_clean", "REFUSED",
+                   ("the nested module example.com/selftest/fixtures is replaced by the folder ./_clean, but a "
+                    "consumer fetches it from ./fixtures of the published module",), ("go-nested-canonical",)))
+    P.append(Plant("Go: a /v2 module's nested module replaced by a link to its own folder, holding the key", "go",
+                   dict(uses, **fixture_mod, **{"go.mod": v2_replace + b"./fxlink\n"}),
+                   th.encode(), "FAIL", (f" fixtures/keys.go:3 key hex {kt}",), (), links={"fxlink": "fixtures"}))
     # A module replaced by a folder, at a path outside the module's: only the
     # replacement rule reads it, from inside the tree and from outside.
     other_mod = (b"module example.com/selftest\n\ngo 1.21\n\nrequire example.com/other v0.0.0\n\n"
