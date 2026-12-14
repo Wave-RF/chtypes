@@ -373,7 +373,9 @@ def _check_predicate_matches_request(
     spec = _platform_spec(platform_key)
     want_abi = _channel.abi()  # 2 on the dev channel (rule r6)
     abi = predicate.get("abi")
-    if not _is_json_integer(abi) or abi != want_abi:
+    if not _is_json_integer(abi):
+        raise ArtifactCorruptError(f"{what} abi is not an integer")
+    if abi != want_abi:
         raise ArtifactCorruptError(f"{what} abi={printable_value(abi)}, want {want_abi}")
     if predicate.get("os") != spec["os"] or predicate.get("arch") != spec["architecture"]:
         raise ArtifactCorruptError(

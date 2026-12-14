@@ -133,9 +133,10 @@ def test_request_check_texts(what) -> None:
     WANT_ABI = _channel.abi()
     cases = [
         (_predicate(abi=WANT_ABI + 5), f"{what} abi={WANT_ABI + 5}, want {WANT_ABI}"),
-        (_predicate(abi=True), f"{what} abi=true, want {WANT_ABI}"),
-        (_predicate(abi=float(WANT_ABI)), f"{what} abi={float(WANT_ABI)}, want {WANT_ABI}"),
-        (_predicate(abi=...), f"{what} abi=null, want {WANT_ABI}"),
+        (_predicate(abi=True), f"{what} abi is not an integer"),
+        (_predicate(abi=float(WANT_ABI)), f"{what} abi is not an integer"),
+        (_predicate(abi=...), f"{what} abi is not an integer"),
+        (_predicate(abi="2"), f"{what} abi is not an integer"),
         (
             _predicate(os="darwin"),
             f"{what} platform darwin-arm64 disagreed with requested linux-arm64",
