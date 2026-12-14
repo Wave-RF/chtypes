@@ -59,7 +59,8 @@ reason). The server:
   4. if an http/<case-id>.json script exists, matches (method, exact path)
      against its `routes` (primary origin) or `second_origin_routes`
      (second origin), consuming one scripted response per request in
-     order — the script's own `path` field is the FULL `/v2/...` path
+     order (a HEAD reads the GET route's next response without consuming
+     it, so only a GET moves the script along) — the script's own `path` field is the FULL `/v2/...` path
      (without the `s-<case-id>` segment), e.g. `/v2/chtypes/v1/manifests/
      26.12`, which is what `path[len("/v2/s-"+case_id):]` reconstructs to
      with `/v2` added back;
@@ -238,6 +239,13 @@ class ScriptState:
             self._cursor[key] = min(i + 1, len(responses) - 1)
         return responses[min(i, len(responses) - 1)]
 
+    def peek_response(self, case_id: str, origin: str, method: str, path: str, responses: list[dict]) -> dict:
+        """The response next_response would return, without moving the cursor."""
+        key = (case_id, origin, method, path)
+        with self._lock:
+            i = self._cursor[key]
+        return responses[min(i, len(responses) - 1)]
+
     def log(self, case_id: str, entry: dict[str, Any]) -> None:
         with self._lock:
             self.request_log[case_id].append(entry)
@@ -380,11 +388,14 @@ class Handler(BaseHTTPRequestHandler):
         if script is not None:
             routes = script["second_origin_routes"] if self.origin_label == "second" else script["routes"]
             # A HEAD asks for what the GET of the same path would answer, so it
-            # takes the GET route's next scripted response.
+            # reads the GET route's next scripted response, and leaves it for
+            # the GET: a truncate answered to a HEAD would otherwise be used up
+            # without a short body ever being sent.
             route_method = "GET" if method == "HEAD" else method
             for route in routes:
                 if route["method"] == route_method and route["path"] == script_path:
-                    resp = self.state.next_response(case_id, self.origin_label, route_method, script_path, route["responses"])
+                    take = self.state.peek_response if method == "HEAD" else self.state.next_response
+                    resp = take(case_id, self.origin_label, route_method, script_path, route["responses"])
                     self._serve_scripted(case, resp)
                     return
 
@@ -827,6 +838,24 @@ def _run_selftest(tmp: Path) -> None:
         )
     )
 
+    (http_dir / "truncated-head.json").write_text(
+        json.dumps(
+            {
+                "schema": 1,
+                "id": "truncated-head",
+                "tree": "basic",
+                "routes": [
+                    {
+                        "method": "GET",
+                        "path": "/v2/chtypes/v1/manifests/26.8",
+                        "responses": [{"truncate": 5, "from_tree": True}, {"from_tree": True}],
+                    }
+                ],
+                "second_origin_routes": [],
+            }
+        )
+    )
+
     (http_dir / "truncated-chunked.json").write_text(
         json.dumps(
             {
@@ -899,6 +928,7 @@ def _run_selftest(tmp: Path) -> None:
                         "gone",
                         "gated",
                         "truncated",
+                        "truncated-head",
                         "truncated-chunked",
                         *token_cases,
                     )
@@ -1170,6 +1200,19 @@ def _run_selftest(tmp: Path) -> None:
         for path in (manifest_path, blob_path):
             methods = [e["method"] for e in json.loads(get(f"{origin}/_log/s-no-script").read()) if e["path"] == path]
             assert methods[-1] == "HEAD", f"HEAD {path}: logged as {methods[-1]}, want HEAD"
+
+        # 14. A HEAD reads a GET route's next scripted response without using
+        # it up: with [truncate, whole], HEAD (twice) then GET still gets the
+        # short body, and the next GET the whole one.
+        th_path = "/v2/s-truncated-head/chtypes/v1/manifests/26.8"
+        for _ in range(2):
+            status, _headers, extra = head(th_path)
+            assert status == 200 and extra == 0, f"HEAD {th_path}: status {status}, {extra} body bytes"
+        declared, data = read_declared(th_path)
+        assert len(data) < declared, "a HEAD used up the scripted truncate: the GET was sent a whole body"
+        assert data == b'{"ok"', f"truncate after HEADs sent {data!r}, not the first 5 bytes"
+        declared, data = read_declared(th_path)
+        assert len(data) == declared == len(b'{"ok":true}'), "the second GET after HEADs was not whole"
     finally:
         srv1.shutdown()
         srv2.shutdown()
