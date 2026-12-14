@@ -1120,13 +1120,16 @@ func preInstallFromDir(dir string, trustedKeys []ed25519.PublicKey) error {
 		return err
 	}
 	var doc struct {
-		Installed []string `json:"installed"`
+		Installed *[]string `json:"installed"`
 	}
 	if uerr := strictUnmarshal(data, &doc); uerr != nil {
 		return fmt.Errorf("parsing %s/installed.json: %w", dir, uerr)
 	}
+	if doc.Installed == nil {
+		return fmt.Errorf("%s/installed.json has no \"installed\" key", dir)
+	}
 	l := newLayout(dir, false)
-	for _, digestStr := range doc.Installed {
+	for _, digestStr := range *doc.Installed {
 		if err := installPreseededByDigest(l, Digest(digestStr), trustedKeys); err != nil {
 			return fmt.Errorf("pre-installing %s from %s/installed.json: %w", digestStr, dir, err)
 		}
@@ -2440,6 +2443,29 @@ func plantBuildOnAListing(t *testing.T) {
 		edit: setExpect("build", "20261001.183455"),
 		want: "expect.build is set on a list-tags call, which returns no build",
 	}.run(t)
+}
+
+// TestConformancePreInstallNeedsTheKey plants an installed.json that lost its
+// key: `{}` and `{"installed": null}` must fail by name, while an explicit
+// empty list pre-installs nothing and is valid.
+func TestConformancePreInstallNeedsTheKey(t *testing.T) {
+	for _, body := range []string{`{}`, `{"installed": null}`} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "installed.json"), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		err := preInstallFromDir(dir, nil)
+		if err == nil || !strings.Contains(err.Error(), `has no "installed" key`) {
+			t.Errorf("%s: want an error naming the missing key, got %v", body, err)
+		}
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "installed.json"), []byte(`{"installed": []}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := preInstallFromDir(dir, nil); err != nil {
+		t.Errorf(`"installed": [] must be valid, got %v`, err)
+	}
 }
 
 // TestConformanceRowCheck is the row check on its own: a missing pair, a row
