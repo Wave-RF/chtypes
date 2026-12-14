@@ -91,9 +91,12 @@ func checkDocumentAgainstRequest(doc map[string]any, what, source string, platfo
 	corrupt := func(format string, args ...any) error {
 		return newError(CodeArtifactCorrupt, request, platform.Key, source, nil, format, args...)
 	}
-	abiVal, abiPresent := doc["abi"]
-	if n, ok := integerValue(abiVal); !ok || n != int64(active().abi) {
-		return corrupt("%s abi=%s, want %d", what, printableJSON(abiVal, abiPresent), active().abi)
+	n, isInt := integerValue(doc["abi"])
+	if !isInt {
+		return corrupt("%s abi is not an integer", what)
+	}
+	if n != int64(active().abi) {
+		return corrupt("%s abi=%d, want %d", what, n, active().abi)
 	}
 	osVal, osPresent := doc["os"]
 	archVal, archPresent := doc["arch"]

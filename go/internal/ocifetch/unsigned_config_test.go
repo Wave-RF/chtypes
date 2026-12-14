@@ -173,15 +173,18 @@ func TestUnsignedConfigTexts(t *testing.T) {
 		{name: "abi", edit: func(cfg map[string]any) []byte {
 			return marshalEdited(t, cfg, func(c map[string]any) { c["abi"] = 99 })
 		},
-			want: "chtypes: config blob abi=99, want "},
+			want: "chtypes: config blob abi=99, want " + itoa(active().abi)},
+		{name: "abi string", edit: func(cfg map[string]any) []byte {
+			return marshalEdited(t, cfg, func(c map[string]any) { c["abi"] = "2" })
+		}, want: "chtypes: config blob abi is not an integer"},
 		{name: "abi bool", edit: func(cfg map[string]any) []byte {
 			return marshalEdited(t, cfg, func(c map[string]any) { c["abi"] = true })
 		},
-			want: "chtypes: config blob abi=true, want "},
+			want: "chtypes: config blob abi is not an integer"},
 		{name: "abi float", edit: func(cfg map[string]any) []byte {
 			b, _ := json.Marshal(cfg)
 			return []byte(strings.Replace(string(b), `"abi":`+itoa(active().abi), `"abi":`+itoa(active().abi)+`.0`, 1))
-		}, want: "chtypes: config blob abi=" + itoa(active().abi) + ".0, want "},
+		}, want: "chtypes: config blob abi is not an integer"},
 		{name: "os", edit: func(cfg map[string]any) []byte {
 			return marshalEdited(t, cfg, func(c map[string]any) { c["os"] = "darwin" })
 		},
@@ -198,7 +201,7 @@ func TestUnsignedConfigTexts(t *testing.T) {
 		},
 			want: "chtypes: config blob missing string field library"},
 		{name: "empty config object", edit: func(map[string]any) []byte { return []byte("{}") },
-			want: "chtypes: config blob abi=null, want "},
+			want: "chtypes: config blob abi is not an integer"},
 		{name: "library_bytes negative", edit: func(cfg map[string]any) []byte {
 			return marshalEdited(t, cfg, func(c map[string]any) { c["library_bytes"] = -1 })
 		}, want: "chtypes: config blob missing integer field library_bytes"},
