@@ -19,6 +19,7 @@ from chtypes._ocifetch import _channel
 from chtypes._ocifetch import _constants as C
 from chtypes._ocifetch._dsse import SkippedReferrers, skipped_detail
 from chtypes._ocifetch._ensure import (
+    WARN_UNSIGNED_REFERRER,
     Options,
     Request,
     _cached_own_build,
@@ -269,7 +270,7 @@ def _resolve_platform(
                 f"chtypes: no trusted signature for {request.spelling} ({platform_key})"
                 f"{skipped_detail(skipped.unreadable)}"
             )
-        warnings.append("CHTYPES_ALLOW_UNSIGNED: no trusted signature found; proceeding unsigned")
+        warnings.append(WARN_UNSIGNED_REFERRER)
         config_desc = manifest_config_descriptor(manifest_doc)
         if config_desc is None:
             raise ArtifactCorruptError(
