@@ -124,10 +124,11 @@ pub fn resolve(spelling: &str, mut options: Options) -> Result<(Vec<Resolution>,
                 }
                 // Allow-unsigned: no statement verified, so the version and
                 // build are the config blob's, as an unsigned install records
-                // them.
+                // them, and the blob is checked against the request exactly as
+                // a fetch checks it.
                 Err(Error::ArtifactUntrusted(_)) if allow_unsigned => {
                     warnings.push(WARN_UNSIGNED_REFERRER.to_string());
-                    unsigned_config(&source, &manifest)?
+                    unsigned_config(&source, &manifest, platform.key, &version_request)?
                 }
                 Err(e) => return Err(e),
             };
