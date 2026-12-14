@@ -1053,7 +1053,9 @@ fn signed_predicate_fields_carry_the_shared_texts() {
         ] {
             assert_eq!(
                 library(name),
-                Err(format!("{C}{what} library is not a plain file path: {shown}")),
+                Err(format!(
+                    "{C}{what} library is not a plain file path: {shown}"
+                )),
                 "{name}"
             );
         }
