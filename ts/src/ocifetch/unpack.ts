@@ -215,12 +215,12 @@ export async function verifyInstalledLibrary(
     s.on('end', resolve);
     s.on('error', reject);
   });
-  if (size !== expectedBytes) {
-    throw new ArtifactCorruptError(`library size ${size} disagreed with the ${what}'s ${expectedBytes}`);
-  }
   const actual = hash.digest('hex');
   if (actual !== expectedSha256Hex) {
     throw new ArtifactCorruptError(`library sha256 ${actual} disagreed with the ${what}'s ${printServerValue(expectedSha256Hex)}`);
+  }
+  if (size !== expectedBytes) {
+    throw new ArtifactCorruptError(`library size ${size} disagreed with the ${what}'s ${expectedBytes}`);
   }
 }
 

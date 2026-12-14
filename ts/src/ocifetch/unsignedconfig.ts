@@ -131,7 +131,8 @@ export function checkPredicateFields(
 /** The string members and `library_bytes` of a predicate or a config blob. */
 function checkPredicateMembers(doc: Json, what: string): void {
   for (const name of ['build', 'library', 'library_sha256']) {
-    if (stringValue(field(doc, name)) === undefined) {
+    const text = stringValue(field(doc, name));
+    if (text === undefined || text === '') {
       throw new ArtifactCorruptError(`${what} missing string field ${name}`);
     }
   }

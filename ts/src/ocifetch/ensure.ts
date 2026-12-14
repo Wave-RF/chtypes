@@ -858,6 +858,12 @@ async function resolveFrozenOffline(request: string, platform: PlatformKey, opti
   return hit;
 }
 
+/** A pin whose version or build disagrees with the predicate, before anything else is read on the way. */
+function throwOnPinDisagreement(what: string, predicate: ArtifactPredicate, pin: LockPin): void {
+  const disagreement = pinDisagreement(what, predicate.clickhouse_version, predicate.build, pin.version, pin.build);
+  if (disagreement !== undefined) throw new ArtifactPinnedError(disagreement);
+}
+
 async function ensureFrozen(request: string, platform: PlatformKey, options: FetchV1Options): Promise<Resolved> {
   const root = cacheRoot(options.cacheDir);
   const pin = await lockedPin(request, platform, options);
@@ -882,12 +888,6 @@ async function ensureFrozen(request: string, platform: PlatformKey, options: Fet
   }
   const manifestHex = hexOfDigest(manifest.digest);
   const finalDir = unpackedDir(root, manifestHex);
-  const existing = await readVerifiedRecord(finalDir);
-  if (existing !== undefined) {
-    const usedFrozen = resolvedFromRecord(existing, platform, request, finalDir, 'cache', true, []);
-    return withWarnings(usedFrozen, await checkFrozenInstalled(rctx, usedFrozen));
-  }
-
   // The bundle, then (generation 2) the one revocation listing, and only then the
   // layer, so a revoked pin is never downloaded.
   const bundleBytes = await fetchBlobBytesByDigest(bases, { mediaType: MEDIA_TYPE_BUNDLE, digest: pin.bundle }, { ...baseReqOptions, maxBytes: 0 });
@@ -901,6 +901,7 @@ async function ensureFrozen(request: string, platform: PlatformKey, options: Fet
       throw new ArtifactUntrustedError(`chtypes: the locked bundle ${pin.bundle} does not verify under a trusted key`);
     }
     predicate = await readUnsignedConfig(bases, manifest, platform, request, baseReqOptions);
+    throwOnPinDisagreement(WHAT_CONFIG, predicate, pin);
     signedBy = '';
     warnings = [WARN_UNSIGNED_LOCKED];
   } else {
@@ -911,6 +912,7 @@ async function ensureFrozen(request: string, platform: PlatformKey, options: Fet
       requestedSpelling: request,
     });
     checkSignedPredicateFields(predicate);
+    throwOnPinDisagreement(WHAT_SIGNED, predicate, pin);
     signedBy = verified.signedBy;
     if (revocationOn()) {
       const sub = subjectOfStatement(statement, pin.manifest, manifest.layer.digest, platform, request);
@@ -919,9 +921,6 @@ async function ensureFrozen(request: string, platform: PlatformKey, options: Fet
       pending = out.verified;
     }
   }
-
-  const disagreement = pinDisagreement(verified === undefined ? WHAT_CONFIG : WHAT_SIGNED, predicate.clickhouse_version, predicate.build, pin.version, pin.build);
-  if (disagreement !== undefined) throw new ArtifactPinnedError(disagreement);
 
   const staging = await freshStagingDir(root);
   const tempLayerPath = path.join(root, `.tmp-layer-${process.pid}-${randomBytes(6).toString('hex')}`);
