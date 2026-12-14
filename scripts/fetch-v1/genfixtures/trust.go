@@ -1021,14 +1021,23 @@ func buildPinPredicateCases(fs *FileSet) []Case {
 		ArtifactOptions{LibraryContentSeed: "pin-predicate-cached"})
 	cachedStatement := buildStatement(libraryNameFor(cachedArt.PlatformKey)+"-"+cachedArt.PlatformKey+".tar.zst",
 		digestHexPart(cachedArt.LayerDesc.Digest), C.PredicateTypes.Artifact, cachedArt.PredicateDoc)
+	// The cache's layout is copied while the tree holds only X, so the
+	// pre-installed record names X; Y is attached afterwards and is served by
+	// the registry tree alone.
+	cachedLayout := NewLayout("frozen-cached-install-pin-disagrees")
+	copyArtifactIntoLayout(cachedLayout, tree, cachedArt, cachedArt.Predicate.ClickHouseVersion)
+	cachedLayout.SetInstalled(cachedArt.ManifestDesc.Digest)
 	bundleY := attachSignatureReferrer(tree, cachedArt.ManifestDesc,
 		signBundle("second-bundle-hint", testKey.Private, cachedStatement))
 	if bundleY == cachedArt.BundleDigest {
 		panic("genfixtures: the second bundle is the first")
 	}
-	cachedLayout := NewLayout("frozen-cached-install-pin-disagrees")
-	copyArtifactIntoLayout(cachedLayout, tree, cachedArt, cachedArt.Predicate.ClickHouseVersion)
-	cachedLayout.SetInstalled(cachedArt.ManifestDesc.Digest)
+	if _, held := cachedLayout.blobs[bundleY]; held {
+		panic("genfixtures: the cache layout holds the pinned bundle, so its pre-install would record it")
+	}
+	if _, held := cachedLayout.blobs[cachedArt.BundleDigest]; !held {
+		panic("genfixtures: the cache layout does not hold the first bundle")
+	}
 	cachedLayout.Flush(fs)
 	cachedPin := pinFor(cachedArt, bundleY, "")
 	cachedPin.Version, cachedPin.Build = "26.9.4.2", "20260904.000002"
