@@ -40,6 +40,8 @@ func buildAll() *FileSet {
 	cases = append(cases, buildTrustSignatureCapCases(fs)...)
 	cases = append(cases, buildTrustLayerTypeCases(fs)...)
 	cases = append(cases, buildTrustRepeatedKeyCases(fs)...)
+	cases = append(cases, buildUnsignedConfigCases(fs)...)
+	cases = append(cases, buildPinPredicateCases(fs)...)
 	cases = append(cases, buildBytesCases(fs)...)
 	cases = append(cases, buildCacheCases(fs)...)
 	cases = append(cases, buildRecordCases(fs)...)

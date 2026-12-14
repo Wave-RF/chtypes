@@ -37,6 +37,7 @@ import { MAX_UNPACKED_BYTES, ZSTD_WINDOW_LOG_MAX } from './constants.gen.js';
 import { ArtifactCorruptError } from './errors.js';
 import type { RequestOptions } from './http.js';
 import { type ByteSink, type Descriptor, fetchBlobToSink, verifyDigestAndSize } from './oci.js';
+import { printServerValue } from './unsignedconfig.js';
 
 /**
  * Streams into a file on disk while hashing, synchronously: `requestToSink`
@@ -192,8 +193,17 @@ export async function measureLibrary(libraryPath: string): Promise<{ readonly sh
   return { sha256: hash.digest('hex'), bytes: size };
 }
 
-/** Re-hashes the installed library against the signed predicate's `library_sha256`/`library_bytes` (guide §5 step 5). */
-export async function verifyInstalledLibrary(libraryPath: string, expectedSha256Hex: string, expectedBytes: number): Promise<void> {
+/**
+ * Re-hashes the installed library against `library_sha256`/`library_bytes` of
+ * the signed predicate, or under allow-unsigned of the config blob (`what`
+ * names which; guide §5 step 5).
+ */
+export async function verifyInstalledLibrary(
+  libraryPath: string,
+  expectedSha256Hex: string,
+  expectedBytes: number,
+  what = 'signed predicate',
+): Promise<void> {
   const hash = createHash('sha256');
   let size = 0;
   await new Promise<void>((resolve, reject) => {
@@ -205,12 +215,12 @@ export async function verifyInstalledLibrary(libraryPath: string, expectedSha256
     s.on('end', resolve);
     s.on('error', reject);
   });
-  if (size !== expectedBytes) {
-    throw new ArtifactCorruptError(`chtypes: installed library is ${size} bytes, the signed predicate named ${expectedBytes}`);
-  }
   const actual = hash.digest('hex');
   if (actual !== expectedSha256Hex) {
-    throw new ArtifactCorruptError("chtypes: installed library's sha256 does not match the signed predicate's library_sha256");
+    throw new ArtifactCorruptError(`library sha256 ${actual} disagreed with the ${what}'s ${printServerValue(expectedSha256Hex)}`);
+  }
+  if (size !== expectedBytes) {
+    throw new ArtifactCorruptError(`library size ${size} disagreed with the ${what}'s ${expectedBytes}`);
   }
 }
 

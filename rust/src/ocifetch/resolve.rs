@@ -7,8 +7,9 @@
 use super::channel;
 use super::constants;
 use super::ensure::{
-    Options, WARN_UNSIGNED_REFERRER, cached_own_build, check_artifact_statement, find_installed,
-    notes_for, probe, resources, unsigned_config, validate_predicate, with_notes,
+    Options, WARN_UNSIGNED_REFERRER, WHAT_SIGNED, cached_own_build, check_artifact_statement,
+    find_installed, library_fields, notes_for, probe, resources, unsigned_config,
+    validate_predicate, with_notes,
 };
 use super::error::{Error, Result};
 use super::oci::{self, Source, VersionRequest};
@@ -110,6 +111,9 @@ pub fn resolve(spelling: &str, mut options: Options) -> Result<(Vec<Resolution>,
                 Ok(stmt) => {
                     check_artifact_statement(&stmt, &layer.digest)?;
                     validate_predicate(&stmt.predicate, platform.key, Some(&version_request))?;
+                    // The shared field check, as a fetch runs it on the signed
+                    // predicate, right after the statement is validated.
+                    library_fields(&stmt.predicate, WHAT_SIGNED)?;
                     // An SDK ahead of the registry (public issue #578), from the
                     // signed statement, exactly as a fetch refuses it.
                     channel::ahead_of_registry(alias_absent, &stmt.predicate, || {
@@ -124,10 +128,11 @@ pub fn resolve(spelling: &str, mut options: Options) -> Result<(Vec<Resolution>,
                 }
                 // Allow-unsigned: no statement verified, so the version and
                 // build are the config blob's, as an unsigned install records
-                // them.
+                // them, and the blob is checked against the request exactly as
+                // a fetch checks it.
                 Err(Error::ArtifactUntrusted(_)) if allow_unsigned => {
                     warnings.push(WARN_UNSIGNED_REFERRER.to_string());
-                    unsigned_config(&source, &manifest)?
+                    unsigned_config(&source, &manifest, platform.key, &version_request)?
                 }
                 Err(e) => return Err(e),
             };

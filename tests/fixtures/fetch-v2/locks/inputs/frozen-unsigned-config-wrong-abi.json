@@ -1,0 +1,18 @@
+{
+  "schema": 3,
+  "abi": 2,
+  "platforms": [
+    "linux-arm64"
+  ],
+  "requests": {
+    "26.9.2.6": {
+      "linux-arm64": {
+        "version": "26.9.2.6",
+        "build": "20260902.000006",
+        "manifest": "sha256:d98144c1bed26a251523677d9beb818f6fb192c50026796993984f063cfa1f2d",
+        "layer": "sha256:50ae5d012fbe3e32e019a52f60e827e2bc4e4e4085206998ce43d3addf8f0f8e",
+        "bundle": "sha256:a3e2c68e16790d6802060359716bef2e18609dacc89384c6373c1125aa9cd405"
+      }
+    }
+  }
+}

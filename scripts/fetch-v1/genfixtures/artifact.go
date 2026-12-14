@@ -93,6 +93,25 @@ type ArtifactOptions struct {
 	// (docs/guides/fetch-v1.md §4.1, "core's firm predicate"). The typed
 	// Predicate, which the expectations read, stays without them.
 	ExtraPredicateMembers map[string]any
+	// The four options below change the config blob a manifest names, and are
+	// allowed only with SkipSigning: a signed artifact's config mirrors its
+	// statement, and the unsigned-config cases (trust.go) are the ones that
+	// need it to differ.
+	//
+	// EmptyConfig names the OCI empty descriptor in place of a config blob.
+	EmptyConfig bool
+	// ConfigBytes replaces the config blob's bytes outright.
+	ConfigBytes []byte
+	// ConfigRewrite maps the config blob's canonical bytes to the bytes to
+	// serve, for a change a decoded map cannot carry (a repeated key, a
+	// number spelled 2.0, a document that is not an object).
+	ConfigRewrite func(canonical []byte) []byte
+	// ConfigEdit changes the config blob's decoded members before it is
+	// encoded again.
+	ConfigEdit func(doc map[string]any)
+	// TamperConfig serves bytes other than the ones the config descriptor
+	// digests, as a registry that returns a blob that does not match its name.
+	TamperConfig bool
 }
 
 // buildPlatformArtifact builds one platform's manifest, layer and config,
@@ -168,8 +187,39 @@ func buildPlatformArtifact(tree *Tree, key SigningKey, platformKey, version, bui
 		predicateDoc = doc
 	}
 
+	if !opts.SkipSigning && (opts.EmptyConfig || opts.ConfigBytes != nil || opts.ConfigRewrite != nil || opts.ConfigEdit != nil || opts.TamperConfig) {
+		panic("genfixtures: a config option is allowed only with SkipSigning")
+	}
 	configBytes := canonicalJSON(predicateDoc)
-	configDesc := tree.PutBlob(C.MediaTypes.Config, configBytes)
+	if opts.ConfigEdit != nil {
+		doc := map[string]any{}
+		if err := unmarshalJSON(configBytes, &doc); err != nil {
+			panic(err)
+		}
+		opts.ConfigEdit(doc)
+		configBytes = canonicalJSON(doc)
+	}
+	if opts.ConfigRewrite != nil {
+		configBytes = opts.ConfigRewrite(configBytes)
+	}
+	if opts.ConfigBytes != nil {
+		configBytes = opts.ConfigBytes
+	}
+	var configDesc Descriptor
+	if opts.EmptyConfig {
+		tree.PutBlob(C.MediaTypes.EmptyConfig, emptyConfigBlob)
+		configDesc = Descriptor{
+			MediaType: C.MediaTypes.EmptyConfig,
+			Digest:    digestOf(emptyConfigBlob),
+			Size:      int64(len(emptyConfigBlob)),
+			Data:      base64.StdEncoding.EncodeToString(emptyConfigBlob),
+		}
+	} else {
+		configDesc = tree.PutBlob(C.MediaTypes.Config, configBytes)
+	}
+	if opts.TamperConfig {
+		tree.PutTamperedBlobByDigest(configDesc.Digest, append(append([]byte(nil), configBytes...), []byte("\n")...))
+	}
 
 	manifest := ImageManifest{
 		SchemaVersion: 2,
