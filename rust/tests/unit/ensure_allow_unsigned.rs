@@ -756,7 +756,9 @@ fn tar_with(entries: &[(&str, tar::EntryType, &[u8])]) -> Vec<u8> {
                 header
                     .set_link_name(std::str::from_utf8(body).unwrap())
                     .unwrap();
-                builder.append_data(&mut header, name, std::io::empty()).unwrap();
+                builder
+                    .append_data(&mut header, name, std::io::empty())
+                    .unwrap();
             } else {
                 header.set_size(body.len() as u64);
                 builder.append_data(&mut header, name, *body).unwrap();
@@ -811,7 +813,10 @@ fn the_library_is_found_only_among_the_unpacked_files() {
     // The library the layer holds, under its own name or the same name with a
     // leading `./`, as the unpack reads an entry's name.
     assert_eq!(verify("libchtypes.so", inside_sha, 6, WHAT_CONFIG), Ok(()));
-    assert_eq!(verify("./libchtypes.so", inside_sha, 6, WHAT_CONFIG), Ok(()));
+    assert_eq!(
+        verify("./libchtypes.so", inside_sha, 6, WHAT_CONFIG),
+        Ok(())
+    );
 
     // An absolute name: the file it names has the expected bytes, and is never
     // read.
@@ -868,7 +873,10 @@ fn tar_entry_names_print_by_the_rule() {
         text
     };
     assert_eq!(
-        refused(&[(escaped, tar::EntryType::Symlink, &b"libchtypes.so"[..])], 0),
+        refused(
+            &[(escaped, tar::EntryType::Symlink, &b"libchtypes.so"[..])],
+            0
+        ),
         "CHTYPES_ARTIFACT_CORRUPT: tar entry (5 bytes, sha256 08328e11ac4517b9) has type Symlink; only regular files and directories are allowed"
     );
     assert_eq!(
