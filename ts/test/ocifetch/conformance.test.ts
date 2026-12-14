@@ -1404,9 +1404,9 @@ async function runGenericFetch(c: ConformanceCase, bases: readonly string[], bas
       const sha256 = createHash('sha256').update(bytes).digest('hex');
       if (sha256 !== c.expect.library_sha256) return `fetched content sha256 ${sha256} != expected ${c.expect.library_sha256}`;
     }
-    // A signed fetch returns no warnings.
-    return warningsDetail(c, []);
+    return warningsDetail(c, result.warnings);
   } catch (err) {
+    // A call that threw returned no warnings.
     return failureDetail(c, err, []);
   }
 }
@@ -2098,6 +2098,28 @@ describe.skipIf(!corpusPresent)('the conformance runner, planted, one pair at a 
       'expected a warning containing "planted-warning", got [',
     );
   }, 120_000);
+
+  // A signed fetch's warnings are counted: with the case's cap at zero, the
+  // real warning of an allow-unsigned fixtures or goldens fetch fails the row.
+  it.each([['goldens-allow-unsigned'], ['fixtures-allow-unsigned']] as const)(
+    'P8e: a signed fetch warning is counted against warnings_max: %s',
+    async (id) => {
+      await expectCaught(
+        `P8e ${id}`,
+        {
+          corpus: 'fetch-v1',
+          id,
+          transport: 'file',
+          edit: (c) => {
+            c.expect.warnings = [];
+            c.expect.warnings_max = 0;
+          },
+        },
+        '1 warnings, want at most 0: [',
+      );
+    },
+    120_000,
+  );
 
   it("P8b: a check_installed that refuses the build returns no warnings that count, while that open's resolve_installed's still do", async () => {
     let refused = 0;
