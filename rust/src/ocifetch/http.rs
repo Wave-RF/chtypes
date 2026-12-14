@@ -17,6 +17,13 @@ use super::error::{Error, Result};
 use super::retired;
 use super::url::Url;
 
+// The request log the conformance runner reads, which `raw_request` here and
+// the `file://` branch of `oci::get_from_base` write: compiled only under
+// `cfg(test)`, from a file under tests/unit/ outside the published crate.
+#[cfg(test)]
+#[path = "../../tests/unit/request_log_support.rs"]
+pub mod request_log;
+
 /// An injectable source of time and sleep, so the conformance suite can
 /// assert exact retry sleeps (plan §3.2 "Sleeps are asserted exactly")
 /// without a real clock. Production code uses [`RealClock`].
@@ -361,6 +368,8 @@ impl Client {
             }
             builder = builder.config().timeout_global(Some(left)).build();
         }
+        #[cfg(test)]
+        request_log::record("GET", &url.to_string());
         match builder.call() {
             Ok(mut resp) => {
                 let status = resp.status().as_u16();
