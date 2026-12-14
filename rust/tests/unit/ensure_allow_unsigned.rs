@@ -810,12 +810,30 @@ fn the_library_is_found_only_among_the_unpacked_files() {
         })
     };
 
-    // The library the layer holds, under its own name or the same name with a
-    // leading `./`, as the unpack reads an entry's name.
+    // The library the layer holds, by the name the unpack gave it, at the top
+    // or nested.
     assert_eq!(verify("libchtypes.so", inside_sha, 6, WHAT_CONFIG), Ok(()));
     assert_eq!(
-        verify("./libchtypes.so", inside_sha, 6, WHAT_CONFIG),
+        verify(
+            "lib/other.so",
+            "d9298a10d1b0735837dc4bd85dac641b0f3cef27a47e5d53a54f2f3f5b2fcffa",
+            5,
+            WHAT_CONFIG
+        ),
         Ok(())
+    );
+    // The same file under a name normalization would change is not that name.
+    assert_eq!(
+        verify("./libchtypes.so", inside_sha, 6, WHAT_CONFIG),
+        Err(format!(
+            "{C}tarball contains no file at (15 bytes, sha256 611483d498913a96) (the config blob's library path)"
+        ))
+    );
+    assert_eq!(
+        verify("libchtypes.so/", inside_sha, 6, WHAT_CONFIG),
+        Err(format!(
+            "{C}tarball contains no file at (14 bytes, sha256 7d76d9072c4ddc4e) (the config blob's library path)"
+        ))
     );
 
     // An absolute name: the file it names has the expected bytes, and is never
@@ -942,9 +960,10 @@ fn signed_frozen_ensure(
 
 /// The shared field check runs on a signed predicate too, with the same
 /// texts, on a fetch, `--frozen` and `chtypes resolve`: `build`, `library` and
-/// `library_sha256` must be non-empty strings (an empty one is missing), and
-/// `library_bytes` a non-negative integer. On `--frozen` it comes before the
-/// pin: the lock below also disagrees with the predicate's version.
+/// `library_sha256` must be non-empty strings (an empty one is missing),
+/// `library_bytes` a non-negative integer, and `library` a plain file path. On
+/// `--frozen` it comes before the pin: the lock below also disagrees with the
+/// predicate's version.
 #[test]
 fn signed_predicate_fields_carry_the_shared_texts() {
     use serde_json::json;
@@ -1008,6 +1027,36 @@ fn signed_predicate_fields_carry_the_shared_texts() {
                 library_fields(&doc, what).map_err(|e| e.to_string()),
                 Err(format!("{C}{what} missing integer field library_bytes")),
                 "{bad:?}"
+            );
+        }
+        // The library names a file exactly as the unpack names one: a name
+        // normalization would change, or one that leaves the directory, is
+        // refused before the layer is requested; a plain or nested one is not.
+        let library = |name: &str| {
+            let mut doc = config_doc(|_| {});
+            doc["library"] = json!(name);
+            library_fields(&doc, what)
+                .map(|(_, _, library)| library)
+                .map_err(|e| e.to_string())
+        };
+        for plain in ["libchtypes.so", "lib/libchtypes.so"] {
+            assert_eq!(library(plain), Ok(plain.to_string()), "{plain}");
+        }
+        for (name, shown) in [
+            ("libchtypes.so/", "(14 bytes, sha256 7d76d9072c4ddc4e)"),
+            ("./libchtypes.so", "(15 bytes, sha256 611483d498913a96)"),
+            ("a//b.so", "(7 bytes, sha256 24f3465a413bab08)"),
+            ("a/./b.so", "(8 bytes, sha256 2ff49d2f058f60d4)"),
+            ("/libchtypes.so", "(14 bytes, sha256 bf48a0a00ac4cf7e)"),
+            ("../libchtypes.so", "(16 bytes, sha256 d169c7498def1d44)"),
+            (".", "."),
+        ] {
+            assert_eq!(
+                library(name),
+                Err(format!(
+                    "{C}{what} library is not a plain file path: {shown}"
+                )),
+                "{name}"
             );
         }
     }

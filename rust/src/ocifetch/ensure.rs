@@ -1539,7 +1539,10 @@ fn is_fully_installed(dir: &Path) -> Result<bool> {
 /// 1. `build`, `library` and `library_sha256` are non-empty strings
 ///    (`{what} missing string field <name>`; an empty string is missing);
 /// 2. `library_bytes` is a non-negative JSON integer, never a bool or a float
-///    (`{what} missing integer field library_bytes`).
+///    (`{what} missing integer field library_bytes`);
+/// 3. `library` names a file as the unpack names one ([`plain_library_path`]):
+///    `{what} library is not a plain file path: <name>`, the name printed by
+///    [`shown_text`].
 ///
 /// It runs right after the statement is validated (or, unsigned, as the last
 /// step of [`check_config_matches_request`]), before revocation, the
@@ -1568,7 +1571,26 @@ pub(super) fn library_fields(
         .ok_or_else(|| {
             Error::ArtifactCorrupt(format!("{what} missing integer field library_bytes"))
         })?;
+    // The library must name a file exactly as the unpack names one: refused
+    // here, before the layer is requested, rather than after it is unpacked.
+    if plain_library_path(&library_name).is_none() {
+        return Err(Error::ArtifactCorrupt(format!(
+            "{what} library is not a plain file path: {}",
+            shown_text(&library_name)
+        )));
+    }
     Ok((library_sha256, library_bytes, library_name))
+}
+
+/// `name` as a path inside the unpack directory, when it is one exactly as the
+/// unpack itself names a file: [`unpack::safe_relative_path`] accepts it (not
+/// absolute, no `..`) and its normalized form is `name` itself, so a trailing
+/// `/`, a `/.`, a `//` or a leading `./` (each of which normalization would
+/// change) is refused. `None` otherwise.
+fn plain_library_path(name: &str) -> Option<PathBuf> {
+    unpack::safe_relative_path(Path::new(name))
+        .ok()
+        .filter(|rel| rel.to_str() == Some(name))
 }
 
 /// Re-hash the just-unpacked library against the `library_sha256` and
@@ -1579,9 +1601,10 @@ pub(super) fn library_fields(
 ///
 /// The library is found only among `files`, the regular files the unpack
 /// itself wrote ([`unpack::unpack_tar`]), by the same safe-relative-path rule
-/// the unpack applies to each entry: a name that is absolute, has a `..`
-/// component or names no unpacked file is refused, and nothing outside `tmp`
-/// is ever read or hashed. The name is printed by [`shown_text`].
+/// the unpack applies to each entry ([`plain_library_path`]): a name that is
+/// absolute, has a `..` component, is not in its normalized form or names no
+/// unpacked file is refused, and nothing outside `tmp` is ever read or
+/// hashed. The name is printed by [`shown_text`].
 fn verify_unpacked_library(
     tmp: &Path,
     files: &std::collections::HashSet<PathBuf>,
@@ -1590,8 +1613,7 @@ fn verify_unpacked_library(
     library_bytes: u64,
     what: &str,
 ) -> Result<()> {
-    let rel = unpack::safe_relative_path(Path::new(library_name))
-        .ok()
+    let rel = plain_library_path(library_name)
         .filter(|rel| files.contains(rel))
         .ok_or_else(|| {
             Error::ArtifactCorrupt(format!(
@@ -1738,7 +1760,8 @@ fn parse_config_blob(bytes: &[u8]) -> Result<serde_json::Value> {
 /// 4. `build`, `library` and `library_sha256` are non-empty strings;
 /// 5. `library_bytes` is a non-negative JSON integer (not a bool).
 ///
-/// Steps 4 and 5 are [`library_fields`], which a signed predicate runs too.
+/// Steps 4 and 5 are [`library_fields`], which a signed predicate runs too,
+/// and which then refuses a `library` that is not a plain file path.
 /// Every value a refusal prints follows [`shown`].
 pub(super) fn check_config_matches_request(
     predicate: &serde_json::Value,
