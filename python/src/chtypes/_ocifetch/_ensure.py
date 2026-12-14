@@ -84,7 +84,6 @@ from chtypes._ocifetch._oci import (
     fetch_blob_to_path,
     fetch_manifest_by_digest,
     fetch_manifest_by_tag,
-    manifest_config_descriptor,
     manifest_layer_descriptor,
     manifest_single_layer,
     parse_digest,
@@ -96,7 +95,7 @@ from chtypes._ocifetch._oci import (
     version_within_request,
 )
 from chtypes._ocifetch._referrers import ReferrerListing, discover_referrers, read_listing
-from chtypes._ocifetch._unpack import unpack_tar_zst
+from chtypes._ocifetch._unpack import printable_value, unpack_tar_zst
 
 __all__ = [
     "Options",
@@ -361,28 +360,101 @@ def _record_to_resolved(
     )
 
 
-def _check_predicate_matches_request(predicate: dict, platform_key: str, spelling: str) -> None:
+def _is_json_integer(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _check_predicate_matches_request(
+    predicate: dict, platform_key: str, spelling: str, *, what: str = "signed predicate"
+) -> None:
+    """The shared field and request check; every failure is CORRUPT. `what`
+    names the document in the message: `signed predicate`, or `config blob`
+    when an unsigned build is identified by its manifest's config."""
     spec = _platform_spec(platform_key)
     want_abi = _channel.abi()  # 2 on the dev channel (rule r6)
-    if predicate.get("abi") != want_abi:
-        raise ArtifactCorruptError(
-            f"signed predicate abi={predicate.get('abi')!r}, want {want_abi}"
-        )
+    abi = predicate.get("abi")
+    if not _is_json_integer(abi):
+        raise ArtifactCorruptError(f"{what} abi is not an integer")
+    if abi != want_abi:
+        raise ArtifactCorruptError(f"{what} abi={printable_value(abi)}, want {want_abi}")
     if predicate.get("os") != spec["os"] or predicate.get("arch") != spec["architecture"]:
         raise ArtifactCorruptError(
-            f"signed predicate platform {predicate.get('os')}-{predicate.get('arch')} "
-            f"disagreed with requested {platform_key!r}"
+            f"{what} platform {printable_value(predicate.get('os'))}-"
+            f"{printable_value(predicate.get('arch'))} disagreed with requested {platform_key}"
         )
     version = predicate.get("clickhouse_version")
-    if not isinstance(version, str) or not version_within_request(version, spelling):
+    try:
+        within = isinstance(version, str) and version_within_request(version, spelling)
+    except ValueError:  # a version that is not numeric lies within nothing
+        within = False
+    if not within:
         raise ArtifactCorruptError(
-            f"signed predicate version {version!r} does not lie within requested {spelling!r}"
+            f"{what} version {printable_value(version)} does not lie within requested {spelling}"
         )
     for name in ("build", "library", "library_sha256"):
         if not isinstance(predicate.get(name), str):
-            raise ArtifactCorruptError(f"signed predicate missing string field {name!r}")
-    if not isinstance(predicate.get("library_bytes"), int):
-        raise ArtifactCorruptError("signed predicate missing integer field 'library_bytes'")
+            raise ArtifactCorruptError(f"{what} missing string field {name}")
+    library_bytes = predicate.get("library_bytes")
+    if not _is_json_integer(library_bytes) or library_bytes < 0:
+        raise ArtifactCorruptError(f"{what} missing integer field library_bytes")
+
+
+def _check_pin_matches(predicate: dict, pin: LockPin, *, what: str) -> None:
+    """`--frozen`: the artifact's version and build must be the lock's."""
+    version = predicate.get("clickhouse_version")
+    build = predicate.get("build")
+    if version != pin.version or build != pin.build:
+        raise ArtifactPinnedError(
+            f"chtypes: --frozen: the {what}'s version/build "
+            f"{printable_value(version)}/{printable_value(build)} disagreed with the lock's "
+            f"{printable_value(pin.version)}/{printable_value(pin.build)}"
+        )
+
+
+def _duplicate_free(pairs: list[tuple[str, object]]) -> dict:
+    out: dict = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError(f"duplicate key {printable_value(key)}")
+        out[key] = value
+    return out
+
+
+def _refuse_constant(name: str) -> object:
+    raise ValueError(f"{name} is not a JSON value")
+
+
+def _read_config_blob(
+    bases, manifest_doc: dict, *, policy: FetchPolicy, retry: RetryPolicy
+) -> dict:
+    """The config blob of an unsigned build, the stand-in for its signed
+    predicate. Missing (no config member, an empty digest or the empty-config
+    media type), unparseable, a repeated key and not an object are CORRUPT;
+    a config the registry does not serve goes through the normal retries and
+    errors, with no fallback."""
+    config = manifest_doc.get("config")
+    digest = config.get("digest") if isinstance(config, dict) else None
+    if (
+        not isinstance(config, dict)
+        or config.get("mediaType") == C.MEDIA_TYPE_EMPTY_CONFIG
+        or not isinstance(digest, str)
+        or not digest
+    ):
+        raise ArtifactCorruptError(
+            "no trusted signature and no config blob to identify the library"
+        )
+    body = fetch_blob_bytes(
+        bases, digest, policy=policy, retry=retry, max_bytes=C.MANIFEST_MAX_BYTES
+    )
+    try:
+        doc = json.loads(
+            body.decode("utf-8"), object_pairs_hook=_duplicate_free, parse_constant=_refuse_constant
+        )
+    except (ValueError, RecursionError) as e:  # UnicodeDecodeError is a ValueError
+        raise ArtifactCorruptError(f"config blob is not valid JSON: {e}") from e
+    if not isinstance(doc, dict):
+        raise ArtifactCorruptError("config blob is not a JSON object")
+    return doc
 
 
 def _version_key(version: object) -> tuple[int, ...] | None:
@@ -599,6 +671,7 @@ def _unpack_and_install(
             library_name=predicate["library"],
             library_sha256=predicate["library_sha256"],
             library_bytes=predicate["library_bytes"],
+            what="signed predicate" if signed_by is not None else "config blob",
         )
         record = VerifiedRecord(
             manifest=manifest_digest,
@@ -939,15 +1012,7 @@ def _ensure_floating(
                 f"{skipped_detail(skipped.unreadable)}"
             )
         warnings.append(WARN_UNSIGNED_REFERRER)
-        config_desc = manifest_config_descriptor(manifest_doc)
-        if config_desc is None:
-            raise ArtifactCorruptError(
-                "no trusted signature and no config blob to identify the library"
-            )
-        config_bytes = fetch_blob_bytes(
-            bases, config_desc.digest, policy=policy, retry=retry, max_bytes=C.MANIFEST_MAX_BYTES
-        )
-        predicate = json.loads(config_bytes)
+        predicate = _read_config_blob(bases, manifest_doc, policy=policy, retry=retry)
         signed_by = None
         bundle_digest = None
         bundle_manifest_digest = None
@@ -965,7 +1030,12 @@ def _ensure_floating(
         predicate = statement.predicate
         signed_by = verified.signed_by
 
-    _check_predicate_matches_request(predicate, platform_key, request.spelling)
+    _check_predicate_matches_request(
+        predicate,
+        platform_key,
+        request.spelling,
+        what="signed predicate" if found is not None else "config blob",
+    )
     if found is not None:
         # An SDK ahead of the registry (public issue #578): the alias for its
         # own fingerprint answered 404 on every base, and the tag's build is
@@ -1182,31 +1252,12 @@ def _ensure_frozen(
     else:
         warnings.append(WARN_UNSIGNED_LOCKED)
     if verified is None:
-        config_desc = manifest_config_descriptor(manifest_doc)
-        if config_desc is None:
-            raise ArtifactCorruptError(
-                "no trusted signature and no config blob to identify the library"
-            )
-        predicate = json.loads(
-            fetch_blob_bytes(
-                bases,
-                config_desc.digest,
-                policy=policy,
-                retry=retry,
-                max_bytes=C.MANIFEST_MAX_BYTES,
-            )
-        )
+        predicate = _read_config_blob(bases, manifest_doc, policy=policy, retry=retry)
     else:
         predicate = verified.statement.predicate
-    _check_predicate_matches_request(predicate, platform_key, request.spelling)
-    # The pin's version and build are compared with a signed predicate only: an
-    # unsigned install takes them from the config blob, which nothing vouches for.
-    if verified is not None and (
-        predicate.get("clickhouse_version") != pin.version or predicate.get("build") != pin.build
-    ):
-        raise ArtifactPinnedError(
-            "chtypes: --frozen: the signed predicate's version/build disagreed with the lock"
-        )
+    what = "signed predicate" if verified is not None else "config blob"
+    _check_predicate_matches_request(predicate, platform_key, request.spelling, what=what)
+    _check_pin_matches(predicate, pin, what=what)
     if verified is not None:
         layer_hex = parse_digest(layer_desc.digest)
         if layer_hex not in verified.statement.subject_sha256:

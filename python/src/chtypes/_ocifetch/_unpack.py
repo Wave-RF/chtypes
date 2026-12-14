@@ -10,7 +10,9 @@ library file against the signed predicate.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
+import re
 import tarfile
 from pathlib import PurePosixPath
 
@@ -22,7 +24,7 @@ except ImportError:  # Python 3.11-3.13
 from chtypes._ocifetch import _constants as C
 from chtypes._ocifetch._errors import ArtifactCorruptError
 
-__all__ = ["unpack_tar_zst"]
+__all__ = ["printable_value", "unpack_tar_zst"]
 
 
 def _is_safe_member_name(name: str) -> bool:
@@ -49,6 +51,27 @@ def _reject_unsafe(member: tarfile.TarInfo) -> None:
         )
 
 
+def printable_value(value: object) -> str:
+    """A value read from a server document, as a refusal may print it.
+
+    It prints bare only when its text (a string's contents, or the compact
+    JSON of anything else) is at most 64 characters, all from
+    `[A-Za-z0-9._+-]`. Anything else prints as `(<N> bytes, sha256 <16 hex>)`
+    over its UTF-8 bytes, so a value can never carry a control sequence into a
+    message. An absent or null value prints as `null`.
+    """
+    if value is None:
+        return "null"
+    if isinstance(value, str):
+        text = value
+    else:
+        text = json.dumps(value, separators=(",", ":"), ensure_ascii=False)
+    if len(text) <= 64 and re.fullmatch(r"[A-Za-z0-9._+-]*", text):
+        return text
+    raw = text.encode("utf-8", "surrogatepass")
+    return f"({len(raw)} bytes, sha256 {hashlib.sha256(raw).hexdigest()[:16]})"
+
+
 def unpack_tar_zst(
     compressed_path: str,
     dest_dir: str,
@@ -56,6 +79,7 @@ def unpack_tar_zst(
     library_name: str,
     library_sha256: str,
     library_bytes: int,
+    what: str = "signed predicate",
     max_unpacked_bytes: int = C.MAX_UNPACKED_BYTES,
     window_log_max: int = C.ZSTD_WINDOW_LOG_MAX,
 ) -> None:
@@ -123,10 +147,12 @@ def unpack_tar_zst(
         raise ArtifactCorruptError(f"the tarball had no entry named {library_name!r}")
     if library_size != library_bytes:
         raise ArtifactCorruptError(
-            f"library size {library_size} disagreed with the signed predicate's {library_bytes}"
+            f"library size {library_size} disagreed with the {what}'s "
+            f"{printable_value(library_bytes)}"
         )
     actual_sha256 = library_hash.hexdigest()
     if actual_sha256 != library_sha256:
         raise ArtifactCorruptError(
-            f"library sha256 {actual_sha256} disagreed with the signed predicate's {library_sha256}"
+            f"library sha256 {actual_sha256} disagreed with the {what}'s "
+            f"{printable_value(library_sha256)}"
         )
