@@ -49,6 +49,52 @@ pub const WARN_UNSIGNED_LOCKED: &str = "chtypes: the locked bundle is unsigned o
 pub const WARN_UNSIGNED_SIGNED: &str =
     "chtypes: no signature found; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned";
 
+/// What a refusal names when the library's fields come from a verified
+/// statement.
+pub(super) const WHAT_SIGNED: &str = "signed predicate";
+
+/// What a refusal names when, under allow-unsigned, the library's fields come
+/// from the platform manifest's own config blob, which nothing vouches for.
+pub(super) const WHAT_CONFIG: &str = "config blob";
+
+/// The refusal of an unsigned platform manifest with no config blob to read
+/// the library's fields from: no config member, an empty digest, or the OCI
+/// empty config. The same text in all four bindings.
+pub(super) const NO_CONFIG_BLOB: &str =
+    "no trusted signature and no config blob to identify the library";
+
+/// A value from a config blob, a signed predicate or a lock, as a refusal
+/// prints it: a JSON string's contents, or the compact JSON of any other
+/// value, bare when that text is at most 64 characters of `[A-Za-z0-9._+-]`,
+/// and otherwise only its length and checksum ([`shown_text`]). An absent
+/// value prints as `null`. The same rule in all four bindings, so a value
+/// from the network can never write a terminal escape, or a page of text,
+/// into an error message.
+pub(super) fn shown(value: Option<&serde_json::Value>) -> String {
+    match value {
+        None => "null".to_string(),
+        Some(serde_json::Value::String(s)) => shown_text(s),
+        Some(other) => shown_text(&other.to_string()),
+    }
+}
+
+/// [`shown`] for a value's text: itself when it is at most 64 characters, all
+/// from `[A-Za-z0-9._+-]`; otherwise `(<N> bytes, sha256 <16 hex>)`, with N
+/// its UTF-8 length and the first 16 lowercase hex digits of the sha256 of
+/// those bytes.
+pub(super) fn shown_text(text: &str) -> String {
+    let bare = text.len() <= 64
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'));
+    if bare {
+        text.to_string()
+    } else {
+        let hex = oci::sha256_hex(text.as_bytes());
+        format!("({} bytes, sha256 {})", text.len(), &hex[..16])
+    }
+}
+
 /// What [`fetch_signed`] returns: the content's bytes, the predicate of the
 /// statement that verified them, the digests checked, and the call's
 /// warnings.
@@ -433,7 +479,7 @@ fn ensure_online(
                 )
             }
             Err(Error::ArtifactUntrusted(_)) if options.allow_unsigned => (
-                unsigned_config(&source, &manifest)?,
+                unsigned_config(&source, &manifest, &res.platform, version_request)?,
                 String::new(),
                 None,
                 None,
@@ -443,9 +489,12 @@ fn ensure_online(
             Err(e) => return Err(e),
         };
     // An empty `signed_by` means nothing verified: `predicate` is then the
-    // manifest's own (untrusted) config blob, so none of the signed-only
-    // checks below apply to it.
+    // manifest's own (untrusted) config blob, already checked against the
+    // request as a signed predicate is just below, and none of the
+    // signed-only checks that follow (ahead of the registry, revocation, the
+    // monotonic rule) apply to it.
     let signed = !signed_by.is_empty();
+    let what = if signed { WHAT_SIGNED } else { WHAT_CONFIG };
 
     if signed {
         validate_predicate(&predicate, &res.platform, Some(version_request))?;
@@ -513,7 +562,7 @@ fn ensure_online(
         }
     }
 
-    let (library_sha256, library_bytes, library_name) = library_fields(&predicate)?;
+    let (library_sha256, library_bytes, library_name) = library_fields(&predicate, what)?;
 
     let dir = if already {
         layout::unpacked_dir(&res.root, &descriptor.digest)?
@@ -542,7 +591,7 @@ fn ensure_online(
         };
         layout::install_unpacked(&res.root, &descriptor.digest, |tmp| {
             unpack::unpack_tar(&decompressed, tmp)?;
-            verify_unpacked_library(tmp, &library_name, &library_sha256, library_bytes)?;
+            verify_unpacked_library(tmp, &library_name, &library_sha256, library_bytes, what)?;
             layout::write_atomic(
                 &tmp.join(constants::CACHE_VERIFIED_RECORD),
                 &record.to_json_bytes()?,
@@ -795,25 +844,43 @@ fn ensure_frozen(
     // `--frozen` performs NO discovery (docs/guides/fetch-v1.md §6): the
     // signature bundle is fetched by the digest the lock pins, never found
     // through the referrers API or the fallback tag.
+    let version_request = VersionRequest::parse(request)?;
     let bundle = oci::fetch_blob_by_digest(&source, &entry.bundle, constants::BUNDLE_MAX_BYTES)?;
     let verified = dsse::verify_bundle(&bundle.bytes, &res.trust, constants::STATEMENT_TYPE);
     let mut warnings: Vec<String> = Vec::new();
-    let (predicate, signed_by, bundle_manifest_digest) = match verified {
+    // The predicate, who signed it, what a refusal calls it, and the digest of
+    // the bundle that verified it: the fetched bytes' own, and `None` when
+    // nothing verified.
+    let (predicate, signed_by, what, bundle_digest) = match verified {
         Ok(stmt) => {
             check_artifact_statement(&stmt, &layer.digest)?;
-            validate_predicate(
-                &stmt.predicate,
-                platform,
-                Some(&VersionRequest::parse(request)?),
-            )?;
-            (stmt.predicate, stmt.signed_by.clone(), None)
+            validate_predicate(&stmt.predicate, platform, Some(&version_request))?;
+            (
+                stmt.predicate,
+                stmt.signed_by.clone(),
+                WHAT_SIGNED,
+                Some(format!("sha256:{}", oci::sha256_hex(&bundle.bytes))),
+            )
         }
         Err(Error::ArtifactUntrusted(_)) if options.allow_unsigned => {
             warnings.push(WARN_UNSIGNED_LOCKED.to_string());
-            (unsigned_config(&source, &manifest)?, String::new(), None)
+            (
+                unsigned_config(&source, &manifest, platform, &version_request)?,
+                String::new(),
+                WHAT_CONFIG,
+                None,
+            )
         }
         Err(e) => return Err(e),
     };
+    // Every field of the library is read before its layer is requested, and
+    // before the pin is compared: the request and field checks come first in
+    // every binding.
+    let (library_sha256, library_bytes, library_name) = library_fields(&predicate, what)?;
+    // The lock pins a version and a build as well as digests: a predicate (or,
+    // unsigned, a config blob) that names others is refused, never installed
+    // under the pin's names.
+    check_pin(&predicate, entry, what)?;
 
     // The bundle, then (generation 2) the one revocation listing, and only then
     // the layer, so a revoked pin is never downloaded.
@@ -834,17 +901,24 @@ fn ensure_frozen(
     let fetched_layer =
         oci::fetch_blob_by_digest(&source, &layer.digest, constants::MAX_UNPACKED_BYTES)?;
     let decompressed = unpack::decompress_zstd(&fetched_layer.bytes)?;
-    let (library_sha256, library_bytes, library_name) = library_fields(&predicate)?;
+    // The record, like the result, takes its version, build and bundle from
+    // what was installed and verified, never from the pin: the pin's version
+    // and build were only compared above, and an unsigned install records no
+    // bundle at all.
     let record = VerifiedRecord {
         platform: platform.to_string(),
-        version: entry.version.clone(),
-        build: entry.build.clone(),
+        version: predicate["clickhouse_version"]
+            .as_str()
+            .unwrap_or("")
+            .to_string(),
+        build: predicate["build"].as_str().unwrap_or("").to_string(),
         channel: predicate["channel"].as_str().map(str::to_string),
         index_digest: entry.index.clone(),
         manifest_digest: entry.manifest.clone(),
-        layer_digest: entry.layer.clone(),
-        bundle_digest: Some(entry.bundle.clone()),
-        bundle_manifest_digest: bundle_manifest_digest.clone(),
+        layer_digest: layer.digest.clone(),
+        bundle_digest: bundle_digest.clone(),
+        // `--frozen` fetches the bundle by its digest, never its referrer.
+        bundle_manifest_digest: None,
         signed_by: signed_by.clone(),
         library: library_name.clone(),
         library_sha256: library_sha256.clone(),
@@ -853,7 +927,7 @@ fn ensure_frozen(
     };
     let dir = layout::install_unpacked(&res.root, &entry.manifest, |tmp| {
         unpack::unpack_tar(&decompressed, tmp)?;
-        verify_unpacked_library(tmp, &library_name, &library_sha256, library_bytes)?;
+        verify_unpacked_library(tmp, &library_name, &library_sha256, library_bytes, what)?;
         layout::write_atomic(
             &tmp.join(constants::CACHE_VERIFIED_RECORD),
             &record.to_json_bytes()?,
@@ -864,17 +938,17 @@ fn ensure_frozen(
         abi_generation: channel::active().abi,
         platform: platform.to_string(),
         request: request.to_string(),
-        version: entry.version.clone(),
+        version: record.version,
         channel: record.channel,
-        build: entry.build.clone(),
+        build: record.build,
         library_path: dir.join(&library_name),
         dir,
         digests: Digests {
             index: entry.index.clone(),
             manifest: entry.manifest.clone(),
-            layer: entry.layer.clone(),
-            bundle: Some(entry.bundle.clone()),
-            bundle_manifest: bundle_manifest_digest,
+            layer: layer.digest.clone(),
+            bundle: bundle_digest,
+            bundle_manifest: None,
         },
         predicate,
         signed_by,
@@ -1439,50 +1513,55 @@ fn is_fully_installed(dir: &Path) -> Result<bool> {
     Ok(dir.join(&record.library).is_file())
 }
 
-/// Pull `library`/`library_sha256`/`library_bytes` out of a verified,
-/// non-null predicate. Each is required: a signed predicate missing one is
-/// malformed, and silently skipping the hash/size check it exists for would
-/// accept unverified library bytes — this fails loudly instead.
-fn library_fields(predicate: &serde_json::Value) -> Result<(String, u64, String)> {
+/// Pull `library`/`library_sha256`/`library_bytes` out of a non-null
+/// predicate, which `what` names (a signed predicate, or under allow-unsigned
+/// the config blob). Each is required: a predicate missing one is malformed,
+/// and silently skipping the hash/size check it exists for would accept
+/// unverified library bytes — this fails loudly instead.
+fn library_fields(predicate: &serde_json::Value, what: &str) -> Result<(String, u64, String)> {
     let library_sha256 = predicate
         .get("library_sha256")
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            Error::ArtifactCorrupt("signed predicate has no library_sha256".to_string())
-        })?
+        .ok_or_else(|| Error::ArtifactCorrupt(format!("{what} has no library_sha256")))?
         .to_string();
     let library_bytes = predicate
         .get("library_bytes")
         .and_then(|v| v.as_u64())
-        .ok_or_else(|| {
-            Error::ArtifactCorrupt("signed predicate has no library_bytes".to_string())
-        })?;
+        .ok_or_else(|| Error::ArtifactCorrupt(format!("{what} has no library_bytes")))?;
     let library_name = predicate
         .get("library")
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| Error::ArtifactCorrupt("signed predicate has no library".to_string()))?
+        .ok_or_else(|| Error::ArtifactCorrupt(format!("{what} has no library")))?
         .to_string();
     Ok((library_sha256, library_bytes, library_name))
 }
 
-/// Re-hash the just-unpacked library against the signed predicate's
-/// `library_sha256`/`library_bytes`, inside the install's temp directory
-/// (before the atomic rename that makes it visible as installed).
+/// Re-hash the just-unpacked library against the `library_sha256` and
+/// `library_bytes` of the predicate `what` names, inside the install's temp
+/// directory (before the atomic rename that makes it visible as installed).
+/// The two refusals are the same texts in all four bindings.
 fn verify_unpacked_library(
     tmp: &Path,
     library_name: &str,
     library_sha256: &str,
     library_bytes: u64,
+    what: &str,
 ) -> Result<()> {
     let lib_path = tmp.join(library_name);
     let lib_bytes = std::fs::read(&lib_path)
         .map_err(|e| Error::ArtifactCorrupt(format!("library {}: {e}", lib_path.display())))?;
-    oci::verify_digest(&lib_bytes, &format!("sha256:{library_sha256}"))?;
+    let got = oci::sha256_hex(&lib_bytes);
+    if got != library_sha256 {
+        return Err(Error::ArtifactCorrupt(format!(
+            "library sha256 {got} disagreed with the {what}'s {}",
+            shown_text(library_sha256)
+        )));
+    }
     if lib_bytes.len() as u64 != library_bytes {
         return Err(Error::ArtifactCorrupt(format!(
-            "library is {} bytes, the signed predicate says {library_bytes}",
+            "library size {} disagreed with the {what}'s {library_bytes}",
             lib_bytes.len()
         )));
     }
@@ -1545,24 +1624,161 @@ pub fn validate_predicate(
 /// Under `allow_unsigned`, with no signature to read the library's name and
 /// hashes from: the manifest's own config blob, which carries the same
 /// fields value-for-value (layout-v2 §4.1) but was never verified — which is
-/// exactly why the caller reports it as unsigned and never as signed.
+/// exactly why the caller reports it as unsigned and never as signed. It
+/// stands in for the predicate on every unsigned path (a fetch, `--frozen`, an
+/// ensure that follows the lock, and resolve), and is checked as one, before
+/// any layer is requested:
+///
+/// - no config member, an empty digest or the OCI empty config is
+///   [`NO_CONFIG_BLOB`]: nothing identifies the library, and nothing else
+///   (the request, a default name, the pin) stands in for it;
+/// - the blob is fetched by its digest like any other, so a registry that
+///   does not serve it is the transport's error (retried, then
+///   `CHTYPES_SOURCE_UNREACHABLE`; a 410 is `CHTYPES_SOURCE_RETIRED`), and
+///   bytes that do not hash to the digest are corrupt;
+/// - it must be JSON with no repeated key, and an object;
+/// - it must match the request ([`check_config_matches_request`]).
+///
+/// Every refusal here is `CHTYPES_ARTIFACT_CORRUPT` with the text all four
+/// bindings share.
 pub(super) fn unsigned_config(
     source: &Source<'_>,
     manifest: &oci::Manifest,
+    platform: &str,
+    version_request: &VersionRequest,
 ) -> Result<serde_json::Value> {
     let config = manifest
         .config
         .as_ref()
-        .ok_or_else(|| Error::ArtifactCorrupt("manifest has no config descriptor".to_string()))?;
+        .filter(|c| !c.digest.is_empty() && c.media_type != constants::MEDIA_TYPE_EMPTY_CONFIG)
+        .ok_or_else(|| Error::ArtifactCorrupt(NO_CONFIG_BLOB.to_string()))?;
     let fetched = oci::fetch_blob_by_digest(source, &config.digest, constants::MANIFEST_MAX_BYTES)?;
-    let value: serde_json::Value = serde_json::from_slice(&fetched.bytes)
-        .map_err(|e| Error::ArtifactCorrupt(format!("config blob is not valid JSON: {e}")))?;
+    let value = parse_config_blob(&fetched.bytes)?;
+    check_config_matches_request(&value, platform, version_request, WHAT_CONFIG)?;
+    Ok(value)
+}
+
+/// A config blob's bytes as a JSON object. Bytes that are not JSON (invalid
+/// UTF-8 and nesting past the parser's limit included) and a repeated object
+/// key at any depth are "not valid JSON", with the parser's own detail; any
+/// other JSON value is "not a JSON object".
+fn parse_config_blob(bytes: &[u8]) -> Result<serde_json::Value> {
+    let not_json =
+        |detail: String| Error::ArtifactCorrupt(format!("config blob is not valid JSON: {detail}"));
+    let value: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|e| not_json(e.to_string()))?;
+    dsse::check_no_duplicate_keys(bytes).map_err(not_json)?;
     if !value.is_object() {
         return Err(Error::ArtifactCorrupt(
             "config blob is not a JSON object".to_string(),
         ));
     }
     Ok(value)
+}
+
+/// The predicate `what` names (under allow-unsigned, the config blob) against
+/// the request, in the order and with the texts all four bindings share, each
+/// failure `CHTYPES_ARTIFACT_CORRUPT`:
+///
+/// 1. `abi` is a JSON integer (not a bool, a float or a string: "abi is not
+///    an integer", with no value), and the one the contract speaks;
+/// 2. `os` and `arch` are the requested platform's;
+/// 3. `clickhouse_version` is a string within the request (a literal tag
+///    names no range, so any string answers it, as for a signed predicate);
+/// 4. `build`, `library` and `library_sha256` are strings;
+/// 5. `library_bytes` is a non-negative JSON integer (not a bool).
+///
+/// Every value a refusal prints follows [`shown`].
+pub(super) fn check_config_matches_request(
+    predicate: &serde_json::Value,
+    platform: &str,
+    version_request: &VersionRequest,
+    what: &str,
+) -> Result<()> {
+    let plat = constants::PLATFORMS
+        .iter()
+        .find(|p| p.key == platform)
+        .ok_or_else(|| Error::InvalidInput(format!("unknown platform {platform:?}")))?;
+    let want_abi = channel::active().abi;
+    // A JSON integer, compared as one. Anything else (a bool, a float, a
+    // string, null, absent) prints no value: a float's spelling differs
+    // between languages, so the text would too.
+    match predicate.get("abi") {
+        Some(serde_json::Value::Number(n)) if n.is_i64() || n.is_u64() => {
+            if n.as_u64() != Some(u64::from(want_abi)) {
+                return Err(Error::ArtifactCorrupt(format!(
+                    "{what} abi={}, want {want_abi}",
+                    shown_text(&n.to_string())
+                )));
+            }
+        }
+        _ => {
+            return Err(Error::ArtifactCorrupt(format!(
+                "{what} abi is not an integer"
+            )));
+        }
+    }
+    let os = predicate.get("os");
+    let arch = predicate.get("arch");
+    if os.and_then(|v| v.as_str()) != Some(plat.os)
+        || arch.and_then(|v| v.as_str()) != Some(plat.architecture)
+    {
+        return Err(Error::ArtifactCorrupt(format!(
+            "{what} platform {}-{} disagreed with requested {platform}",
+            shown(os),
+            shown(arch)
+        )));
+    }
+    let version = predicate.get("clickhouse_version");
+    let within = version
+        .and_then(|v| v.as_str())
+        .is_some_and(|v| version_request.is_literal() || version_request.matches(v));
+    if !within {
+        return Err(Error::ArtifactCorrupt(format!(
+            "{what} version {} does not lie within requested {}",
+            shown(version),
+            version_request.tag()
+        )));
+    }
+    for name in ["build", "library", "library_sha256"] {
+        if !predicate.get(name).is_some_and(|v| v.is_string()) {
+            return Err(Error::ArtifactCorrupt(format!(
+                "{what} missing string field {name}"
+            )));
+        }
+    }
+    if predicate
+        .get("library_bytes")
+        .and_then(|v| v.as_u64())
+        .is_none()
+    {
+        return Err(Error::ArtifactCorrupt(format!(
+            "{what} missing integer field library_bytes"
+        )));
+    }
+    Ok(())
+}
+
+/// A `--frozen` install (or an ensure that follows the lock) against the
+/// version and build the lock pins: the predicate `what` names must carry
+/// exactly the pin's, or the call is `CHTYPES_ARTIFACT_PINNED`, on the signed
+/// and the unsigned path alike. The text is the same in all four bindings, and
+/// every value in it, the lock's included, follows [`shown`].
+fn check_pin(predicate: &serde_json::Value, entry: &LockEntry, what: &str) -> Result<()> {
+    let version = predicate.get("clickhouse_version");
+    let build = predicate.get("build");
+    if version.and_then(|v| v.as_str()) == Some(entry.version.as_str())
+        && build.and_then(|v| v.as_str()) == Some(entry.build.as_str())
+    {
+        return Ok(());
+    }
+    Err(Error::ArtifactPinned(format!(
+        "chtypes: --frozen: the {what}'s version/build {}/{} disagreed with the lock's {}/{}",
+        shown(version),
+        shown(build),
+        shown_text(&entry.version),
+        shown_text(&entry.build)
+    )))
 }
 
 /// What a signed artifact statement must satisfy before anything in it is
@@ -1916,7 +2132,8 @@ fn install_from_local_blobs_for(
                 "pre-seeded manifest {manifest_digest} is a build of another ABI fingerprint"
             )));
         }
-        let (library_sha256, library_bytes, library_name) = library_fields(&stmt.predicate)?;
+        let (library_sha256, library_bytes, library_name) =
+            library_fields(&stmt.predicate, WHAT_SIGNED)?;
         let layer_bytes = layout::read_blob(layout_root, &layer.digest)?.ok_or_else(|| {
             Error::ArtifactMissing(format!("no local blob for layer {}", layer.digest))
         })?;
@@ -1943,7 +2160,13 @@ fn install_from_local_blobs_for(
         };
         layout::install_unpacked(cache_root, manifest_digest, |tmp| {
             unpack::unpack_tar(&decompressed, tmp)?;
-            verify_unpacked_library(tmp, &library_name, &library_sha256, library_bytes)?;
+            verify_unpacked_library(
+                tmp,
+                &library_name,
+                &library_sha256,
+                library_bytes,
+                WHAT_SIGNED,
+            )?;
             layout::write_atomic(
                 &tmp.join(constants::CACHE_VERIFIED_RECORD),
                 &record.to_json_bytes()?,
