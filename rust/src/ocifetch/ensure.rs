@@ -498,6 +498,13 @@ fn ensure_online(
 
     if signed {
         validate_predicate(&predicate, &res.platform, Some(version_request))?;
+    }
+    // The shared field check, right after the statement is validated (a config
+    // blob already passed it in `unsigned_config`), and before anything below:
+    // the registry check, revocation, the monotonic rule and the layer.
+    let (library_sha256, library_bytes, library_name) = library_fields(&predicate, what)?;
+
+    if signed {
         // An SDK ahead of the registry (public issue #578): the alias for its
         // own fingerprint answered 404 on every base, and the tag's build is
         // signed for another. Refused from the signed statement, before the
@@ -562,8 +569,6 @@ fn ensure_online(
         }
     }
 
-    let (library_sha256, library_bytes, library_name) = library_fields(&predicate, what)?;
-
     let dir = if already {
         layout::unpacked_dir(&res.root, &descriptor.digest)?
     } else {
@@ -590,8 +595,15 @@ fn ensure_online(
             predicate: predicate.clone(),
         };
         layout::install_unpacked(&res.root, &descriptor.digest, |tmp| {
-            unpack::unpack_tar(&decompressed, tmp)?;
-            verify_unpacked_library(tmp, &library_name, &library_sha256, library_bytes, what)?;
+            let files = unpack::unpack_tar(&decompressed, tmp)?;
+            verify_unpacked_library(
+                tmp,
+                &files,
+                &library_name,
+                &library_sha256,
+                library_bytes,
+                what,
+            )?;
             layout::write_atomic(
                 &tmp.join(constants::CACHE_VERIFIED_RECORD),
                 &record.to_json_bytes()?,
@@ -873,9 +885,9 @@ fn ensure_frozen(
         }
         Err(e) => return Err(e),
     };
-    // Every field of the library is read before its layer is requested, and
-    // before the pin is compared: the request and field checks come first in
-    // every binding.
+    // The shared field check, right after the statement is validated (a config
+    // blob already passed it in `unsigned_config`): before the pin is compared,
+    // before revocation and before the layer is requested, in every binding.
     let (library_sha256, library_bytes, library_name) = library_fields(&predicate, what)?;
     // The lock pins a version and a build as well as digests: a predicate (or,
     // unsigned, a config blob) that names others is refused, never installed
@@ -926,8 +938,15 @@ fn ensure_frozen(
         predicate: predicate.clone(),
     };
     let dir = layout::install_unpacked(&res.root, &entry.manifest, |tmp| {
-        unpack::unpack_tar(&decompressed, tmp)?;
-        verify_unpacked_library(tmp, &library_name, &library_sha256, library_bytes, what)?;
+        let files = unpack::unpack_tar(&decompressed, tmp)?;
+        verify_unpacked_library(
+            tmp,
+            &files,
+            &library_name,
+            &library_sha256,
+            library_bytes,
+            what,
+        )?;
         layout::write_atomic(
             &tmp.join(constants::CACHE_VERIFIED_RECORD),
             &record.to_json_bytes()?,
@@ -1513,45 +1532,76 @@ fn is_fully_installed(dir: &Path) -> Result<bool> {
     Ok(dir.join(&record.library).is_file())
 }
 
-/// Pull `library`/`library_sha256`/`library_bytes` out of a non-null
-/// predicate, which `what` names (a signed predicate, or under allow-unsigned
-/// the config blob). Each is required: a predicate missing one is malformed,
-/// and silently skipping the hash/size check it exists for would accept
-/// unverified library bytes — this fails loudly instead.
-fn library_fields(predicate: &serde_json::Value, what: &str) -> Result<(String, u64, String)> {
-    let library_sha256 = predicate
-        .get("library_sha256")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| Error::ArtifactCorrupt(format!("{what} has no library_sha256")))?
-        .to_string();
+/// The shared field check of the predicate `what` names (a signed predicate,
+/// or under allow-unsigned the config blob), in the order and with the texts
+/// all four bindings share, each failure `CHTYPES_ARTIFACT_CORRUPT`:
+///
+/// 1. `build`, `library` and `library_sha256` are non-empty strings
+///    (`{what} missing string field <name>`; an empty string is missing);
+/// 2. `library_bytes` is a non-negative JSON integer, never a bool or a float
+///    (`{what} missing integer field library_bytes`).
+///
+/// It runs right after the statement is validated (or, unsigned, as the last
+/// step of [`check_config_matches_request`]), before revocation, the
+/// monotonic check, the pin and the layer: a predicate missing one of these
+/// is malformed, and the hash and size checks they exist for would otherwise
+/// have nothing to compare. Returns `(library_sha256, library_bytes,
+/// library)`.
+pub(super) fn library_fields(
+    predicate: &serde_json::Value,
+    what: &str,
+) -> Result<(String, u64, String)> {
+    let text = |name: &str| {
+        predicate
+            .get(name)
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .ok_or_else(|| Error::ArtifactCorrupt(format!("{what} missing string field {name}")))
+    };
+    text("build")?;
+    let library_name = text("library")?;
+    let library_sha256 = text("library_sha256")?;
     let library_bytes = predicate
         .get("library_bytes")
         .and_then(|v| v.as_u64())
-        .ok_or_else(|| Error::ArtifactCorrupt(format!("{what} has no library_bytes")))?;
-    let library_name = predicate
-        .get("library")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| Error::ArtifactCorrupt(format!("{what} has no library")))?
-        .to_string();
+        .ok_or_else(|| {
+            Error::ArtifactCorrupt(format!("{what} missing integer field library_bytes"))
+        })?;
     Ok((library_sha256, library_bytes, library_name))
 }
 
 /// Re-hash the just-unpacked library against the `library_sha256` and
 /// `library_bytes` of the predicate `what` names, inside the install's temp
 /// directory (before the atomic rename that makes it visible as installed).
-/// The two refusals are the same texts in all four bindings.
+/// The two refusals are the same texts in all four bindings, the sha256
+/// first.
+///
+/// The library is found only among `files`, the regular files the unpack
+/// itself wrote ([`unpack::unpack_tar`]), by the same safe-relative-path rule
+/// the unpack applies to each entry: a name that is absolute, has a `..`
+/// component or names no unpacked file is refused, and nothing outside `tmp`
+/// is ever read or hashed. The name is printed by [`shown_text`].
 fn verify_unpacked_library(
     tmp: &Path,
+    files: &std::collections::HashSet<PathBuf>,
     library_name: &str,
     library_sha256: &str,
     library_bytes: u64,
     what: &str,
 ) -> Result<()> {
-    let lib_path = tmp.join(library_name);
-    let lib_bytes = std::fs::read(&lib_path)
-        .map_err(|e| Error::ArtifactCorrupt(format!("library {}: {e}", lib_path.display())))?;
+    let rel = unpack::safe_relative_path(Path::new(library_name))
+        .ok()
+        .filter(|rel| files.contains(rel))
+        .ok_or_else(|| {
+            Error::ArtifactCorrupt(format!(
+                "tarball contains no file at {} (the {what}'s library path)",
+                shown_text(library_name)
+            ))
+        })?;
+    let lib_bytes = std::fs::read(tmp.join(&rel)).map_err(|e| {
+        Error::ArtifactCorrupt(format!("library {}: {e}", shown_text(library_name)))
+    })?;
     let got = oci::sha256_hex(&lib_bytes);
     if got != library_sha256 {
         return Err(Error::ArtifactCorrupt(format!(
@@ -1685,9 +1735,10 @@ fn parse_config_blob(bytes: &[u8]) -> Result<serde_json::Value> {
 /// 2. `os` and `arch` are the requested platform's;
 /// 3. `clickhouse_version` is a string within the request (a literal tag
 ///    names no range, so any string answers it, as for a signed predicate);
-/// 4. `build`, `library` and `library_sha256` are strings;
+/// 4. `build`, `library` and `library_sha256` are non-empty strings;
 /// 5. `library_bytes` is a non-negative JSON integer (not a bool).
 ///
+/// Steps 4 and 5 are [`library_fields`], which a signed predicate runs too.
 /// Every value a refusal prints follows [`shown`].
 pub(super) fn check_config_matches_request(
     predicate: &serde_json::Value,
@@ -1740,23 +1791,7 @@ pub(super) fn check_config_matches_request(
             version_request.tag()
         )));
     }
-    for name in ["build", "library", "library_sha256"] {
-        if !predicate.get(name).is_some_and(|v| v.is_string()) {
-            return Err(Error::ArtifactCorrupt(format!(
-                "{what} missing string field {name}"
-            )));
-        }
-    }
-    if predicate
-        .get("library_bytes")
-        .and_then(|v| v.as_u64())
-        .is_none()
-    {
-        return Err(Error::ArtifactCorrupt(format!(
-            "{what} missing integer field library_bytes"
-        )));
-    }
-    Ok(())
+    library_fields(predicate, what).map(|_| ())
 }
 
 /// A `--frozen` install (or an ensure that follows the lock) against the
@@ -2159,9 +2194,10 @@ fn install_from_local_blobs_for(
             predicate: stmt.predicate.clone(),
         };
         layout::install_unpacked(cache_root, manifest_digest, |tmp| {
-            unpack::unpack_tar(&decompressed, tmp)?;
+            let files = unpack::unpack_tar(&decompressed, tmp)?;
             verify_unpacked_library(
                 tmp,
+                &files,
                 &library_name,
                 &library_sha256,
                 library_bytes,

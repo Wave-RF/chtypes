@@ -689,11 +689,12 @@ fn library_checks_name_their_source() {
     let dir = scratch("library");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("libchtypes.so"), b"abc").unwrap();
+    let files = std::collections::HashSet::from([PathBuf::from("libchtypes.so")]);
     let sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-    assert!(verify_unpacked_library(&dir, "libchtypes.so", sha, 3, WHAT_CONFIG).is_ok());
+    assert!(verify_unpacked_library(&dir, &files, "libchtypes.so", sha, 3, WHAT_CONFIG).is_ok());
     let refused = |want_sha: &str, want_bytes: u64, what: &str| {
-        let e =
-            verify_unpacked_library(&dir, "libchtypes.so", want_sha, want_bytes, what).unwrap_err();
+        let e = verify_unpacked_library(&dir, &files, "libchtypes.so", want_sha, want_bytes, what)
+            .unwrap_err();
         assert!(matches!(e, Error::ArtifactCorrupt(_)), "{e:?}");
         e.to_string()
     };
@@ -730,7 +731,342 @@ fn library_checks_name_their_source() {
         refused(sha, 4, WHAT_SIGNED),
         "CHTYPES_ARTIFACT_CORRUPT: library size 3 disagreed with the signed predicate's 4"
     );
+    // Both differ: the sha256 is checked first, so its text is the answer.
+    assert_eq!(
+        refused(&other, 4, WHAT_CONFIG),
+        format!(
+            "CHTYPES_ARTIFACT_CORRUPT: library sha256 {sha} disagreed with the config blob's {other}"
+        )
+    );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A tar stream of `entries`, each a name, a type and a body; a symlink's
+/// body is its target.
+fn tar_with(entries: &[(&str, tar::EntryType, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    {
+        let mut builder = tar::Builder::new(&mut out);
+        for (name, kind, body) in entries {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(*kind);
+            header.set_mode(0o600);
+            if *kind == tar::EntryType::Symlink {
+                header.set_size(0);
+                header
+                    .set_link_name(std::str::from_utf8(body).unwrap())
+                    .unwrap();
+                builder.append_data(&mut header, name, std::io::empty()).unwrap();
+            } else {
+                header.set_size(body.len() as u64);
+                builder.append_data(&mut header, name, *body).unwrap();
+            }
+        }
+        builder.finish().unwrap();
+    }
+    out
+}
+
+/// The library is found only among the regular files the unpack itself wrote,
+/// by the unpack's own path rule. A name that is absolute, climbs out with
+/// `..`, or carries a terminal escape is refused, with the name printed by the
+/// rule for server values, and nothing outside the unpack directory is read:
+/// beside it sits a file whose bytes ARE the expected ones, so reading it
+/// would pass both the sha256 and the size check.
+#[test]
+fn the_library_is_found_only_among_the_unpacked_files() {
+    const C: &str = "CHTYPES_ARTIFACT_CORRUPT: ";
+    let base_dir = scratch("library-path");
+    let tmp = base_dir.join("unpack");
+    let outside = base_dir.join("outside");
+    std::fs::create_dir_all(&tmp).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("libchtypes.so"), b"outside").unwrap();
+    let outside_sha = "31207a2065f46a5b948fce6fe5c13e85abaf5631e2f894b47dcd4fce14f6c57b";
+    let inside_sha = "106b086224a4d945eae25f7be3805a931a873270326dd868b0e41f71ee9fff72";
+
+    let files = unpack::unpack_tar(
+        &tar_with(&[
+            ("libchtypes.so", tar::EntryType::Regular, &b"inside"[..]),
+            ("lib", tar::EntryType::Directory, &b""[..]),
+            ("lib/other.so", tar::EntryType::Regular, &b"other"[..]),
+        ]),
+        &tmp,
+    )
+    .unwrap();
+    assert_eq!(
+        files,
+        std::collections::HashSet::from([
+            PathBuf::from("libchtypes.so"),
+            PathBuf::from("lib/other.so"),
+        ])
+    );
+    let verify = |name: &str, sha: &str, bytes: u64, what: &str| {
+        verify_unpacked_library(&tmp, &files, name, sha, bytes, what).map_err(|e| {
+            assert!(matches!(e, Error::ArtifactCorrupt(_)), "{e:?}");
+            e.to_string()
+        })
+    };
+
+    // The library the layer holds, under its own name or the same name with a
+    // leading `./`, as the unpack reads an entry's name.
+    assert_eq!(verify("libchtypes.so", inside_sha, 6, WHAT_CONFIG), Ok(()));
+    assert_eq!(verify("./libchtypes.so", inside_sha, 6, WHAT_CONFIG), Ok(()));
+
+    // An absolute name: the file it names has the expected bytes, and is never
+    // read.
+    let absolute = outside.join("libchtypes.so").to_string_lossy().into_owned();
+    let got = verify(&absolute, outside_sha, 7, WHAT_CONFIG).unwrap_err();
+    assert_eq!(
+        got,
+        format!(
+            "{C}tarball contains no file at {} (the config blob's library path)",
+            shown_text(&absolute)
+        )
+    );
+    assert!(!got.contains(&absolute), "{got}");
+    // A `..` name, climbing out of the unpack directory to the same file.
+    assert_eq!(
+        verify("../outside/libchtypes.so", outside_sha, 7, WHAT_CONFIG),
+        Err(format!(
+            "{C}tarball contains no file at (24 bytes, sha256 758f5a115e4ca1e5) (the config blob's library path)"
+        ))
+    );
+    // A name carrying a terminal escape that no entry has: refused, and the
+    // escape never reaches the text.
+    let got = verify("libchtypes.so\u{1b}[2J", inside_sha, 6, WHAT_SIGNED).unwrap_err();
+    assert_eq!(
+        got,
+        format!(
+            "{C}tarball contains no file at (17 bytes, sha256 f2c6a23fa37b80a4) (the signed predicate's library path)"
+        )
+    );
+    assert!(!got.contains('\u{1b}'), "{got:?}");
+    // A directory the layer holds is not a file.
+    assert_eq!(
+        verify("lib", inside_sha, 6, WHAT_CONFIG),
+        Err(format!(
+            "{C}tarball contains no file at lib (the config blob's library path)"
+        ))
+    );
+    let _ = std::fs::remove_dir_all(&base_dir);
+}
+
+/// A tar entry's name reaches a refusal only as the rule for server values
+/// prints it, so a name carrying a terminal escape never does as it is.
+#[test]
+fn tar_entry_names_print_by_the_rule() {
+    let base_dir = scratch("tar-names");
+    let escaped = "x\u{1b}[2J";
+    let refused = |entries: &[(&str, tar::EntryType, &[u8])], n: usize| {
+        let dest = base_dir.join(n.to_string());
+        std::fs::create_dir_all(&dest).unwrap();
+        let e = unpack::unpack_tar(&tar_with(entries), &dest).unwrap_err();
+        assert!(matches!(e, Error::ArtifactCorrupt(_)), "{e:?}");
+        let text = e.to_string();
+        assert!(!text.contains('\u{1b}'), "{text:?}");
+        text
+    };
+    assert_eq!(
+        refused(&[(escaped, tar::EntryType::Symlink, &b"libchtypes.so"[..])], 0),
+        "CHTYPES_ARTIFACT_CORRUPT: tar entry (5 bytes, sha256 08328e11ac4517b9) has type Symlink; only regular files and directories are allowed"
+    );
+    assert_eq!(
+        refused(
+            &[
+                (escaped, tar::EntryType::Regular, &b"a"[..]),
+                (escaped, tar::EntryType::Regular, &b"b"[..]),
+            ],
+            1
+        ),
+        "CHTYPES_ARTIFACT_CORRUPT: tar entry (5 bytes, sha256 08328e11ac4517b9) appears more than once"
+    );
+    let _ = std::fs::remove_dir_all(&base_dir);
+}
+
+/// A tree's file under its registry root, as JSON.
+fn tree_doc(tree: &str, path: &str) -> serde_json::Value {
+    let file = fixtures()
+        .join("trees")
+        .join(tree)
+        .join("v2/chtypes/v1")
+        .join(path);
+    serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap()
+}
+
+/// A `--frozen` ensure of `tag` in `tree`, signed by the test key, with a lock
+/// that pins the tag's manifest, layer and signature bundle (read from the
+/// tree) under `version` and `build`, into its own cache under `base_dir`.
+fn signed_frozen_ensure(
+    tree: &str,
+    tag: &str,
+    version: &str,
+    build: &str,
+    base_dir: &Path,
+) -> Result<Resolved> {
+    let index = tree_doc(tree, &format!("manifests/{tag}"));
+    let manifest = index["manifests"][0]["digest"].as_str().unwrap();
+    let layer = tree_doc(tree, &format!("manifests/{manifest}"))["layers"][0]["digest"].clone();
+    let listing = tree_doc(tree, &format!("referrers/{manifest}"));
+    let referrer = listing["manifests"][0]["digest"].as_str().unwrap();
+    let bundle = tree_doc(tree, &format!("manifests/{referrer}"))["layers"][0]["digest"].clone();
+    let lock = serde_json::json!({
+        "schema": 3,
+        "abi": 1,
+        "platforms": ["linux-arm64"],
+        "requests": {tag: {"linux-arm64": {
+            "version": version,
+            "build": build,
+            "manifest": manifest,
+            "layer": layer,
+            "bundle": bundle,
+        }}},
+    });
+    let dir = base_dir.join(format!("frozen-{tag}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let lock_path = dir.join("chtypes.lock");
+    std::fs::write(&lock_path, serde_json::to_vec(&lock).unwrap()).unwrap();
+    let mut o = options(tree, "test-key", Some(&dir.join("cache")), false);
+    o.frozen = true;
+    o.lock_path = Some(lock_path);
+    ensure(tag, o)
+}
+
+/// The shared field check runs on a signed predicate too, with the same
+/// texts, on a fetch, `--frozen` and `chtypes resolve`: `build`, `library` and
+/// `library_sha256` must be non-empty strings (an empty one is missing), and
+/// `library_bytes` a non-negative integer. On `--frozen` it comes before the
+/// pin: the lock below also disagrees with the predicate's version.
+#[test]
+fn signed_predicate_fields_carry_the_shared_texts() {
+    use serde_json::json;
+    let _v1 = channel::use_fetch_v1_for_tests();
+    const C: &str = "CHTYPES_ARTIFACT_CORRUPT: ";
+
+    for what in [WHAT_SIGNED, WHAT_CONFIG] {
+        let fields = |edit: fn(&mut serde_json::Map<String, serde_json::Value>)| {
+            library_fields(&config_doc(edit), what).map_err(|e| {
+                assert!(matches!(e, Error::ArtifactCorrupt(_)), "{e:?}");
+                e.to_string()
+            })
+        };
+        assert_eq!(
+            fields(|_| {}),
+            Ok(("00".to_string(), 5, "libchtypes.so".to_string()))
+        );
+        let missing = |name: &str| Err(format!("{C}{what} missing string field {name}"));
+        assert_eq!(
+            fields(|d| {
+                d.remove("build");
+            }),
+            missing("build")
+        );
+        assert_eq!(
+            fields(|d| {
+                d.insert("build".into(), json!(""));
+            }),
+            missing("build")
+        );
+        assert_eq!(
+            fields(|d| {
+                d.insert("library".into(), json!(""));
+            }),
+            missing("library")
+        );
+        assert_eq!(
+            fields(|d| {
+                d.insert("library_sha256".into(), json!(""));
+            }),
+            missing("library_sha256")
+        );
+        assert_eq!(
+            fields(|d| {
+                d.remove("library_sha256");
+            }),
+            missing("library_sha256")
+        );
+        // In order: an empty build is named before a missing library.
+        assert_eq!(
+            fields(|d| {
+                d.insert("build".into(), json!(""));
+                d.remove("library");
+            }),
+            missing("build")
+        );
+        for bad in [json!(-1), json!(true), json!(5.0), json!(null)] {
+            let mut doc = config_doc(|_| {});
+            doc["library_bytes"] = bad.clone();
+            assert_eq!(
+                library_fields(&doc, what).map_err(|e| e.to_string()),
+                Err(format!("{C}{what} missing integer field library_bytes")),
+                "{bad:?}"
+            );
+        }
+    }
+    // The config blob's own check refuses an empty string the same way.
+    for name in ["build", "library", "library_sha256"] {
+        let mut doc = config_doc(|_| {});
+        doc[name] = json!("");
+        assert_eq!(
+            config_check(&doc, "26.9.1", WHAT_CONFIG),
+            Some(format!("{C}config blob missing string field {name}")),
+            "{name}"
+        );
+    }
+
+    // Over the corpus's tree: a signed statement that omits build, and one
+    // that omits library_sha256.
+    let base_dir = scratch("signed-fields");
+    let fetch = |spelling: &str| {
+        ensure(
+            spelling,
+            options(
+                "trust-pin-predicate",
+                "test-key",
+                Some(&base_dir.join("cache")),
+                false,
+            ),
+        )
+        .map(|r| r.version)
+        .map_err(|e| e.to_string())
+    };
+    assert_eq!(
+        fetch("26.9.4.4"),
+        Err(format!("{C}signed predicate missing string field build"))
+    );
+    assert_eq!(
+        fetch("26.9.4.2"),
+        Err(format!(
+            "{C}signed predicate missing string field library_sha256"
+        ))
+    );
+    let resolved = super::super::resolve::resolve(
+        "26.9.4.2",
+        options(
+            "trust-pin-predicate",
+            "test-key",
+            Some(&base_dir.join("cache")),
+            false,
+        ),
+    );
+    assert_eq!(
+        resolved.map(|(r, _)| r).map_err(|e| e.to_string()),
+        Err(format!(
+            "{C}signed predicate missing string field library_sha256"
+        ))
+    );
+    let frozen = signed_frozen_ensure(
+        "trust-pin-predicate",
+        "26.9.4.4",
+        "26.9.4.0",
+        "20260904.000000",
+        &base_dir,
+    );
+    assert_eq!(
+        frozen.map(|r| r.version).map_err(|e| e.to_string()),
+        Err(format!("{C}signed predicate missing string field build"))
+    );
+    let _ = std::fs::remove_dir_all(&base_dir);
 }
 
 /// The `unsigned-config` tree's cases: each artifact, unsigned, is fetched,
@@ -787,6 +1123,22 @@ fn config_refusals_carry_the_shared_texts() {
         (
             "26.9.1.15",
             corrupt("config blob missing integer field library_bytes"),
+        ),
+        // Both the sha256 and the size differ: the sha256 is checked first.
+        (
+            "26.9.1.16",
+            corrupt(
+                "library sha256 5a66e090a70e458f3fba887fd38f45af5aca27e988425d8d8a5f14b079ec0cd8 disagreed with the config blob's 3e4ce1fea430c88c183cb060da75130506b881dd8f83139f87db84a3fb5f8a00",
+            ),
+        ),
+        // An empty string is a missing one.
+        (
+            "26.9.1.17",
+            corrupt("config blob missing string field library_sha256"),
+        ),
+        (
+            "26.9.1.18",
+            corrupt("config blob missing string field library"),
         ),
     ];
     for (request, want) in &floating {
