@@ -57,7 +57,9 @@ ed25519-dalek = { version = "3", default-features = false }
 # certificate store as a root-cert source on top. Its gzip feature is OFF on
 # purpose: a transparently un-gzipped body would hash differently from the
 # bytes a digest names.
-ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
+# 3.6 is the floor: from 3.6.0 its rustls uses AWS-LC, which gives the
+# client hybrid post-quantum key exchange (X25519MLKEM768) by default.
+ureq = { version = "3.6", default-features = false, features = ["rustls", "platform-verifier"] }
 base64 = "0.23"
 # tar unpacks the artifact layer; xattr support is not wanted.
 tar = { version = "0.4", default-features = false }
