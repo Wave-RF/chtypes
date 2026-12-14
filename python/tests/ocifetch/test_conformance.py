@@ -1009,6 +1009,7 @@ def _run_case_inner(
             # ("/sdk-fetch-fixtures") for fixtures.
             repository = "" if is_goldens else C.FIXTURES_REPO_SUFFIX
             generic_result = fetch_signed(repository, req["spelling"], predicate_type, options)
+            call_warnings = list(generic_result["warnings"])
         elif case["id"].startswith("list-tags-"):
             # The listing (docs/guides/fetch-v1.md §10): what `chtypes list`
             # names as published, from the registry's tags/list.
@@ -2409,6 +2410,31 @@ def test_plant_warning_expected_on_a_failure(
         "prod-v2",
         plant,
         "warnings: no warning contains 'planted-warning'",
+        tmp_path,
+        tmp_path_factory,
+        request_log,
+        monkeypatch,
+        capsys,
+    )
+
+
+@pytest.mark.parametrize("case_id", ["goldens-allow-unsigned", "fixtures-allow-unsigned"])
+def test_plant_signed_fetch_warning_counted(
+    case_id, tmp_path, tmp_path_factory, request_log, monkeypatch, capsys
+) -> None:
+    """A signed fetch's warnings are counted: a case that allows none fails on
+    the warning the unsigned artifact returns."""
+
+    def plant(case: dict) -> None:
+        case["expect"]["warnings"] = []
+        case["expect"]["warnings_max"] = 0
+
+    _planted_pair(
+        case_id,
+        "file",
+        "v1",
+        plant,
+        "1 warnings, want at most 0",
         tmp_path,
         tmp_path_factory,
         request_log,

@@ -1522,7 +1522,7 @@ func FetchSigned(ctx context.Context, repositorySuffix, ref, predicateType strin
 		return &SignedArtifact{
 			Bytes:    layerResult.body,
 			Digests:  Digests{Manifest: manifestDigest, Layer: layerDesc.Digest},
-			Warnings: []string{"chtypes: no signature found; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned"},
+			Warnings: []string{warnUnsignedSigned},
 		}, nil
 	}
 	return nil, newError(CodeArtifactUntrusted, ref, "", base, nil, "no referrer signature verifies under a trusted key%s", skippedDetail(skipped))
@@ -1598,7 +1598,7 @@ func (s *session) ensureFrozen(ctx context.Context, ro resolvedOptions, l *layou
 	if vr.verified {
 		stmt = &verifiedStatement{KeyID: vr.keyID, Statement: *vr.statement, BundleDigest: pin.Bundle}
 	} else {
-		warnings = []string{"chtypes: the locked bundle is unsigned or untrusted; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned"}
+		warnings = []string{warnUnsignedLocked}
 	}
 	var pending *found
 	if ro.ch.revocation && stmt != nil {
@@ -1700,9 +1700,11 @@ func (s *session) writeLockForRequest(ctx context.Context, ro resolvedOptions, l
 // revoked build is refused, whatever AllowRevoked says (resolveOptions drops it
 // for a lock and an update).
 func (s *session) verifyLockedPlatform(ctx context.Context, ro resolvedOptions, manifestDigest, layerDigest Digest, plat Platform, spelling string) (*verifiedStatement, []string, error) {
-	stmt, listing, _, err := s.verifyManifestTrustListing(ctx, ro.bases, manifestDigest, layerDigest, plat, spelling, ro.trustedKeys, ro.allowUnsigned)
+	stmt, listing, trustWarnings, err := s.verifyManifestTrustListing(ctx, ro.bases, manifestDigest, layerDigest, plat, spelling, ro.trustedKeys, ro.allowUnsigned)
 	if err != nil || stmt == nil || !ro.ch.revocation {
-		return stmt, nil, err
+		// An unsigned platform (stmt nil) is left out of the lock under
+		// AllowUnsigned, and its warning says so.
+		return stmt, trustWarnings, err
 	}
 	sub := subjectOfStatement(stmt, manifestDigest, layerDigest, plat.Key, spelling)
 	out, err := s.checkCandidates(ctx, ro.bases, listing.revocations, sub, ro.trustedKeys, false)

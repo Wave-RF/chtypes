@@ -54,6 +54,9 @@ In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. 
 
 ### Changed
 
+- With `CHTYPES_ALLOW_UNSIGNED` set, the warning a fetch or `chtypes resolve` returns for an artifact with no trusted signature now reads `chtypes: no referrer signature verified under a trusted key; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned`, the same text in all four bindings. It was `CHTYPES_ALLOW_UNSIGNED: no trusted signature found; proceeding unsigned`.
+- With `CHTYPES_ALLOW_UNSIGNED` set, `--frozen` and a fetch that follows a lock now go on when the locked bundle is unsigned or untrusted, returning `chtypes: the locked bundle is unsigned or untrusted; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned`. They refused with `CHTYPES_ARTIFACT_UNTRUSTED`.
+- The internal signed-fetch result carries a `warnings` list. Under `CHTYPES_ALLOW_UNSIGNED`, a fixtures or goldens fetch with no signature returns `chtypes: no signature found; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned` where it said nothing.
 - The wheel and sdist no longer contain the fixture test key or the test-only channel selectors, and the sdist no longer contains the test suite.
 - **Breaking (vs the 2.0.0-dev releases):** the batch preview's default `doc_flags` is now 0 (the lean result): `Schema.rows` without `doc_flags=` returns no per-value documents. Pass `doc_flags=DocFlags.ALL` explicitly to get every column's per-value documents.
 - **Breaking (ABI v2 dev): `BatchResult.spans` is a tuple of `Span | None`**, one entry per `rows` entry and index-aligned with it: `row_spans` carries `null` for a row the export did not carry (a skipped row, or a row a filter cut), which reads as `None`. It was the exported rows' spans only. Code that reads `span.off` from every entry raises `AttributeError` on a `None` entry: check each entry before reading it.

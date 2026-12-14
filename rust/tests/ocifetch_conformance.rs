@@ -1366,7 +1366,13 @@ fn execute_case_with(
             };
             let mut options = build_options(None);
             let result = run_generic_fetch(case, &bases, predicate_type, &mut options);
-            (check_generic_expectation(&case.expect, result), Vec::new())
+            // A signed fetch's warnings are its result's own, counted as an
+            // ensure's are.
+            let warnings = match &result {
+                Ok(signed) => signed.warnings.clone(),
+                Err(_) => Vec::new(),
+            };
+            (check_generic_expectation(&case.expect, result), warnings)
         }
         CallKind::Open => {
             // The registry-open driver (docs/guides/fetch-v1.md §10): the two
@@ -1923,7 +1929,7 @@ fn run_generic_fetch(
     bases: &[String],
     predicate_type: &str,
     options: &mut Options,
-) -> Result<(Vec<u8>, serde_json::Value, ensure::Digests), ocifetch::error::Error> {
+) -> Result<ensure::SignedArtifact, ocifetch::error::Error> {
     if case.id.starts_with("goldens-") {
         // `request.spelling` is the SUBJECT (a platform manifest):
         // `fetch_signed` itself discovers its goldens referrers, verifies each
@@ -2039,23 +2045,24 @@ fn check_lock_after(fixtures_root: &Path, name: &str, lock_path: &Path) -> Resul
 /// `ensure()`. `expect.manifest`/`expect.library_sha256` name the fetched
 /// artifact's OWN manifest digest and content hash — there is no "library"
 /// file at all for this content, so `library_sha256` is checked against the
-/// fetched bytes themselves, not against a predicate field.
+/// fetched bytes themselves, not against a predicate field. Its warnings are
+/// judged by the caller (`check_warnings`).
 fn check_generic_expectation(
     expect: &Expect,
-    result: Result<(Vec<u8>, serde_json::Value, ensure::Digests), ocifetch::error::Error>,
+    result: Result<ensure::SignedArtifact, ocifetch::error::Error>,
 ) -> Result<(), String> {
     match (expect.ok, result) {
-        (true, Ok((bytes, _predicate, digests))) => {
+        (true, Ok(signed)) => {
             if let Some(want) = &expect.manifest {
-                if &digests.manifest != want {
+                if &signed.digests.manifest != want {
                     return Err(format!(
                         "manifest digest = {:?}, want {want:?}",
-                        digests.manifest
+                        signed.digests.manifest
                     ));
                 }
             }
             if let Some(want) = &expect.library_sha256 {
-                let got = ocifetch::oci::sha256_hex(&bytes);
+                let got = ocifetch::oci::sha256_hex(&signed.bytes);
                 if &got != want {
                     return Err(format!("content sha256 = {got:?}, want {want:?}"));
                 }
@@ -3605,4 +3612,31 @@ fn plant_build_on_a_listing() {
         want: &|| "expect.build is set on a list-tags call, which returns no build".to_string(),
         ..OneCasePlant::default()
     });
+}
+
+/// P8e. A signed fetch's warnings are counted as an ensure's are: under
+/// allow-unsigned, a goldens fetch of one unsigned document and an unsigned
+/// fixtures fetch each return exactly one warning, the no-signature text, so
+/// `warnings_max: 0` fails each row naming that warning, whole.
+#[cfg(unix)]
+#[test]
+fn plant_signed_fetch_warning_counted() {
+    const TEST: &str = "plant_signed_fetch_warning_counted";
+    const NO_SIGNATURE: &str =
+        "chtypes: no signature found; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned";
+    if !alone(TEST) {
+        return;
+    }
+    for case in ["goldens-allow-unsigned", "fixtures-allow-unsigned"] {
+        caught(OneCasePlant {
+            test: TEST,
+            case,
+            edit_case: &|c| {
+                c["expect"]["warnings"] = serde_json::json!([]);
+                c["expect"]["warnings_max"] = serde_json::json!(0);
+            },
+            want: &|| format!("1 warnings, want at most 0: [{NO_SIGNATURE:?}]"),
+            ..OneCasePlant::default()
+        });
+    }
 }

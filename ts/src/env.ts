@@ -6,7 +6,7 @@
  *
  *   CHTYPES_DOWNLOAD_TOKEN   `token`
  *   CHTYPES_TRUSTED_KEYS     `trustedKeys`: comma-separated raw ed25519 keys, 64 hex characters each; REPLACES the default list
- *   CHTYPES_ALLOW_UNSIGNED   `allowUnsigned`: `1`, `true`, `yes` or `on`
+ *   CHTYPES_ALLOW_UNSIGNED   `allowUnsigned`: exactly `1` (as in every binding)
  *   CHTYPES_TARGET           `platform`: one of the three platform keys
  *   CHTYPES_REGISTRY         retired: one warning, otherwise ignored
  *
@@ -35,7 +35,7 @@ let warnedRetired = false;
 
 function flag(name: string): boolean {
   const v = process.env[name];
-  return v !== undefined && ['1', 'true', 'yes', 'on'].includes(v.trim().toLowerCase());
+  return v === '1';
 }
 
 /**

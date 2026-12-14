@@ -169,6 +169,16 @@ func (s *session) verifyManifestTrust(ctx context.Context, bases []string, manif
 	return stmt, warnings, err
 }
 
+// The warnings an allow-unsigned skip returns, the same text in every binding:
+// a platform manifest with no verified signature, the bundle a lock pins that
+// does not verify, and a signed fetch (fixtures, goldens) with no verified
+// signature.
+const (
+	warnUnsignedReferrer = "chtypes: no referrer signature verified under a trusted key; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned"
+	warnUnsignedLocked   = "chtypes: the locked bundle is unsigned or untrusted; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned"
+	warnUnsignedSigned   = "chtypes: no signature found; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned"
+)
+
 // verifyManifestTrustListing is verifyManifestTrust that also returns the
 // listing it read, whose revocation candidates an install, a lock and an
 // update check at no extra listing request (revocation.go).
@@ -209,7 +219,7 @@ func (s *session) verifyManifestTrustListing(ctx context.Context, bases []string
 		}, listing, nil, nil
 	}
 	if allowUnsigned {
-		return nil, listing, []string{"chtypes: no referrer signature verified under a trusted key; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned"}, nil
+		return nil, listing, []string{warnUnsignedReferrer}, nil
 	}
 	return nil, nil, nil, newError(CodeArtifactUntrusted, request, platform.Key, "", nil,
 		"no referrer signature for manifest %s verifies under a trusted key%s", manifestDigest, skippedDetail(skipped))

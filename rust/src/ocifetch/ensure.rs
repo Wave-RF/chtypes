@@ -31,6 +31,42 @@ pub struct Digests {
     pub bundle_manifest: Option<String>,
 }
 
+/// The warning a call returns for a platform manifest it takes with no
+/// verified signature referrer, under allow-unsigned: [`ensure`], and
+/// [`super::resolve::resolve`] once per such platform. The same text in all
+/// four bindings, with nothing appended (docs/guides/fetch-v1.md).
+pub const WARN_UNSIGNED_REFERRER: &str = "chtypes: no referrer signature verified under a trusted key; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned";
+
+/// The warning a call returns when the bundle a lock pins does not verify
+/// and allow-unsigned lets it go on: `frozen`, and an [`ensure`] that follows
+/// the lock. The same text in all four bindings, with nothing appended.
+pub const WARN_UNSIGNED_LOCKED: &str = "chtypes: the locked bundle is unsigned or untrusted; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned";
+
+/// The warning [`fetch_signed`] returns when no signature verifies and
+/// allow-unsigned lets it go on: a fixtures fetch, and a goldens fetch with
+/// exactly one document. The same text in all four bindings, with nothing
+/// appended.
+pub const WARN_UNSIGNED_SIGNED: &str =
+    "chtypes: no signature found; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned";
+
+/// What [`fetch_signed`] returns: the content's bytes, the predicate of the
+/// statement that verified them, the digests checked, and the call's
+/// warnings.
+#[derive(Clone, Debug)]
+pub struct SignedArtifact {
+    /// The content: the fetched manifest's single layer.
+    pub bytes: Vec<u8>,
+    /// The verified statement's predicate; `Null` when nothing verified and
+    /// allow-unsigned let the fetch go on.
+    pub statement: serde_json::Value,
+    /// The manifest and layer fetched, and the bundle that verified them
+    /// (`bundle` and `bundle_manifest` are `None` when nothing verified).
+    pub digests: Digests,
+    /// [`WARN_UNSIGNED_SIGNED`] when the content was taken unsigned; empty
+    /// when it verified.
+    pub warnings: Vec<String>,
+}
+
 /// The result of a successful [`ensure`], [`resolve_installed`] or one entry
 /// of [`list_installed`] (plan §1.3).
 #[derive(Clone, Debug)]
@@ -396,14 +432,12 @@ fn ensure_online(
                     Some(listing),
                 )
             }
-            Err(Error::ArtifactUntrusted(detail)) if options.allow_unsigned => (
+            Err(Error::ArtifactUntrusted(_)) if options.allow_unsigned => (
                 unsigned_config(&source, &manifest)?,
                 String::new(),
                 None,
                 None,
-                vec![format!(
-                    "chtypes: no verified signature found; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned: {detail}"
-                )],
+                vec![WARN_UNSIGNED_REFERRER.to_string()],
                 None,
             ),
             Err(e) => return Err(e),
@@ -774,10 +808,8 @@ fn ensure_frozen(
             )?;
             (stmt.predicate, stmt.signed_by.clone(), None)
         }
-        Err(Error::ArtifactUntrusted(detail)) if options.allow_unsigned => {
-            warnings.push(format!(
-                "chtypes: the locked bundle does not verify; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned: {detail}"
-            ));
+        Err(Error::ArtifactUntrusted(_)) if options.allow_unsigned => {
+            warnings.push(WARN_UNSIGNED_LOCKED.to_string());
             (unsigned_config(&source, &manifest)?, String::new(), None)
         }
         Err(e) => return Err(e),
@@ -1256,15 +1288,26 @@ fn verify_one_install(dir: &Path, record: &VerifiedRecord) -> VerifyResult {
 /// For `expected_predicate_type` = `PREDICATE_TYPE_GOLDENS`, `reference` is a
 /// PLATFORM manifest digest and the result is its highest-`revision` verified
 /// goldens referrer ([`super::goldens::fetch_goldens`]).
+///
+/// Under allow-unsigned (where the contract honors it), a fetch whose
+/// manifest no signature referrer verifies goes on: it returns the content
+/// with a `Null` statement, no bundle digests and [`WARN_UNSIGNED_SIGNED`].
+/// For a fixture, a signature that verifies but does not match is refused as
+/// without it. For goldens, any fetched document with no verified candidate
+/// counts toward the unsigned pick, including one whose signature verifies
+/// over a statement that does not match, as in the other bindings.
 pub fn fetch_signed(
     repository_bases: &[String],
     reference: &str,
     expected_predicate_type: &str,
     options: &mut Options,
-) -> Result<(Vec<u8>, serde_json::Value, Digests)> {
+) -> Result<SignedArtifact> {
     // Under the dev channel the bases a caller names are an override too: it
     // fetches only from its own base (rule r6), whatever is passed.
     channel::warn_overrides(options);
+    // The option or `CHTYPES_ALLOW_UNSIGNED=1`, where the contract honors them;
+    // never under the dev channel.
+    let allow_unsigned = channel::allow_unsigned(options.allow_unsigned);
     let dev_bases;
     let repository_bases = if channel::active().overridable {
         repository_bases
@@ -1300,7 +1343,7 @@ pub fn fetch_signed(
         // is append-only, so `reference` names the PLATFORM manifest and the
         // highest-revision verified goldens referrer is returned
         // (docs/guides/fetch-v1.md §9; goldens.rs).
-        return super::goldens::fetch_goldens(&source, reference, &trust);
+        return super::goldens::fetch_goldens(&source, reference, &trust, allow_unsigned);
     }
 
     let fetched = if reference.starts_with("sha256:") {
@@ -1327,7 +1370,28 @@ pub fn fetch_signed(
         )));
     };
 
-    let stmt = referrers::find_trusted_statement(&source, &manifest_digest, &trust)?;
+    let stmt = match referrers::find_trusted_statement(&source, &manifest_digest, &trust) {
+        Ok(stmt) => stmt,
+        // No signature referrer verifies: with allow-unsigned, the content is
+        // taken as it is, and the call says so.
+        Err(Error::ArtifactUntrusted(_)) if allow_unsigned => {
+            let blob =
+                oci::fetch_blob_by_digest(&source, &layer.digest, constants::MAX_UNPACKED_BYTES)?;
+            return Ok(SignedArtifact {
+                bytes: blob.bytes,
+                statement: serde_json::Value::Null,
+                digests: Digests {
+                    index: None,
+                    manifest: manifest_digest,
+                    layer: layer.digest.clone(),
+                    bundle: None,
+                    bundle_manifest: None,
+                },
+                warnings: vec![WARN_UNSIGNED_SIGNED.to_string()],
+            });
+        }
+        Err(e) => return Err(e),
+    };
     if stmt.predicate_type != expected_predicate_type {
         return Err(Error::ArtifactCorrupt(format!(
             "{reference}'s signature predicateType is {:?}, want {:?}",
@@ -1342,17 +1406,18 @@ pub fn fetch_signed(
     }
 
     let blob = oci::fetch_blob_by_digest(&source, &layer.digest, constants::MAX_UNPACKED_BYTES)?;
-    Ok((
-        blob.bytes,
-        stmt.predicate,
-        Digests {
+    Ok(SignedArtifact {
+        bytes: blob.bytes,
+        statement: stmt.predicate,
+        digests: Digests {
             index: None,
             manifest: manifest_digest,
             layer: layer.digest.clone(),
             bundle: Some(stmt.bundle_layer_digest),
             bundle_manifest: Some(stmt.bundle_manifest_digest),
         },
-    ))
+        warnings: Vec::new(),
+    })
 }
 
 fn strip_sha256(digest: &str) -> Result<String> {
@@ -1956,3 +2021,9 @@ mod cache_strict_tests;
 #[cfg(test)]
 #[path = "../../tests/unit/ensure_preseed_scan.rs"]
 mod preseed_scan_tests;
+
+// The allow-unsigned tests: each call's whole warning list against the
+// literal text. Under tests/unit/ outside the published crate.
+#[cfg(test)]
+#[path = "../../tests/unit/ensure_allow_unsigned.rs"]
+mod allow_unsigned_tests;
