@@ -12,7 +12,7 @@
 
 use super::constants;
 use super::dsse::{self, BundleCheck, TrustedKey};
-use super::ensure::Digests;
+use super::ensure::{Digests, SignedArtifact, WARN_UNSIGNED_SIGNED};
 use super::error::{Error, Result};
 use super::oci::{self, Source};
 use super::referrers;
@@ -104,11 +104,18 @@ pub fn select(candidates: Vec<Candidate>) -> Result<Candidate> {
 /// VERIFIED candidate whose `revision` is unusable is not skipped: it could
 /// be the newest document, and quietly choosing an older set is the stale
 /// pick this rule exists to prevent.
+///
+/// With `allow_unsigned` and no candidate verified, only an unambiguous
+/// document can be returned, since an unsigned document has no revision to
+/// choose by: exactly one document whose bytes fetched is returned with a
+/// `Null` statement, no bundle digests and [`WARN_UNSIGNED_SIGNED`]; two or
+/// more are `ArtifactCorrupt`.
 pub fn fetch_goldens(
     source: &Source<'_>,
     subject: &str,
     trust: &[TrustedKey],
-) -> Result<(Vec<u8>, serde_json::Value, Digests)> {
+    allow_unsigned: bool,
+) -> Result<SignedArtifact> {
     if !subject.starts_with("sha256:") {
         return Err(Error::ArtifactCorrupt(format!(
             "a goldens fetch names a platform manifest by digest, not {subject:?}"
@@ -124,6 +131,9 @@ pub fn fetch_goldens(
     let mut verified: Vec<Candidate> = Vec::new();
     let mut first_failure: Option<Error> = None;
     let mut seen: Vec<String> = Vec::new();
+    // Under allow-unsigned, every document whose bytes fetched, signed or
+    // not: `(manifest, blob, bytes)`.
+    let mut unsigned: Vec<(String, String, Vec<u8>)> = Vec::new();
     for referrer in &listed {
         if seen.contains(&referrer.digest) {
             continue;
@@ -139,6 +149,9 @@ pub fn fetch_goldens(
                 continue;
             }
         };
+        if allow_unsigned {
+            unsigned.push((referrer.digest.clone(), blob_digest.clone(), bytes.clone()));
+        }
         let bundles =
             referrers::find_candidates(source, &referrer.digest, constants::MEDIA_TYPE_BUNDLE)?;
         for bundle in &bundles {
@@ -193,6 +206,26 @@ pub fn fetch_goldens(
     }
 
     if verified.is_empty() {
+        if unsigned.len() > 1 {
+            return Err(Error::ArtifactCorrupt(format!(
+                "{} unsigned goldens documents of {subject}: no signature to read a revision from, so none can be chosen",
+                unsigned.len()
+            )));
+        }
+        if let Some((manifest, blob, bytes)) = unsigned.pop() {
+            return Ok(SignedArtifact {
+                bytes,
+                statement: serde_json::Value::Null,
+                digests: Digests {
+                    index: None,
+                    manifest,
+                    layer: blob,
+                    bundle: None,
+                    bundle_manifest: None,
+                },
+                warnings: vec![WARN_UNSIGNED_SIGNED.to_string()],
+            });
+        }
         return Err(first_failure.unwrap_or_else(|| {
             Error::ArtifactUntrusted(format!(
                 "no goldens referrer of {subject} verifies under a trusted key"
@@ -200,17 +233,18 @@ pub fn fetch_goldens(
         }));
     }
     let best = select(verified)?;
-    Ok((
-        best.bytes,
-        best.predicate,
-        Digests {
+    Ok(SignedArtifact {
+        bytes: best.bytes,
+        statement: best.predicate,
+        digests: Digests {
             index: None,
             manifest: best.manifest,
             layer: best.blob,
             bundle: Some(best.bundle_layer),
             bundle_manifest: Some(best.bundle_manifest),
         },
-    ))
+        warnings: Vec::new(),
+    })
 }
 
 /// One goldens referrer manifest's single layer, verified against its

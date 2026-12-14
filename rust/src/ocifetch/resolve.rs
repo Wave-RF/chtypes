@@ -7,8 +7,8 @@
 use super::channel;
 use super::constants;
 use super::ensure::{
-    Options, cached_own_build, check_artifact_statement, find_installed, notes_for, probe,
-    resources, unsigned_config, validate_predicate, with_notes,
+    Options, WARN_UNSIGNED_REFERRER, cached_own_build, check_artifact_statement, find_installed,
+    notes_for, probe, resources, unsigned_config, validate_predicate, with_notes,
 };
 use super::error::{Error, Result};
 use super::oci::{self, Source, VersionRequest};
@@ -123,10 +123,8 @@ pub fn resolve(spelling: &str, mut options: Options) -> Result<(Vec<Resolution>,
             // Allow-unsigned: no statement verified, so the version and
             // build are the config blob's, as an unsigned install records
             // them.
-            Err(Error::ArtifactUntrusted(detail)) if allow_unsigned => {
-                warnings.push(format!(
-                    "chtypes: no verified signature found; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned: {detail}"
-                ));
+            Err(Error::ArtifactUntrusted(_)) if allow_unsigned => {
+                warnings.push(WARN_UNSIGNED_REFERRER.to_string());
                 unsigned_config(&source, &manifest)?
             }
             Err(e) => return Err(e),

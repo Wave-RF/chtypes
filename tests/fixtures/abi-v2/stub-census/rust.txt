@@ -88,6 +88,13 @@ lib ocifetch::dsse::tests::duplicate_nested_key_is_refused
 lib ocifetch::dsse::tests::duplicate_top_level_key_is_refused
 lib ocifetch::dsse::tests::no_duplicates_is_fine
 lib ocifetch::dsse::tests::pae_matches_dsse_spec_example
+lib ocifetch::ensure::allow_unsigned_tests::a_locked_bundle_that_does_not_verify_returns_the_locked_text_alone
+lib ocifetch::ensure::allow_unsigned_tests::an_unsigned_fixture_is_taken_with_the_no_signature_text_alone
+lib ocifetch::ensure::allow_unsigned_tests::an_unsigned_platform_manifest_returns_the_referrer_text_alone
+lib ocifetch::ensure::allow_unsigned_tests::one_unsigned_goldens_document_is_taken_with_the_no_signature_text_alone
+lib ocifetch::ensure::allow_unsigned_tests::resolve_returns_the_referrer_text_once_per_unsigned_platform
+lib ocifetch::ensure::allow_unsigned_tests::the_three_texts_are_the_shared_ones_exactly
+lib ocifetch::ensure::allow_unsigned_tests::two_unsigned_goldens_documents_are_corrupt
 lib ocifetch::ensure::cache_roots_tests::install_modes_follow_the_umask
 lib ocifetch::ensure::cache_roots_tests::missing_carries_the_zero_x_hint
 lib ocifetch::ensure::cache_roots_tests::read_only_lookups_create_nothing
