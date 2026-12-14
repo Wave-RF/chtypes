@@ -2,7 +2,7 @@ module github.com/wave-rf/chtypes/examples/go
 
 go 1.27
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 require github.com/wave-rf/chtypes/go/v2 v2.0.0
 
