@@ -81,6 +81,7 @@ import { type Descriptor, fetchBlobBytesByDigest, fetchManifestByDigest, type Ma
 import { emptyLock, getPin, type LockFile, type LockPin, readLock, withPin, writeLock } from './lock.js';
 import { digestOfHex, endpointUrl, hexOfDigest, platformInfo, realClock, resolvePlatformOption } from './types.js';
 import type { ArtifactPredicate, FetchV1Options, PlatformKey, Resolved, TrustedKey, VerifyResult } from './types.js';
+import { checkSignedPredicateFields, pinDisagreement, readUnsignedConfig, WHAT_CONFIG, WHAT_SIGNED } from './unsignedconfig.js';
 import { fetchVerifyAndUnpackLayer, measureLibrary, verifyInstalledLibrary } from './unpack.js';
 
 /** The trust list: the caller's when the active contract honors one, else the contract's own (the staging key alone on the dev channel, rule r6). */
@@ -652,11 +653,12 @@ async function ensureIn(request: string, options: FetchV1Options): Promise<Resol
         if (!entries.some((e) => e.name === predicate.library)) {
           throw new ArtifactUnpublishedError(`chtypes: the layer does not contain its own predicate's library ${JSON.stringify(predicate.library)}`);
         }
-        // Nothing signed names the library's hash or size on the unsigned
-        // path (`CHTYPES_ALLOW_UNSIGNED`), so there is nothing to compare to.
-        if (trust !== undefined) {
-          await verifyInstalledLibrary(path.join(staging, predicate.library), predicate.library_sha256, predicate.library_bytes);
-        }
+        await verifyInstalledLibrary(
+          path.join(staging, predicate.library),
+          predicate.library_sha256,
+          predicate.library_bytes,
+          trust === undefined ? WHAT_CONFIG : WHAT_SIGNED,
+        );
         const newRecord = buildRecord({
           platform,
           predicate,
@@ -715,7 +717,7 @@ async function ensureIn(request: string, options: FetchV1Options): Promise<Resol
 export interface ManifestTrust {
   /** The verified signature, or `undefined` when the call proceeds unsigned (allow-unsigned). */
   readonly trust: TrustResult | undefined;
-  /** The signed predicate, or under allow-unsigned the config blob's (`unsignedPredicateFallback`). */
+  /** The signed predicate, or under allow-unsigned the config blob's (`readUnsignedConfig`). */
   readonly predicate: ArtifactPredicate;
   /** The key id that verified the signature, `''` when unsigned. */
   readonly signedBy: string;
@@ -772,66 +774,13 @@ export async function verifyManifestTrust(
           skippedDetail(skipped.unreadable),
       );
     }
-    const predicate = await unsignedPredicateFallback(repositoryRoot, manifest, request, info, baseReqOptions);
+    const predicate = await readUnsignedConfig([repositoryRoot], manifest, platform, request, baseReqOptions);
     return { trust, predicate, signedBy: '', warnings: [WARN_UNSIGNED_REFERRER], listing };
   }
   const predicate = trust.statement.predicate as unknown as ArtifactPredicate;
+  checkSignedPredicateFields(predicate);
   await aheadOfRegistry(aliasAbsent, predicate, () => cachedOwnBuild(options, platform, request));
   return { trust, predicate, signedBy: trust.signedBy, warnings: [], listing };
-}
-
-/**
- * `CHTYPES_ALLOW_UNSIGNED`'s fallback metadata source: the tarball's own
- * `manifest.json`, which is also the OCI **config** blob and (per
- * `layout-v2.md` §4.1) carries the same fields as the predicate, value-equal
- * — read here unverified, since there is nothing to verify it against once
- * signing itself is being skipped. Missing or unreadable: the fields fall
- * back to the request itself, and `library` to `libchtypes.so`/`.dylib` by
- * platform, which is what every fixture library is actually named.
- */
-async function unsignedPredicateFallback(
-  repositoryRoot: string,
-  manifest: { readonly config: Descriptor | undefined },
-  request: string,
-  info: { readonly os: string; readonly architecture: string },
-  baseReqOptions: Omit<RequestOptions, 'maxBytes'>,
-): Promise<ArtifactPredicate> {
-  const fallbackLibrary = info.os === 'darwin' ? 'libchtypes.dylib' : 'libchtypes.so';
-  const fallback: ArtifactPredicate = {
-    abi: activeChannel().abi,
-    abi_fingerprint: '',
-    clickhouse_version: request,
-    channel: '',
-    clickhouse_minor: '',
-    clickhouse_commit: '',
-    os: info.os,
-    arch: info.architecture,
-    build: '',
-    core_commit: '',
-    inputs_sha256: '',
-    library: fallbackLibrary,
-    library_sha256: '',
-    library_bytes: 0,
-  };
-  if (manifest.config === undefined) return fallback;
-  try {
-    const bytes = await fetchBlobBytesByDigest([repositoryRoot], manifest.config, { ...baseReqOptions, maxBytes: 0 });
-    const json = parseJsonValue(bytes);
-    if (json === null) return fallback;
-    return {
-      ...fallback,
-      clickhouse_version: asString(field(json, 'clickhouse_version')) || fallback.clickhouse_version,
-      channel: asString(field(json, 'channel')),
-      build: asString(field(json, 'build')),
-      library: asString(field(json, 'library')) || fallback.library,
-      library_sha256: asString(field(json, 'library_sha256')),
-      library_bytes: Number(asString(field(json, 'library_bytes'))) || 0,
-    };
-  } catch (err) {
-    // A 410 (guide §2) is the answer, never a fallback.
-    if (isGone(err)) throw err;
-    return fallback;
-  }
 }
 
 /**
@@ -951,7 +900,7 @@ async function ensureFrozen(request: string, platform: PlatformKey, options: Fet
     if (!allowUnsigned(options)) {
       throw new ArtifactUntrustedError(`chtypes: the locked bundle ${pin.bundle} does not verify under a trusted key`);
     }
-    predicate = await unsignedPredicateFallback(bases[0]!, manifest, request, info, baseReqOptions);
+    predicate = await readUnsignedConfig(bases, manifest, platform, request, baseReqOptions);
     signedBy = '';
     warnings = [WARN_UNSIGNED_LOCKED];
   } else {
@@ -961,6 +910,7 @@ async function ensureFrozen(request: string, platform: PlatformKey, options: Fet
       arch: info.architecture,
       requestedSpelling: request,
     });
+    checkSignedPredicateFields(predicate);
     signedBy = verified.signedBy;
     if (revocationOn()) {
       const sub = subjectOfStatement(statement, pin.manifest, manifest.layer.digest, platform, request);
@@ -970,6 +920,9 @@ async function ensureFrozen(request: string, platform: PlatformKey, options: Fet
     }
   }
 
+  const disagreement = pinDisagreement(verified === undefined ? WHAT_CONFIG : WHAT_SIGNED, predicate.clickhouse_version, predicate.build, pin.version, pin.build);
+  if (disagreement !== undefined) throw new ArtifactPinnedError(disagreement);
+
   const staging = await freshStagingDir(root);
   const tempLayerPath = path.join(root, `.tmp-layer-${process.pid}-${randomBytes(6).toString('hex')}`);
   try {
@@ -977,9 +930,12 @@ async function ensureFrozen(request: string, platform: PlatformKey, options: Fet
     if (!entries.some((e) => e.name === predicate.library)) {
       throw new ArtifactUnpublishedError(`chtypes: the layer does not contain its own predicate's library ${JSON.stringify(predicate.library)}`);
     }
-    if (verified !== undefined) {
-      await verifyInstalledLibrary(path.join(staging, predicate.library), predicate.library_sha256, predicate.library_bytes);
-    }
+    await verifyInstalledLibrary(
+      path.join(staging, predicate.library),
+      predicate.library_sha256,
+      predicate.library_bytes,
+      verified === undefined ? WHAT_CONFIG : WHAT_SIGNED,
+    );
     const record = buildRecord({
       platform,
       predicate,
