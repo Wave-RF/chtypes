@@ -27,10 +27,7 @@ fn fixtures() -> PathBuf {
 /// A tree's registry base on the `file` transport, as the conformance runner
 /// spells it.
 fn base(tree: &str) -> String {
-    format!(
-        "file://{}/trees/{tree}/v2/chtypes/v1",
-        fixtures().display()
-    )
+    format!("file://{}/trees/{tree}/v2/chtypes/v1", fixtures().display())
 }
 
 /// A key directory's public key, as hex.
@@ -123,7 +120,10 @@ fn an_unsigned_fixture_is_taken_with_the_no_signature_text_alone() {
     assert_eq!(got.warnings, vec![SIGNED.to_string()]);
     assert_eq!(got.statement, serde_json::Value::Null);
     assert_eq!(got.digests.manifest, FIXTURE_MANIFEST);
-    assert_eq!((got.digests.bundle, got.digests.bundle_manifest), (None, None));
+    assert_eq!(
+        (got.digests.bundle, got.digests.bundle_manifest),
+        (None, None)
+    );
     assert_eq!(oci::sha256_hex(&got.bytes), FIXTURE_CONTENT);
 
     let refused = fetch_fixture("fixtures-digest-pin", FIXTURE_MANIFEST, "other-key", false);
@@ -148,7 +148,10 @@ fn one_unsigned_goldens_document_is_taken_with_the_no_signature_text_alone() {
     assert_eq!(got.warnings, vec![SIGNED.to_string()]);
     assert_eq!(got.statement, serde_json::Value::Null);
     assert_eq!(got.digests.manifest, ONE_GOLDENS_MANIFEST);
-    assert_eq!((got.digests.bundle, got.digests.bundle_manifest), (None, None));
+    assert_eq!(
+        (got.digests.bundle, got.digests.bundle_manifest),
+        (None, None)
+    );
     assert_eq!(oci::sha256_hex(&got.bytes), ONE_GOLDENS_CONTENT);
 
     let refused = goldens_fetch("generic", ONE_GOLDENS_SUBJECT, "other-key", false);
@@ -230,7 +233,10 @@ fn a_locked_bundle_that_does_not_verify_returns_the_locked_text_alone() {
     };
     let got = frozen("cache-allowed", true).unwrap();
     assert_eq!(got.warnings, vec![LOCKED.to_string()]);
-    assert_eq!((got.version.as_str(), got.build.as_str()), ("26.8.3.3", "20260803.000003"));
+    assert_eq!(
+        (got.version.as_str(), got.build.as_str()),
+        ("26.8.3.3", "20260803.000003")
+    );
     assert!(got.signed_by.is_empty());
 
     let refused = frozen("cache-refused", false);
@@ -249,7 +255,12 @@ fn resolve_returns_the_referrer_text_once_per_unsigned_platform() {
     let base_dir = scratch("resolve");
     let (resolutions, warnings) = super::super::resolve::resolve(
         "26.5",
-        options("resolve-build", "test-key", Some(&base_dir.join("cache")), true),
+        options(
+            "resolve-build",
+            "test-key",
+            Some(&base_dir.join("cache")),
+            true,
+        ),
     )
     .unwrap();
     assert_eq!(resolutions.len(), 1, "{resolutions:?}");

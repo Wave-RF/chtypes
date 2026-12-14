@@ -105,30 +105,32 @@ pub fn resolve(spelling: &str, mut options: Options) -> Result<(Vec<Resolution>,
         let manifest: oci::Manifest = serde_json::from_slice(&fetched_manifest.bytes)?;
         oci::check_platform_manifest(&manifest, &format!("manifest {manifest_digest}"))?;
         let layer = &manifest.layers[0];
-        let predicate = match referrers::find_trusted_statement(
-            &source,
-            &manifest_digest,
-            &res.trust,
-        ) {
-            Ok(stmt) => {
-                check_artifact_statement(&stmt, &layer.digest)?;
-                validate_predicate(&stmt.predicate, platform.key, Some(&version_request))?;
-                // An SDK ahead of the registry (public issue #578), from the
-                // signed statement, exactly as a fetch refuses it.
-                channel::ahead_of_registry(alias_absent, &stmt.predicate, || {
-                    cached_own_build(&res.root, &res.system_dirs, &version_request, platform.key)
-                })?;
-                stmt.predicate
-            }
-            // Allow-unsigned: no statement verified, so the version and
-            // build are the config blob's, as an unsigned install records
-            // them.
-            Err(Error::ArtifactUntrusted(_)) if allow_unsigned => {
-                warnings.push(WARN_UNSIGNED_REFERRER.to_string());
-                unsigned_config(&source, &manifest)?
-            }
-            Err(e) => return Err(e),
-        };
+        let predicate =
+            match referrers::find_trusted_statement(&source, &manifest_digest, &res.trust) {
+                Ok(stmt) => {
+                    check_artifact_statement(&stmt, &layer.digest)?;
+                    validate_predicate(&stmt.predicate, platform.key, Some(&version_request))?;
+                    // An SDK ahead of the registry (public issue #578), from the
+                    // signed statement, exactly as a fetch refuses it.
+                    channel::ahead_of_registry(alias_absent, &stmt.predicate, || {
+                        cached_own_build(
+                            &res.root,
+                            &res.system_dirs,
+                            &version_request,
+                            platform.key,
+                        )
+                    })?;
+                    stmt.predicate
+                }
+                // Allow-unsigned: no statement verified, so the version and
+                // build are the config blob's, as an unsigned install records
+                // them.
+                Err(Error::ArtifactUntrusted(_)) if allow_unsigned => {
+                    warnings.push(WARN_UNSIGNED_REFERRER.to_string());
+                    unsigned_config(&source, &manifest)?
+                }
+                Err(e) => return Err(e),
+            };
         out.push(Resolution {
             platform: platform.key.to_string(),
             version: predicate["clickhouse_version"]
