@@ -9,7 +9,6 @@ an open makes. Go, TypeScript and Rust give the same answer.
 
 from __future__ import annotations
 
-import json
 import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -25,6 +24,7 @@ from chtypes._ocifetch._ensure import (
     _cached_own_build,
     _check_predicate_matches_request,
     _find_verified_signature,
+    _read_config_blob,
     _translate_transport_error,
     missing_notes,
     resolve_installed,
@@ -41,10 +41,8 @@ from chtypes._ocifetch._faults import unwritable
 from chtypes._ocifetch._http import FetchPolicy, TransportError
 from chtypes._ocifetch._layout import search_roots
 from chtypes._ocifetch._oci import (
-    fetch_blob_bytes,
     fetch_manifest_by_digest,
     fetch_manifest_by_tag,
-    manifest_config_descriptor,
     manifest_layer_descriptor,
     parse_digest,
     resolve_platform_manifest,
@@ -271,20 +269,7 @@ def _resolve_platform(
                 f"{skipped_detail(skipped.unreadable)}"
             )
         warnings.append(WARN_UNSIGNED_REFERRER)
-        config_desc = manifest_config_descriptor(manifest_doc)
-        if config_desc is None:
-            raise ArtifactCorruptError(
-                "no trusted signature and no config blob to identify the library"
-            )
-        predicate = json.loads(
-            fetch_blob_bytes(
-                bases,
-                config_desc.digest,
-                policy=policy,
-                retry=retry,
-                max_bytes=C.MANIFEST_MAX_BYTES,
-            )
-        )
+        predicate = _read_config_blob(bases, manifest_doc, policy=policy, retry=retry)
     else:
         verified, _bundle_digest, _bundle_manifest_digest = found
         statement = verified.statement
@@ -296,7 +281,12 @@ def _resolve_platform(
         if parse_digest(layer_desc.digest) not in statement.subject_sha256:
             raise ArtifactCorruptError("signed subject digest did not match the manifest's layer")
         predicate = statement.predicate
-    _check_predicate_matches_request(predicate, platform_key, request.spelling)
+    _check_predicate_matches_request(
+        predicate,
+        platform_key,
+        request.spelling,
+        what="signed predicate" if found is not None else "config blob",
+    )
     if found is not None:
         _channel.ahead_of_registry(
             alias_absent,
