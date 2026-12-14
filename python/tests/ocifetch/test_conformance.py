@@ -974,11 +974,10 @@ def _run_case_inner(
                         raise ArtifactMissingError(
                             f"no installed artifact satisfies {req['spelling']}"
                         )
-                    checked = check_installed(opened, options)
-                    # An open that fails contributes no warnings; this one
-                    # returned from both calls.
+                    # resolve_installed returned, so its warnings count even
+                    # if the check then fails; a failed check's own are dropped.
                     open_warnings.extend(opened.warnings)
-                    open_warnings.extend(checked)
+                    open_warnings.extend(check_installed(opened, options))
                     resolved = opened
                 except (FetchError, TransportError, ValueError) as e:
                     failed = e
@@ -2447,4 +2446,37 @@ def test_plant_version_or_build_on_a_listing(
         request_log,
         monkeypatch,
         capsys,
+    )
+
+
+def test_plant_failed_opens_resolve_warnings_are_counted(
+    tmp_path, tmp_path_factory, request_log, monkeypatch, capsys
+) -> None:
+    """The warnings of a resolve_installed that returned count even when the
+    same open's check then refuses: a case that expects one passes."""
+    real_resolve = resolve_installed
+    fabricated = "fabricated-resolve-warning"
+
+    def warning_resolve(request, platform, options):
+        opened = real_resolve(request, platform, options)
+        if opened is not None:
+            opened = dataclasses.replace(opened, warnings=(*opened.warnings, fabricated))
+        return opened
+
+    monkeypatch.setattr(sys.modules[__name__], "resolve_installed", warning_resolve)
+    case_id = "open-revoked-record"
+    real = _repo_corpus("fetch-v2")
+    root = _one_case_corpus(
+        tmp_path,
+        real,
+        case_id,
+        name="counted",
+        edit_case=lambda c: c["expect"].__setitem__("warnings", [fabricated]),
+    )
+    run, detail = _run_one_case(
+        root, real, case_id, "file", tmp_path / "a", tmp_path_factory, request_log,
+        monkeypatch, capsys, corpus=CORPORA["prod-v2"],
+    )  # fmt: skip
+    assert run.failure is None, (
+        f"a failed open's resolve_installed warning was not counted: {run.failure}"
     )
