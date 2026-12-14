@@ -95,7 +95,7 @@ func resolveBuilds(ctx context.Context, ro resolvedOptions, spelling string) ([]
 		} else {
 			// Allow-unsigned: no statement verified, so the version and build
 			// are the config blob's, as an unsigned install records them.
-			_, cfg, err := s.libraryPathFor(ctx, ro.bases, manifest, nil)
+			cfg, _, err := s.unsignedConfig(ctx, ro.bases, manifest, p, spelling)
 			if err != nil {
 				return nil, nil, err
 			}

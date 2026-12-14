@@ -508,6 +508,7 @@ github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestExitCodeTable
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestFetchAcrossBasesStopsAtRetired
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestFetchErrorIsSentinel
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestFetchErrorMessageCarriesRequestPlatformSource
+github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestFrozenPinRefusalText
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestHoldSeesAnEntryReplacedOrGone
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestHonorsRetryAfter
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestInstallModesFollowTheUmask
@@ -529,6 +530,7 @@ github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestPAEKnownVector
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestParseRetryAfterHTTPDate
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestParseRetryAfterSeconds
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestPreseededHitStillVerifiesTheLayer
+github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestPrintableValue
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestProdV2ChannelCacheRoots
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestProdV2ChannelHonorsOverridesAndPins
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestProdV2ChannelValues
@@ -567,6 +569,8 @@ github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestSearchDirsIsTheOrderALook
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestSelectGoldens
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestSelectPlatformDescriptor
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestSelectPlatformDescriptorDuplicate
+github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestSignedPredicateMissingLibraryFieldsIsRefused
+github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestSignedPredicateWithoutLibrarySHA256DoesNotInstall
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestSkippedDetail
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestStatementRevision
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestStrictComesFromTheOptionThenTheEnvironment
@@ -579,6 +583,11 @@ github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestUnpackLibraryRefusesDotDo
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestUnpackLibraryRefusesDuplicateEntry
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestUnpackLibraryRefusesHardlink
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestUnpackLibraryRefusesSymlink
+github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestUnservedConfigIsASourceFailure
+github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestUnsignedConfigDigestMismatchIsCorrupt
+github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestUnsignedConfigReadBeforeLayer
+github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestUnsignedConfigTexts
+github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestUnsignedInstallChecksLibraryAgainstConfig
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestUnsignedWarningTextsAreCanonical
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestUserAgentOnEveryHop
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestUserAgentShape

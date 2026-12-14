@@ -645,6 +645,9 @@ func (s *session) resolveAndInstall(ctx context.Context, ro resolvedOptions, l *
 		if err := ro.ch.aheadOfRegistry(l, aliasAbsent, stmt.Statement.Predicate, req.Spelling, platform.Key); err != nil {
 			return nil, nil, err
 		}
+		if err := checkSignedPredicateFields(stmt.Statement.Predicate, req.Spelling, platform, base); err != nil {
+			return nil, nil, err
+		}
 	}
 
 	// A revocation of the candidate, from the trust listing just read (no
@@ -693,6 +696,14 @@ func (s *session) resolveAndInstall(ctx context.Context, ro resolvedOptions, l *
 		}
 	}
 
+	// The library's path comes from the signed predicate or, with no verified
+	// signature, from the config blob, which is read and checked against the
+	// request before the layer is requested.
+	libraryRelPath, unsignedConfig, lerr := s.libraryPathFor(ctx, ro.bases, manifest, stmt, platform, req.Spelling)
+	if lerr != nil {
+		return nil, nil, lerr
+	}
+
 	layerResult, layerBase, err := s.fetchAcrossBases(ctx, ro.bases, "blobs/"+string(layerDesc.Digest), notFoundRetryOnLast, requestOptions{})
 	if err != nil {
 		return nil, nil, err
@@ -700,11 +711,6 @@ func (s *session) resolveAndInstall(ctx context.Context, ro resolvedOptions, l *
 	base = layerBase
 	if verr := verifyDescriptor(layerResult.body, layerDesc); verr != nil {
 		return nil, nil, newError(CodeArtifactCorrupt, req.Spelling, platform.Key, layerResult.url, verr, "layer: %v", verr)
-	}
-
-	libraryRelPath, unsignedConfig, lerr := s.libraryPathFor(ctx, ro.bases, manifest, stmt)
-	if lerr != nil {
-		return nil, nil, lerr
 	}
 	resolved, err := s.installManifest(l, req, platform, manifestDigest, *desc, manifestBody, layerDesc, layerResult.body, stmt, libraryRelPath, unsignedConfig, indexDigest, base, warnings)
 	if err != nil {
@@ -771,15 +777,19 @@ func (s *session) installManifest(l *layout, req Request, platform Platform, man
 		channel, _ = predicate["channel"].(string)
 		build, _ = predicate["build"].(string)
 	}
-	if got, want := up.librarySHA256, stringPredicate(predicate, "library_sha256"); want != "" && got != want {
-		_ = os.RemoveAll(up.dir)
-		return nil, newError(CodeArtifactCorrupt, req.Spelling, platform.Key, base, nil,
-			"installed library sha256 %s does not match the signed predicate's %s", got, want)
+	what := whatConfigBlob
+	if stmt != nil {
+		what = whatSignedPredicate
 	}
-	if want := intPredicate(predicate, "library_bytes"); want != 0 && up.librarySize != want {
+	if got, want := up.librarySHA256, stringPredicate(predicate, "library_sha256"); got != want {
 		_ = os.RemoveAll(up.dir)
 		return nil, newError(CodeArtifactCorrupt, req.Spelling, platform.Key, base, nil,
-			"installed library size %d does not match the signed predicate's %d", up.librarySize, want)
+			"library sha256 %s disagreed with the %s's %s", got, what, printableValue(want))
+	}
+	if got, want := up.librarySize, intPredicate(predicate, "library_bytes"); got != want {
+		_ = os.RemoveAll(up.dir)
+		return nil, newError(CodeArtifactCorrupt, req.Spelling, platform.Key, base, nil,
+			"library size %d disagreed with the %s's %d", got, what, want)
 	}
 
 	rec := verifiedRecord{
@@ -853,37 +863,18 @@ func predicateLibraryPath(stmt *verifiedStatement) (string, bool) {
 	return v, ok
 }
 
-// libraryPathFor finds the library's path within the tarball: the signed
-// predicate's own "library" field when there is one, or — under
-// CHTYPES_ALLOW_UNSIGNED, where no predicate was ever verified — the same
-// field read from the manifest's own config blob instead (layout-v2 spec
-// §4.1: "the tarball's own manifest.json, which is also the OCI config
-// blob, carries the same fields, value-equal"). The fetch layer otherwise
-// never fetches the config blob at all (§3: "without yet trusting
-// either") — this is the one path that needs it, because there is no
-// other source of truth once a fetch proceeds unsigned.
-// libraryPathFor returns the library's path within the tarball, and — only
-// when there was no signed predicate to begin with (unsignedConfig is nil
-// otherwise) — the config blob's own parsed fields, so the caller can still
-// report version/channel/build for an artifact that was never verified.
-func (s *session) libraryPathFor(ctx context.Context, bases []string, manifest *ImageManifest, stmt *verifiedStatement) (path string, unsignedConfig map[string]any, err error) {
-	if p, ok := predicateLibraryPath(stmt); ok {
+// libraryPathFor returns the library's path within the tarball: the signed
+// predicate's own "library" field, or, when no signature was verified, the
+// config blob's, read and checked against the request (unsignedConfig). The
+// second result is the config blob as the record keeps it, nil when signed.
+func (s *session) libraryPathFor(ctx context.Context, bases []string, manifest *ImageManifest, stmt *verifiedStatement, platform Platform, request string) (path string, unsignedCfg map[string]any, err error) {
+	if stmt != nil {
+		p, _ := predicateLibraryPath(stmt)
 		return p, nil, nil
 	}
-	result, _, err := s.fetchAcrossBases(ctx, bases, "blobs/"+string(manifest.Config.Digest), notFoundRetryOnLast, requestOptions{})
+	cfg, p, err := s.unsignedConfig(ctx, bases, manifest, platform, request)
 	if err != nil {
 		return "", nil, err
-	}
-	if verr := verifyDescriptor(result.body, manifest.Config); verr != nil {
-		return "", nil, newError(CodeArtifactCorrupt, "", "", result.url, verr, "config blob: %v", verr)
-	}
-	var cfg map[string]any
-	if uerr := strictUnmarshal(result.body, &cfg); uerr != nil {
-		return "", nil, newError(CodeArtifactCorrupt, "", "", result.url, uerr, "config blob is not valid JSON: %v", uerr)
-	}
-	p, _ := cfg["library"].(string)
-	if p == "" {
-		return "", nil, newError(CodeArtifactCorrupt, "", "", result.url, nil, "config blob names no library")
 	}
 	return p, cfg, nil
 }
@@ -1600,6 +1591,27 @@ func (s *session) ensureFrozen(ctx context.Context, ro resolvedOptions, l *layou
 	} else {
 		warnings = []string{warnUnsignedLocked}
 	}
+	// The artifact's own document (the signed predicate, or the config blob)
+	// is read and checked, and compared with the pin, before the revocation
+	// listing and before the layer is requested.
+	what := whatConfigBlob
+	if stmt != nil {
+		what = whatSignedPredicate
+		if err := checkSignedPredicateFields(stmt.Statement.Predicate, req.Spelling, platform, bundleResult.url); err != nil {
+			return nil, err
+		}
+	}
+	libraryRelPath, unsignedConfig, lerr := s.libraryPathFor(ctx, ro.bases, &m, stmt, platform, req.Spelling)
+	if lerr != nil {
+		return nil, lerr
+	}
+	pinned := unsignedConfig
+	if stmt != nil {
+		pinned = stmt.Statement.Predicate
+	}
+	if perr := checkFrozenPin(pinned, what, pin, req.Spelling, platform); perr != nil {
+		return nil, perr
+	}
 	var pending *found
 	if ro.ch.revocation && stmt != nil {
 		sub := subjectOfStatement(stmt, pin.Manifest, pin.Layer, platform.Key, req.Spelling)
@@ -1623,10 +1635,6 @@ func (s *session) ensureFrozen(ctx context.Context, ro resolvedOptions, l *layou
 		return nil, newError(CodeArtifactCorrupt, req.Spelling, platform.Key, layerResult.url, nil, "layer does not match the locked digest %s", pin.Layer)
 	}
 
-	libraryRelPath, unsignedConfig, lerr := s.libraryPathFor(ctx, ro.bases, &m, stmt)
-	if lerr != nil {
-		return nil, lerr
-	}
 	res, err := s.installManifest(l, req, platform, pin.Manifest, desc, manifestResult.body, m.Layers[0], layerResult.body, stmt, libraryRelPath, unsignedConfig, pin.Index, base, warnings)
 	if err != nil {
 		return nil, err
