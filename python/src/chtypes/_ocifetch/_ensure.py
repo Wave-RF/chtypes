@@ -1199,7 +1199,11 @@ def _ensure_frozen(
     else:
         predicate = verified.statement.predicate
     _check_predicate_matches_request(predicate, platform_key, request.spelling)
-    if predicate.get("clickhouse_version") != pin.version or predicate.get("build") != pin.build:
+    # The pin's version and build are compared with a signed predicate only: an
+    # unsigned install takes them from the config blob, which nothing vouches for.
+    if verified is not None and (
+        predicate.get("clickhouse_version") != pin.version or predicate.get("build") != pin.build
+    ):
         raise ArtifactPinnedError(
             "chtypes: --frozen: the signed predicate's version/build disagreed with the lock"
         )
