@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "source": {
-    "generator_commit": "eb4977f7e11ea38c4778bcfae8fdac40bbb8999a",
+    "generator_commit": "3e93b63fd42987a93642ff06aad1389298443fc3",
     "go_sum_sha256": "e998462ee1660f7d0b42c45fd0e16ddef8c688e81aaa22c466ada3c69565eec9"
   },
   "cases": [
@@ -4284,7 +4284,7 @@
         "lock_after": null,
         "tags": null,
         "records_intact": [],
-        "message_contains": "config blob abi=",
+        "message_contains": "config blob abi is not an integer",
         "message_excludes": [],
         "resolutions": null,
         "prune": null,
@@ -4346,7 +4346,7 @@
         "lock_after": null,
         "tags": null,
         "records_intact": [],
-        "message_contains": "config blob abi=",
+        "message_contains": "config blob abi is not an integer",
         "message_excludes": [],
         "resolutions": null,
         "prune": null,
