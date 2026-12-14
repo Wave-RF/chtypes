@@ -22,6 +22,8 @@ chtypes fetch <line>                            # a line the staging dev channel
 
 `cargo add chtypes` alone resolves to the 1.x crate: pin the exact dev version you want, because each one speaks one dev fingerprint.
 
+Building the crate compiles AWS-LC, the crypto library its HTTPS client uses, which gives the client hybrid post-quantum key exchange. It needs a C/C++ compiler; on Windows x86 and x86-64 it also needs NASM, or on x86-64 `AWS_LC_SYS_PREBUILT_NASM=1` to use prebuilt objects. CMake is not needed.
+
 ## Quickstart
 
 ```rust
