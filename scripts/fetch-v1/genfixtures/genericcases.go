@@ -33,6 +33,7 @@ func buildGenericCases(fs *FileSet) []Case {
 	goldensOKCase.Expect.OK = true
 	goldensOKCase.Expect.Manifest = strp(goldensOK.Digest)
 	goldensOKCase.Expect.LibrarySHA256 = strp(sha256Hex(goldensOKContent))
+	goldensOKCase.Expect.WarningsMax = intp(0)
 	cases = append(cases, goldensOKCase)
 
 	// --- goldens-predicate-type-wrong: the goldens referrer's OWN
@@ -63,6 +64,7 @@ func buildGenericCases(fs *FileSet) []Case {
 		c.Expect.OK = true
 		c.Expect.Manifest = strp(g.Digest)
 		c.Expect.LibrarySHA256 = strp(sha256Hex(mustGetBlob(tree, goldensOnlyLayerDigest(tree, g))))
+		c.Expect.WarningsMax = intp(0)
 	}
 	revExpectCorrupt := func(c *Case) {
 		c.Expect.OK = false
@@ -128,6 +130,34 @@ func buildGenericCases(fs *FileSet) []Case {
 	revExpectCorrupt(&floatCase)
 	cases = append(cases, floatCase)
 
+	// --- goldens-allow-unsigned: the one goldens document carries no signature
+	// and the call allows unsigned, so it is returned with one warning. The
+	// subject platform manifest is signed as usual. ---------------------------
+	subjAllow := buildPlatformArtifact(tree, testKey, "linux-arm64", "26.13.3.1", "20261303.000001", "lts", ArtifactOptions{LibraryContentSeed: "generic-goldens-unsigned"})
+	gAllow := attachGoldensSpec(tree, subjAllow.ManifestDesc, GoldensSpec{Seed: "allow-unsigned", PredicateType: C.PredicateTypes.Goldens, Revision: 1, Unsigned: true})
+	allowCase := newCase("goldens-allow-unsigned", "generic", "file", "http")
+	allowCase.Request.Spelling = subjAllow.ManifestDesc.Digest
+	allowCase.Request.AllowUnsigned = true
+	allowCase.Expect.OK = true
+	allowCase.Expect.Manifest = strp(gAllow.Digest)
+	allowCase.Expect.LibrarySHA256 = strp(sha256Hex(mustGetBlob(tree, goldensOnlyLayerDigest(tree, gAllow))))
+	allowCase.Expect.Warnings = []string{warnUnsignedSigned}
+	allowCase.Expect.WarningsMax = intp(1)
+	cases = append(cases, allowCase)
+
+	// --- goldens-allow-unsigned-two-documents: two unsigned documents have no
+	// revision to choose by, so none can be chosen: CORRUPT, not a guess. ----
+	subjTwo := buildPlatformArtifact(tree, testKey, "linux-arm64", "26.13.3.2", "20261303.000002", "lts", ArtifactOptions{LibraryContentSeed: "generic-goldens-unsigned-two"})
+	attachGoldensSpec(tree, subjTwo.ManifestDesc, GoldensSpec{Seed: "allow-unsigned-a", PredicateType: C.PredicateTypes.Goldens, Revision: 1, Unsigned: true})
+	attachGoldensSpec(tree, subjTwo.ManifestDesc, GoldensSpec{Seed: "allow-unsigned-b", PredicateType: C.PredicateTypes.Goldens, Revision: 1, Unsigned: true})
+	twoCase := newCase("goldens-allow-unsigned-two-documents", "generic", "file", "http")
+	twoCase.Request.Spelling = subjTwo.ManifestDesc.Digest
+	twoCase.Request.AllowUnsigned = true
+	revExpectCorrupt(&twoCase)
+	twoCase.Expect.MessageContains = strp("unsigned goldens documents of")
+	twoCase.Expect.WarningsMax = intp(0)
+	cases = append(cases, twoCase)
+
 	flushTrees(fs, tree)
 
 	// --- fixtures-digest-pin-no-tag-fallback: the SDK's own fetch-fixtures
@@ -148,7 +178,46 @@ func buildGenericCases(fs *FileSet) []Case {
 	fixturesCase.Expect.Manifest = strp(fixturesManifest.Digest)
 	fixturesCase.Expect.LibrarySHA256 = strp(sha256Hex(fixturesContent))
 	fixturesCase.Expect.Requests.NoneMatching = []string{"GET .*/manifests/(?!sha256:)"} // no tag-shaped manifest GET
+	fixturesCase.Expect.WarningsMax = intp(0)
 	cases = append(cases, fixturesCase)
+
+	// --- fixtures-allow-unsigned / fixtures-allow-unsigned-signed: the same
+	// artifact with no signature referrer returns with one warning when the
+	// call allows unsigned; the signed artifact with the same option returns
+	// none (the option is not a warning by itself). The unsigned case carries no
+	// tag-fallback request pattern: with no signature in the referrers list a
+	// client also reads the referrers fallback tag, a manifests/sha256-<hex> GET. ---------------------------
+	unsignedTree := NewFixturesRepoTree("fixtures-allow-unsigned")
+	unsignedContent := []byte(`{"schema":1,"note":"a stand-in sdk-fetch-fixtures artifact with no signature"}` + "\n")
+	unsignedContentDesc := unsignedTree.PutBlob(C.MediaTypes.Layer, unsignedContent)
+	unsignedManifest := buildReferrerManifestStandalone(unsignedTree, C.MediaTypes.FixturesArtifactType, unsignedContentDesc)
+	signedContent := []byte(`{"schema":1,"note":"a stand-in sdk-fetch-fixtures artifact, signed, fetched with allow_unsigned"}` + "\n")
+	signedContentDesc := unsignedTree.PutBlob(C.MediaTypes.Layer, signedContent)
+	signedManifest := buildReferrerManifestStandalone(unsignedTree, C.MediaTypes.FixturesArtifactType, signedContentDesc)
+	signedStatement := buildStatement("sdk-fetch-fixtures.tar.zst", digestHexPart(signedContentDesc.Digest), C.PredicateTypes.Fixtures,
+		map[string]any{"schema": 1})
+	attachSignatureReferrer(unsignedTree, signedManifest, signBundle(testKey.KeyID, testKey.Private, signedStatement))
+	flushTrees(fs, unsignedTree)
+
+	fixturesAllow := newCase("fixtures-allow-unsigned", "fixtures-allow-unsigned", "file", "http")
+	fixturesAllow.Request.Spelling = unsignedManifest.Digest
+	fixturesAllow.Request.AllowUnsigned = true
+	fixturesAllow.Expect.OK = true
+	fixturesAllow.Expect.Manifest = strp(unsignedManifest.Digest)
+	fixturesAllow.Expect.LibrarySHA256 = strp(sha256Hex(unsignedContent))
+	fixturesAllow.Expect.Warnings = []string{warnUnsignedSigned}
+	fixturesAllow.Expect.WarningsMax = intp(1)
+	cases = append(cases, fixturesAllow)
+
+	fixturesAllowSigned := newCase("fixtures-allow-unsigned-signed", "fixtures-allow-unsigned", "file", "http")
+	fixturesAllowSigned.Request.Spelling = signedManifest.Digest
+	fixturesAllowSigned.Request.AllowUnsigned = true
+	fixturesAllowSigned.Expect.OK = true
+	fixturesAllowSigned.Expect.Manifest = strp(signedManifest.Digest)
+	fixturesAllowSigned.Expect.LibrarySHA256 = strp(sha256Hex(signedContent))
+	fixturesAllowSigned.Expect.WarningsMax = intp(0)
+	fixturesAllowSigned.Expect.Requests.NoneMatching = []string{patternTagManifest}
+	cases = append(cases, fixturesAllowSigned)
 
 	return cases
 }
