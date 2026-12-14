@@ -3,7 +3,6 @@ package ocifetch
 import (
 	"context"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 )
@@ -43,20 +42,14 @@ func TestUnsignedWarningTextsAreCanonical(t *testing.T) {
 		t.Errorf("warnings = %q, want exactly [%q]", w, wantWarnUnsignedReferrer)
 	}
 
-	// The two texts built inline are pinned by their source: a changed
-	// literal fails here.
-	for file, wants := range map[string][]string{
-		"ensure.go":  {wantWarnUnsignedLocked, wantWarnUnsignedSigned},
-		"goldens.go": {wantWarnUnsignedSigned},
+	// All three texts are the package constants; pin their values.
+	for name, pair := range map[string][2]string{
+		"A": {warnUnsignedReferrer, wantWarnUnsignedReferrer},
+		"B": {warnUnsignedLocked, wantWarnUnsignedLocked},
+		"C": {warnUnsignedSigned, wantWarnUnsignedSigned},
 	} {
-		src, err := os.ReadFile(file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, want := range wants {
-			if !strings.Contains(string(src), `"`+want+`"`) {
-				t.Errorf("%s does not carry the literal %q", file, want)
-			}
+		if pair[0] != pair[1] {
+			t.Errorf("text %s = %q, want %q", name, pair[0], pair[1])
 		}
 	}
 }

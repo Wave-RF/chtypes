@@ -1522,7 +1522,7 @@ func FetchSigned(ctx context.Context, repositorySuffix, ref, predicateType strin
 		return &SignedArtifact{
 			Bytes:    layerResult.body,
 			Digests:  Digests{Manifest: manifestDigest, Layer: layerDesc.Digest},
-			Warnings: []string{"chtypes: no signature found; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned"},
+			Warnings: []string{warnUnsignedSigned},
 		}, nil
 	}
 	return nil, newError(CodeArtifactUntrusted, ref, "", base, nil, "no referrer signature verifies under a trusted key%s", skippedDetail(skipped))
@@ -1598,7 +1598,7 @@ func (s *session) ensureFrozen(ctx context.Context, ro resolvedOptions, l *layou
 	if vr.verified {
 		stmt = &verifiedStatement{KeyID: vr.keyID, Statement: *vr.statement, BundleDigest: pin.Bundle}
 	} else {
-		warnings = []string{"chtypes: the locked bundle is unsigned or untrusted; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned"}
+		warnings = []string{warnUnsignedLocked}
 	}
 	var pending *found
 	if ro.ch.revocation && stmt != nil {
