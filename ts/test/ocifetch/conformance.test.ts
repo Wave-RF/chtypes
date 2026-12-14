@@ -1698,7 +1698,7 @@ describe.skipIf(!corpusPresent)('the conformance runner, planted', () => {
 
   it('a fixture server that cannot be found fails every http pair by name, and leaves none out', async () => {
     let down = false;
-    const missing = path.join(tmpdir(), 'chtypes-conformance-no-server', 'server.py');
+    const missing = path.join(tmpdir(), 'ocifetch-conformance-no-server', 'server.py');
     const run = await plantedRun({ serverScript: missing }, { registry: NOT_SELECTED }, async (dir) => {
       const server = await startServer(dir, missing);
       if ('down' in server) down = true;
