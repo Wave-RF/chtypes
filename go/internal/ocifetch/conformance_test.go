@@ -1733,6 +1733,7 @@ func runConformancePlants(t *testing.T) {
 	t.Run("plant-failed-check-installed-warnings", plantFailedCheckInstalledWarnings)
 	t.Run("plant-version-on-a-listing", plantVersionOnAListing)
 	t.Run("plant-build-on-a-listing", plantBuildOnAListing)
+	t.Run("plant-signed-fetch-warning-counted", plantSignedFetchWarningCounted)
 }
 
 // confRecorder stands in for *testing.T in a planted run: it keeps what the
@@ -2498,5 +2499,23 @@ func TestConformanceRowCheck(t *testing.T) {
 	}
 	if _, err := expectedPairs([]confCase{{ID: "a", Transports: []string{"file", "file"}}}, nil); err == nil {
 		t.Errorf("a corpus that names a pair twice was not refused")
+	}
+}
+
+// The warnings of a signed fetch (fixtures, goldens) are counted: the plant
+// says the call warns nothing, and the call's real warning fails the row.
+func plantSignedFetchWarningCounted(t *testing.T) {
+	for _, id := range []string{"goldens-allow-unsigned", "fixtures-allow-unsigned"} {
+		t.Run(id, func(t *testing.T) {
+			plantedPair{
+				ids: []string{id},
+				edit: func(c map[string]any) {
+					expect, _ := c["expect"].(map[string]any)
+					expect["warnings"] = []any{}
+					expect["warnings_max"] = 0
+				},
+				want: "1 warnings, want at most 0",
+			}.run(t)
+		})
 	}
 }

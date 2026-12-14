@@ -1700,9 +1700,11 @@ func (s *session) writeLockForRequest(ctx context.Context, ro resolvedOptions, l
 // revoked build is refused, whatever AllowRevoked says (resolveOptions drops it
 // for a lock and an update).
 func (s *session) verifyLockedPlatform(ctx context.Context, ro resolvedOptions, manifestDigest, layerDigest Digest, plat Platform, spelling string) (*verifiedStatement, []string, error) {
-	stmt, listing, _, err := s.verifyManifestTrustListing(ctx, ro.bases, manifestDigest, layerDigest, plat, spelling, ro.trustedKeys, ro.allowUnsigned)
+	stmt, listing, trustWarnings, err := s.verifyManifestTrustListing(ctx, ro.bases, manifestDigest, layerDigest, plat, spelling, ro.trustedKeys, ro.allowUnsigned)
 	if err != nil || stmt == nil || !ro.ch.revocation {
-		return stmt, nil, err
+		// An unsigned platform (stmt nil) is left out of the lock under
+		// AllowUnsigned, and its warning says so.
+		return stmt, trustWarnings, err
 	}
 	sub := subjectOfStatement(stmt, manifestDigest, layerDigest, plat.Key, spelling)
 	out, err := s.checkCandidates(ctx, ro.bases, listing.revocations, sub, ro.trustedKeys, false)
