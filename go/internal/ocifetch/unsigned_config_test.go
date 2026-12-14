@@ -213,7 +213,28 @@ func TestUnsignedConfigTexts(t *testing.T) {
 		}, want: "disagreed with the config blob's " + other},
 		{name: "library_sha256 empty", edit: func(cfg map[string]any) []byte {
 			return marshalEdited(t, cfg, func(c map[string]any) { c["library_sha256"] = "" })
-		}, want: "disagreed with the config blob's "},
+		}, want: "config blob missing string field library_sha256"},
+		{name: "library empty", edit: func(cfg map[string]any) []byte {
+			return marshalEdited(t, cfg, func(c map[string]any) { c["library"] = "" })
+		}, want: "chtypes: config blob missing string field library"},
+		{name: "build empty", edit: func(cfg map[string]any) []byte {
+			return marshalEdited(t, cfg, func(c map[string]any) { c["build"] = "" })
+		}, want: "chtypes: config blob missing string field build"},
+		{name: "trailing bytes", edit: func(cfg map[string]any) []byte {
+			b, _ := json.Marshal(cfg)
+			return append(b, []byte(" {}")...)
+		}, want: "chtypes: config blob is not valid JSON: "},
+		{name: "trailing bytes before a field refusal", edit: func(cfg map[string]any) []byte {
+			cfg["abi"] = 99
+			b, _ := json.Marshal(cfg)
+			return append(b, 'x')
+		}, want: "chtypes: config blob is not valid JSON: "},
+		{name: "library_sha256 and library_bytes both mismatch", edit: func(cfg map[string]any) []byte {
+			return marshalEdited(t, cfg, func(c map[string]any) {
+				c["library_sha256"] = other
+				c["library_bytes"] = c["library_bytes"].(int) + 1
+			})
+		}, want: "library sha256 " + digestOf([]byte(unsignedLibraryText)).Hex() + " disagreed with the config blob's " + other},
 		{name: "library_bytes mismatch", edit: func(cfg map[string]any) []byte {
 			return marshalEdited(t, cfg, func(c map[string]any) { c["library_bytes"] = c["library_bytes"].(int) + 1 })
 		}, want: "disagreed with the config blob's " + itoa(len(unsignedLibraryText)+1)},
@@ -481,4 +502,45 @@ func buildSignedRegistryEdit(t *testing.T, edit func(pred map[string]any)) (*fak
 		"blobs/" + string(layerDigest):        layerBytes,
 		"blobs/" + string(bundleDigest):       bundleBytes,
 	}}, libBody
+}
+
+// The config is read with the manifest size cap: a config over it is refused
+// before the layer is requested.
+func TestUnsignedConfigOverTheManifestCapIsRefused(t *testing.T) {
+	reg, _ := buildUnsignedRegistry(t, func(cfg map[string]any) []byte {
+		b, _ := json.Marshal(cfg)
+		return append(b, []byte(strings.Repeat(" ", ManifestMaxBytes))...)
+	}, false)
+	if _, err := unsignedEnsure(t, reg); err == nil {
+		t.Fatal("a config over the manifest size cap installed")
+	}
+	if n := reg.layerRequests(); n != 0 {
+		t.Fatalf("layer requested %d times, want 0", n)
+	}
+}
+
+// A tarball without the config's library path names the config blob.
+func TestUnsignedTarballWithoutLibraryNamesTheConfigBlob(t *testing.T) {
+	reg, _ := buildUnsignedRegistry(t, func(cfg map[string]any) []byte {
+		return marshalEdited(t, cfg, func(c map[string]any) { c["library"] = "elsewhere.so" })
+	}, false)
+	_, err := unsignedEnsure(t, reg)
+	code, msg := fetchErrorCode(err)
+	if code != CodeArtifactCorrupt || !strings.Contains(msg, `(the config blob's library path)`) {
+		t.Fatalf("error = %v, want a corrupt tarball naming the config blob", err)
+	}
+}
+
+// Resolve runs the same field check on a signed predicate as a fetch does.
+func TestResolveSignedPredicateFieldsAreChecked(t *testing.T) {
+	for _, drop := range []string{"build", "library_sha256"} {
+		reg, _ := buildSignedRegistryEdit(t, func(pred map[string]any) { delete(pred, drop) })
+		srv := httptest.NewServer(reg.handler())
+		_, _, err := Resolve(context.Background(), "26.8", testOptions(t, srv.URL))
+		srv.Close()
+		code, msg := fetchErrorCode(err)
+		if code != CodeArtifactCorrupt || !strings.Contains(msg, "signed predicate missing string field "+drop) {
+			t.Fatalf("without %s: error = %v, want a corrupt signed predicate", drop, err)
+		}
+	}
 }
