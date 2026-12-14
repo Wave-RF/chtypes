@@ -2295,6 +2295,10 @@ def plants() -> list[Plant]:
     # listing compiles it, flagged: `ignore || linux` (linux compiles it),
     # `ignore || chtypes_extra` (nothing does), `ignore` inside a /* */
     # comment above a `race` constraint (only a race build does), `tools`.
+    # And `ignore` inside a /* */ comment below `// +build chtypes_extra` and
+    # a blank line (only a build with that tag does): its one //go:build-
+    # shaped line is `ignore`, so only the rule that every line before the
+    # package clause is blank or a `//` comment keeps it from the exemption.
     P.append(Plant("Go: a file whose //go:build line is exactly `ignore`, holding a switch, passes", "go",
                    {"p/gen.go": b"// A generator.\n//go:build ignore\n\npackage main\n\n// see UseDevChannelForTests\n"},
                    b"UseDevChannelForTests", "PASS",
@@ -2307,6 +2311,9 @@ def plants() -> list[Plant]:
              (f"p/zz.go:5 key hex {kt}", "p/zz.go go-file not-compiled-by-any-listing -")),
             ("`ignore` in a /* */ comment above `race`", b"/*\n//go:build ignore\n*/\n//go:build race\n",
              (f"p/zz.go:8 key hex {kt}", "p/zz.go go-file not-compiled-by-any-listing -")),
+            ("`ignore` in a /* */ comment below `// +build chtypes_extra`",
+             b"// +build chtypes_extra\n\n/*\n//go:build ignore\n*/\n",
+             (f"p/zz.go:9 key hex {kt}", "p/zz.go go-file not-compiled-by-any-listing -")),
     ):
         P.append(Plant(f"Go: a file under {label} holding the key", "go",
                        {"p/zz.go": line + b"\npackage p\n\nconst k = \"" + th.encode() + b"\"\n"},
