@@ -124,6 +124,8 @@ pub fn get_from_base(
 ) -> Result<(u16, Vec<u8>)> {
     let url = wire_url(base, suffix)?;
     if let Some(path) = url.strip_prefix("file://") {
+        #[cfg(test)]
+        super::http::request_log::record("GET", &url);
         return Ok(match std::fs::read(path) {
             Ok(bytes) => {
                 if bytes.len() as u64 > max_bytes {

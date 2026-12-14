@@ -8,11 +8,20 @@
 //! binding's fixture-backed suite in this repository follows.
 //!
 //! A run produces one row for every (case, transport) pair it has to execute:
-//! `file` and `http` always, `registry` only where `CHTYPES_V1_REGISTRY_BASE`
-//! names a registry. A pair that panics is that pair's FAIL row and the run
-//! goes on; rows that are not exactly the expected pairs, each once, fail the
-//! run. The `plant_*` tests at the end of this file plant each of those and
-//! require the run's own named failure.
+//! `file` and `http` always, `registry` only where the corpus's own registry
+//! variable (`CHTYPES_V1_REGISTRY_BASE` for fetch-v1,
+//! `CHTYPES_V2_REGISTRY_BASE` for fetch-v2) names a registry. A pair that
+//! panics is that pair's FAIL row and the run goes on; rows that are not
+//! exactly the expected pairs, each once, fail the run. The `plant_*` tests at
+//! the end of this file plant each of those, and each rule a pair is judged
+//! by, and require the run's own named failure.
+//!
+//! A corpus with a key this runner does not implement is refused before any
+//! pair runs: every corpus struct below denies unknown fields. Each pair is
+//! judged against two request logs: the fetch layer's own (every request it
+//! sends and every object it reads through a `file://` base, on every
+//! transport; `src/ocifetch/http.rs`, `request_log`), and on `http` the
+//! fixture server's too.
 //!
 //! This file recompiles `src/ocifetch/` under its own crate root via
 //! `#[path]`: `mod ocifetch;` in `lib.rs` is deliberately private (plan §4
@@ -61,6 +70,10 @@ struct Run {
     label: &'static str,
     env_fixtures: &'static str,
     env_report: &'static str,
+    /// Set only by the `v1-network` and staging jobs: the registry base
+    /// `{base}` expands to on this corpus's `registry` transport. That
+    /// transport is opt-in: unset, its pairs are left out of the run, by name.
+    env_registry_base: &'static str,
     channel: &'static str,
     /// Where an explicit cache directory's layout lives (`None` for v1).
     subroot: Option<&'static str>,
@@ -70,6 +83,7 @@ const RUN_V1: Run = Run {
     label: "v1",
     env_fixtures: "CHTYPES_V1_CONFORMANCE",
     env_report: "CHTYPES_V1_REPORT",
+    env_registry_base: "CHTYPES_V1_REGISTRY_BASE",
     channel: "v1",
     subroot: None,
 };
@@ -78,13 +92,10 @@ const RUN_PROD_V2: Run = Run {
     label: "production-v2",
     env_fixtures: "CHTYPES_V2_CONFORMANCE",
     env_report: "CHTYPES_V2_REPORT",
+    env_registry_base: "CHTYPES_V2_REGISTRY_BASE",
     channel: ocifetch::constants::PROD_V2_NAME,
     subroot: Some(ocifetch::constants::PROD_V2_CACHE_DIR),
 };
-/// Set only by the `v1-network` and staging jobs: the registry base `{base}`
-/// expands to on the `registry` transport. That transport is opt-in: unset,
-/// its pairs are left out of the run, by name.
-const ENV_REGISTRY_BASE: &str = "CHTYPES_V1_REGISTRY_BASE";
 
 /// An injected `Clock` (`ocifetch::http::Clock`) that never really sleeps —
 /// it only records the duration asked for — so a retry/backoff case runs in
@@ -108,15 +119,34 @@ impl ocifetch::http::Clock for FakeClock {
 }
 
 // ---- cases.json (spec/fetch-v1/schema/cases.schema.json) -----------------
+//
+// Every struct here denies unknown fields: a corpus that carries a key this
+// runner does not implement, anywhere, is refused before any pair runs, the
+// error naming the key. The known keys are these structs' own fields, never
+// the schema's. `env` is the one free map.
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CasesFile {
     #[allow(dead_code)]
     schema: u32,
+    #[allow(dead_code)]
+    source: CorpusSource,
     cases: Vec<Case>,
 }
 
+/// Where the corpus was generated from; recorded, not judged.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CorpusSource {
+    #[allow(dead_code)]
+    generator_commit: String,
+    #[allow(dead_code)]
+    go_sum_sha256: String,
+}
+
 #[derive(Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
 struct Case {
     id: String,
     tree: String,
@@ -130,6 +160,7 @@ struct Case {
 }
 
 #[derive(Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
 struct Setup {
     cache: String,
     system_dirs: Vec<String>,
@@ -141,6 +172,7 @@ struct Setup {
 }
 
 #[derive(Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
 struct Req {
     spelling: String,
     platform: String,
@@ -171,12 +203,14 @@ struct Req {
 /// One `expect.stored_revocations` row: the build whose entry must hold a stored
 /// revocation, and the sha256 of its bundle.
 #[derive(Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
 struct StoredRevocation {
     manifest: String,
     bundle: String,
 }
 
 #[derive(Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
 struct PruneRequest {
     line: Option<String>,
     keep: usize,
@@ -185,6 +219,7 @@ struct PruneRequest {
 
 /// One row of a `resolve-build-` case's answer.
 #[derive(Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 struct ResolutionExpect {
     platform: String,
     version: String,
@@ -194,6 +229,7 @@ struct ResolutionExpect {
 
 /// A `prune-` case's report, and what it leaves behind.
 #[derive(Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
 struct PruneExpect {
     removed: Vec<String>,
     in_use: Vec<String>,
@@ -202,6 +238,7 @@ struct PruneExpect {
 }
 
 #[derive(Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
 struct Expect {
     ok: bool,
     version: Option<String>,
@@ -260,12 +297,100 @@ fn check_failure(expect: &Expect, e: &ocifetch::error::Error) -> Result<(), Stri
 }
 
 #[derive(Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
 struct RequestsExpect {
     max: Option<u64>,
     none_matching: Vec<String>,
     /// Whether any request the registry logged on its second origin carried an
     /// `Authorization` header (the header name compared case-insensitively).
     auth_on_second_origin: bool,
+    /// Where the case's scripted redirects go: on `http`, each must appear
+    /// in the fixture server's log at least once.
+    redirects_followed: Vec<RedirectTarget>,
+}
+
+/// One `expect.requests.redirects_followed` entry: a path a redirect points
+/// to, as the fixture server logs it, on one of its two origins.
+#[derive(Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+struct RedirectTarget {
+    origin: Origin,
+    path: String,
+}
+
+/// One of the fixture server's two origins.
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum Origin {
+    Primary,
+    Second,
+}
+
+impl Origin {
+    /// The name the server's log gives the origin.
+    fn label(self) -> &'static str {
+        match self {
+            Origin::Primary => "primary",
+            Origin::Second => "second",
+        }
+    }
+}
+
+/// One `expect.requests.none_matching` entry, parsed. A pattern has exactly
+/// one of four forms, matched against log lines of the shape
+/// `METHOD <target>`; `<lit>` is `[A-Za-z0-9/._:-]+`, matched literally.
+/// Anything else is refused before the call, whether or not a request is
+/// made: a pattern the runner cannot read must never read as "nothing
+/// matched".
+#[derive(Debug, PartialEq, Eq)]
+enum RequestPattern {
+    /// `GET .*<lit>`: some GET line contains `<lit>`.
+    GetContaining(String),
+    /// `GET .*<lit>$`: some GET line ends with `<lit>`.
+    GetEndingWith(String),
+    /// `GET .*/manifests/(?!sha256:)`: some GET of a manifest whose reference
+    /// does not start with `sha256:` (a lookup by tag).
+    GetManifestNotByDigest,
+    /// `<lit>`: some line contains `<lit>`.
+    Containing(String),
+}
+
+impl RequestPattern {
+    const MANIFEST_NOT_BY_DIGEST: &'static str = "GET .*/manifests/(?!sha256:)";
+
+    fn parse(pattern: &str) -> Result<RequestPattern, String> {
+        fn literal(s: &str) -> Option<String> {
+            let ok = !s.is_empty()
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"/._:-".contains(&b));
+            ok.then(|| s.to_string())
+        }
+        let parsed = if pattern == Self::MANIFEST_NOT_BY_DIGEST {
+            Some(RequestPattern::GetManifestNotByDigest)
+        } else if let Some(rest) = pattern.strip_prefix("GET .*") {
+            match rest.strip_suffix('$') {
+                Some(lit) => literal(lit).map(RequestPattern::GetEndingWith),
+                None => literal(rest).map(RequestPattern::GetContaining),
+            }
+        } else {
+            literal(pattern).map(RequestPattern::Containing)
+        };
+        parsed.ok_or_else(|| format!("unparseable request pattern {pattern:?}"))
+    }
+
+    /// Whether `line`, `METHOD <target>`, matches.
+    fn matches(&self, line: &str) -> bool {
+        let get = line.strip_prefix("GET ");
+        match self {
+            RequestPattern::GetContaining(lit) => get.is_some_and(|t| t.contains(lit.as_str())),
+            RequestPattern::GetEndingWith(lit) => get.is_some_and(|t| t.ends_with(lit.as_str())),
+            RequestPattern::GetManifestNotByDigest => get.is_some_and(|t| {
+                t.match_indices("/manifests/")
+                    .any(|(i, m)| !t[i + m.len()..].starts_with("sha256:"))
+            }),
+            RequestPattern::Containing(lit) => line.contains(lit.as_str()),
+        }
+    }
 }
 
 // ---- the report (spec/fetch-v1/schema/report.schema.json) ----------------
@@ -287,9 +412,9 @@ struct ReportResult {
     detail: String,
 }
 
-/// `transport`s this runner drives. `registry` runs only when
-/// `CHTYPES_V1_REGISTRY_BASE` names a live registry (the `v1-network` job);
-/// otherwise its pairs are left out of the run, by name.
+/// `transport`s this runner drives. `registry` runs only when the corpus's
+/// registry variable (`Run::env_registry_base`) names a live registry (the
+/// `v1-network` job); otherwise its pairs are left out of the run, by name.
 const RUNNER_TRANSPORTS: &[&str] = &["file", "http", "registry"];
 
 /// The mark a process started by `alone` carries: the one test it runs.
@@ -395,13 +520,16 @@ fn run_corpus(run: &Run) -> Result<(), String> {
         );
         return Ok(());
     };
-    let registry_base = std::env::var(ENV_REGISTRY_BASE)
+    // Each corpus reads its own registry base: the two corpora's trees differ,
+    // so one registry repository cannot serve both.
+    let env_registry_base = run.env_registry_base;
+    let registry_base = std::env::var(env_registry_base)
         .ok()
         .filter(|v| !v.is_empty());
     let mut not_run = Vec::new();
     if registry_base.is_none() {
         // the v1-network job produces registry-transport results
-        not_run.push(("registry", format!("{ENV_REGISTRY_BASE} is not set")));
+        not_run.push(("registry", format!("{env_registry_base} is not set")));
     }
     let report_path = std::env::var(env_report).ok().map(PathBuf::from);
     if report_path.is_none() {
@@ -825,6 +953,111 @@ fn run_case(
     }
 }
 
+/// Which call a case makes, by its id (and, for the registry-open driver, its
+/// `request.opens`), in the order `execute_case_with` dispatches.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CallKind {
+    ResolveBuild,
+    Prune,
+    Goldens,
+    Fixtures,
+    Open,
+    ListTags,
+    ResolveInstalled,
+    Ensure,
+}
+
+impl CallKind {
+    fn of(case: &Case) -> CallKind {
+        let id = case.id.as_str();
+        if id.starts_with("resolve-build-") {
+            CallKind::ResolveBuild
+        } else if id.starts_with("prune-") {
+            CallKind::Prune
+        } else if id.starts_with("goldens-") {
+            CallKind::Goldens
+        } else if id.starts_with("fixtures-") {
+            CallKind::Fixtures
+        } else if case.request.opens.is_some() {
+            CallKind::Open
+        } else if id.starts_with("list-tags-") {
+            CallKind::ListTags
+        } else if id.starts_with("resolve-installed-") {
+            CallKind::ResolveInstalled
+        } else {
+            CallKind::Ensure
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            CallKind::ResolveBuild => "resolve-build",
+            CallKind::Prune => "prune",
+            CallKind::Goldens => "goldens",
+            CallKind::Fixtures => "fixtures",
+            CallKind::Open => "open",
+            CallKind::ListTags => "list-tags",
+            CallKind::ResolveInstalled => "resolve-installed",
+            CallKind::Ensure => "ensure",
+        }
+    }
+
+    /// Whether the call returns a build, and with it a version: an ensure, an
+    /// open and a resolve-installed do; nothing else does.
+    fn returns_a_build(self) -> bool {
+        matches!(
+            self,
+            CallKind::Open | CallKind::ResolveInstalled | CallKind::Ensure
+        )
+    }
+}
+
+/// `expect.version` and `expect.build` are judged only on a call that returns
+/// a build. Set on any other call, they would be judged against nothing, so
+/// the pair fails instead, naming the field and the call.
+fn expect_fits_kind(expect: &Expect, kind: CallKind) -> Result<(), String> {
+    if kind.returns_a_build() {
+        return Ok(());
+    }
+    for (field, set) in [
+        ("version", expect.version.is_some()),
+        ("build", expect.build.is_some()),
+    ] {
+        if set {
+            return Err(format!(
+                "expect.{field} is set on a {} call, which returns no {field}",
+                kind.name()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// What a plant test does around one pair's call (`execute_case_with`).
+/// `execute_case` runs with neither.
+#[derive(Default)]
+struct Hooks<'a> {
+    /// Runs once the pair is staged and the fetch layer's request log is open,
+    /// just before the call, as if the binding did it first: its error is the
+    /// pair's.
+    before_call: Option<&'a BeforeCall<'a>>,
+    /// Runs as soon as a call returns a build, with the library path the build
+    /// names, before anything is judged.
+    after_call: Option<&'a dyn Fn(&Path)>,
+}
+
+/// A plant's step just before a pair's call (`Hooks::before_call`).
+type BeforeCall<'a> = dyn Fn(&Staged) -> Result<(), String> + 'a;
+
+/// Builds the options of one call, given the index-rename race hook, if any.
+type BuildOptions<'a> = dyn Fn(Option<Box<dyn Fn()>>) -> Options + 'a;
+
+/// What a pair's call is given, as `Hooks::before_call` sees it.
+struct Staged<'a> {
+    bases: &'a [String],
+    system_dirs: &'a [PathBuf],
+}
+
 fn execute_case(
     case: &Case,
     transport: &str,
@@ -833,6 +1066,39 @@ fn execute_case(
     registry_base: Option<&str>,
     subroot: Option<&str>,
 ) -> Result<(), String> {
+    execute_case_with(
+        &Hooks::default(),
+        case,
+        transport,
+        fixtures_root,
+        server,
+        registry_base,
+        subroot,
+    )
+}
+
+fn execute_case_with(
+    hooks: &Hooks,
+    case: &Case,
+    transport: &str,
+    fixtures_root: &Path,
+    server: Option<&ServerHandle>,
+    registry_base: Option<&str>,
+    subroot: Option<&str>,
+) -> Result<(), String> {
+    // What the case expects is read before anything is staged: a request
+    // pattern this runner cannot parse, or an expectation the call cannot
+    // produce, fails the pair whatever the call would have done.
+    let patterns = case
+        .expect
+        .requests
+        .none_matching
+        .iter()
+        .map(|p| RequestPattern::parse(p))
+        .collect::<Result<Vec<_>, _>>()?;
+    let kind = CallKind::of(case);
+    expect_fits_kind(&case.expect, kind)?;
+
     // Every case starts as a new process would: no kept revocation outcome (the
     // cases reuse manifests across cache directories).
     ocifetch::revocation::reset_revocation_memo_for_tests();
@@ -873,7 +1139,7 @@ fn execute_case(
         }
         "registry" => {
             let b = registry_base
-                .ok_or_else(|| format!("registry transport with no {ENV_REGISTRY_BASE} set"))?
+                .ok_or_else(|| "registry transport with no registry base set".to_string())?
                 .to_string();
             (b.clone(), b)
         }
@@ -898,12 +1164,15 @@ fn execute_case(
         Some(s) => cache_dir.path().join(s),
         None => cache_dir.path().to_path_buf(),
     };
-    let system_dirs: Vec<PathBuf> = case
-        .setup
-        .system_dirs
-        .iter()
-        .map(|name| fixtures_root.join("layouts").join(name))
-        .collect();
+    // Each system directory is a scratch copy of `layouts/<name>`, never the
+    // repository's own: pre-installed below, then read-only for the call.
+    let mut system_dirs = Vec::new();
+    for name in &case.setup.system_dirs {
+        system_dirs.push(
+            SystemDir::stage(fixtures_root, name)
+                .map_err(|e| format!("staging system dir {name:?}: {e}"))?,
+        );
+    }
     let lock_path = cache_dir.path().join("chtypes.lock");
     if let Some(lock_name) = &case.setup.lock {
         let src = fixtures_root
@@ -945,33 +1214,19 @@ fn execute_case(
     let mut before_index_rename = before_index_rename;
 
     // The `installed.json` test-setup convention (docs/guides/fetch-v1.md
-    // §10, "Cache fixtures and `installed.json`"): some cache fixtures need
-    // one or more manifests already INSTALLED (unpacked, with a
-    // verified.json record), not merely present as blobs, before the case
-    // begins. Install each listed digest from the staged cache's own local
-    // blobs, offline, before starting the case proper.
-    let installed_marker = layout_dir.join("installed.json");
-    if let Ok(bytes) = std::fs::read(&installed_marker) {
-        let marker: InstalledMarker = serde_json::from_slice(&bytes)
-            .map_err(|e| format!("parsing {}: {e}", installed_marker.display()))?;
-        let trust = ocifetch::dsse::trusted_keys(case_trusted_keys(case).as_deref())
-            .map_err(|e| format!("building the pre-seed trust list: {e}"))?;
-        for digest in &marker.installed {
-            // Each build is installed for the platform its own index entry
-            // names (a layout may hold several platforms' builds), else the
-            // case's.
-            let platform = indexed_platform(&layout_dir, digest)
-                .unwrap_or_else(|| case.request.platform.clone());
-            ocifetch::ensure::install_from_local_blobs(
-                &layout_dir,
-                &layout_dir,
-                digest,
-                &platform,
-                &trust,
-            )
-            .map_err(|e| format!("pre-seeding installed digest {digest}: {e}"))?;
-        }
+    // §10, "Cache fixtures and `installed.json`"): the cache and every system
+    // directory are pre-installed from their own installed.json, then each
+    // system directory is made read-only.
+    pre_install(&layout_dir, case)?;
+    for dir in &system_dirs {
+        pre_install(dir.path(), case)?;
     }
+    for dir in &mut system_dirs {
+        dir.make_read_only()
+            .map_err(|e| format!("making {} read-only: {e}", dir.path().display()))?;
+    }
+    let system_dir_paths: Vec<PathBuf> =
+        system_dirs.iter().map(|d| d.path().to_path_buf()).collect();
 
     // records_intact: each named install's directory, as the pre-install left
     // it, compared after the call.
@@ -999,7 +1254,7 @@ fn execute_case(
         }
     }
     // A prune- case compares every file of the layout before and after.
-    let files_before = if case.request.prune.is_some() {
+    let files_before = if kind == CallKind::Prune {
         layout_files(&layout_dir)
     } else {
         Vec::new()
@@ -1031,109 +1286,110 @@ fn execute_case(
         .as_deref()
         .map(ocifetch::channel::use_own_fingerprint_for_tests);
 
-    let is_generic_fetch = case.id.starts_with("goldens-") || case.id.starts_with("fixtures-");
-    // resolve-build- and prune- cases are dispatched before any other prefix,
-    // and before anything reads request.spelling (a prune case's is empty).
-    let mut outcome = if case.id.starts_with("resolve-build-") || case.id.starts_with("prune-") {
-        let options = Options {
-            platform: Some(case.request.platform.clone()),
-            bases: Some(bases),
-            cache_dir: Some(cache_dir.path().to_string_lossy().to_string()),
-            system_dirs,
-            offline: case.request.offline,
-            frozen: case.request.frozen,
-            lock_path: Some(lock_path.clone()),
-            lock_write: case.request.lock_write,
-            update: case.request.update,
-            allow_unsigned: case.request.allow_unsigned,
-            strict_cache: None,
-            allow_revoked: case.request.allow_revoked,
-            require_revocation_check: case.request.require_revocation_check,
-            trusted_keys: case_trusted_keys(case),
-            token: None,
-            clock: Some(fake_clock()),
-            before_index_rename: None,
-        };
-        if case.id.starts_with("resolve-build-") {
+    // The options of one call: a case that opens a build more than once makes
+    // a call (a lookup, then a check) per open.
+    let build_options = |before_index_rename: Option<Box<dyn Fn()>>| Options {
+        platform: Some(case.request.platform.clone()),
+        bases: Some(bases.clone()),
+        cache_dir: Some(cache_dir.path().to_string_lossy().to_string()),
+        system_dirs: system_dir_paths.clone(),
+        offline: case.request.offline,
+        frozen: case.request.frozen,
+        lock_path: Some(lock_path.clone()),
+        lock_write: case.request.lock_write,
+        update: case.request.update,
+        allow_unsigned: case.request.allow_unsigned,
+        strict_cache: None,
+        allow_revoked: case.request.allow_revoked,
+        require_revocation_check: case.request.require_revocation_check,
+        trusted_keys: case_trusted_keys(case),
+        token: None,
+        clock: Some(fake_clock()),
+        before_index_rename,
+    };
+    // A build a call returned, to the plant that tampers with it.
+    let returned = |result: &Result<ensure::Resolved, ocifetch::error::Error>| {
+        if let (Some(after), Ok(resolved)) = (hooks.after_call, result) {
+            after(&resolved.library_path);
+        }
+    };
+
+    // The fetch layer's own request log, from here until the call returns:
+    // every request it sends and every object it reads through a `file://`
+    // base, on every transport. It is one per process, and this runner runs
+    // its pairs one at a time on one thread, in a process of its own
+    // (`alone`): `RequestLog::open` refuses a second log while one is open.
+    let client_log = ocifetch::http::request_log::RequestLog::open();
+    if let Some(before) = hooks.before_call {
+        before(&Staged {
+            bases: &bases,
+            system_dirs: &system_dir_paths,
+        })?;
+    }
+    // Each call's outcome, judged, and the warnings of every call that
+    // returned: a call that failed returns none, so contributes none.
+    let (mut outcome, warnings): (Result<(), String>, Vec<String>) = match kind {
+        CallKind::ResolveBuild => {
             // What a request resolves to on every platform, never a layer
-            // (docs/guides/fetch-v1.md §10).
-            check_resolutions(
-                &case.expect,
-                ocifetch::resolve::resolve(&case.request.spelling, options),
-            )
-        } else {
-            match &case.request.prune {
+            // (docs/guides/fetch-v1.md §10). resolve-build- and prune- cases
+            // read nothing else of the request first (a prune case's spelling
+            // is empty).
+            let result = ocifetch::resolve::resolve(&case.request.spelling, build_options(None));
+            let warnings = match &result {
+                Ok((_, warnings)) => warnings.clone(),
+                Err(_) => Vec::new(),
+            };
+            (check_resolutions(&case.expect, result), warnings)
+        }
+        CallKind::Prune => {
+            let outcome = match &case.request.prune {
                 Some(p) => check_prune(
                     &case.expect,
-                    ocifetch::prune::prune(options, p.line.as_deref(), p.keep, p.dry_run),
+                    ocifetch::prune::prune(
+                        build_options(None),
+                        p.line.as_deref(),
+                        p.keep,
+                        p.dry_run,
+                    ),
                     &layout_dir,
                     &files_before,
                 ),
                 None => Err("a prune- case without request.prune".to_string()),
-            }
+            };
+            (outcome, Vec::new())
         }
-    } else if is_generic_fetch {
-        let predicate_type = if case.id.starts_with("goldens-") {
-            ocifetch::constants::PREDICATE_TYPE_GOLDENS
-        } else {
-            ocifetch::constants::PREDICATE_TYPE_FIXTURES
-        };
-        let mut options = Options {
-            platform: Some(case.request.platform.clone()),
-            bases: Some(bases.clone()),
-            cache_dir: Some(cache_dir.path().to_string_lossy().to_string()),
-            system_dirs: system_dirs.clone(),
-            offline: case.request.offline,
-            frozen: case.request.frozen,
-            lock_path: Some(lock_path.clone()),
-            lock_write: case.request.lock_write,
-            update: case.request.update,
-            allow_unsigned: case.request.allow_unsigned,
-            strict_cache: None,
-            allow_revoked: case.request.allow_revoked,
-            require_revocation_check: case.request.require_revocation_check,
-            trusted_keys: case_trusted_keys(case),
-            token: None,
-            clock: Some(fake_clock()),
-            before_index_rename: None,
-        };
-        let result = run_generic_fetch(case, &bases, predicate_type, &mut options);
-        check_generic_expectation(&case.expect, result)
-    } else {
-        // The options of one call: a case that opens a build more than once
-        // makes a call (a lookup, then a check) per open.
-        let build_options = |before_index_rename: Option<Box<dyn Fn()>>| Options {
-            platform: Some(case.request.platform.clone()),
-            bases: Some(bases.clone()),
-            cache_dir: Some(cache_dir.path().to_string_lossy().to_string()),
-            system_dirs: system_dirs.clone(),
-            offline: case.request.offline,
-            frozen: case.request.frozen,
-            lock_path: Some(lock_path.clone()),
-            lock_write: case.request.lock_write,
-            update: case.request.update,
-            allow_unsigned: case.request.allow_unsigned,
-            strict_cache: None,
-            allow_revoked: case.request.allow_revoked,
-            require_revocation_check: case.request.require_revocation_check,
-            trusted_keys: case_trusted_keys(case),
-            token: None,
-            clock: Some(fake_clock()),
-            before_index_rename,
-        };
-        let options = build_options(before_index_rename.take());
-        if let Some(opens) = case.request.opens {
+        CallKind::Goldens | CallKind::Fixtures => {
+            let predicate_type = if kind == CallKind::Goldens {
+                ocifetch::constants::PREDICATE_TYPE_GOLDENS
+            } else {
+                ocifetch::constants::PREDICATE_TYPE_FIXTURES
+            };
+            let mut options = build_options(None);
+            let result = run_generic_fetch(case, &bases, predicate_type, &mut options);
+            (check_generic_expectation(&case.expect, result), Vec::new())
+        }
+        CallKind::Open => {
             // The registry-open driver (docs/guides/fetch-v1.md §10): the two
             // calls a registry makes before it loads a build, N times in one
             // process; the last open is judged and every open's warnings are
             // counted.
-            check_expectation(&case.expect, run_opens(case, opens, &build_options))
-        } else if case.id.starts_with("list-tags-") {
+            let opens = case.request.opens.unwrap_or_default();
+            let (result, warnings) = run_opens(case, opens, &build_options);
+            returned(&result);
+            (check_expectation(&case.expect, &result), warnings)
+        }
+        CallKind::ListTags => {
             // The listing (docs/guides/fetch-v1.md §10): what `chtypes list`
             // names as published, from the registry's tags/list.
-            check_listing(&case.expect, ocifetch::tags::published_versions(&options))
-        } else {
-            let result = if case.id.starts_with("resolve-installed-") {
+            let options = build_options(before_index_rename.take());
+            (
+                check_listing(&case.expect, ocifetch::tags::published_versions(&options)),
+                Vec::new(),
+            )
+        }
+        CallKind::ResolveInstalled | CallKind::Ensure => {
+            let options = build_options(before_index_rename.take());
+            let result = if kind == CallKind::ResolveInstalled {
                 // The cache-only seam entry (docs/guides/fetch-v1.md §10): a miss
                 // is reported as CHTYPES_ARTIFACT_MISSING, the code --offline gives.
                 ensure::resolve_installed(&case.request.spelling, &case.request.platform, options)
@@ -1148,7 +1404,12 @@ fn execute_case(
             } else {
                 ensure::ensure(&case.request.spelling, options)
             };
-            check_expectation(&case.expect, result)
+            returned(&result);
+            let warnings = match &result {
+                Ok(resolved) => resolved.warnings.clone(),
+                Err(_) => Vec::new(),
+            };
+            let outcome = check_expectation(&case.expect, &result)
                 .and_then(|()| match &case.expect.lock_after {
                     Some(name) => check_lock_after(fixtures_root, name, &lock_path),
                     None => Ok(()),
@@ -1159,9 +1420,17 @@ fn execute_case(
                     } else {
                         Ok(())
                     }
-                })
+                });
+            (outcome, warnings)
         }
     };
+    let client_lines = client_log.lines();
+    drop(client_log);
+
+    // expect.warnings and expect.warnings_max, on every outcome.
+    if outcome.is_ok() {
+        outcome = check_warnings(&case.expect, &warnings);
+    }
 
     if outcome.is_ok() {
         let got_sleeps = recorded_sleeps.lock().unwrap().clone();
@@ -1173,14 +1442,19 @@ fn execute_case(
         }
     }
 
-    // `requests.max`/`none_matching`/`auth_on_second_origin` (http transport
-    // only — there is no request log for `file://`; see `fetch_request_log`'s
-    // doc).
+    // `requests.max` and `none_matching` against the fetch layer's own log,
+    // on every transport.
+    if outcome.is_ok() {
+        outcome = check_request_lines("client", &case.expect.requests, &patterns, &client_lines);
+    }
+
+    // On http, the fixture server's log as well: `requests.max`,
+    // `none_matching`, `auth_on_second_origin` and `redirects_followed`.
     if transport == "http" {
         if let Some(server) = server {
             match fetch_request_log(server.port, &case.id) {
                 Ok(log) if outcome.is_ok() => {
-                    outcome = check_request_log(&case.expect.requests, &log)
+                    outcome = check_server_log(&case.expect.requests, &patterns, &log)
                 }
                 Ok(_) => {}
                 Err(e) if outcome.is_ok() => outcome = Err(format!("reading the request log: {e}")),
@@ -1227,15 +1501,148 @@ fn execute_case(
     outcome
 }
 
+/// `expect.warnings` (each must be contained in some warning) and
+/// `expect.warnings_max`, against the warnings of every call in the case that
+/// returned, whatever the outcome.
+fn check_warnings(expect: &Expect, warnings: &[String]) -> Result<(), String> {
+    for want in &expect.warnings {
+        if !warnings.iter().any(|got| got.contains(want.as_str())) {
+            return Err(format!(
+                "warnings {warnings:?} do not contain a warning matching {want:?}"
+            ));
+        }
+    }
+    if let Some(max) = expect.warnings_max {
+        if warnings.len() > max {
+            return Err(format!(
+                "{} warnings, want at most {max}: {warnings:?}",
+                warnings.len()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The `installed.json` convention (docs/guides/fetch-v1.md §10): a layout
+/// that carries one names manifest digests that must already be INSTALLED
+/// (unpacked, with a verified.json record), not merely present as blobs,
+/// before the call. Each is installed from the layout's own local blobs,
+/// offline. Only a missing installed.json means there is nothing to install:
+/// any other failure to read, parse or install fails the pair, naming the
+/// file.
+fn pre_install(layout_dir: &Path, case: &Case) -> Result<(), String> {
+    let marker_path = layout_dir.join("installed.json");
+    let failed = |what: String| format!("pre-installing {}: {what}", marker_path.display());
+    let bytes = match std::fs::read(&marker_path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(failed(format!("reading it: {e}"))),
+    };
+    let marker: InstalledMarker =
+        serde_json::from_slice(&bytes).map_err(|e| failed(format!("parsing it: {e}")))?;
+    let trust = ocifetch::dsse::trusted_keys(case_trusted_keys(case).as_deref())
+        .map_err(|e| failed(format!("building the trust list: {e}")))?;
+    for digest in &marker.installed {
+        // Each build is installed for the platform its own index entry names
+        // (a layout may hold several platforms' builds), else the case's.
+        let platform =
+            indexed_platform(layout_dir, digest).unwrap_or_else(|| case.request.platform.clone());
+        ocifetch::ensure::install_from_local_blobs(
+            layout_dir, layout_dir, digest, &platform, &trust,
+        )
+        .map_err(|e| failed(format!("installing {digest}: {e}")))?;
+    }
+    Ok(())
+}
+
+/// A system directory as a pair hands it to the call: a scratch copy of
+/// `layouts/<name>`, pre-installed, then read-only (directories 0555, files
+/// 0444). Dropping it gives write back before its scratch directory is
+/// removed.
+struct SystemDir {
+    dir: tempdir::TempDir,
+}
+
+impl SystemDir {
+    fn stage(fixtures_root: &Path, name: &str) -> std::io::Result<SystemDir> {
+        let dir = tempdir::TempDir::new("ocifetch-conformance-system")?;
+        copy_dir_all(&fixtures_root.join("layouts").join(name), dir.path())?;
+        Ok(SystemDir { dir })
+    }
+
+    fn path(&self) -> &Path {
+        self.dir.path()
+    }
+
+    fn make_read_only(&mut self) -> std::io::Result<()> {
+        set_tree_writable(self.dir.path(), false)
+    }
+}
+
+impl Drop for SystemDir {
+    fn drop(&mut self) {
+        // The scratch directory (dropped right after this) cannot be removed
+        // from under read-only directories.
+        let _ = set_tree_writable(self.dir.path(), true);
+    }
+}
+
+/// Every directory and file under `root`, `root` included, read-only or
+/// writable by its owner again. Links are left as they are.
+fn set_tree_writable(root: &Path, writable: bool) -> std::io::Result<()> {
+    let meta = std::fs::symlink_metadata(root)?;
+    if meta.file_type().is_symlink() {
+        return Ok(());
+    }
+    let is_dir = meta.is_dir();
+    // A directory is opened for writing before its entries are walked, and
+    // closed after: either way its entries can be listed.
+    if is_dir && writable {
+        set_writable(root, true, true)?;
+    }
+    if is_dir {
+        for entry in std::fs::read_dir(root)? {
+            set_tree_writable(&entry?.path(), writable)?;
+        }
+    }
+    if !(is_dir && writable) {
+        set_writable(root, is_dir, writable)?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn set_writable(path: &Path, is_dir: bool, writable: bool) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = match (is_dir, writable) {
+        (true, true) => 0o755,
+        (true, false) => 0o555,
+        (false, true) => 0o644,
+        (false, false) => 0o444,
+    };
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+}
+
+#[cfg(not(unix))]
+fn set_writable(path: &Path, _is_dir: bool, writable: bool) -> std::io::Result<()> {
+    let mut permissions = std::fs::metadata(path)?.permissions();
+    permissions.set_readonly(!writable);
+    std::fs::set_permissions(path, permissions)
+}
+
 /// The registry-open driver (docs/guides/fetch-v1.md §10): `opens` times,
 /// `resolve_installed` then `check_installed`, in one process. The last open is
-/// the answer, and its `warnings` are every open's, so `expect.warnings` and
-/// `expect.warnings_max` count them all.
+/// the answer. Beside it, the warnings of every call that returned: each
+/// open's lookup, and each check that passed. A check that fails returns no
+/// warnings, so contributes none; the opens before it still count.
 fn run_opens(
     case: &Case,
     opens: u32,
-    build_options: &dyn Fn(Option<Box<dyn Fn()>>) -> Options,
-) -> Result<ensure::Resolved, ocifetch::error::Error> {
+    build_options: &BuildOptions,
+) -> (
+    Result<ensure::Resolved, ocifetch::error::Error>,
+    Vec<String>,
+) {
     let mut warnings: Vec<String> = Vec::new();
     let mut last = Err(ocifetch::error::Error::ArtifactMissing(
         "the case opens nothing".to_string(),
@@ -1261,10 +1668,7 @@ fn run_opens(
             Ok(resolved)
         });
     }
-    last.map(|resolved| ensure::Resolved {
-        warnings,
-        ..resolved
-    })
+    (last, warnings)
 }
 
 /// The platform key `layout_dir`'s own `index.json` gives `digest`, if any.
@@ -1286,13 +1690,14 @@ fn indexed_platform(layout_dir: &Path, digest: &str) -> Option<String> {
 }
 
 /// A `resolve-build-` case: the call's outcome, and when it succeeded its
-/// answer, row by row, against `expect.resolutions`.
+/// answer, row by row, against `expect.resolutions`. Its warnings are judged
+/// by the caller (`check_warnings`).
 fn check_resolutions(
     expect: &Expect,
     result: Result<(Vec<ocifetch::resolve::Resolution>, Vec<String>), ocifetch::error::Error>,
 ) -> Result<(), String> {
     match (expect.ok, result) {
-        (true, Ok((resolutions, warnings))) => {
+        (true, Ok((resolutions, _))) => {
             if let Some(want) = &expect.resolutions {
                 let got: Vec<ResolutionExpect> = resolutions
                     .into_iter()
@@ -1305,13 +1710,6 @@ fn check_resolutions(
                     .collect();
                 if got != *want {
                     return Err(format!("resolved {got:?}, want {want:?}"));
-                }
-            }
-            for want in &expect.warnings {
-                if !warnings.iter().any(|got| got.contains(want.as_str())) {
-                    return Err(format!(
-                        "warnings {warnings:?} do not contain a warning matching {want:?}"
-                    ));
                 }
             }
             Ok(())
@@ -1556,9 +1954,14 @@ struct InstalledMarker {
     installed: Vec<String>,
 }
 
+/// A call that returns a build: its outcome, and when it succeeded the build
+/// against `expect`. `expect.library_sha256` is the sha256 of the file at the
+/// library path the call returned, read now, never what the build's signed
+/// statement claims. Its warnings are judged by the caller
+/// (`check_warnings`).
 fn check_expectation(
     expect: &Expect,
-    result: Result<ensure::Resolved, ocifetch::error::Error>,
+    result: &Result<ensure::Resolved, ocifetch::error::Error>,
 ) -> Result<(), String> {
     match (expect.ok, result) {
         (true, Ok(resolved)) => {
@@ -1581,33 +1984,14 @@ fn check_expectation(
                 }
             }
             if let Some(want) = &expect.library_sha256 {
-                let predicate_sha = resolved
-                    .predicate
-                    .get("library_sha256")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                if predicate_sha != want {
-                    return Err(format!("library_sha256 = {predicate_sha:?}, want {want:?}"));
-                }
-            }
-            for want in &expect.warnings {
-                if !resolved
-                    .warnings
-                    .iter()
-                    .any(|got| got.contains(want.as_str()))
-                {
+                let path = &resolved.library_path;
+                let bytes = std::fs::read(path)
+                    .map_err(|e| format!("library_sha256: reading {}: {e}", path.display()))?;
+                let got = ocifetch::oci::sha256_hex(&bytes);
+                if &got != want {
                     return Err(format!(
-                        "warnings {:?} do not contain a warning matching {want:?}",
-                        resolved.warnings
-                    ));
-                }
-            }
-            if let Some(max) = expect.warnings_max {
-                if resolved.warnings.len() > max {
-                    return Err(format!(
-                        "{} warnings, want at most {max}: {:?}",
-                        resolved.warnings.len(),
-                        resolved.warnings
+                        "library_sha256 = {got:?}, want {want:?} (the file at {})",
+                        path.display()
                     ));
                 }
             }
@@ -1616,7 +2000,7 @@ fn check_expectation(
             // function only sees the resolve outcome.
             Ok(())
         }
-        (false, Err(e)) => check_failure(expect, &e),
+        (false, Err(e)) => check_failure(expect, e),
         (true, Err(e)) => Err(format!("expected ok, got {e} ({})", e.code())),
         (false, Ok(resolved)) => Err(format!(
             "expected failure {:?}, got ok (version {})",
@@ -1689,6 +2073,7 @@ fn check_generic_expectation(
 #[derive(Deserialize)]
 struct RequestLogEntry {
     method: String,
+    /// The path asked for, without its query.
     path: String,
     /// `primary` or `second`: which of the server's two origins was asked.
     origin: String,
@@ -1696,12 +2081,10 @@ struct RequestLogEntry {
     headers: HashMap<String, String>,
 }
 
-/// Read a case's request log from the scripted server's primary origin
-/// (the log is shared process-wide, so either origin answers it the same
-/// way). `file://` cases never call this — there is no request log for a
-/// filesystem read, so `requests.max`/`none_matching` are vacuously true
-/// there (the schema's default expectation: unset `max`, an empty
-/// `none_matching`).
+/// Read a case's request log from the scripted server's primary origin (the
+/// log is shared process-wide, so either origin answers it the same way).
+/// Only the `http` transport has one; every transport has the fetch layer's
+/// own log beside it.
 fn fetch_request_log(primary_port: u16, case_id: &str) -> Result<Vec<RequestLogEntry>, String> {
     let url = format!("http://127.0.0.1:{primary_port}/_log/s-{case_id}");
     let agent = ureq::Agent::new_with_defaults();
@@ -1716,39 +2099,61 @@ fn fetch_request_log(primary_port: u16, case_id: &str) -> Result<Vec<RequestLogE
     serde_json::from_slice(&body).map_err(|e| format!("GET {url}: parsing JSON: {e}"))
 }
 
-/// `expect.requests` against one case's logged HTTP requests. `none_matching`
-/// is a small, fixed vocabulary of patterns this fixture set actually uses
-/// (a `GET .*<suffix>` wildcard, a bare substring, or the one negative-
-/// lookahead pattern `fixtures-digest-pin-no-tag-fallback` needs) — never a
-/// general regex engine, which this crate has no dependency on.
-/// `auth_on_second_origin` is whether any request logged on the second origin
-/// carried an `Authorization` header, by a case-insensitive name.
-fn check_request_log(expect: &RequestsExpect, log: &[RequestLogEntry]) -> Result<(), String> {
+/// `expect.requests.max` and `none_matching` against one request log, a line
+/// `METHOD <target>` per request. `which` names the log in a failure:
+/// `client`, the fetch layer's own (absolute URLs), or `server`, the fixture
+/// server's (paths). `patterns` are `none_matching`, parsed, in order.
+fn check_request_lines(
+    which: &str,
+    expect: &RequestsExpect,
+    patterns: &[RequestPattern],
+    lines: &[String],
+) -> Result<(), String> {
     if let Some(max) = expect.max {
-        if log.len() as u64 > max {
+        if lines.len() as u64 > max {
             return Err(format!(
-                "{} request(s) logged, want at most {max}: {}",
-                log.len(),
-                log.iter()
-                    .map(|e| format!("{} {}", e.method, e.path))
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                "{which} log: {} request(s) logged, want at most {max}: {}",
+                lines.len(),
+                lines.join(", ")
             ));
         }
     }
-    for pattern in &expect.none_matching {
-        if pattern_matches_any(log, pattern) {
+    for (pattern, text) in patterns.iter().zip(&expect.none_matching) {
+        let matched: Vec<&str> = lines
+            .iter()
+            .filter(|line| pattern.matches(line))
+            .map(String::as_str)
+            .collect();
+        if !matched.is_empty() {
             return Err(format!(
-                "a logged request matched the forbidden pattern {pattern:?}: {}",
-                log.iter()
-                    .map(|e| format!("{} {}", e.method, e.path))
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                "{which} log: a logged request matched the forbidden pattern {text:?}: {}",
+                matched.join(", ")
             ));
         }
     }
+    Ok(())
+}
+
+/// `expect.requests` against the fixture server's log of one case (`http`
+/// only): `max` and `none_matching` as on the fetch layer's own log, then
+/// `auth_on_second_origin`, whether any request logged on the second origin
+/// carried an `Authorization` header (by a case-insensitive name), then
+/// `redirects_followed`: each target must have been asked for at least once,
+/// on its origin, at its path (queries ignored). No other check stands in for
+/// that one: a case whose redirect was never followed fails here, whatever
+/// else it got right.
+fn check_server_log(
+    expect: &RequestsExpect,
+    patterns: &[RequestPattern],
+    log: &[RequestLogEntry],
+) -> Result<(), String> {
+    let lines: Vec<String> = log
+        .iter()
+        .map(|e| format!("{} {}", e.method, e.path))
+        .collect();
+    check_request_lines("server", expect, patterns, &lines)?;
     let auth_on_second = log.iter().any(|e| {
-        e.origin == "second"
+        e.origin == Origin::Second.label()
             && e.headers
                 .keys()
                 .any(|name| name.eq_ignore_ascii_case("authorization"))
@@ -1759,35 +2164,21 @@ fn check_request_log(expect: &RequestsExpect, log: &[RequestLogEntry]) -> Result
             expect.auth_on_second_origin
         ));
     }
-    Ok(())
-}
-
-fn pattern_matches_any(log: &[RequestLogEntry], pattern: &str) -> bool {
-    if pattern.contains("(?!") {
-        // "GET .*/manifests/(?!sha256:)": a GET to a manifest route whose
-        // reference is NOT a digest (i.e. a tag-shaped lookup happened when
-        // none should have).
-        return log.iter().any(|e| {
-            e.method == "GET"
-                && e.path
-                    .find("/manifests/")
-                    .is_some_and(|i| !e.path[i + "/manifests/".len()..].starts_with("sha256:"))
-        });
-    }
-    if let Some(rest) = pattern.strip_prefix("GET .*") {
-        // A trailing `$` anchors the end of the path: "GET .*/manifests/26.8$"
-        // is a GET of that tag, never of its alias `26.8--fp-<hex>`.
-        if let Some(suffix) = rest.strip_suffix('$') {
-            return log
-                .iter()
-                .any(|e| e.method == "GET" && e.path.ends_with(suffix));
-        }
-        return log
+    let without_query = |path: &str| path.split('?').next().unwrap_or_default().to_string();
+    for want in &expect.redirects_followed {
+        let origin = want.origin.label();
+        let path = without_query(&want.path);
+        if !log
             .iter()
-            .any(|e| e.method == "GET" && e.path.contains(rest));
+            .any(|e| e.origin == origin && without_query(&e.path) == path)
+        {
+            return Err(format!(
+                "redirect not followed: no request logged on the {origin} origin for {}",
+                want.path
+            ));
+        }
     }
-    log.iter()
-        .any(|e| format!("{} {}", e.method, e.path).contains(pattern) || e.path.contains(pattern))
+    Ok(())
 }
 
 /// `setup.cache`: `"empty"` is a fresh temp directory; any other name is a
@@ -1968,11 +2359,11 @@ mod tempdir {
 // ---------------------------------------------------------------------------
 // The runner's own guards, planted. Each `plant_*` test below runs the runner
 // itself (`run_corpus_in`, the function `conformance` runs for each corpus)
-// over the repository's own fetch-v1 corpus with one thing planted, and passes
-// only when the run fails by its own named verdict. A plant that did not happen
-// fails the test, and so does a run that merely panicked: neither is a caught
-// plant. They need no variable set and no network: the corpus is found by
-// path, and only a transport that needs no server is run.
+// over the repository's own corpus, or one case of it, with one thing planted,
+// and passes only when the run fails by its own named verdict. A plant that did
+// not happen fails the test, and so does a run that merely panicked: neither is
+// a caught plant. They need no variable set and no network: the corpus is found
+// by path, and an `http` plant starts the fixture server on loopback.
 // ---------------------------------------------------------------------------
 
 const NOT_SELECTED: &str = "not selected by this test";
@@ -1981,17 +2372,28 @@ const NOT_SELECTED: &str = "not selected by this test";
 /// repository around it has none: the plants then skip by name, and fail
 /// instead where `CHTYPES_REQUIRE_FIXTURES` is "1" (the repository's main CI).
 fn repo_corpus(plant: &str) -> Option<PathBuf> {
-    let root = repo_root()?.join("tests").join("fixtures").join("fetch-v1");
+    repo_corpus_of(&RUN_V1, plant)
+}
+
+/// The repository's own corpus of `run`: `tests/fixtures/fetch-v1` or
+/// `fetch-v2`, absent as `repo_corpus` says.
+fn repo_corpus_of(run: &Run, plant: &str) -> Option<PathBuf> {
+    let name = if run.label == RUN_V1.label {
+        "fetch-v1"
+    } else {
+        "fetch-v2"
+    };
+    let root = repo_root()?.join("tests").join("fixtures").join(name);
     if root.join("cases.json").is_file() {
         return Some(root);
     }
     assert!(
         std::env::var("CHTYPES_REQUIRE_FIXTURES").as_deref() != Ok("1"),
-        "CHTYPES_REQUIRE_FIXTURES=1 and the fetch-v1 corpus is absent: {}",
+        "CHTYPES_REQUIRE_FIXTURES=1 and the {name} corpus is absent: {}",
         root.display()
     );
     eprintln!(
-        "SKIP: {plant}: the fetch-v1 corpus is absent ({}); this plant did not run",
+        "SKIP: {plant}: the {name} corpus is absent ({}); this plant did not run",
         root.display()
     );
     None
@@ -2005,16 +2407,21 @@ struct Planted {
     aborted: Option<String>,
     /// The rows of the report the run wrote: (id, transport, verdict, detail).
     rows: Vec<(String, String, String, String)>,
+    /// The pairs the corpus names, less the transports left out; empty when
+    /// this runner refuses the corpus.
     expected: Vec<(String, String)>,
     /// The run's summary and verdict lines.
     lines: Vec<String>,
+    /// The run's label, which starts its summary lines.
+    label: &'static str,
 }
 
 impl Planted {
     /// The row count on the run's summary line.
     fn produced(&self) -> Option<usize> {
+        let prefix = format!("{} conformance: ", self.label);
         self.lines.iter().find_map(|line| {
-            line.strip_prefix("v1 conformance: ")?
+            line.strip_prefix(prefix.as_str())?
                 .split_once(" result(s) over ")?
                 .0
                 .parse()
@@ -2048,7 +2455,23 @@ fn planted_run_on(
     execute: &Execute,
     keep_row: &dyn Fn(&ReportResult) -> bool,
 ) -> Planted {
-    let _v1 = ocifetch::channel::use_fetch_v1_for_tests();
+    planted_run_in(&RUN_V1, left_out, fixtures_root, execute, keep_row)
+}
+
+/// `planted_run_on` for either corpus: `run` names which, and the contract its
+/// cases run under.
+fn planted_run_in(
+    run: &Run,
+    left_out: &[&'static str],
+    fixtures_root: PathBuf,
+    execute: &Execute,
+    keep_row: &dyn Fn(&ReportResult) -> bool,
+) -> Planted {
+    let _contract = if run.label == RUN_V1.label {
+        ocifetch::channel::use_fetch_v1_for_tests()
+    } else {
+        ocifetch::channel::use_prod_v2_for_tests()
+    };
     let scratch = tempdir::TempDir::new("ocifetch-conformance-plant").expect("a scratch directory");
     let report_path = scratch.path().join("report.json");
     let inputs = Inputs {
@@ -2062,18 +2485,21 @@ fn planted_run_on(
         execute,
         keep_row,
     };
-    let cases: CasesFile = serde_json::from_slice(
+    // A corpus this runner refuses has no pairs to expect.
+    let cases: Option<CasesFile> = serde_json::from_slice(
         &std::fs::read(fixtures_root.join("cases.json")).expect("reading the corpus"),
     )
-    .expect("parsing the corpus");
-    let expected = expected_pairs(&cases.cases, &|transport| {
-        inputs.not_run.iter().any(|(t, _)| *t == transport)
-    })
-    .expect("the corpus's pairs");
+    .ok();
+    let expected = match &cases {
+        Some(cases) => expected_pairs(&cases.cases, &|transport| {
+            inputs.not_run.iter().any(|(t, _)| *t == transport)
+        })
+        .expect("the corpus's pairs"),
+        None => Vec::new(),
+    };
 
-    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        run_corpus_in(&RUN_V1, &inputs)
-    }));
+    let ran =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_corpus_in(run, &inputs)));
     let (failure, lines, aborted) = match ran {
         Ok(outcome) => (outcome.failure, outcome.lines, None),
         Err(payload) => {
@@ -2117,7 +2543,200 @@ fn planted_run_on(
         rows,
         expected,
         lines,
+        label: run.label,
     }
+}
+
+/// A corpus of its own for one plant, at `dir`: the real corpus's case `id`
+/// alone, edited by `edit`, and every other entry of the real corpus linked
+/// beside it. The directories `own` names are made here, each entry of the
+/// real one linked inside, so the plant can add or replace one. (Unix only:
+/// it links the corpus's entries.)
+#[cfg(unix)]
+fn one_case_corpus(
+    real: &Path,
+    dir: &Path,
+    id: &str,
+    edit: &dyn Fn(&mut serde_json::Value),
+    own: &[&str],
+) -> PathBuf {
+    let short = dir
+        .join("fixtures")
+        .join(real.file_name().expect("the corpus's name"));
+    std::fs::create_dir_all(&short).expect("the plant's corpus directory");
+    let mut doc: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(real.join("cases.json")).expect("reading the corpus"),
+    )
+    .expect("parsing the corpus");
+    let cases = doc["cases"].as_array_mut().expect("the corpus's cases");
+    cases.retain(|c| c["id"] == id);
+    assert_eq!(cases.len(), 1, "the corpus's cases named {id}");
+    edit(&mut cases[0]);
+    std::fs::write(
+        short.join("cases.json"),
+        serde_json::to_vec(&doc).expect("the plant's corpus"),
+    )
+    .expect("writing the plant's corpus");
+    let link_all = |from: &Path, to: &Path, except: &[&str]| {
+        for entry in std::fs::read_dir(from).expect("reading the corpus") {
+            let entry = entry.expect("a corpus entry");
+            let name = entry.file_name();
+            if !except.iter().any(|e| name == **e) {
+                std::os::unix::fs::symlink(entry.path(), to.join(&name))
+                    .expect("linking the corpus");
+            }
+        }
+    };
+    let mut except = vec!["cases.json"];
+    except.extend_from_slice(own);
+    link_all(real, &short, &except);
+    for name in own {
+        std::fs::create_dir(short.join(name)).expect("the plant's own directory");
+        link_all(&real.join(name), &short.join(name), &[]);
+    }
+    short
+}
+
+/// One plant on one (case, transport) pair of a repository corpus. The pair
+/// runs twice, each time as a corpus of that one case: first as the
+/// repository has it (the control, which must pass), then with the case
+/// edited by `edit_case`, the plant's own corpus files written by
+/// `edit_files` (into the directories `own` names), and `hooks` around the
+/// call. The planted run must fail with `want()`'s text in the pair's row and
+/// in the run's verdict; or, where `refused` is set, be refused before any
+/// row, the refusal naming it.
+struct OneCasePlant<'a> {
+    test: &'static str,
+    run: &'a Run,
+    case: &'static str,
+    transport: &'static str,
+    edit_case: &'a dyn Fn(&mut serde_json::Value),
+    own: &'a [&'a str],
+    edit_files: &'a dyn Fn(&Path),
+    hooks: Hooks<'a>,
+    want: &'a dyn Fn() -> String,
+    refused: bool,
+}
+
+impl Default for OneCasePlant<'_> {
+    fn default() -> Self {
+        OneCasePlant {
+            test: "",
+            run: &RUN_V1,
+            case: "",
+            transport: "file",
+            edit_case: &|_| {},
+            own: &[],
+            edit_files: &|_| {},
+            hooks: Hooks::default(),
+            want: &String::new,
+            refused: false,
+        }
+    }
+}
+
+/// Runs a `OneCasePlant` (in the test's own process, `alone`) and asserts it
+/// was caught. Unix only, as `one_case_corpus`.
+#[cfg(unix)]
+fn caught(plant: OneCasePlant) {
+    if !alone(plant.test) {
+        return;
+    }
+    let Some(real) = repo_corpus_of(plant.run, plant.test) else {
+        return;
+    };
+    let left_out: Vec<&'static str> = RUNNER_TRANSPORTS
+        .iter()
+        .copied()
+        .filter(|t| *t != plant.transport)
+        .collect();
+    let pair = vec![(plant.case.to_string(), plant.transport.to_string())];
+    let scratch = tempdir::TempDir::new("ocifetch-conformance-plant").expect("a scratch directory");
+
+    // The control: the pair as the repository has it passes.
+    let control_root = one_case_corpus(
+        &real,
+        &scratch.path().join("control"),
+        plant.case,
+        &|_| {},
+        &[],
+    );
+    let control = planted_run_in(plant.run, &left_out, control_root, &execute_case, &|_| true);
+    assert!(
+        control.aborted.is_none() && control.failure.is_none(),
+        "the control did not pass, so the plant cannot be judged: {:?} {:?}",
+        control.aborted,
+        control.failure
+    );
+    assert_eq!(control.expected, pair, "the control's pairs");
+    assert_eq!(control.pairs(), pair, "the control's rows");
+    assert_eq!(control.rows[0].2, "pass", "the control's verdict");
+    eprintln!(
+        "{}: control {} [{}]: {}",
+        plant.test, plant.case, plant.transport, control.rows[0].2
+    );
+
+    // The plant.
+    let planted_root = one_case_corpus(
+        &real,
+        &scratch.path().join("planted"),
+        plant.case,
+        plant.edit_case,
+        plant.own,
+    );
+    (plant.edit_files)(&planted_root);
+    let hooks = &plant.hooks;
+    let run = planted_run_in(
+        plant.run,
+        &left_out,
+        planted_root,
+        &|case, transport, root, server, registry, subroot| {
+            execute_case_with(hooks, case, transport, root, server, registry, subroot)
+        },
+        &|_| true,
+    );
+    let want = (plant.want)();
+    assert!(!want.is_empty(), "the plant names no text to fail with");
+    assert!(
+        run.aborted.is_none(),
+        "the run aborted, so the plant cannot be judged: {:?}",
+        run.aborted
+    );
+    let failure = run.failure.as_deref().unwrap_or_else(|| {
+        panic!(
+            "NOT CAUGHT: the run passed with the plant in it: {:?}",
+            run.rows
+        )
+    });
+    if plant.refused {
+        assert!(
+            run.rows.is_empty() && run.produced().is_none(),
+            "NOT CAUGHT: the run was not refused before any row: {:?}",
+            run.rows
+        );
+        assert!(
+            failure.contains(&want),
+            "NOT CAUGHT: the run's refusal does not name {want:?}: {failure}"
+        );
+        eprintln!("{}: planted run refused: {failure}", plant.test);
+        return;
+    }
+    assert_eq!(run.pairs(), pair, "the planted run's rows");
+    let (_, _, verdict, detail) = &run.rows[0];
+    assert!(
+        verdict == "fail" && detail.contains(&want),
+        "NOT CAUGHT: the row of {} [{}] does not fail with {want:?}: {verdict} {detail:?}",
+        plant.case,
+        plant.transport
+    );
+    assert!(
+        failure.contains(&want),
+        "NOT CAUGHT: the run failed without naming {want:?}: {failure}"
+    );
+    eprintln!(
+        "{}: planted {} [{}]: {verdict}: {detail}",
+        plant.test, plant.case, plant.transport
+    );
 }
 
 /// A pair that panics reads FAIL: the run fails, the pair's row names what was
@@ -2563,4 +3182,426 @@ fn row_check_names_each_kind() {
             ..RowCheck::default()
         }
     );
+}
+
+/// The four request-pattern forms parse to what they say, every pattern shape
+/// the corpora use is one of them, and anything else is refused by name.
+#[test]
+fn request_patterns_parse_and_match() {
+    use RequestPattern::*;
+    let parsed = |p: &str| RequestPattern::parse(p).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(parsed("GET .*/mirror/"), GetContaining("/mirror/".into()));
+    assert_eq!(
+        parsed("GET .*/manifests/26.8$"),
+        GetEndingWith("/manifests/26.8".into())
+    );
+    assert_eq!(
+        parsed("GET .*/manifests/(?!sha256:)"),
+        GetManifestNotByDigest
+    );
+    assert_eq!(
+        parsed("never-contacted"),
+        Containing("never-contacted".into())
+    );
+    assert_eq!(parsed("--fp-"), Containing("--fp-".into()));
+    assert_eq!(
+        parsed("GET .*/blobs/sha256:0123abcd"),
+        GetContaining("/blobs/sha256:0123abcd".into())
+    );
+    for bad in [
+        "GET .*/manifests/(26",
+        "GET .*",
+        "GET .*$",
+        "",
+        "GET .*/manifests/26.8$$",
+        "GET .*/manifests/[0-9]+",
+        "GET /manifests/26.8",
+        "GET .*/manifests/(?!sha256:)$",
+        "never contacted",
+    ] {
+        assert_eq!(
+            RequestPattern::parse(bad),
+            Err(format!("unparseable request pattern {bad:?}")),
+            "{bad:?}"
+        );
+    }
+
+    let url = "GET http://127.0.0.1:1/v2/s-x/chtypes/v1/manifests/26.8";
+    assert!(parsed("GET .*/manifests/26.8$").matches(url));
+    assert!(!parsed("GET .*/manifests/26.8$").matches(&format!("{url}--fp-0a")));
+    assert!(parsed("--fp-").matches(&format!("{url}--fp-0a")));
+    assert!(parsed("GET .*/manifests/(?!sha256:)").matches(url));
+    assert!(
+        !parsed("GET .*/manifests/(?!sha256:)")
+            .matches("GET file:///t/v2/chtypes/v1/manifests/sha256:0a")
+    );
+    assert!(!parsed("GET .*/manifests/26.8$").matches("HEAD /v2/chtypes/v1/manifests/26.8"));
+    assert!(parsed("chtypes/v1").matches("HEAD /v2/chtypes/v1/manifests/26.8"));
+    assert!(!parsed("GET .*/mirror/").matches(url));
+}
+
+/// The fetch layer's request log holds one line for every request it sends,
+/// each redirect hop its own, and one for every object it reads through a
+/// `file://` base, whether the object is there or not.
+#[test]
+fn request_log_has_every_hop_and_file_read() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    if !alone("request_log_has_every_hop_and_file_read") {
+        return;
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback listener");
+    let port = listener.local_addr().expect("its address").port();
+    let server = std::thread::spawn(move || {
+        for hop in 0..2 {
+            let (mut sock, _) = listener.accept().expect("a connection");
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).expect("a request");
+            let resp = if hop == 0 {
+                "HTTP/1.1 302 Found\r\nLocation: /end\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            } else {
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+            };
+            sock.write_all(resp.as_bytes()).expect("an answer");
+        }
+    });
+    let scratch = tempdir::TempDir::new("ocifetch-conformance-log").expect("a scratch directory");
+    std::fs::write(scratch.path().join("present"), b"x").expect("a file to read");
+    let file_base = format!("file://{}", scratch.path().display());
+
+    let log = ocifetch::http::request_log::RequestLog::open();
+    let client = ocifetch::http::Client::new();
+    let auth = ocifetch::http::AuthConfig::default();
+    let resp = client
+        .get(&format!("http://127.0.0.1:{port}/start"), &[], &auth, 1024)
+        .expect("the redirect chain");
+    let bases = [file_base.clone()];
+    let source = ocifetch::oci::Source {
+        bases: &bases,
+        client: &client,
+        auth: &auth,
+        budget: ocifetch::http::Budget::default(),
+    };
+    let present = ocifetch::oci::get_from_base(&source, &file_base, "present", &[], 1024)
+        .expect("reading a file");
+    let absent = ocifetch::oci::get_from_base(&source, &file_base, "absent", &[], 1024)
+        .expect("reading no file");
+    let lines = log.lines();
+    drop(log);
+    server.join().expect("the server thread");
+
+    assert_eq!((resp.status, present.0, absent.0), (200, 200, 404));
+    assert_eq!(
+        lines,
+        vec![
+            format!("GET http://127.0.0.1:{port}/start"),
+            format!("GET http://127.0.0.1:{port}/end"),
+            format!("GET {file_base}/present"),
+            format!("GET {file_base}/absent"),
+        ]
+    );
+    // Closed, it records nothing.
+    ocifetch::http::request_log::record("GET", "http://127.0.0.1:1/after");
+    let reopened = ocifetch::http::request_log::RequestLog::open();
+    assert!(reopened.lines().is_empty(), "{:?}", reopened.lines());
+}
+
+/// P1. A binding that never follows `redirect-cross-origin-drops-auth`'s
+/// redirect fails that case: with the primary origin planted to answer the
+/// manifest itself instead of redirecting, the call still succeeds, nothing
+/// reaches the second origin, and the `http` row names the redirect not
+/// followed. (Unix only: it links the corpus's entries.)
+#[cfg(unix)]
+#[test]
+fn plant_redirect_not_followed() {
+    const CASE: &str = "redirect-cross-origin-drops-auth";
+    caught(OneCasePlant {
+        test: "plant_redirect_not_followed",
+        case: CASE,
+        transport: "http",
+        own: &["http"],
+        edit_files: &|root| {
+            let script = root.join("http").join(format!("{CASE}.json"));
+            let mut doc: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&script).expect("reading the script"))
+                    .expect("parsing the script");
+            let route = &mut doc["routes"][0];
+            assert_eq!(
+                route["responses"][0]["status"], 302,
+                "the script's first answer"
+            );
+            route["responses"] = serde_json::json!([{ "from_tree": true }]);
+            assert!(
+                std::fs::symlink_metadata(&script)
+                    .expect("the script's link")
+                    .file_type()
+                    .is_symlink(),
+                "the plant replaces a link, never the repository's script"
+            );
+            std::fs::remove_file(&script).expect("unlinking the script");
+            std::fs::write(
+                &script,
+                serde_json::to_vec_pretty(&doc).expect("the script"),
+            )
+            .expect("writing the planted script");
+        },
+        want: &|| {
+            format!(
+                "redirect not followed: no request logged on the second origin for \
+                 /v2/s-{CASE}/chtypes/v1/manifests/26.12"
+            )
+        },
+        ..OneCasePlant::default()
+    });
+}
+
+/// P2. `expect.library_sha256` is the hash of the file the call returned: with
+/// one byte appended to `line-ok`'s library once the call has returned, the
+/// row fails and names the tampered file's hash.
+#[cfg(unix)]
+#[test]
+fn plant_library_file_tampered() {
+    let tampered: std::cell::RefCell<Option<String>> = std::cell::RefCell::new(None);
+    caught(OneCasePlant {
+        test: "plant_library_file_tampered",
+        case: "line-ok",
+        hooks: Hooks {
+            after_call: Some(&|path: &Path| {
+                use std::io::Write;
+                if std::fs::metadata(path)
+                    .expect("the library")
+                    .permissions()
+                    .readonly()
+                {
+                    set_writable(path, false, true).expect("making the library writable");
+                }
+                std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(path)
+                    .and_then(|mut f| f.write_all(b"\0"))
+                    .expect("appending to the library");
+                let bytes = std::fs::read(path).expect("reading the tampered library");
+                *tampered.borrow_mut() = Some(ocifetch::oci::sha256_hex(&bytes));
+            }),
+            ..Hooks::default()
+        },
+        want: &|| {
+            let hex = tampered
+                .borrow()
+                .clone()
+                .expect("the plant did not happen: the library was never tampered with");
+            format!("library_sha256 = \"{hex}\"")
+        },
+        ..OneCasePlant::default()
+    });
+}
+
+/// P3. Every object a call reads through a `file://` base counts against
+/// `requests.max`: with one read of the tree's tags/list planted before
+/// `spelling-refused`'s call (which may make none), the `file` row fails on
+/// the fetch layer's own log.
+#[cfg(unix)]
+#[test]
+fn plant_unseen_file_read() {
+    caught(OneCasePlant {
+        test: "plant_unseen_file_read",
+        case: "spelling-refused",
+        hooks: Hooks {
+            before_call: Some(&|staged: &Staged| {
+                let client = ocifetch::http::Client::new();
+                let auth = ocifetch::http::AuthConfig::default();
+                let source = ocifetch::oci::Source {
+                    bases: staged.bases,
+                    client: &client,
+                    auth: &auth,
+                    budget: ocifetch::http::Budget::default(),
+                };
+                ocifetch::oci::get_from_base(&source, &staged.bases[0], "tags/list", &[], 1 << 20)
+                    .map_err(|e| format!("the planted read: {e}"))?;
+                Ok(())
+            }),
+            ..Hooks::default()
+        },
+        want: &|| "client log: 1 request(s) logged, want at most 0".to_string(),
+        ..OneCasePlant::default()
+    });
+}
+
+/// P4a. A corpus with a key this runner does not implement, in a case's
+/// `expect`, is refused before any pair runs, the refusal naming the key.
+#[cfg(unix)]
+#[test]
+fn plant_unknown_key_in_expect() {
+    caught(OneCasePlant {
+        test: "plant_unknown_key_in_expect",
+        case: "line-ok",
+        edit_case: &|case| case["expect"]["planted_unknown"] = serde_json::json!(true),
+        want: &|| "unknown field `planted_unknown`".to_string(),
+        refused: true,
+        ..OneCasePlant::default()
+    });
+}
+
+/// P4b. As P4a, one level down: in `expect.requests`.
+#[cfg(unix)]
+#[test]
+fn plant_unknown_key_in_expect_requests() {
+    caught(OneCasePlant {
+        test: "plant_unknown_key_in_expect_requests",
+        case: "line-ok",
+        edit_case: &|case| case["expect"]["requests"]["planted_unknown"] = serde_json::json!(true),
+        want: &|| "unknown field `planted_unknown`".to_string(),
+        refused: true,
+        ..OneCasePlant::default()
+    });
+}
+
+/// Whether a read-only directory refuses this process a new file. It does not
+/// for a privileged process (root), which no read-only plant can catch.
+#[cfg(unix)]
+fn read_only_binds() -> bool {
+    let scratch = tempdir::TempDir::new("ocifetch-conformance-read-only").expect("a scratch directory");
+    let dir = scratch.path().join("read-only");
+    std::fs::create_dir(&dir).expect("a directory");
+    set_writable(&dir, true, false).expect("making it read-only");
+    let refused = std::fs::write(dir.join("written"), b"").is_err();
+    set_writable(&dir, true, true).expect("making it writable again");
+    refused
+}
+
+/// P6b. A system directory is read-only for the call: a binding that writes
+/// into one (planted: a file created in `system-dir-readonly`'s system
+/// directory before the call) gets the write refused, and the row fails with
+/// it. The directory written is the pair's scratch copy, never the
+/// repository's.
+#[cfg(unix)]
+#[test]
+fn plant_system_dir_written() {
+    if !read_only_binds() {
+        eprintln!(
+            "SKIP: plant_system_dir_written: a read-only directory does not refuse this \
+             process a write (a privileged user), so this plant cannot run"
+        );
+        return;
+    }
+    caught(OneCasePlant {
+        test: "plant_system_dir_written",
+        case: "system-dir-readonly",
+        hooks: Hooks {
+            before_call: Some(&|staged: &Staged| {
+                let dir = staged
+                    .system_dirs
+                    .first()
+                    .ok_or("the case hands the call no system directory")?;
+                if repo_root().is_some_and(|repo| dir.starts_with(repo)) {
+                    return Err(format!(
+                        "the system directory {} is inside the repository: the plant writes nothing there",
+                        dir.display()
+                    ));
+                }
+                let planted = dir.join("planted");
+                std::fs::write(&planted, b"planted")
+                    .map_err(|e| format!("creating {}: {e}", planted.display()))
+            }),
+            ..Hooks::default()
+        },
+        want: &|| "Permission denied".to_string(),
+        ..OneCasePlant::default()
+    });
+}
+
+/// P6b'. A system directory is pre-installed from its own installed.json under
+/// the cache's rule: one that cannot be parsed fails the pair, naming the
+/// file.
+#[cfg(unix)]
+#[test]
+fn plant_system_dir_pre_install_error() {
+    caught(OneCasePlant {
+        test: "plant_system_dir_pre_install_error",
+        case: "resolve-installed-root-order-system-newer",
+        edit_case: &|case| case["setup"]["system_dirs"] = serde_json::json!(["planted-system"]),
+        own: &["layouts"],
+        edit_files: &|root| {
+            let layouts = root.join("layouts");
+            let planted = layouts.join("planted-system");
+            copy_dir_all(&layouts.join("root-order-older"), &planted)
+                .expect("copying the planted layout");
+            std::fs::write(planted.join("installed.json"), b"{")
+                .expect("writing the planted installed.json");
+        },
+        want: &|| "installed.json: parsing it: ".to_string(),
+        ..OneCasePlant::default()
+    });
+}
+
+/// P6c. A request pattern outside the four forms is refused before the call,
+/// whether or not the call makes a request.
+#[cfg(unix)]
+#[test]
+fn plant_unparseable_pattern() {
+    caught(OneCasePlant {
+        test: "plant_unparseable_pattern",
+        case: "spelling-refused",
+        edit_case: &|case| {
+            case["expect"]["requests"]["none_matching"] =
+                serde_json::json!(["GET .*/manifests/(26"])
+        },
+        want: &|| r#"unparseable request pattern "GET .*/manifests/(26""#.to_string(),
+        ..OneCasePlant::default()
+    });
+}
+
+/// P7a. `expect.build` is judged on an ensure: a wrong one fails the row.
+#[cfg(unix)]
+#[test]
+fn plant_wrong_build() {
+    caught(OneCasePlant {
+        test: "plant_wrong_build",
+        case: "line-ok",
+        edit_case: &|case| case["expect"]["build"] = serde_json::json!("19700101.000000"),
+        want: &|| r#"build = "20261001.183455", want "19700101.000000""#.to_string(),
+        ..OneCasePlant::default()
+    });
+}
+
+/// P8a. Warnings are judged on an expected failure too: `open-warm-revoked`
+/// fails as it should, and a warning it never gave fails the row.
+#[cfg(unix)]
+#[test]
+fn plant_warning_on_expected_failure() {
+    caught(OneCasePlant {
+        test: "plant_warning_on_expected_failure",
+        run: &RUN_PROD_V2,
+        case: "open-warm-revoked",
+        edit_case: &|case| case["expect"]["warnings"] = serde_json::json!(["planted-warning"]),
+        want: &|| r#"do not contain a warning matching "planted-warning""#.to_string(),
+        ..OneCasePlant::default()
+    });
+}
+
+/// P8c. `expect.version` on a call that returns no version fails the pair.
+#[cfg(unix)]
+#[test]
+fn plant_version_on_a_listing() {
+    caught(OneCasePlant {
+        test: "plant_version_on_a_listing",
+        case: "list-tags-empty-repository",
+        edit_case: &|case| case["expect"]["version"] = serde_json::json!("26.8"),
+        want: &|| "expect.version is set on a list-tags call, which returns no version".to_string(),
+        ..OneCasePlant::default()
+    });
+}
+
+/// P8d. `expect.build` on a call that returns no build fails the pair.
+#[cfg(unix)]
+#[test]
+fn plant_build_on_a_listing() {
+    caught(OneCasePlant {
+        test: "plant_build_on_a_listing",
+        case: "list-tags-empty-repository",
+        edit_case: &|case| case["expect"]["build"] = serde_json::json!("20261001.183455"),
+        want: &|| "expect.build is set on a list-tags call, which returns no build".to_string(),
+        ..OneCasePlant::default()
+    });
 }
