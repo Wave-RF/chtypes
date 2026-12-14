@@ -2102,10 +2102,10 @@ describe.skipIf(!corpusPresent)('the conformance runner, planted, one pair at a 
   // A signed fetch's warnings are counted: with the case's cap at zero, the
   // real warning of an allow-unsigned fixtures or goldens fetch fails the row.
   it.each([['goldens-allow-unsigned'], ['fixtures-allow-unsigned']] as const)(
-    'P8c: a signed fetch warning is counted against warnings_max: %s',
+    'P8e: a signed fetch warning is counted against warnings_max: %s',
     async (id) => {
       await expectCaught(
-        `P8c ${id}`,
+        `P8e ${id}`,
         {
           corpus: 'fetch-v1',
           id,
