@@ -270,6 +270,20 @@ class VerifyResult:
     revocation: Revocation | None = None
 
 
+# The three texts an allow-unsigned call returns, in the call's own result.
+# Every binding returns them character for character.
+WARN_UNSIGNED_REFERRER = (
+    "chtypes: no referrer signature verified under a trusted key; "
+    "CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned"
+)
+WARN_UNSIGNED_LOCKED = (
+    "chtypes: the locked bundle is unsigned or untrusted; "
+    "CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned"
+)
+WARN_UNSIGNED_SIGNED = (
+    "chtypes: no signature found; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned"
+)
+
 _HOST_PLATFORM_MAP = {
     ("linux", "x86_64"): "linux-amd64",
     ("linux", "amd64"): "linux-amd64",
@@ -924,7 +938,7 @@ def _ensure_floating(
                 f"chtypes: no trusted signature for {request.spelling} ({platform_key})"
                 f"{skipped_detail(skipped.unreadable)}"
             )
-        warnings.append("CHTYPES_ALLOW_UNSIGNED: no trusted signature found; proceeding unsigned")
+        warnings.append(WARN_UNSIGNED_REFERRER)
         config_desc = manifest_config_descriptor(manifest_doc)
         if config_desc is None:
             raise ArtifactCorruptError(
@@ -1156,28 +1170,55 @@ def _ensure_frozen(
     )
     trusted_keys = options.resolved_trusted_keys()
     # The one bundle the lock pins: unreadable or not verifying, it is UNTRUSTED.
-    verified = check_bundle_bytes(bundle_bytes, trusted_keys)
-    if not isinstance(verified, VerifiedBundle):
+    checked = check_bundle_bytes(bundle_bytes, trusted_keys)
+    warnings: list[str] = []
+    verified: VerifiedBundle | None = None
+    if isinstance(checked, VerifiedBundle):
+        verified = checked
+    elif not options.resolved_allow_unsigned():
         raise ArtifactUntrustedError(
             "chtypes: --frozen: the pinned bundle did not verify under a trusted key"
         )
-    predicate = verified.statement.predicate
+    else:
+        warnings.append(WARN_UNSIGNED_LOCKED)
+    if verified is None:
+        config_desc = manifest_config_descriptor(manifest_doc)
+        if config_desc is None:
+            raise ArtifactCorruptError(
+                "no trusted signature and no config blob to identify the library"
+            )
+        predicate = json.loads(
+            fetch_blob_bytes(
+                bases,
+                config_desc.digest,
+                policy=policy,
+                retry=retry,
+                max_bytes=C.MANIFEST_MAX_BYTES,
+            )
+        )
+    else:
+        predicate = verified.statement.predicate
     _check_predicate_matches_request(predicate, platform_key, request.spelling)
-    if predicate.get("clickhouse_version") != pin.version or predicate.get("build") != pin.build:
+    # The pin's version and build are compared with a signed predicate only: an
+    # unsigned install takes them from the config blob, which nothing vouches for.
+    if verified is not None and (
+        predicate.get("clickhouse_version") != pin.version or predicate.get("build") != pin.build
+    ):
         raise ArtifactPinnedError(
             "chtypes: --frozen: the signed predicate's version/build disagreed with the lock"
         )
-    layer_hex = parse_digest(layer_desc.digest)
-    if layer_hex not in verified.statement.subject_sha256:
-        raise ArtifactCorruptError(
-            "chtypes: --frozen: signed subject digest did not match the pinned layer"
-        )
+    if verified is not None:
+        layer_hex = parse_digest(layer_desc.digest)
+        if layer_hex not in verified.statement.subject_sha256:
+            raise ArtifactCorruptError(
+                "chtypes: --frozen: signed subject digest did not match the pinned layer"
+            )
 
     # The bundle, then (generation 2) the one revocation listing, and only then
-    # the layer, so a revoked pin is never downloaded.
-    warnings: list[str] = []
+    # the layer, so a revoked pin is never downloaded. An unsigned bundle has no
+    # statement to look up a revocation for.
     pending: _rev.Found | None = None
-    if rev_ctx.enabled:
+    if rev_ctx.enabled and verified is not None:
         sub = _rev.subject_of_statement(
             predicate, pin.manifest, pin.layer, platform_key, request.spelling
         )
@@ -1192,12 +1233,12 @@ def _ensure_frozen(
         layer_desc=layer_desc,
         manifest_digest=pin.manifest,
         layer_digest=pin.layer,
-        bundle_digest=pin.bundle,
+        bundle_digest=pin.bundle if verified is not None else None,
         bundle_manifest_digest=None,
         index_digest=pin.index,
         platform_key=platform_key,
         predicate=predicate,
-        signed_by=verified.signed_by,
+        signed_by=verified.signed_by if verified is not None else None,
         policy=policy,
         retry=retry,
     )
@@ -1753,8 +1794,9 @@ def fetch_signed(repository: str, ref: str, predicate_type: str, options: Option
 
     Returns `{"path": <verified layer bytes on disk>, "statement": <predicate
     dict, or None under allow-unsigned>, "digests": {"manifest", "layer",
-    "bundle"}}`. Never dlopens or interprets the content — that is for the
-    caller.
+    "bundle"}, "warnings": [...]}`. `warnings` is empty for a signed artifact;
+    under allow-unsigned, an unsigned one carries one warning. Never dlopens
+    or interprets the content — that is for the caller.
     """
     _channel.enforce(options)
     try:
@@ -1803,12 +1845,14 @@ def _fetch_signed_impl(repository: str, ref: str, predicate_type: str, options: 
     )
     bundle_digest: str | None = None
     statement_predicate: dict | None = None
+    warnings: list[str] = []
     if found is None:
         if not options.resolved_allow_unsigned():
             raise ArtifactUntrustedError(
                 f"chtypes: no trusted signature for {repository}@{ref}"
                 f"{skipped_detail(skipped.unreadable)}"
             )
+        warnings.append(WARN_UNSIGNED_SIGNED)
     else:
         verified, bundle_digest, _referrer_digest = found
         if verified.statement.predicate_type != predicate_type:
@@ -1835,6 +1879,7 @@ def _fetch_signed_impl(repository: str, ref: str, predicate_type: str, options: 
             "layer": layer_desc.digest,
             "bundle": bundle_digest,
         },
+        "warnings": warnings,
     }
 
 
@@ -1960,6 +2005,7 @@ def _fetch_goldens(
         "path": dest_path,
         "statement": statement,
         "digests": {"manifest": manifest_digest, "layer": blob_digest, "bundle": bundle_out},
+        "warnings": [] if verified else [WARN_UNSIGNED_SIGNED],
     }
 
 
