@@ -13,13 +13,6 @@
   ],
   "packageRules": [
     {
-      "description": "GitHub Actions get their own pull request: the release workflows publish to public registries, so an action update is reviewed as a supply-chain change.",
-      "matchManagers": ["github-actions"],
-      "matchDepTypes": ["action"],
-      "groupName": "github actions",
-      "groupSlug": "github-actions"
-    },
-    {
       "description": "Version inputs and container images in workflows are tested support floors (minimum Node, Python and Rust, and the glibc floor in the old-distribution container), plus pinned tool versions. They move with a support decision, not a dependency update. `uses:` action updates stay on.",
       "matchManagers": ["github-actions"],
       "matchDepTypes": ["uses-with", "container", "service"],
