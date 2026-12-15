@@ -1,0 +1,45 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["github>Wave-RF/.github:renovate-public"],
+  "ignorePaths": [
+    "**/node_modules/**",
+    "**/bower_components/**",
+    "**/vendor/**",
+    "**/__fixtures__/**",
+    "**/__tests__/**",
+    "**/test/**",
+    "**/tests/**",
+    "scripts/fetch-v1/genfixtures/**"
+  ],
+  "packageRules": [
+    {
+      "description": "Version inputs and container images in workflows are tested support floors (minimum Node, Python and Rust, and the glibc floor in the old-distribution container), plus pinned tool versions. They move with a support decision, not a dependency update. `uses:` action updates stay on.",
+      "matchManagers": ["github-actions"],
+      "matchDepTypes": ["uses-with", "container", "service"],
+      "enabled": false
+    },
+    {
+      "description": "The Go language and toolchain directives in go.mod are support floors, and CI reads its Go version from them.",
+      "matchManagers": ["gomod"],
+      "matchDepTypes": ["golang", "toolchain"],
+      "enabled": false
+    },
+    {
+      "description": "The minimum Python and Node versions a manifest declares are support floors.",
+      "matchManagers": ["pep621", "npm"],
+      "matchDepTypes": ["requires-python", "engines"],
+      "enabled": false
+    },
+    {
+      "description": "The .nvmrc Node version is a support floor.",
+      "matchManagers": ["nvm"],
+      "enabled": false
+    },
+    {
+      "description": "The Go tour requires this module through a replace directive to the local copy, so that requirement is never a version to bump.",
+      "matchManagers": ["gomod"],
+      "matchPackageNames": ["github.com/wave-rf/chtypes/go/v2"],
+      "enabled": false
+    }
+  ]
+}
