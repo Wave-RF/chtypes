@@ -40,6 +40,12 @@
       "matchManagers": ["gomod"],
       "matchPackageNames": ["github.com/wave-rf/chtypes/go/v2"],
       "enabled": false
+    },
+    {
+      "description": "libloading 0.9 needs Rust 1.88, above the minimum Rust this crate supports (rust-version in rust/Cargo.toml). Remove this rule when that minimum reaches 1.88.",
+      "matchManagers": ["cargo"],
+      "matchPackageNames": ["libloading"],
+      "allowedVersions": "<0.9.0"
     }
   ]
 }
