@@ -520,14 +520,16 @@ jobs:
           python3 scripts/abi-v1/majors.py assert-stubs ts "$RUNNER_TEMP/abi-stubs/v$major"
           python3 scripts/abi-v1/majors.py assert-layer ts
           echo "major=$major" >> "$GITHUB_OUTPUT"
-      - name: set up pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with:
-          package_json_file: ts/package.json
+      # Node first: pnpm/action-setup runs `npm`, and this bare image has none
+      # of its own.
       - name: set up Node 22.21.0
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22.21.0
+      - name: set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: ts/package.json
       - name: run every ABI case through the TS binding against the stubs
         env:
           MAJOR: ${{ steps.major.outputs.major }}
