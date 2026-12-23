@@ -93,7 +93,7 @@ type ArtifactOptions struct {
 	// (docs/guides/fetch-v1.md §4.1, "core's firm predicate"). The typed
 	// Predicate, which the expectations read, stays without them.
 	ExtraPredicateMembers map[string]any
-	// The four options below change the config blob a manifest names, and are
+	// The options below change the config blob a manifest names, and are
 	// allowed only with SkipSigning: a signed artifact's config mirrors its
 	// statement, and the unsigned-config cases (trust.go) are the ones that
 	// need it to differ.
@@ -112,6 +112,9 @@ type ArtifactOptions struct {
 	// TamperConfig serves bytes other than the ones the config descriptor
 	// digests, as a registry that returns a blob that does not match its name.
 	TamperConfig bool
+	// ConfigDeclaredSize, when set, is the size the config descriptor names,
+	// whatever the blob holds.
+	ConfigDeclaredSize int64
 }
 
 // buildPlatformArtifact builds one platform's manifest, layer and config,
@@ -187,7 +190,7 @@ func buildPlatformArtifact(tree *Tree, key SigningKey, platformKey, version, bui
 		predicateDoc = doc
 	}
 
-	if !opts.SkipSigning && (opts.EmptyConfig || opts.ConfigBytes != nil || opts.ConfigRewrite != nil || opts.ConfigEdit != nil || opts.TamperConfig) {
+	if !opts.SkipSigning && (opts.EmptyConfig || opts.ConfigBytes != nil || opts.ConfigRewrite != nil || opts.ConfigEdit != nil || opts.TamperConfig || opts.ConfigDeclaredSize != 0) {
 		panic("genfixtures: a config option is allowed only with SkipSigning")
 	}
 	configBytes := canonicalJSON(predicateDoc)
@@ -216,6 +219,9 @@ func buildPlatformArtifact(tree *Tree, key SigningKey, platformKey, version, bui
 		}
 	} else {
 		configDesc = tree.PutBlob(C.MediaTypes.Config, configBytes)
+	}
+	if opts.ConfigDeclaredSize != 0 {
+		configDesc.Size = opts.ConfigDeclaredSize
 	}
 	if opts.TamperConfig {
 		tree.PutTamperedBlobByDigest(configDesc.Digest, append(append([]byte(nil), configBytes...), []byte("\n")...))

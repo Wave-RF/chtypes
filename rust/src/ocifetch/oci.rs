@@ -279,12 +279,102 @@ pub fn status_error(status: u16, detail: &str) -> Error {
 /// before `SourceUnreachable` ("a listed digest that 404s is a host fault",
 /// layout-v2 §7.5).
 pub fn fetch_by_digest(source: &Source<'_>, digest: &str, max_bytes: u64) -> Result<Fetched> {
-    fetch_bytes_by_digest(source, &format!("manifests/{digest}"), digest, max_bytes)
+    Ok(try_fetch_by_digest(
+        source,
+        digest,
+        max_bytes,
+        Search::Content,
+    )?)
 }
 
 /// As [`fetch_by_digest`], for a blob rather than a manifest.
 pub fn fetch_blob_by_digest(source: &Source<'_>, digest: &str, max_bytes: u64) -> Result<Fetched> {
-    fetch_bytes_by_digest(source, &format!("blobs/{digest}"), digest, max_bytes)
+    Ok(try_fetch_blob_by_digest(
+        source,
+        digest,
+        max_bytes,
+        Search::Content,
+    )?)
+}
+
+/// What a digest is asked for, which decides what a failure means.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Search {
+    /// Any document. The failure is the last base's.
+    Content,
+    /// A document of a build's signature or revocation (docs/guides/fetch-v1.md
+    /// §4). A body over the cap is no more the digest's own than one that hashes
+    /// to another, so it is not a reason to try the next base either, and the
+    /// failure is the one [`Failures`] picks.
+    Signature,
+}
+
+/// The failures of one lookup of a build's signature, base by base. The one it
+/// ends with is the first that is not temporary, or the last when all are, so
+/// the order of the bases does not decide between a refusal and an outage.
+#[derive(Default)]
+pub struct Failures {
+    lasting: Option<Error>,
+    last: Option<Error>,
+}
+
+impl Failures {
+    pub fn note(&mut self, failure: Error) {
+        if !matches!(failure, Error::SourceUnreachable(_)) {
+            self.lasting.get_or_insert_with(|| failure.clone());
+        }
+        self.last = Some(failure);
+    }
+
+    /// The last failure noted.
+    pub fn last(&self) -> Option<&Error> {
+        self.last.as_ref()
+    }
+
+    /// The failure the lookup ends with, when no base answered it.
+    pub fn verdict(self) -> Option<Error> {
+        self.lasting.or(self.last)
+    }
+}
+
+/// Why a digest could not be fetched.
+#[derive(Debug)]
+pub struct Miss {
+    /// The fetch's own error.
+    pub error: Error,
+    /// Whether a base answered for the digest: with a 404, or with the digest's
+    /// own bytes, which are no such document. False means that it was never
+    /// read, because no base could be, or because one served other bytes, so
+    /// nothing is known about it.
+    pub answered: bool,
+}
+
+impl From<Miss> for Error {
+    fn from(miss: Miss) -> Error {
+        miss.error
+    }
+}
+
+/// [`fetch_by_digest`], saying on a failure whether any base answered.
+pub fn try_fetch_by_digest(
+    source: &Source<'_>,
+    digest: &str,
+    max_bytes: u64,
+    search: Search,
+) -> std::result::Result<Fetched, Miss> {
+    let suffix = format!("manifests/{digest}");
+    fetch_bytes_by_digest(source, &suffix, digest, max_bytes, search)
+}
+
+/// [`fetch_blob_by_digest`], saying on a failure whether any base answered.
+pub fn try_fetch_blob_by_digest(
+    source: &Source<'_>,
+    digest: &str,
+    max_bytes: u64,
+    search: Search,
+) -> std::result::Result<Fetched, Miss> {
+    let suffix = format!("blobs/{digest}");
+    fetch_bytes_by_digest(source, &suffix, digest, max_bytes, search)
 }
 
 fn fetch_bytes_by_digest(
@@ -292,14 +382,16 @@ fn fetch_bytes_by_digest(
     suffix: &str,
     digest: &str,
     max_bytes: u64,
-) -> Result<Fetched> {
+    search: Search,
+) -> std::result::Result<Fetched, Miss> {
     let accept = manifest_accept_header();
     let attempts = if source.budget.single {
         1
     } else {
         constants::RETRY_ATTEMPTS
     };
-    let mut last_err: Option<Error> = None;
+    let mut failures = Failures::default();
+    let mut answered = false;
     for (i, base) in source.bases.iter().enumerate() {
         let is_last = i + 1 == source.bases.len();
         let mut attempt = 0u32;
@@ -307,14 +399,19 @@ fn fetch_bytes_by_digest(
             attempt += 1;
             match get_from_base(source, base, suffix, &accept, max_bytes) {
                 Ok((200, bytes)) => {
-                    verify_digest(&bytes, digest)?;
+                    // Other bytes are never a reason to try the next base.
+                    verify_digest(&bytes, digest).map_err(|error| Miss {
+                        error,
+                        answered: false,
+                    })?;
                     return Ok(Fetched {
                         bytes,
                         base: base.clone(),
                     });
                 }
                 Ok((404, _)) => {
-                    last_err = Some(Error::SourceUnreachable(format!(
+                    answered = true;
+                    failures.note(Error::SourceUnreachable(format!(
                         "{base}: {digest} answered 404 — a listed digest that 404s is a host fault"
                     )));
                     if !is_last || attempt >= attempts {
@@ -327,7 +424,7 @@ fn fetch_bytes_by_digest(
                     continue;
                 }
                 Ok((status, _)) => {
-                    last_err = Some(status_error(
+                    failures.note(status_error(
                         status,
                         &format!("{base}: unexpected status {status} fetching {digest}"),
                     ));
@@ -335,19 +432,35 @@ fn fetch_bytes_by_digest(
                 }
                 // A retired repository (a 410, §2) is permanent: never a
                 // reason to try the next base.
-                Err(e) if e.is_gone() => return Err(e),
+                Err(error) if error.is_gone() => {
+                    return Err(Miss {
+                        error,
+                        answered: true,
+                    });
+                }
+                Err(error @ Error::ArtifactCorrupt(_)) if search == Search::Signature => {
+                    return Err(Miss {
+                        error,
+                        answered: false,
+                    });
+                }
                 Err(e) => {
-                    last_err = Some(e);
+                    failures.note(e);
                     break;
                 }
             }
         }
     }
-    Err(last_err.unwrap_or_else(|| {
+    let failure = match search {
+        Search::Content => failures.last,
+        Search::Signature => failures.verdict(),
+    };
+    let error = failure.unwrap_or_else(|| {
         Error::SourceUnreachable(format!(
             "{digest} 404s on every base — a listed digest that 404s is a host fault"
         ))
-    }))
+    });
+    Err(Miss { error, answered })
 }
 
 /// Every `GET …/manifests/<ref>` — by tag or by digest, the fallback tag

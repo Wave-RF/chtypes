@@ -67,13 +67,15 @@ struct Removal {
 
 /// Remove, from the cache, every installed build that at least `keep` newer
 /// installed builds of its own line and platform supersede, oldest first, and
-/// report each. Builds are ordered by (version, build), and the report by
-/// platform (the constants' order), then oldest first. A superseded build a
-/// live process holds is reported `in_use` and kept. For each build it moves
-/// the unpacked entry with its record aside, then drops its `index.json`
-/// entries and its blobs (the manifest, its config and layer, and every
-/// referrer manifest of it the layout holds, with that referrer's layers),
-/// never a blob a remaining build names. `line` limits it to one line;
+/// report each. A build supersedes an older one only if it is at least as
+/// trusted under this call's trust list, so a build this call does not trust
+/// never supersedes one it does. Builds are ordered by (version, build), and
+/// the report by platform (the constants' order), then oldest first. A
+/// superseded build a live process holds is reported `in_use` and kept. For each
+/// build it moves the unpacked entry with its record aside, then drops its
+/// `index.json` entries and its blobs (the manifest, its config and layer, and
+/// every referrer manifest of it the layout holds, with that referrer's
+/// layers), never a blob a remaining build names. `line` limits it to one line;
 /// `dry_run` decides and reports exactly what would go, and removes nothing.
 ///
 /// A `keep` below 1 or a `line` that is not a two-part line is the caller's
@@ -120,12 +122,22 @@ pub fn prune(
             .or_default()
             .push((dir, record));
     }
+    let policy = res.policy();
     let mut superseded: Vec<Entry> = Vec::new();
     for (_, mut members) in groups {
-        // Newest first: the first `keep` stay.
+        // Newest first, counting the newer builds of either kind: every newer
+        // one supersedes an untrusted build, and only the trusted ones a
+        // trusted build.
         members.sort_by(|a, b| entry_age(b, a));
-        if members.len() > keep {
-            superseded.extend(members.drain(keep..));
+        let (mut newer, mut newer_trusted) = (0usize, 0usize);
+        for entry in members {
+            let trusted = policy.trusts(&entry.1.signed_by);
+            let superseding = if trusted { newer_trusted } else { newer };
+            newer += 1;
+            newer_trusted += usize::from(trusted);
+            if superseding >= keep {
+                superseded.push(entry);
+            }
         }
     }
     superseded.sort_by(|a, b| {

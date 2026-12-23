@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use super::channel;
 use super::constants;
 use super::dsse::{self, TrustedKey};
+use super::entrypolicy::{EntryPolicy, PassedOver};
 use super::error::{Error, Result};
 use super::faults;
 use super::http::{AuthConfig, Client, Clock};
@@ -129,6 +130,10 @@ pub struct Resolved {
     pub predicate: serde_json::Value,
     pub signed_by: String,
     pub source: String,
+    /// True when the call downloaded no layer, because the build was already on
+    /// the machine: installed, or pre-seeded and unpacked by this call. False
+    /// when the call downloaded the layer, even if the build it answers with is
+    /// an entry another process put in place meanwhile.
     pub already_installed: bool,
     pub warnings: Vec<String>,
 }
@@ -179,8 +184,9 @@ pub struct Options {
     /// Re-resolve even if the lock already pins this request. Refused by the
     /// dev channel.
     pub update: bool,
-    /// Proceed, with a warning, when no bundle verifies. Ignored by the dev
-    /// channel.
+    /// Proceed, with a warning, when no bundle verifies, and use an installed
+    /// build whose record names no key this call trusts when nothing trusted
+    /// answers. Ignored by the dev channel.
     pub allow_unsigned: bool,
     /// Strict mode (public issue #486): every fault of the cache and of an
     /// existing system dir is `CHTYPES_CACHE_UNUSABLE`, never "not
@@ -247,12 +253,25 @@ pub(super) struct Resources {
     pub(super) client: Client,
     pub(super) auth: AuthConfig,
     pub(super) trust: Vec<TrustedKey>,
+    /// The option or its variable, where the contract honors them
+    /// ([`channel::allow_unsigned`]).
+    pub(super) allow_unsigned: bool,
     /// Offline (the option, or `CHTYPES_OFFLINE=1`): no request is made.
     pub(super) offline: bool,
     /// The override, dropped with `lock_write` or `update`: it never lets a
     /// lock or an update pin a revoked build.
     pub(super) allow_revoked: bool,
     pub(super) require_revocation_check: bool,
+}
+
+impl Resources {
+    /// Which installed entries this call may use.
+    pub(super) fn policy(&self) -> EntryPolicy<'_> {
+        EntryPolicy {
+            trust: &self.trust,
+            allow_unsigned: self.allow_unsigned,
+        }
+    }
 }
 
 /// The ordered base list one call uses: the options' own, else
@@ -309,6 +328,7 @@ pub(super) fn resources(options: &mut Options) -> Result<Resources> {
         client,
         auth,
         trust,
+        allow_unsigned: channel::allow_unsigned(options.allow_unsigned),
         offline: channel::offline_mode(options.offline),
         allow_revoked: options.allow_revoked && !options.lock_write && !options.update,
         require_revocation_check: options.require_revocation_check,
@@ -335,9 +355,6 @@ fn default_host_platform() -> String {
 pub fn ensure(request: &str, mut options: Options) -> Result<Resolved> {
     let version_request = VersionRequest::parse(request)?;
     let res = resources(&mut options)?;
-    // The option or `CHTYPES_ALLOW_UNSIGNED=1`, where the contract honors them;
-    // never under the dev channel.
-    options.allow_unsigned = channel::allow_unsigned(options.allow_unsigned);
 
     let lock = match &options.lock_path {
         Some(p) => lock::read(p)?,
@@ -348,7 +365,7 @@ pub fn ensure(request: &str, mut options: Options) -> Result<Resolved> {
         let mut resolved = if options.frozen {
             resolve_frozen_offline(&res, request, &options, lock.as_ref())?
         } else {
-            resolve_offline(&res, &version_request, request, &options, lock.as_ref())?
+            resolve_offline(&res, &version_request, request, lock.as_ref())?
         };
         // Offline makes no request, so only a stored revocation can refuse it
         // (docs/guides/fetch-v1.md, "Build-level revocation").
@@ -379,13 +396,13 @@ pub fn ensure(request: &str, mut options: Options) -> Result<Resolved> {
                 res.platform
             ))
         })?;
-        return ensure_frozen(&res, request, &res.platform, entry, &options);
+        return ensure_frozen(&res, request, &res.platform, entry);
     }
 
     if !options.update {
         if let Some(lock) = &lock {
             if let Some(entry) = lock.entry(request, &res.platform) {
-                return ensure_frozen(&res, request, &res.platform, entry, &options);
+                return ensure_frozen(&res, request, &res.platform, entry);
             }
         }
     }
@@ -408,6 +425,7 @@ pub fn ensure(request: &str, mut options: Options) -> Result<Resolved> {
     // lock; it never merges a stale entry with a fresh one."
     if options.lock_write || options.update {
         if let Some(path) = &options.lock_path {
+            refuse_unsigned_lock(&res, &options, res.policy().trusts(&resolved.signed_by))?;
             let mut lock = lock.unwrap_or_default();
             if options.lock_write {
                 // Plan §6: "Writing a lock for every platform the index
@@ -441,6 +459,91 @@ pub fn ensure(request: &str, mut options: Options) -> Result<Resolved> {
     Ok(resolved)
 }
 
+/// The build an online fetch resolved, with what is known of it before its
+/// layer is requested.
+struct Candidate {
+    /// The signed predicate; or, when nothing verified, the config blob, which
+    /// nothing vouches for.
+    predicate: serde_json::Value,
+    /// The key that verified it; empty when nothing did.
+    signed_by: String,
+    bundle_digest: Option<String>,
+    bundle_manifest_digest: Option<String>,
+    /// The listing its signature was found in, when one was looked up.
+    listing: Option<referrers::Listing>,
+}
+
+impl Candidate {
+    /// A build already installed under a key this call trusts. Content at a
+    /// digest never changes, so its record answers for it, and its signature is
+    /// not looked up again.
+    fn of_record(record: &VerifiedRecord) -> Candidate {
+        Candidate {
+            predicate: record.predicate.clone(),
+            signed_by: record.signed_by.clone(),
+            bundle_digest: record.bundle_digest.clone(),
+            bundle_manifest_digest: record.bundle_manifest_digest.clone(),
+            listing: None,
+        }
+    }
+
+    /// A build this call has to judge: its signature is looked up, and its
+    /// predicate checked against the request. With allow-unsigned, and only
+    /// when every part of the lookup was answered and nothing verified, its
+    /// config blob stands in for the predicate, checked the same way.
+    fn look_up(
+        res: &Resources,
+        source: &Source<'_>,
+        manifest_digest: &str,
+        manifest: &oci::Manifest,
+        version_request: &VersionRequest,
+    ) -> Result<Candidate> {
+        let found =
+            referrers::artifact_statement(source, manifest_digest, &res.trust, res.allow_unsigned);
+        match found {
+            Ok((stmt, listing)) => {
+                check_artifact_statement(&stmt, &manifest.layers[0].digest)?;
+                validate_predicate(&stmt.predicate, &res.platform, Some(version_request))?;
+                // The shared field check, right after the statement is
+                // validated (a config blob already passed it in
+                // `unsigned_config`), and before anything else: the registry
+                // check, revocation, the monotonic rule and the layer.
+                library_fields(&stmt.predicate, WHAT_SIGNED)?;
+                Ok(Candidate {
+                    predicate: stmt.predicate,
+                    signed_by: stmt.signed_by,
+                    bundle_digest: Some(stmt.bundle_layer_digest),
+                    bundle_manifest_digest: Some(stmt.bundle_manifest_digest),
+                    listing: Some(listing),
+                })
+            }
+            Err(Error::ArtifactUntrusted(_)) if res.allow_unsigned => Ok(Candidate {
+                predicate: unsigned_config(source, manifest, &res.platform, version_request)?,
+                signed_by: String::new(),
+                bundle_digest: None,
+                bundle_manifest_digest: None,
+                listing: None,
+            }),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+/// A lock never pins a build this call does not trust: with allow-unsigned, a
+/// `lock_write` or `update` whose host build is one is refused, with the text
+/// all four bindings share. Asked before the layer is requested, and again of
+/// the build actually returned before the lock is written.
+fn refuse_unsigned_lock(res: &Resources, options: &Options, trusted: bool) -> Result<()> {
+    let writes_lock = (options.lock_write || options.update) && options.lock_path.is_some();
+    if trusted || !writes_lock {
+        return Ok(());
+    }
+    Err(Error::ArtifactUntrusted(format!(
+        "--lock: no trusted signature covers the build for {}, and a lock never pins an unsigned build",
+        res.platform
+    )))
+}
+
 fn ensure_online(
     res: &Resources,
     version_request: &VersionRequest,
@@ -463,77 +566,66 @@ fn ensure_online(
     oci::check_platform_manifest(&manifest, &format!("manifest {}", descriptor.digest))?;
     let layer = &manifest.layers[0];
 
-    let trust_result =
-        referrers::trusted_statement_with_listing(&source, &descriptor.digest, &res.trust);
-    let (predicate, signed_by, bundle_layer_digest, bundle_manifest_digest, mut warnings, listing) =
-        match trust_result {
-            Ok((stmt, listing)) => {
-                check_artifact_statement(&stmt, &layer.digest)?;
-                (
-                    stmt.predicate,
-                    stmt.signed_by.clone(),
-                    Some(stmt.bundle_layer_digest),
-                    Some(stmt.bundle_manifest_digest),
-                    Vec::new(),
-                    Some(listing),
-                )
-            }
-            Err(Error::ArtifactUntrusted(_)) if options.allow_unsigned => (
-                unsigned_config(&source, &manifest, &res.platform, version_request)?,
-                String::new(),
-                None,
-                None,
-                vec![WARN_UNSIGNED_REFERRER.to_string()],
-                None,
-            ),
-            Err(e) => return Err(e),
-        };
-    // An empty `signed_by` means nothing verified: `predicate` is then the
-    // manifest's own (untrusted) config blob, already checked against the
-    // request as a signed predicate is just below, and none of the
-    // signed-only checks that follow (ahead of the registry, revocation, the
-    // monotonic rule) apply to it.
-    let signed = !signed_by.is_empty();
-    let what = if signed { WHAT_SIGNED } else { WHAT_CONFIG };
-
-    if signed {
-        validate_predicate(&predicate, &res.platform, Some(version_request))?;
-    }
-    // The shared field check, right after the statement is validated (a config
-    // blob already passed it in `unsigned_config`), and before anything below:
-    // the registry check, revocation, the monotonic rule and the layer.
-    let (library_sha256, library_bytes, library_name) = library_fields(&predicate, what)?;
+    // What is installed at this manifest already, and whether this call trusts
+    // it. A trusted install is the candidate itself. Any other counts as not
+    // installed until its signature has been looked for, as for a first
+    // install: one that verifies replaces it, and only when none does may
+    // allow-unsigned serve it.
+    let policy = res.policy();
+    let installed = installed_record(&layout::unpacked_dir(&res.root, &descriptor.digest)?)?;
+    let candidate = match installed
+        .as_ref()
+        .filter(|record| policy.trusts(&record.signed_by))
+    {
+        Some(record) => Candidate::of_record(record),
+        None => Candidate::look_up(res, &source, &descriptor.digest, &manifest, version_request)?,
+    };
+    let predicate = &candidate.predicate;
+    // An empty `signed_by` means nothing verified, and none of the signed-only
+    // checks that follow (ahead of the registry, revocation) apply.
+    let signed = !candidate.signed_by.is_empty();
+    let already = installed
+        .as_ref()
+        .is_some_and(|record| policy.keeps(record, signed));
 
     if signed {
         // An SDK ahead of the registry (public issue #578): the alias for its
         // own fingerprint answered 404 on every base, and the tag's build is
         // signed for another. Refused from the signed statement, before the
-        // installed check below and before the layer is requested, so an
-        // install of that build is never reported and nothing is downloaded
-        // or installed.
-        channel::ahead_of_registry(alias_absent, &predicate, || {
-            cached_own_build(&res.root, &res.system_dirs, version_request, &res.platform)
+        // install of that build is reported and before the layer is requested,
+        // so nothing is downloaded or installed.
+        channel::ahead_of_registry(alias_absent, predicate, || {
+            cached_own_build(
+                &res.root,
+                &res.system_dirs,
+                version_request,
+                &res.platform,
+                policy,
+            )
         })?;
     }
 
-    let already = is_fully_installed(&layout::unpacked_dir(&res.root, &descriptor.digest)?)?;
-
-    // A revocation of the candidate, from the trust listing just read (no extra
-    // listing request), refuses it before the monotonic rule and before its
-    // layer is requested: a revoked build is never downloaded. With the
-    // override, it is installed, and its revocation stored beside it. A build
-    // that is already installed is checked below instead, by the installed-build
-    // check, which follows the memo and its own budget.
+    // A revocation of the candidate refuses it before the monotonic rule and
+    // before its layer is requested: a revoked build is never downloaded. One
+    // stored in any directory this call searches is read first, with no
+    // request; otherwise the trust listing just read names the candidates, at
+    // no extra listing request. With the override, the build is installed, and
+    // the revocation the listing named is stored beside it. A build that is
+    // already installed is checked below instead, by the installed-build check,
+    // which follows the memo and its own budget.
+    let mut warnings: Vec<String> = Vec::new();
     let mut pending: Option<Found> = None;
     if signed && !already && channel::active().revocation {
-        if let Some(listing) = listing {
-            let sub = Subject::of_statement(
-                &predicate,
-                &descriptor.digest,
-                &layer.digest,
-                &res.platform,
-                request,
-            );
+        let sub = Subject::of_statement(
+            predicate,
+            &descriptor.digest,
+            &layer.digest,
+            &res.platform,
+            request,
+        );
+        let (stored, decided) = revocation::check_stored(res, &sub)?;
+        warnings.extend(stored);
+        if let Some(listing) = candidate.listing.as_ref().filter(|_| !decided) {
             let out =
                 revocation::check_candidates(&source, &listing.revocations, &sub, &res.trust)?;
             warnings.extend(revocation::settle(res, &sub, &out, false)?);
@@ -542,36 +634,52 @@ fn ensure_online(
     }
 
     // Monotonicity (docs/guides/fetch-v1.md §9, `monotonic-warning`): a
-    // HIGHER build within the request, already installed, is kept in place
-    // of what the source now offers, with a warning, whether or not the
-    // offered build is installed too. Decided as soon as the candidate's own
-    // signed version/build are known and before its layer is fetched — there
-    // is no point downloading bytes this call is about to discard.
-    if signed {
-        if let Some((dir, record)) =
-            newer_installed(res, version_request, &descriptor.digest, &predicate)?
-        {
-            warnings.push(format!(
-                "chtypes: a newer build is already installed locally ({} build {}, monotonic check) than the source just resolved ({} build {}) — keeping the existing install",
-                record.version,
-                record.build,
-                predicate["clickhouse_version"].as_str().unwrap_or("?"),
-                predicate["build"].as_str().unwrap_or("?")
-            ));
-            let mut resolved =
-                record_to_resolved(request, &res.platform, &dir, record, "cache", true);
-            resolved.warnings = warnings;
-            // A build used without a download is checked for a revocation, at
-            // most once per process (docs/guides/fetch-v1.md, "Build-level
-            // revocation").
-            check_used_installed(res, &mut resolved)?;
-            return Ok(resolved);
-        }
+    // HIGHER build within the request, already installed and at least as
+    // trusted as the candidate, is kept in place of what the source now offers,
+    // with a warning, whether or not the offered build is installed too.
+    // Decided as soon as the candidate's own version/build are known and before
+    // its layer is fetched — there is no point downloading bytes this call is
+    // about to discard.
+    if let Some((dir, record)) =
+        newer_installed(res, version_request, &descriptor.digest, predicate, signed)?
+    {
+        refuse_unsigned_lock(res, options, policy.trusts(&record.signed_by))?;
+        warnings.push(format!(
+            "chtypes: a newer build is already installed locally ({} build {}, monotonic check) than the source just resolved ({} build {}) — keeping the existing install",
+            record.version,
+            record.build,
+            predicate["clickhouse_version"].as_str().unwrap_or("?"),
+            predicate["build"].as_str().unwrap_or("?")
+        ));
+        let mut resolved = policy.admit(record_to_resolved(
+            request,
+            &res.platform,
+            &dir,
+            record,
+            "cache",
+            true,
+        ))?;
+        resolved.warnings.extend(warnings);
+        // A build used without a download is checked for a revocation, at
+        // most once per process (docs/guides/fetch-v1.md, "Build-level
+        // revocation").
+        check_used_installed(res, &mut resolved)?;
+        return Ok(resolved);
     }
+    refuse_unsigned_lock(res, options, signed)?;
 
-    let dir = if already {
-        layout::unpacked_dir(&res.root, &descriptor.digest)?
+    // What answers, and whether this call put it there. Its record is read after
+    // the install, because another installer of the same build may have written
+    // it: it is never the one this call was about to write.
+    let placed = if let Some(record) = installed.filter(|_| already) {
+        layout::Placed {
+            dir: layout::unpacked_dir(&res.root, &descriptor.digest)?,
+            record,
+            theirs: true,
+        }
     } else {
+        let what = if signed { WHAT_SIGNED } else { WHAT_CONFIG };
+        let (library_sha256, library_bytes, library_name) = library_fields(predicate, what)?;
         let fetched_layer =
             oci::fetch_blob_by_digest(&source, &layer.digest, constants::MAX_UNPACKED_BYTES)?;
         let decompressed = unpack::decompress_zstd(&fetched_layer.bytes)?;
@@ -586,85 +694,83 @@ fn ensure_online(
             index_digest: Some(format!("sha256:{}", oci::sha256_hex(&fetched_index.bytes))),
             manifest_digest: descriptor.digest.clone(),
             layer_digest: layer.digest.clone(),
-            bundle_digest: bundle_layer_digest.clone(),
-            bundle_manifest_digest: bundle_manifest_digest.clone(),
-            signed_by: signed_by.clone(),
+            bundle_digest: candidate.bundle_digest.clone(),
+            bundle_manifest_digest: candidate.bundle_manifest_digest.clone(),
+            signed_by: candidate.signed_by.clone(),
             library: library_name.clone(),
             library_sha256: library_sha256.clone(),
             library_bytes,
             predicate: predicate.clone(),
         };
-        layout::install_unpacked(&res.root, &descriptor.digest, |tmp| {
-            let files = unpack::unpack_tar(&decompressed, tmp)?;
-            verify_unpacked_library(
-                tmp,
-                &files,
-                &library_name,
-                &library_sha256,
-                library_bytes,
-                what,
-            )?;
-            layout::write_atomic(
-                &tmp.join(constants::CACHE_VERIFIED_RECORD),
-                &record.to_json_bytes()?,
-            )
-        })?
-    };
-
-    if let Some(record) = layout::read_verified(&dir)? {
-        // Keep the OCI layout's own view in step (oras interop): the platform
-        // manifest as a blob and an `index.json` entry, merged by a
-        // read-check-rename loop so a concurrent writer is never clobbered.
-        layout::put_blob(&res.root, &descriptor.digest, &fetched_manifest.bytes)?;
-        let platform = constants::PLATFORMS.iter().find(|p| p.key == res.platform);
-        layout::record_in_index(
+        layout::install_unpacked(
             &res.root,
             &descriptor.digest,
-            fetched_manifest.bytes.len() as u64,
-            constants::MEDIA_TYPE_MANIFEST,
-            platform.map(|p| (p.os, p.architecture)),
-            options.before_index_rename.as_deref(),
-        )?;
-        let mut resolved = Resolved {
-            abi_generation: channel::active().abi,
-            platform: res.platform.clone(),
-            request: request.to_string(),
-            version: record.version,
-            channel: record.channel,
-            build: record.build,
-            library_path: dir.join(&record.library),
-            dir,
-            digests: Digests {
-                index: record.index_digest,
-                manifest: descriptor.digest.clone(),
-                layer: layer.digest.clone(),
-                bundle: record.bundle_digest,
-                bundle_manifest: record.bundle_manifest_digest,
+            &|existing| policy.keeps(existing, signed),
+            |tmp| {
+                let files = unpack::unpack_tar(&decompressed, tmp)?;
+                verify_unpacked_library(
+                    tmp,
+                    &files,
+                    &library_name,
+                    &library_sha256,
+                    library_bytes,
+                    what,
+                )?;
+                layout::write_atomic(
+                    &tmp.join(constants::CACHE_VERIFIED_RECORD),
+                    &record.to_json_bytes()?,
+                )
             },
-            predicate: record.predicate,
-            signed_by: record.signed_by,
-            source: fetched_manifest.base,
-            already_installed: already,
-            warnings,
-        };
-        if already {
-            check_used_installed(res, &mut resolved)?;
-        } else {
-            revocation::store_pending(res, &resolved, pending.as_ref());
-        }
-        return Ok(resolved);
+        )?
+    };
+
+    // Keep the OCI layout's own view in step (oras interop): the platform
+    // manifest as a blob and an `index.json` entry, merged by a
+    // read-check-rename loop so a concurrent writer is never clobbered.
+    layout::put_blob(&res.root, &descriptor.digest, &fetched_manifest.bytes)?;
+    let platform = constants::PLATFORMS.iter().find(|p| p.key == res.platform);
+    layout::record_in_index(
+        &res.root,
+        &descriptor.digest,
+        fetched_manifest.bytes.len() as u64,
+        constants::MEDIA_TYPE_MANIFEST,
+        platform.map(|p| (p.os, p.architecture)),
+        options.before_index_rename.as_deref(),
+    )?;
+    let mut resolved = policy.admit(record_to_resolved(
+        request,
+        &res.platform,
+        &placed.dir,
+        placed.record,
+        &fetched_manifest.base,
+        already,
+    ))?;
+    // The manifest and layer this call resolved, which the entry is named by.
+    resolved.digests.manifest.clone_from(&descriptor.digest);
+    resolved.digests.layer.clone_from(&layer.digest);
+    resolved.warnings.extend(warnings);
+    revocation::store_pending(res, &resolved, pending.as_ref());
+    if placed.theirs {
+        check_used_installed(res, &mut resolved)?;
     }
-    Err(Error::ArtifactCorrupt(
-        "install succeeded but no verified.json was written".to_string(),
-    ))
+    Ok(resolved)
 }
 
-/// The installed-build revocation check of a build an `ensure` answers with no
-/// download; its warnings join `resolved`'s.
+/// The installed-build revocation check of a build an `ensure` answers with and
+/// did not install itself; its warnings join `resolved`'s, each once.
 fn check_used_installed(res: &Resources, resolved: &mut Resolved) -> Result<()> {
     let warnings = revocation::check_installed_once(res, resolved)?;
     resolved.warnings.extend(warnings);
+    each_once(&mut resolved.warnings);
     Ok(())
+}
+
+/// Drops a warning that repeats an earlier one: a build this call checked before
+/// its install, and again because another installer's copy is the one in place,
+/// may give the same one twice.
+fn each_once(warnings: &mut Vec<String>) {
+    let mut seen = std::collections::HashSet::new();
+    warnings.retain(|w| seen.insert(w.clone()));
 }
 
 /// The lock entries of every platform, and the warnings of the revocation checks.
@@ -720,7 +826,7 @@ fn lock_entries_for_all_platforms(
         oci::check_platform_manifest(&manifest, &format!("manifest {}", d.digest))?;
         let layer = &manifest.layers[0];
         let (stmt, listing) =
-            referrers::trusted_statement_with_listing(&source, &d.digest, &res.trust)?;
+            referrers::artifact_statement(&source, &d.digest, &res.trust, res.allow_unsigned)?;
         check_artifact_statement(&stmt, &layer.digest)?;
         // Under generation 2 a revoked build on any platform the lock would pin
         // refuses the call, whatever the override says (it is dropped for a
@@ -800,8 +906,12 @@ fn check_locked_for_revocation(res: &Resources, existing: &Lock) -> Result<Vec<S
             let manifest: oci::Manifest = serde_json::from_slice(&fetched_manifest.bytes)?;
             oci::check_platform_manifest(&manifest, &format!("manifest {}", descriptor.digest))?;
             let layer = &manifest.layers[0];
-            let (stmt, listing) =
-                referrers::trusted_statement_with_listing(&source, &descriptor.digest, &res.trust)?;
+            let (stmt, listing) = referrers::artifact_statement(
+                &source,
+                &descriptor.digest,
+                &res.trust,
+                res.allow_unsigned,
+            )?;
             check_artifact_statement(&stmt, &layer.digest)?;
             warnings.extend(revocation_of_locked_platform(
                 res,
@@ -823,7 +933,6 @@ fn ensure_frozen(
     request: &str,
     platform: &str,
     entry: &LockEntry,
-    options: &Options,
 ) -> Result<Resolved> {
     let source = Source {
         bases: &res.bases,
@@ -833,8 +942,11 @@ fn ensure_frozen(
     };
     // A build already installed under exactly the pinned manifest, layer and
     // bundle digests is used as it is: zero requests (docs/guides/fetch-v1.md
-    // §6; public issues #414 and #487).
-    if let Some(mut resolved) = installed_by_pin(res, request, entry)? {
+    // §6; public issues #414 and #487). One this call does not trust counts as
+    // not installed: the pinned bundle is fetched and verified as on a first
+    // install.
+    if let Pinned::Found(resolved) = lookup_by_pin(res, res.policy(), request, entry)? {
+        let mut resolved = *resolved;
         // Under generation 2, the one listing a warm `--frozen` fetch makes
         // (docs/guides/fetch-v1.md §6, "Build-level revocation").
         revocation::check_frozen_installed(res, &mut resolved)?;
@@ -857,7 +969,12 @@ fn ensure_frozen(
     // signature bundle is fetched by the digest the lock pins, never found
     // through the referrers API or the fallback tag.
     let version_request = VersionRequest::parse(request)?;
-    let bundle = oci::fetch_blob_by_digest(&source, &entry.bundle, constants::BUNDLE_MAX_BYTES)?;
+    let bundle = oci::try_fetch_blob_by_digest(
+        &source,
+        &entry.bundle,
+        constants::BUNDLE_MAX_BYTES,
+        oci::Search::Signature,
+    )?;
     let verified = dsse::verify_bundle(&bundle.bytes, &res.trust, constants::STATEMENT_TYPE);
     let mut warnings: Vec<String> = Vec::new();
     // The predicate, who signed it, what a refusal calls it, and the digest of
@@ -874,7 +991,7 @@ fn ensure_frozen(
                 Some(format!("sha256:{}", oci::sha256_hex(&bundle.bytes))),
             )
         }
-        Err(Error::ArtifactUntrusted(_)) if options.allow_unsigned => {
+        Err(Error::ArtifactUntrusted(_)) if res.allow_unsigned => {
             warnings.push(WARN_UNSIGNED_LOCKED.to_string());
             (
                 unsigned_config(&source, &manifest, platform, &version_request)?,
@@ -894,10 +1011,13 @@ fn ensure_frozen(
     // under the pin's names.
     check_pin(&predicate, entry, what)?;
 
-    // The bundle, then (generation 2) the one revocation listing, and only then
-    // the layer, so a revoked pin is never downloaded.
+    // The bundle, then (generation 2) a revocation stored in any directory this
+    // call searches, then the one revocation listing, and only then the layer,
+    // so a revoked pin is never downloaded.
+    let policy = res.policy();
+    let signed = !signed_by.is_empty();
     let mut pending: Option<Found> = None;
-    if !signed_by.is_empty() && channel::active().revocation {
+    if signed && channel::active().revocation {
         let sub = Subject::of_statement(
             &predicate,
             &entry.manifest,
@@ -905,18 +1025,21 @@ fn ensure_frozen(
             platform,
             request,
         );
-        let out = revocation::check_listing(&source, &res.trust, &sub)?;
-        warnings.extend(revocation::settle(res, &sub, &out, false)?);
-        pending = out.verified;
+        let (stored, decided) = revocation::check_stored(res, &sub)?;
+        warnings.extend(stored);
+        if !decided {
+            let out = revocation::check_listing(&source, &res.trust, &sub)?;
+            warnings.extend(revocation::settle(res, &sub, &out, false)?);
+            pending = out.verified;
+        }
     }
 
     let fetched_layer =
         oci::fetch_blob_by_digest(&source, &layer.digest, constants::MAX_UNPACKED_BYTES)?;
     let decompressed = unpack::decompress_zstd(&fetched_layer.bytes)?;
-    // The record, like the result, takes its version, build and bundle from
-    // what was installed and verified, never from the pin: the pin's version
-    // and build were only compared above, and an unsigned install records no
-    // bundle at all.
+    // The record takes its version, build and bundle from what was verified,
+    // never from the pin: the pin's version and build were only compared above,
+    // and an unsigned install records no bundle at all.
     let record = VerifiedRecord {
         platform: platform.to_string(),
         version: predicate["clickhouse_version"]
@@ -928,73 +1051,83 @@ fn ensure_frozen(
         index_digest: entry.index.clone(),
         manifest_digest: entry.manifest.clone(),
         layer_digest: layer.digest.clone(),
-        bundle_digest: bundle_digest.clone(),
+        bundle_digest,
         // `--frozen` fetches the bundle by its digest, never its referrer.
         bundle_manifest_digest: None,
-        signed_by: signed_by.clone(),
+        signed_by,
         library: library_name.clone(),
         library_sha256: library_sha256.clone(),
         library_bytes,
-        predicate: predicate.clone(),
+        predicate,
     };
-    let dir = layout::install_unpacked(&res.root, &entry.manifest, |tmp| {
-        let files = unpack::unpack_tar(&decompressed, tmp)?;
-        verify_unpacked_library(
-            tmp,
-            &files,
-            &library_name,
-            &library_sha256,
-            library_bytes,
-            what,
-        )?;
-        layout::write_atomic(
-            &tmp.join(constants::CACHE_VERIFIED_RECORD),
-            &record.to_json_bytes()?,
+    let placed = layout::install_unpacked(
+        &res.root,
+        &entry.manifest,
+        &|existing| policy.keeps(existing, signed),
+        |tmp| {
+            let files = unpack::unpack_tar(&decompressed, tmp)?;
+            verify_unpacked_library(
+                tmp,
+                &files,
+                &library_name,
+                &library_sha256,
+                library_bytes,
+                what,
+            )?;
+            layout::write_atomic(
+                &tmp.join(constants::CACHE_VERIFIED_RECORD),
+                &record.to_json_bytes()?,
+            )
+        },
+    )?;
+
+    // As for a fetch: the answer is the record on disk now.
+    let mut resolved = policy.admit(Resolved {
+        warnings,
+        ..record_to_resolved(
+            request,
+            platform,
+            &placed.dir,
+            placed.record,
+            &fetched_manifest.base,
+            false,
         )
     })?;
-
-    let resolved = Resolved {
-        abi_generation: channel::active().abi,
-        platform: platform.to_string(),
-        request: request.to_string(),
-        version: record.version,
-        channel: record.channel,
-        build: record.build,
-        library_path: dir.join(&library_name),
-        dir,
-        digests: Digests {
-            index: entry.index.clone(),
-            manifest: entry.manifest.clone(),
-            layer: layer.digest.clone(),
-            bundle: bundle_digest,
-            bundle_manifest: None,
-        },
-        predicate,
-        signed_by,
-        source: fetched_manifest.base,
-        already_installed: false,
-        warnings,
-    };
     revocation::store_pending(res, &resolved, pending.as_ref());
+    if placed.theirs {
+        // A build used without a download, like one found installed above.
+        revocation::check_frozen_installed(res, &mut resolved)?;
+        each_once(&mut resolved.warnings);
+    }
     Ok(resolved)
+}
+
+/// What the installed entries under a lock entry's manifest answer.
+enum Pinned {
+    /// An entry this call may use, which agrees with the pin.
+    Found(Box<Resolved>),
+    /// No such entry, and one this call may use that disagrees with the pin.
+    Disagrees,
+    /// Only entries this call may not use.
+    PassedOver(PassedOver),
+    /// Nothing is installed under the pinned manifest.
+    Missing,
 }
 
 /// The installed build a lock entry pins, with no network: an unpacked
 /// directory named by the pinned manifest digest, in the cache or a system
 /// directory, whose `verified.json` is for this platform and records exactly
-/// the pinned manifest, layer and bundle digests. `None` when none matches.
-fn installed_by_pin(res: &Resources, request: &str, entry: &LockEntry) -> Result<Option<Resolved>> {
-    Ok(lookup_by_pin(res, request, entry)?.0)
-}
-
-/// [`installed_by_pin`], also saying whether a record exists under the
-/// pinned manifest but disagrees with the pin.
+/// the pinned manifest, layer and bundle digests. Trust comes first and the pin
+/// second, over every directory searched: an entry this call may not use never
+/// hides a trusted one further on, and never counts as disagreeing.
 fn lookup_by_pin(
     res: &Resources,
+    policy: EntryPolicy<'_>,
     request: &str,
     entry: &LockEntry,
-) -> Result<(Option<Resolved>, bool)> {
-    let mut mismatch = false;
+) -> Result<Pinned> {
+    let mut disagrees = false;
+    let mut passed = PassedOver::default();
     for (i, root) in layout::search_roots(&res.root, &res.system_dirs)
         .iter()
         .enumerate()
@@ -1003,6 +1136,10 @@ fn lookup_by_pin(
         let Some(record) = layout::read_verified(&dir)? else {
             continue;
         };
+        if !policy.serves(&record.signed_by) {
+            passed.note(&record.signed_by);
+            continue;
+        }
         if record.platform == res.platform
             && record.manifest_digest == entry.manifest
             && record.layer_digest == entry.layer
@@ -1014,27 +1151,26 @@ fn lookup_by_pin(
             } else {
                 format!("system:{}", root.display())
             };
-            return Ok((
-                Some(record_to_resolved(
-                    request,
-                    &res.platform,
-                    &dir,
-                    record,
-                    &source,
-                    true,
-                )),
-                false,
-            ));
+            let found = record_to_resolved(request, &res.platform, &dir, record, &source, true);
+            return Ok(Pinned::Found(Box::new(policy.admit(found)?)));
         }
-        mismatch = true;
+        disagrees = true;
     }
-    Ok((None, mismatch))
+    Ok(if disagrees {
+        Pinned::Disagrees
+    } else if passed.any() {
+        Pinned::PassedOver(passed)
+    } else {
+        Pinned::Missing
+    })
 }
 
 /// `--frozen --offline`: verify the installed build against the lock with
 /// zero network. No lock, no entry for the request, or an installed record
 /// that does not match the pin is `CHTYPES_ARTIFACT_PINNED`; a pinned build
-/// that is not installed is `CHTYPES_ARTIFACT_MISSING`.
+/// installed only as an entry this call does not trust is
+/// `CHTYPES_ARTIFACT_UNTRUSTED`, and one that is not installed is
+/// `CHTYPES_ARTIFACT_MISSING`.
 fn resolve_frozen_offline(
     res: &Resources,
     request: &str,
@@ -1058,16 +1194,14 @@ fn resolve_frozen_offline(
             res.platform
         ))
     })?;
-    match lookup_by_pin(res, request, entry)? {
-        (Some(resolved), _) => Ok(Resolved {
-            warnings,
-            ..resolved
-        }),
-        (None, true) => Err(Error::ArtifactPinned(format!(
+    match lookup_by_pin(res, res.policy(), request, entry)? {
+        Pinned::Found(resolved) => Ok(after(warnings, *resolved)),
+        Pinned::PassedOver(passed) => Err(passed.refusal(request, &res.platform)),
+        Pinned::Disagrees => Err(Error::ArtifactPinned(format!(
             "--frozen --offline: the installed build for {request} ({}) does not match the lock's pin {}",
             res.platform, entry.manifest
         ))),
-        (None, false) => Err(Error::ArtifactMissing(with_notes(
+        Pinned::Missing => Err(Error::ArtifactMissing(with_notes(
             &format!(
                 "--frozen --offline: the build the lock pins ({}) is not installed for {request} ({})",
                 entry.manifest, res.platform
@@ -1077,62 +1211,114 @@ fn resolve_frozen_offline(
     }
 }
 
+/// `resolved` with `earlier`, the warnings of what ran before it, first.
+fn after(mut earlier: Vec<String>, mut resolved: Resolved) -> Resolved {
+    earlier.append(&mut resolved.warnings);
+    resolved.warnings = earlier;
+    resolved
+}
+
 fn resolve_offline(
     res: &Resources,
     version_request: &VersionRequest,
     request: &str,
-    _options: &Options,
     lock: Option<&Lock>,
 ) -> Result<Resolved> {
     let warnings = probe(res)?;
-    if let Some(lock) = lock {
-        if let Some(entry) = lock.entry(request, &res.platform) {
-            let dir = layout::unpacked_dir(&res.root, &entry.manifest)?;
-            if let Some(record) = layout::read_verified(&dir)? {
-                return Ok(record_to_resolved(
-                    request,
-                    &res.platform,
-                    &dir,
-                    record,
-                    "cache",
-                    true,
-                ));
-            }
-            // Not yet unpacked: the lock still names an exact digest, so
-            // install it from local blobs only (`offline-frozen`) — no
-            // need for find_index_candidate's annotation search, the lock
-            // already says exactly which manifest.
-            let resolved = install_from_local_blobs(
-                &res.root,
-                &res.root,
-                &entry.manifest,
-                &res.platform,
-                &res.trust,
-            )?;
-            return Ok(Resolved {
-                request: request.to_string(),
-                ..resolved
-            });
-        }
+    if let Some(entry) = lock.and_then(|lock| lock.entry(request, &res.platform)) {
+        return resolve_offline_pinned(res, request, entry);
     }
-    match find_installed(
+    let lookup = find_installed(
         &res.root,
         &res.system_dirs,
         version_request,
         &res.platform,
-        &res.trust,
-    )? {
-        Some((dir, record, source)) => Ok(Resolved {
-            warnings,
-            ..record_to_resolved(request, &res.platform, &dir, record, &source, true)
-        }),
-        None => Err(Error::ArtifactMissing(with_notes(
-            &format!(
-                "--offline: nothing installed satisfies {request} for {}",
-                res.platform
-            ),
-            &notes_for(res),
-        ))),
+        res.policy(),
+    )?;
+    if let Some((dir, record, source)) = lookup.found {
+        let found = record_to_resolved(request, &res.platform, &dir, record, &source, true);
+        return Ok(after(warnings, res.policy().admit(found)?));
+    }
+    if lookup.passed.any() {
+        return Err(lookup.passed.refusal(request, &res.platform));
+    }
+    Err(Error::ArtifactMissing(with_notes(
+        &format!(
+            "--offline: nothing installed satisfies {request} for {}",
+            res.platform
+        ),
+        &notes_for(res),
+    )))
+}
+
+/// An offline request a lock pins: the installed build under the pin
+/// ([`lookup_by_pin`]), else the pinned manifest from the cache's own blobs.
+/// The lock already says exactly which manifest, so a build that is not
+/// unpacked yet needs no search of the layout's entries (`offline-frozen`).
+/// Allow-unsigned changes what is left when neither answers, never the order.
+fn resolve_offline_pinned(res: &Resources, request: &str, entry: &LockEntry) -> Result<Resolved> {
+    let policy = res.policy();
+    let trusted_only = EntryPolicy {
+        allow_unsigned: false,
+        ..policy
+    };
+    let from_blobs = || {
+        install_from_local_blobs(
+            &res.root,
+            &res.root,
+            &entry.manifest,
+            &res.platform,
+            &res.trust,
+        )
+    };
+    if res.allow_unsigned {
+        // A trusted build goes first, as in every lookup. With none, whatever
+        // record the cache holds under the pinned manifest answers.
+        if let Pinned::Found(resolved) = lookup_by_pin(res, trusted_only, request, entry)? {
+            return Ok(*resolved);
+        }
+        let failure = match from_blobs() {
+            Ok(installed) => {
+                return policy.admit(Resolved {
+                    request: request.to_string(),
+                    ..installed
+                });
+            }
+            Err(e) => e,
+        };
+        let dir = layout::unpacked_dir(&res.root, &entry.manifest)?;
+        let record = layout::read_verified(&dir)?.ok_or(failure)?;
+        return policy.admit(record_to_resolved(
+            request,
+            &res.platform,
+            &dir,
+            record,
+            "cache",
+            true,
+        ));
+    }
+    let disagrees = || {
+        Error::ArtifactPinned(format!(
+            "--offline: the installed build for {request} ({}) does not match the lock's pin {}",
+            res.platform, entry.manifest
+        ))
+    };
+    let passed = match lookup_by_pin(res, trusted_only, request, entry)? {
+        Pinned::Found(resolved) => return Ok(*resolved),
+        Pinned::Disagrees => return Err(disagrees()),
+        Pinned::PassedOver(passed) => passed,
+        Pinned::Missing => PassedOver::default(),
+    };
+    // Nothing this call trusts is installed under the pin: the cache's blobs
+    // may still hold the build with its signature.
+    match from_blobs() {
+        Err(_) if passed.any() => Err(passed.refusal(request, &res.platform)),
+        Err(e) => Err(e),
+        Ok(_) => match lookup_by_pin(res, trusted_only, request, entry)? {
+            Pinned::Found(resolved) => Ok(*resolved),
+            Pinned::PassedOver(passed) => Err(passed.refusal(request, &res.platform)),
+            Pinned::Disagrees | Pinned::Missing => Err(disagrees()),
+        },
     }
 }
 
@@ -1195,14 +1381,16 @@ pub fn with_notes(message: &str, notes: &[String]) -> String {
     }
 }
 
-/// The build id of the newest cached record of this SDK's OWN fingerprint that
-/// answers the request (`find_installed`'s filter), empty when it names none,
-/// or `None` when the cache holds no such record (public issue #581).
+/// The build id of the cached record of this SDK's OWN fingerprint an open of
+/// the request would use (`find_installed`'s filter and order: a trusted one
+/// first, then the newest), empty when it names none, or `None` when the cache
+/// holds no such record (public issue #581).
 pub(super) fn cached_own_build(
     root: &Path,
     system_dirs: &[PathBuf],
     version_request: &VersionRequest,
     platform: &str,
+    policy: EntryPolicy<'_>,
 ) -> Option<String> {
     let mut best: Option<VerifiedRecord> = None;
     let dirs = std::iter::once(root).chain(system_dirs.iter().map(PathBuf::as_path));
@@ -1211,14 +1399,18 @@ pub(super) fn cached_own_build(
             if record.platform != platform
                 || !version_request.matches(&record.version)
                 || !channel::visible(&record.predicate)
+                || !policy.serves(&record.signed_by)
             {
                 continue;
             }
-            let better = best.as_ref().is_none_or(|b| {
-                (version_key(&record.version), build_key(&record.build))
-                    > (version_key(&b.version), build_key(&b.build))
-            });
-            if better {
+            let rank = |r: &VerifiedRecord| {
+                (
+                    policy.trusts(&r.signed_by),
+                    version_key(&r.version),
+                    build_key(&r.build).to_string(),
+                )
+            };
+            if best.as_ref().is_none_or(|b| rank(&record) > rank(b)) {
                 best = Some(record);
             }
         }
@@ -1227,7 +1419,9 @@ pub(super) fn cached_own_build(
 }
 
 /// `resolve_installed(request, platform, options)`: never touches the
-/// network (plan §1.3) — what a loader calls on every open.
+/// network (plan §1.3) — what a loader calls on every open. `None` when
+/// nothing installed answers, and `CHTYPES_ARTIFACT_UNTRUSTED` when only
+/// entries this call does not trust would.
 pub fn resolve_installed(
     request: &str,
     platform: &str,
@@ -1237,19 +1431,21 @@ pub fn resolve_installed(
     options.platform = Some(platform.to_string());
     let res = resources(&mut options)?;
     let warnings = probe(&res)?;
-    match find_installed(
+    let lookup = find_installed(
         &res.root,
         &res.system_dirs,
         &version_request,
         &res.platform,
-        &res.trust,
-    )? {
-        Some((dir, record, source)) => Ok(Some(Resolved {
-            warnings,
-            ..record_to_resolved(request, &res.platform, &dir, record, &source, true)
-        })),
-        None => Ok(None),
+        res.policy(),
+    )?;
+    if let Some((dir, record, source)) = lookup.found {
+        let found = record_to_resolved(request, &res.platform, &dir, record, &source, true);
+        return Ok(Some(after(warnings, res.policy().admit(found)?)));
     }
+    if lookup.passed.any() {
+        return Err(lookup.passed.refusal(request, &res.platform));
+    }
+    Ok(None)
 }
 
 /// `list_installed(options)`: every verified install in the cache, then the
@@ -1305,9 +1501,10 @@ pub fn verify_installed(mut options: Options) -> Result<Vec<VerifyResult>> {
     Ok(out)
 }
 
-/// [`verify_one_install`], and under generation 2 the entry's stored
-/// revocation, when it verifies: the build is then reported revoked
-/// (docs/guides/fetch-v1.md, "Build-level revocation").
+/// [`verify_one_install`], and under generation 2 the build's stored
+/// revocation ([`revocation::stored_revocation`]), when one verifies: the build
+/// is then reported revoked (docs/guides/fetch-v1.md, "Build-level
+/// revocation").
 fn verify_one_with_revocation(
     res: &Resources,
     dir: &Path,
@@ -1317,15 +1514,12 @@ fn verify_one_with_revocation(
     if !channel::active().revocation {
         return result;
     }
-    let Ok(body) = std::fs::read(dir.join(constants::CACHE_REVOCATION_RECORD)) else {
-        return result;
-    };
     let resolved = record_to_resolved("", &record.platform, dir, record.clone(), "cache", true);
     let sub = Subject::of_resolved(res, &resolved);
-    if let Ok(rev) = revocation::verify_revocation(&body, &res.trust, &sub) {
-        let text = revocation::revoked_text(&sub, &rev);
+    if let Some(found) = revocation::stored_revocation(res, &sub).found {
+        let text = revocation::revoked_text(&sub, &found.rev);
         result.detail.clone_from(&text);
-        result.revocation = Some(rev.with_message(text));
+        result.revocation = Some(found.rev.with_message(text));
     }
     result
 }
@@ -1336,10 +1530,56 @@ fn verify_one_with_revocation(
 /// unless offline, at most one check per build per process, with one attempt
 /// per base, no backoff and one 5 s deadline. Returns the warnings the open
 /// prints, or `CHTYPES_ARTIFACT_REVOKED`, or in strict mode the transport's
-/// error. Under the v1 contract it does nothing.
+/// error. Under the v1 contract there is no revocation to check.
+///
+/// The entry's signer is judged first, under this call's own trust list: one
+/// it does not trust is `CHTYPES_ARTIFACT_UNTRUSTED`, unless allow-unsigned is
+/// on.
 pub fn check_installed(resolved: &Resolved, mut options: Options) -> Result<Vec<String>> {
     let res = resources(&mut options)?;
+    let signed_by = match layout::read_verified(&resolved.dir)? {
+        Some(record) => record.signed_by,
+        None => resolved.signed_by.clone(),
+    };
+    if !res.policy().serves(&signed_by) {
+        let mut passed = PassedOver::default();
+        passed.note(&signed_by);
+        return Err(passed.refusal(&resolved.request, &resolved.platform));
+    }
     revocation::check_installed_once(&res, resolved)
+}
+
+/// The two-part lines of every build installed for this call's platform, in
+/// the cache and the system directories, whatever signed them, in numeric
+/// order and with no request: what `chtypes fetch --all --offline` fetches.
+/// Nothing installed is `CHTYPES_ARTIFACT_MISSING`, with the notes every such
+/// answer from the cache carries, so a cache that cannot be read is never
+/// reported as an empty one.
+pub fn installed_lines(mut options: Options) -> Result<Vec<String>> {
+    let res = resources(&mut options)?;
+    probe(&res)?;
+    let mut lines = std::collections::BTreeSet::new();
+    for root in layout::search_roots(&res.root, &res.system_dirs) {
+        for (_, record) in layout::list_verified(&root)? {
+            if record.platform != res.platform {
+                continue;
+            }
+            let mut parts = record.version.split('.').map(str::parse::<u64>);
+            if let (Some(Ok(major)), Some(Ok(minor))) = (parts.next(), parts.next()) {
+                lines.insert((major, minor));
+            }
+        }
+    }
+    if lines.is_empty() {
+        return Err(Error::ArtifactMissing(with_notes(
+            &format!("no build is installed for {}; offline", res.platform),
+            &notes_for(&res),
+        )));
+    }
+    Ok(lines
+        .into_iter()
+        .map(|(major, minor)| format!("{major}.{minor}"))
+        .collect())
 }
 
 fn verify_one_install(dir: &Path, record: &VerifiedRecord) -> VerifyResult {
@@ -1385,10 +1625,11 @@ fn verify_one_install(dir: &Path, record: &VerifiedRecord) -> VerifyResult {
 /// Under allow-unsigned (where the contract honors it), a fetch whose
 /// manifest no signature referrer verifies goes on: it returns the content
 /// with a `Null` statement, no bundle digests and [`WARN_UNSIGNED_SIGNED`].
-/// For a fixture, a signature that verifies but does not match is refused as
-/// without it. For goldens, any fetched document with no verified candidate
-/// counts toward the unsigned pick, including one whose signature verifies
-/// over a statement that does not match, as in the other bindings.
+/// Except for goldens, a signature that could not be read is not taken for one
+/// that is not there, as for a build ([`referrers::artifact_statement`]).
+/// A signature that verifies but does not match is refused as without it: a
+/// fixture's at once, and a goldens document's when no other document verifies
+/// and matches ([`super::goldens::fetch_goldens`]).
 pub fn fetch_signed(
     repository_bases: &[String],
     reference: &str,
@@ -1463,8 +1704,9 @@ pub fn fetch_signed(
         )));
     };
 
-    let stmt = match referrers::find_trusted_statement(&source, &manifest_digest, &trust) {
-        Ok(stmt) => stmt,
+    let found = referrers::artifact_statement(&source, &manifest_digest, &trust, allow_unsigned);
+    let stmt = match found {
+        Ok((stmt, _)) => stmt,
         // No signature referrer verifies: with allow-unsigned, the content is
         // taken as it is, and the call says so.
         Err(Error::ArtifactUntrusted(_)) if allow_unsigned => {
@@ -1520,16 +1762,14 @@ fn strip_sha256(digest: &str) -> Result<String> {
         .ok_or_else(|| Error::ArtifactCorrupt(format!("digest {digest:?} is not sha256:<hex>")))
 }
 
-/// Whether `dir` holds a complete install: `verified.json` **and** the
+/// The record of a complete install in `dir`: `verified.json` **and** the
 /// library file it names, both present. A record surviving alone (the
 /// library removed or corrupted out of band) must not short-circuit a
 /// re-fetch, or `ensure()`'s "the library file exists on disk" guarantee
-/// (plan §1.3) would not hold on the cache-hit path.
-fn is_fully_installed(dir: &Path) -> Result<bool> {
-    let Some(record) = layout::read_verified(dir)? else {
-        return Ok(false);
-    };
-    Ok(dir.join(&record.library).is_file())
+/// (plan §1.3) would not hold on the cache-hit path. Whether this call may use
+/// it is the caller's to ask ([`EntryPolicy`]).
+fn installed_record(dir: &Path) -> Result<Option<VerifiedRecord>> {
+    Ok(layout::read_verified(dir)?.filter(|record| dir.join(&record.library).is_file()))
 }
 
 /// The shared field check of the predicate `what` names (a signed predicate,
@@ -1704,6 +1944,8 @@ pub fn validate_predicate(
 /// - no config member, an empty digest or the OCI empty config is
 ///   [`NO_CONFIG_BLOB`]: nothing identifies the library, and nothing else
 ///   (the request, a default name, the pin) stands in for it;
+/// - a descriptor that names more than the fetch layer reads is refused before
+///   any request; one that names no size is read under the same cap;
 /// - the blob is fetched by its digest like any other, so a registry that
 ///   does not serve it is the transport's error (retried, then
 ///   `CHTYPES_SOURCE_UNREACHABLE`; a 410 is `CHTYPES_SOURCE_RETIRED`), and
@@ -1724,6 +1966,18 @@ pub(super) fn unsigned_config(
         .as_ref()
         .filter(|c| !c.digest.is_empty() && c.media_type != constants::MEDIA_TYPE_EMPTY_CONFIG)
         .ok_or_else(|| Error::ArtifactCorrupt(NO_CONFIG_BLOB.to_string()))?;
+    if config.size > constants::MANIFEST_MAX_BYTES {
+        let digest = if layout::is_digest(&config.digest) {
+            config.digest.clone()
+        } else {
+            shown_text(&config.digest)
+        };
+        return Err(Error::ArtifactCorrupt(format!(
+            "config blob {digest}'s descriptor names {} bytes, over the {}-byte cap",
+            config.size,
+            constants::MANIFEST_MAX_BYTES
+        )));
+    }
     let fetched = oci::fetch_blob_by_digest(source, &config.digest, constants::MANIFEST_MAX_BYTES)?;
     let value = parse_config_blob(&fetched.bytes)?;
     check_config_matches_request(&value, platform, version_request, WHAT_CONFIG)?;
@@ -1865,9 +2119,12 @@ pub(super) fn check_artifact_statement(
 
 /// The newest already-installed build (same platform, a different
 /// manifest) that is strictly newer than the candidate — the same version
-/// with a higher `build`, or a higher version still inside the request —
-/// or `None`. The monotonic check: such an install is kept rather than
-/// swapped for what the source now offers. Under the dev channel only an
+/// with a higher `build`, or a higher version still inside the request — and
+/// at least as trusted, or `None`. The monotonic check: such an install is kept
+/// rather than swapped for what the source now offers. Beside a trusted
+/// candidate only trusted installs count. Beside an unsigned one, which only
+/// allow-unsigned lets this far, every install counts, and the newest trusted
+/// one goes before any untrusted one. Under the dev channel only an
 /// install of its own fingerprint counts ([`channel::visible`]): a newer build
 /// of another fingerprint, installed by another dev SDK, is never kept over
 /// this one's own.
@@ -1876,10 +2133,12 @@ fn newer_installed(
     version_request: &VersionRequest,
     candidate_manifest: &str,
     predicate: &serde_json::Value,
+    candidate_trusted: bool,
 ) -> Result<Option<(PathBuf, VerifiedRecord)>> {
     if version_request.is_literal() {
         return Ok(None);
     }
+    let policy = res.policy();
     let cand_version = predicate["clickhouse_version"].as_str().unwrap_or("");
     let cand_build = predicate["build"].as_str().unwrap_or("");
     let mut best: Option<(PathBuf, VerifiedRecord)> = None;
@@ -1888,6 +2147,7 @@ fn newer_installed(
             || rec.manifest_digest == candidate_manifest
             || !version_request.matches(&rec.version)
             || !channel::visible(&rec.predicate)
+            || !policy.keeps(&rec, candidate_trusted)
         {
             continue;
         }
@@ -1902,8 +2162,15 @@ fn newer_installed(
         let better = match &best {
             None => true,
             Some((_, b)) => {
-                (version_key(&rec.version), build_key(&rec.build))
-                    > (version_key(&b.version), build_key(&b.build))
+                (
+                    policy.trusts(&rec.signed_by),
+                    version_key(&rec.version),
+                    build_key(&rec.build),
+                ) > (
+                    policy.trusts(&b.signed_by),
+                    version_key(&b.version),
+                    build_key(&b.build),
+                )
             }
         };
         if better {
@@ -1937,22 +2204,38 @@ fn version_key(version: &str) -> [u64; 4] {
     out
 }
 
-/// Scan the cache, then each system directory in order, for the record with
-/// the newest (version, then build) matching `version_request` for
-/// `platform`. When nothing is already verified, also try a **pre-seeded**
+/// An installed build a lookup found: its directory, its record, and the
+/// `Resolved.source` that names where it is.
+type Installed = (PathBuf, VerifiedRecord, String);
+
+/// What the installed builds answer to one request.
+pub(super) struct Lookup {
+    /// The build this call uses.
+    pub(super) found: Option<Installed>,
+    /// The builds it would have used had it trusted them, when `found` is none.
+    pub(super) passed: PassedOver,
+}
+
+/// Scan the cache, then each system directory in order, for the trusted record
+/// with the newest (version, then build) matching `version_request` for
+/// `platform`. When no trusted build is unpacked, also try a **pre-seeded**
 /// `index.json` entry (plan §1, docs/guides/fetch-v1.md §1: "a pre-seeded
 /// layout has entries in `index.json` with no corresponding `unpacked/`
 /// directory... the first request for one verifies it against its
 /// signature exactly as a freshly downloaded layer would, then unpacks
-/// it") — entirely offline, from local blobs only.
+/// it") — entirely offline, from local blobs only. Only when neither answers
+/// is the newest untrusted record used, and only with allow-unsigned; without
+/// it, what was passed over is returned for the caller's refusal.
 pub(super) fn find_installed(
     root: &Path,
     system_dirs: &[PathBuf],
     version_request: &VersionRequest,
     platform: &str,
-    trust: &[TrustedKey],
-) -> Result<Option<(PathBuf, VerifiedRecord, String)>> {
-    let mut best: Option<(PathBuf, VerifiedRecord, String)> = None;
+    policy: EntryPolicy<'_>,
+) -> Result<Lookup> {
+    let mut trusted: Option<Installed> = None;
+    let mut untrusted: Option<Installed> = None;
+    let mut passed = PassedOver::default();
     let mut consider = |dir: PathBuf, record: VerifiedRecord, source: String| {
         // Under the dev channel, only its own fingerprint's builds (channel::visible).
         if record.platform != platform
@@ -1961,7 +2244,13 @@ pub(super) fn find_installed(
         {
             return;
         }
-        let better = match &best {
+        let best = if policy.trusts(&record.signed_by) {
+            &mut trusted
+        } else {
+            passed.note(&record.signed_by);
+            &mut untrusted
+        };
+        let better = match &*best {
             None => true,
             Some((_, b, _)) => {
                 (version_key(&record.version), build_key(&record.build))
@@ -1969,7 +2258,7 @@ pub(super) fn find_installed(
             }
         };
         if better {
-            best = Some((dir, record, source));
+            *best = Some((dir, record, source));
         }
     };
     for (dir, record) in layout::list_verified(root)? {
@@ -1981,26 +2270,38 @@ pub(super) fn find_installed(
             consider(dir, record, source);
         }
     }
-    if best.is_some() {
-        return Ok(best);
+    let answer = |found: Installed| {
+        Ok(Lookup {
+            found: Some(found),
+            passed: PassedOver::default(),
+        })
+    };
+    if let Some(found) = trusted {
+        return answer(found);
     }
 
-    // Nothing already unpacked: look for a pre-seeded index.json entry, in
-    // the cache first, then each system directory, and install it from
+    // Nothing trusted already unpacked: look for a pre-seeded index.json entry,
+    // in the cache first, then each system directory, and install it from
     // local blobs only (no network, regardless of caller).
-    if let Some((dir, record)) = install_preseeded(root, root, version_request, platform, trust)? {
-        return Ok(Some((dir, record, "cache".to_string())));
+    if let Some((dir, record)) = install_preseeded(root, root, version_request, platform, policy)? {
+        return answer((dir, record, "cache".to_string()));
     }
     for sysdir in system_dirs {
         // Read blobs from the (read-only) system directory; write the
         // unpacked result into the writable cache root.
         if let Some((dir, record)) =
-            install_preseeded(sysdir, root, version_request, platform, trust)?
+            install_preseeded(sysdir, root, version_request, platform, policy)?
         {
-            return Ok(Some((dir, record, format!("system:{}", sysdir.display()))));
+            return answer((dir, record, format!("system:{}", sysdir.display())));
         }
     }
-    Ok(None)
+    match untrusted {
+        Some(found) if policy.allow_unsigned => answer(found),
+        _ => Ok(Lookup {
+            found: None,
+            passed,
+        }),
+    }
 }
 
 /// Every `index.json` entry of `layout_root` that is for `platform`, verified
@@ -2016,7 +2317,7 @@ fn install_preseeded(
     cache_root: &Path,
     version_request: &VersionRequest,
     platform: &str,
-    trust: &[TrustedKey],
+    policy: EntryPolicy<'_>,
 ) -> Result<Option<(PathBuf, VerifiedRecord)>> {
     // An index.json that is missing, unreadable or not an index has nothing
     // pre-seeded to offer, as in every binding: what could not be read is the
@@ -2034,9 +2335,15 @@ fn install_preseeded(
         .find(|p| p.key == platform)
         .ok_or_else(|| Error::InvalidInput(format!("unknown platform {platform:?}")))?;
     // Pass 1: the entries still pre-seeded, each with its manifest read; no
-    // layer is read here. An entry fully installed in either root is not
-    // pre-seeded (docs/guides/fetch-v1.md §6): the record lookup before this
-    // scan has already read it, so it costs no blob read here.
+    // layer is read here. An entry fully installed in either root under a key
+    // this call trusts is not pre-seeded (docs/guides/fetch-v1.md §6): the
+    // record lookup before this scan has already read it, so it costs no blob
+    // read here. One installed any other way still is: its signature may lie
+    // among the blobs.
+    let installed = |dir: &Path| {
+        installed_record(dir)
+            .is_ok_and(|record| record.is_some_and(|r| policy.trusts(&r.signed_by)))
+    };
     let mut candidates: Vec<&str> = Vec::new();
     let mut candidate_layers = std::collections::HashSet::new();
     let mut manifests_read = std::collections::HashMap::new();
@@ -2048,12 +2355,12 @@ fn install_preseeded(
         let Ok(dir) = layout::unpacked_dir(cache_root, &d.digest) else {
             continue;
         };
-        if is_fully_installed(&dir).unwrap_or(false) {
+        if installed(&dir) {
             continue;
         }
         if layout_root != cache_root {
             if let Ok(dir) = layout::unpacked_dir(layout_root, &d.digest) {
-                if is_fully_installed(&dir).unwrap_or(false) {
+                if installed(&dir) {
                     continue;
                 }
             }
@@ -2078,23 +2385,22 @@ fn install_preseeded(
         .unwrap_or_default();
     let mut best: Option<(PathBuf, VerifiedRecord)> = None;
     for digest in candidates {
-        let Ok(resolved) = install_from_local_blobs_for(
+        let Ok(placed) = install_from_local_blobs_for(
             layout_root,
             cache_root,
             digest,
             platform,
-            trust,
+            policy.trust,
             Some(version_request),
             Some(&refs),
         ) else {
             continue;
         };
-        let Some(record) = layout::read_verified(&resolved.dir)? else {
-            continue;
-        };
+        let record = placed.record;
         // An entry installed before (by another SDK) is returned above without
-        // being re-verified, so the dev channel's filter is applied here too.
-        if !channel::visible(&record.predicate) {
+        // being re-verified, so the dev channel's filter is applied here too,
+        // and so is the trust list.
+        if !channel::visible(&record.predicate) || !policy.trusts(&record.signed_by) {
             continue;
         }
         let better = match &best {
@@ -2105,7 +2411,7 @@ fn install_preseeded(
             }
         };
         if better {
-            best = Some((resolved.dir, record));
+            best = Some((placed.dir, record));
         }
     }
     Ok(best)
@@ -2127,7 +2433,7 @@ pub fn install_from_local_blobs(
     platform: &str,
     trust: &[TrustedKey],
 ) -> Result<Resolved> {
-    install_from_local_blobs_for(
+    let placed = install_from_local_blobs_for(
         layout_root,
         cache_root,
         manifest_digest,
@@ -2135,13 +2441,23 @@ pub fn install_from_local_blobs(
         trust,
         None,
         None,
-    )
+    )?;
+    Ok(record_to_resolved(
+        "",
+        platform,
+        &placed.dir,
+        placed.record,
+        "cache",
+        true,
+    ))
 }
 
 /// [`install_from_local_blobs`], additionally refusing (before anything is
 /// unpacked) a signed predicate whose version does not lie within `request`.
 /// `refs` is the layout's signature referrers when the caller has already
-/// scanned for them ([`referrers::local_referrers`]).
+/// scanned for them ([`referrers::local_referrers`]). Returns what is in place.
+/// Nothing here checks it for a revocation: every caller answers with it as an
+/// installed build.
 fn install_from_local_blobs_for(
     layout_root: &Path,
     cache_root: &Path,
@@ -2150,10 +2466,21 @@ fn install_from_local_blobs_for(
     trust: &[TrustedKey],
     request: Option<&VersionRequest>,
     refs: Option<&referrers::LocalReferrers>,
-) -> Result<Resolved> {
-    let already = is_fully_installed(&layout::unpacked_dir(cache_root, manifest_digest)?)?;
-    let dir = if already {
-        layout::unpacked_dir(cache_root, manifest_digest)?
+) -> Result<layout::Placed> {
+    // What lies in the blobs is installed only with a signature that verifies
+    // under `trust`, so an entry installed any other way is replaced.
+    let policy = EntryPolicy {
+        trust,
+        allow_unsigned: false,
+    };
+    let dir = layout::unpacked_dir(cache_root, manifest_digest)?;
+    let installed = installed_record(&dir)?.filter(|record| policy.trusts(&record.signed_by));
+    let placed = if let Some(record) = installed {
+        layout::Placed {
+            dir,
+            record,
+            theirs: true,
+        }
     } else {
         let manifest_bytes = layout::read_blob(layout_root, manifest_digest)?.ok_or_else(|| {
             Error::ArtifactMissing(format!("no local blob for manifest {manifest_digest}"))
@@ -2216,32 +2543,32 @@ fn install_from_local_blobs_for(
             library_bytes,
             predicate: stmt.predicate.clone(),
         };
-        layout::install_unpacked(cache_root, manifest_digest, |tmp| {
-            let files = unpack::unpack_tar(&decompressed, tmp)?;
-            verify_unpacked_library(
-                tmp,
-                &files,
-                &library_name,
-                &library_sha256,
-                library_bytes,
-                WHAT_SIGNED,
-            )?;
-            layout::write_atomic(
-                &tmp.join(constants::CACHE_VERIFIED_RECORD),
-                &record.to_json_bytes()?,
-            )
-        })?
+        layout::install_unpacked(
+            cache_root,
+            manifest_digest,
+            &|existing| policy.keeps(existing, true),
+            |tmp| {
+                let files = unpack::unpack_tar(&decompressed, tmp)?;
+                verify_unpacked_library(
+                    tmp,
+                    &files,
+                    &library_name,
+                    &library_sha256,
+                    library_bytes,
+                    WHAT_SIGNED,
+                )?;
+                layout::write_atomic(
+                    &tmp.join(constants::CACHE_VERIFIED_RECORD),
+                    &record.to_json_bytes()?,
+                )
+            },
+        )?
     };
-    let record = layout::read_verified(&dir)?.ok_or_else(|| {
-        Error::ArtifactCorrupt(format!(
-            "{}: missing verified.json after a local-blob install",
-            dir.display()
-        ))
-    })?;
     // The request is checked against the SIGNED version on EVERY path, the
     // already-unpacked one included: a build that is merely present in the
     // cache must never answer a request it does not satisfy.
     if let Some(request) = request {
+        let record = &placed.record;
         if record.platform != platform || !request.matches(&record.version) {
             return Err(Error::ArtifactMissing(format!(
                 "installed {} ({}) does not satisfy the request",
@@ -2249,9 +2576,7 @@ fn install_from_local_blobs_for(
             )));
         }
     }
-    Ok(record_to_resolved(
-        "", platform, &dir, record, "cache", already,
-    ))
+    Ok(placed)
 }
 
 fn record_to_resolved(
@@ -2309,3 +2634,13 @@ mod preseed_scan_tests;
 #[cfg(test)]
 #[path = "../../tests/unit/ensure_allow_unsigned.rs"]
 mod allow_unsigned_tests;
+
+// Which installed entries a call may use, and the registry, builds and keys
+// those tests make (the registry's own test uses them too). Under tests/unit/
+// outside the published crate.
+#[cfg(test)]
+#[path = "../../tests/unit/entry_trust_support.rs"]
+pub(crate) mod entry_trust_support;
+#[cfg(test)]
+#[path = "../../tests/unit/ensure_entry_trust.rs"]
+mod entry_trust_tests;

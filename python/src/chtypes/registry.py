@@ -7,7 +7,9 @@ The sequence of `for_version(request)`:
    the registry's life (a line request never moves mid-process);
 2. `resolve_installed`, never the network;
 3. on a miss, `ensure` when autofetch is on (it may use the network), else
-   `ArtifactMissingError` naming the request and the platform;
+   `ArtifactMissingError` naming the request and the platform. An installed build
+   this registry's trust list does not cover is a miss too when autofetch is on,
+   else `ArtifactUntrustedError`;
 4. the adapter, `Resolved -> (path, predicate)`, which passes the predicate
    exactly as the fetch layer returned it;
 5. loader steps 1 to 7, once per image.
@@ -53,6 +55,7 @@ from ._ocifetch import _constants as _fetch_constants
 from ._ocifetch._dsse import TrustedKey as _TrustedKey
 from ._ocifetch._dsse import trusted_keys_from_hex
 from ._ocifetch._ensure import detect_host_platform, missing_notes, with_notes
+from ._ocifetch._entrypolicy import EntryNotUsedError
 from ._ocifetch._errors import FetchError
 from ._ocifetch._hold import VANISHED, hold, removed_while_held
 from ._ocifetch._layout import resolve_cache_root, search_roots
@@ -443,7 +446,12 @@ class Registry:
             raise errors.ArtifactIncompatibleError(str(exc), reason="host_platform") from None
         options = self._fetch._to_options(platform)
         try:
-            resolved = _lookup_held(fetch_request, platform, options)
+            try:
+                resolved = _lookup_held(fetch_request, platform, options)
+            except EntryNotUsedError:
+                if not allow_fetch:
+                    raise
+                resolved = None  # a fetch looks for its signature, as on a first install
             if resolved is None:
                 if not allow_fetch:
                     raise errors.ArtifactMissingError(
@@ -454,11 +462,14 @@ class Registry:
                         )
                     )
                 resolved = self._ensure_held(request, fetch_request, options)
+                _print_warnings(resolved.warnings)
             else:
-                # The installed-build revocation check, before anything reads the
-                # library (docs/guides/fetch-v1.md §9, `check_installed`): its
-                # warnings are printed once on stderr, even when it then refuses.
-                _check_revocation(resolved, options)
+                # The installed-build check, before anything reads the library
+                # (docs/guides/fetch-v1.md §9, `check_installed`): its warnings
+                # are printed once on stderr, after the lookup's own, even when it
+                # then refuses.
+                _print_warnings(resolved.warnings)
+                _check_installed(resolved, options)
         except FetchError as exc:
             raise _wrap(exc) from exc
         # The adapter: the fetch layer's record, passed on exactly as it came.
@@ -480,17 +491,23 @@ def _lookup_held(fetch_request: Request, platform: str, options: Options) -> Res
     return None
 
 
-def _check_revocation(resolved: Resolved, options: Options) -> None:
-    """Run the installed-build revocation check of a build the cache answered, and
-    print the warnings it gathered on stderr, whether or not it refuses."""
+def _check_installed(resolved: Resolved, options: Options) -> None:
+    """Run the installed-build check of a build the cache answered, and print the
+    warnings it gathered on stderr, whether or not it refuses."""
     try:
         warnings = check_installed(resolved, options)
     except FetchError as exc:
-        for warning in getattr(exc, "warnings", ()):
-            sys.stderr.write(warning + "\n")
+        _print_warnings(getattr(exc, "warnings", ()))
         raise
+    _print_warnings(warnings)
+
+
+def _print_warnings(warnings: Sequence[str]) -> None:
+    """Print what a load's lookup, fetch or check warned of, one line each on
+    stderr, every line starting `chtypes: `. A memoized open gets here never."""
     for warning in warnings:
-        sys.stderr.write(warning + "\n")
+        line = warning if warning.startswith("chtypes: ") else f"chtypes: {warning}"
+        sys.stderr.write(line + "\n")
 
 
 def _refuse_pinning(options: Options) -> None:

@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 )
 
 // Resolution is what a request resolves to on one platform.
@@ -27,7 +28,9 @@ type Resolution struct {
 // the request (§4); no layer is requested and nothing is written. A platform
 // the index does not offer is left out. Offline it answers from the cache:
 // each platform's resolve_installed, and CHTYPES_ARTIFACT_MISSING when no
-// platform has an installed build. The warnings are allow-unsigned's.
+// platform has an installed build. A platform whose only installed builds this
+// call does not trust is left out too, and is CHTYPES_ARTIFACT_UNTRUSTED only
+// when no platform answers. The warnings are allow-unsigned's.
 func Resolve(ctx context.Context, spelling string, opts *Options) ([]Resolution, []string, error) {
 	ro, err := resolveOptions(opts)
 	if err != nil {
@@ -43,20 +46,34 @@ func resolveBuilds(ctx context.Context, ro resolvedOptions, spelling string) ([]
 	}
 	if ro.offline {
 		var out []Resolution
+		var warnings []string
+		var refused error // the first platform's whose only installed builds this call does not trust
 		for _, p := range Platforms {
 			res, err := resolveInstalledInternal(ro, Request{Spelling: spelling, Platform: p.Key}, p.Key)
+			if errors.Is(err, ErrArtifactUntrusted) {
+				if refused == nil {
+					refused = err
+				}
+				continue
+			}
 			if err != nil {
 				return nil, nil, err
 			}
 			if res != nil {
 				out = append(out, Resolution{Platform: p.Key, Version: res.Version, Build: res.Build, Manifest: res.Digests.Manifest})
+				if slices.Contains(res.Warnings, warnUnsignedReferrer) {
+					warnings = append(warnings, warnUnsignedReferrer)
+				}
 			}
+		}
+		if len(out) == 0 && refused != nil {
+			return nil, nil, refused
 		}
 		if len(out) == 0 {
 			return nil, nil, newError(CodeArtifactMissing, spelling, "", "", nil, "%s", WithNotes(
 				fmt.Sprintf("no installed artifact for %s on any platform, and --offline forbids a network fetch", spelling), missingNotes(ro)))
 		}
-		return out, nil, nil
+		return out, warnings, nil
 	}
 
 	s := newSession(ro)
@@ -91,7 +108,7 @@ func resolveBuilds(ctx context.Context, ro resolvedOptions, spelling string) ([]
 			if err := checkSignedPredicateFields(stmt.Statement.Predicate, spelling, p, ""); err != nil {
 				return nil, nil, err
 			}
-			if err := ro.ch.aheadOfRegistry(cache, aliasAbsent, stmt.Statement.Predicate, spelling, p.Key); err != nil {
+			if err := ro.ch.aheadOfRegistry(cache, aliasAbsent, stmt.Statement.Predicate, spelling, p.Key, ro.admits); err != nil {
 				return nil, nil, err
 			}
 			predicate = stmt.Statement.Predicate

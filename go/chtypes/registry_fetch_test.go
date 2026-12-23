@@ -26,7 +26,7 @@ import (
 )
 
 // fetchCases are the fixture server's case ids for these tests.
-var fetchCases = []string{"fetch-installs", "fetch-shared", "fetch-unpublished"}
+var fetchCases = []string{"fetch-installs", "fetch-shared", "fetch-unpublished", "fetch-trust"}
 
 // notALibrary is the served build's library bytes: no loader accepts them.
 var notALibrary = []byte("chtypes registry fetch test: these bytes are not a loadable library\n")

@@ -2,7 +2,9 @@
 
 Remove the installed builds of a line that newer installed builds of the same
 line and platform supersede, keeping the newest N, and never one a live process
-holds (`_hold`). It reads and writes the cache only, never a system directory,
+holds (`_hold`). A build supersedes an older one only when it is at least as
+trusted under this call's trust list, so a build the call does not trust never
+costs it one it does. It reads and writes the cache only, never a system directory,
 and never another fingerprint's records (§3: the dev channel's own-fingerprint
 rule). Go, TypeScript and Rust give the same answer on the same cache.
 """
@@ -66,8 +68,9 @@ def prune(
     options: Options, *, line: str | None = None, keep: int = 1, dry_run: bool = False
 ) -> list[Superseded]:
     """Remove, from the cache, every installed build that at least `keep` newer
-    installed builds of its own line and platform supersede. Builds are ordered
-    by (version, build), and the report by platform (the constants' order),
+    installed builds of its own line and platform supersede, each at least as
+    trusted as it is under this call's trust list. Builds are ordered by
+    (version, build), and the report by platform (the constants' order),
     then oldest first. A superseded build a live process holds is reported
     `in_use` and kept. For each build it removes the unpacked entry with its
     record, then its index.json entries, then its blobs (the manifest, its
@@ -115,10 +118,17 @@ def _prune(
         if line is not None and record_line != line:
             continue
         groups.setdefault((record.platform, record_line), []).append((entry_dir, record))
+    policy = options.entry_policy()
     superseded: list[tuple[Path, VerifiedRecord]] = []
     for members in groups.values():
         members.sort(key=_age, reverse=True)
-        superseded.extend(members[keep:])
+        for i, (entry_dir, record) in enumerate(members):
+            superseding = sum(
+                policy.at_least_as_trusted(newer.signed_by, record.signed_by)
+                for _, newer in members[:i]
+            )
+            if superseding >= keep:
+                superseded.append((entry_dir, record))
     superseded.sort(key=lambda e: (_platform_rank(e[1].platform), _age(e)))
 
     unpacked_root = cache / C.CACHE_UNPACKED_DIR

@@ -114,6 +114,11 @@ mod registry_stub_tests;
 #[cfg(test)]
 #[path = "../tests/unit/registry_flight.rs"]
 mod registry_flight_tests;
+// Which installed builds an open may load, and what it prints: a unit test for
+// the same reason.
+#[cfg(test)]
+#[path = "../tests/unit/registry_entry_trust.rs"]
+mod registry_entry_trust_tests;
 // The insert projection gate over the shared fixture, and `Schema::insert`
 // over the stub: unit tests, because they read the crate-internal decoders and
 // the raw echo.

@@ -656,6 +656,7 @@ fn a_fetch_installs_without_opening() {
         Options {
             cache_dir: Some(fx.cache.to_string_lossy().into_owned()),
             system_dirs: Vec::new(),
+            trusted_keys: Some(vec![fx.trusted.clone()]),
             ..Options::default()
         },
     )

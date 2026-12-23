@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "id": "fixtures-unread-signature-bundle-wrong-bytes-allow-unsigned",
+  "tree": "fixtures-digest-pin",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/sdk-fetch-fixtures/blobs/sha256:2d882f69a37be97f56af1d0bbcdd0b42e34e402cfd0eeb74b34678566c86f3f6",
+      "responses": [
+        {
+          "status": 200,
+          "body": "{\n\t \"mediaType\": \"application/vnd.dev.sigstore.bundle.v0.3+json\",\n  \"verificationMaterial\": {\n    \"publicKey\": {\n      \"hint\": \"6c3468e4ec653ac0\"\n    }\n  },\n  \"dsseEnvelope\": {\n    \"payload\": \"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoic2RrLWZldGNoLWZpeHR1cmVzLnRhci56c3QiLCJkaWdlc3QiOnsic2hhMjU2IjoiNjY1NDE3MDk2NmZmYWViNzg5NTdhYmM1N2RlZDFlYWYxMWZhN2MwMzg0ZDFhNjU0ZDhmNWM0ZjNjYzE4YWExYSJ9fV0sInByZWRpY2F0ZVR5cGUiOiJodHRwczovL2FydGlmYWN0cy53YXZlaG91c2UuZGV2L3NwZWMvc2RrLWZldGNoLWZpeHR1cmVzL3YxIiwicHJlZGljYXRlIjp7InNjaGVtYSI6MX19Cg==\",\n    \"payloadType\": \"application/vnd.in-toto+json\",\n    \"signatures\": [\n      {\n        \"sig\": \"cg9g/zwSoCza69ikjFyIlvmJRe/z+e2w/aaDIEnpUMUYWOzEGcTLJbQ0mb1OL2qsbldfRjsWoerPndilUvXbBg==\"\n      }\n    ]\n  }\n}\n"
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": []
+}

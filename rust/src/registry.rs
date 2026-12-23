@@ -89,7 +89,9 @@ pub struct FetchOptions {
     pub lock_write: bool,
     /// Re-resolve even if the lock already pins the request.
     pub update: bool,
-    /// Proceed, with a warning, when no signed statement verifies.
+    /// Proceed, with a warning, when no signed statement verifies, and use an
+    /// installed build whose record names no key this registry trusts when
+    /// nothing trusted answers.
     pub allow_unsigned: bool,
     /// The trust list: raw 32-byte ed25519 public keys, each as 64 hex digits.
     /// A non-empty list REPLACES the default trust (the release key); `None`
@@ -339,6 +341,9 @@ pub struct Registry {
     /// waiting on a fetch, its own or another's.
     #[cfg(test)]
     pub(crate) on_fetch_wait: Option<OnWait>,
+    /// A test hook: called with each warning an open prints.
+    #[cfg(test)]
+    pub(crate) on_warning: Option<OnWait>,
 }
 
 impl std::fmt::Debug for Registry {
@@ -365,6 +370,8 @@ impl Registry {
             on_wait: None,
             #[cfg(test)]
             on_fetch_wait: None,
+            #[cfg(test)]
+            on_warning: None,
         };
         for request in &options.preload {
             registry.open(request, false)?;
@@ -510,6 +517,15 @@ impl Registry {
     #[cfg(not(test))]
     fn fetch_waiting(&self, _request: &str) {}
 
+    /// Prints one warning of an open to stderr.
+    fn warn(&self, warning: &str) {
+        #[cfg(test)]
+        if let Some(on_warning) = &self.on_warning {
+            on_warning(warning);
+        }
+        eprintln!("{warning}");
+    }
+
     /// The request's one fetch, then this process's hold on the build it
     /// installed ([`hold::hold`]). A build a concurrent prune removed between
     /// the two is fetched again, once; removed twice, it is
@@ -564,21 +580,36 @@ impl Registry {
     }
 
     /// Resolve a request, fetching when allowed, and open its image: the part
-    /// of [`Registry::open`] whose failure settles the setup.
+    /// of [`Registry::open`] whose failure settles the setup. Every warning of
+    /// the build it opens goes to stderr, once per load.
     fn resolve_and_open(&self, request: &str, may_fetch: bool) -> Result<Arc<Library>> {
         let platform = host_platform();
-        let resolved = match lookup_held(request, &platform, &self.fetch)? {
+        let may_fetch = self.autofetch && may_fetch;
+        let installed = match lookup_held(request, &platform, &self.fetch) {
+            // Only builds this registry does not trust are installed: an open
+            // that may fetch looks for one it does, as if nothing were.
+            Err(Error::ArtifactUntrusted(_)) if may_fetch => None,
+            answer => answer?,
+        };
+        let resolved = match installed {
             Some(r) => {
                 // The installed-build revocation check, before anything reads
                 // the library (`check_installed`; docs/guides/fetch-v1.md,
                 // "Build-level revocation"): the stored record, then at most
-                // one check per build per process. Its warnings go to stderr.
-                for warning in ensure::check_installed(&r, self.fetch.to_options())? {
-                    eprintln!("{warning}");
+                // one check per build per process.
+                let checked = ensure::check_installed(&r, self.fetch.to_options())?;
+                for warning in r.warnings.iter().chain(&checked) {
+                    self.warn(warning);
                 }
                 r
             }
-            None if self.autofetch && may_fetch => self.ensure_held(request)?,
+            None if may_fetch => {
+                let r = self.ensure_held(request)?;
+                for warning in &r.warnings {
+                    self.warn(warning);
+                }
+                r
+            }
             None => {
                 let message = format!(
                     "nothing installed answers {request} for {platform}{}",

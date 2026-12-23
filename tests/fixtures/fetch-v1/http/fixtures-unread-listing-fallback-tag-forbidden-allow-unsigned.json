@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "id": "fixtures-unread-listing-fallback-tag-forbidden-allow-unsigned",
+  "tree": "fixtures-digest-pin",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/sdk-fetch-fixtures/referrers/sha256:ab8d66a2c16722d5e98e3d25ec158649328d71fe3669dcd35b0ae349488ec625",
+      "responses": [
+        {
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/vnd.oci.image.index.v1+json"
+          },
+          "body": "{\n  \"schemaVersion\": 2,\n  \"mediaType\": \"application/vnd.oci.image.index.v1+json\",\n  \"manifests\": []\n}\n"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/sdk-fetch-fixtures/manifests/sha256-ab8d66a2c16722d5e98e3d25ec158649328d71fe3669dcd35b0ae349488ec625",
+      "responses": [
+        {
+          "status": 403
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": []
+}

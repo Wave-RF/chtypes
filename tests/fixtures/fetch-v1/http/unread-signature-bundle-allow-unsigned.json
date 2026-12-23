@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "id": "unread-signature-bundle-allow-unsigned",
+  "tree": "installed-signer",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/blobs/sha256:9102d017508fa6d706e5f55aea01a4e61c306a5cb6f122d6d16468fae04a28ed",
+      "responses": [
+        {
+          "status": 403
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": []
+}

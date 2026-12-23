@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "id": "unread-listing-entry-no-signer-allow-unsigned",
+  "tree": "installed-signer",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/referrers/sha256:170f124f88f96d4bde073c1fc2e362a2e56d856943ab2dd7e344c748f63e8466",
+      "responses": [
+        {
+          "status": 503
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/sha256-170f124f88f96d4bde073c1fc2e362a2e56d856943ab2dd7e344c748f63e8466",
+      "responses": [
+        {
+          "status": 503
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": []
+}

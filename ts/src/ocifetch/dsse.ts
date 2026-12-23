@@ -20,10 +20,10 @@ import { createHash, createPublicKey, verify as cryptoVerify } from 'node:crypto
 import { items, type Json, parseJsonValue } from '../json.js';
 import { activeChannel } from './channel.js';
 import { DSSE_MAX_SIGNATURES, DSSE_PAYLOAD_TYPE, MEDIA_TYPE_BUNDLE, SPELLING_REGEX } from './constants.gen.js';
-import { ArtifactCorruptError } from './errors.js';
-import { fetchBlobBytesByDigest, fetchManifestByDigest, type ManifestInfo } from './oci.js';
-import type { RequestOptions } from './http.js';
-import { discoverSignatureCandidates, type ReferrerDescriptor } from './referrers.js';
+import { ArtifactCorruptError, FetchV1Error } from './errors.js';
+import { isNotFound, type RequestOptions } from './http.js';
+import { fetchBundleByDigest, fetchReferrerManifestBytes, type ManifestInfo, parseManifest } from './oci.js';
+import type { ReferrerDescriptor } from './referrers.js';
 import { isGone } from './retired.js';
 import type { ArtifactPredicate, Statement, TrustedKey } from './types.js';
 import { hexOfDigest } from './types.js';
@@ -212,6 +212,8 @@ export function skippedDetail(n: number): string {
 /** Where `verifyAnyReferrerBundle` counts the candidates it skipped as unreadable. */
 export interface SkippedReferrers {
   unreadable: number;
+  /** The first candidate whose manifest or bundle could not be read, as that read's own error: no base answered for it, or what one served was not it. Whether it verifies is unknown. A 404 is an answer. */
+  failure?: Error;
 }
 
 /**
@@ -387,12 +389,24 @@ export interface TrustResult {
   readonly bundleManifestDigest: string;
 }
 
+/** A listed referrer's manifest, or `undefined` when these bytes are not one whose single layer is a bundle. */
+function bundleManifest(digest: string, bytes: Buffer): ManifestInfo | undefined {
+  try {
+    const manifest = parseManifest(digest, bytes);
+    requireBundleLayer(manifest);
+    return manifest;
+  } catch (err) {
+    if (err instanceof FetchV1Error) return undefined;
+    throw err;
+  }
+}
+
 /**
- * Finds, fetches and verifies a signature for `subjectDigest` within
- * `repositoryRoot`: every referrer-API-or-fallback-tag candidate of
- * `bundleArtifactType` (`referrers.ts`), each one's own manifest-then-layer
- * hop (a referrer is itself a small OCI artifact; its layer blob holds the
- * actual bundle JSON), tried in order until one verifies.
+ * Fetches and verifies a signature among `candidates`, the signature referrers
+ * a listing named (`referrers.ts`), from `bases`: each one's own
+ * manifest-then-layer hop (a referrer is itself a small OCI artifact; its layer
+ * blob holds the actual bundle JSON), tried in order until one verifies. Each
+ * document is asked of every base in order until one serves it.
  *
  * `checkContent` is the caller's statement check (`checkArtifactStatement`
  * for the main artifact, `checkGenericStatement` for `fetchSigned`) — it
@@ -402,48 +416,49 @@ export interface TrustResult {
  *
  * A candidate whose manifest or layer cannot even be fetched is skipped
  * (treated the same as a signature that failed to verify) rather than
- * aborting the whole search — a dangling or unreachable referrer on one
- * mirror should not prevent trying another.
+ * aborting the whole search — a dangling or unreachable referrer should not
+ * prevent trying another.
  *
- * `listed`, when given, is the candidate list already read (`readListing`'s
- * signatures, so one listing serves the trust check and the revocation check).
- *
- * `skipped`, when given, counts the candidates skipped as unreadable: one that
- * could not be fetched or is not one layer of the bundle media type
- * (`requireBundleLayer`), and one whose bundle is not readable
- * (`isReadableBundle`). A readable bundle no trusted key signed is not counted.
+ * `skipped` counts the candidates skipped as unreadable: one that could not be
+ * fetched or is not one layer of the bundle media type (`requireBundleLayer`),
+ * and one whose bundle is not readable (`isReadableBundle`). A readable bundle
+ * no trusted key signed is not counted. It also keeps the first failure that
+ * leaves open whether a candidate verifies.
  *
  * Returns `undefined` when no candidate's signature verified under any
  * trusted key at all — the caller raises `ArtifactUntrustedError` (or
  * honors allow-unsigned).
  */
 export async function verifyAnyReferrerBundle(
-  repositoryRoot: string,
-  subjectDigest: string,
-  bundleArtifactType: string,
+  bases: readonly string[],
+  candidates: readonly ReferrerDescriptor[],
   trustedKeys: readonly TrustedKey[],
   checkContent: (statement: Statement) => void,
   options: RequestOptions,
-  listed?: readonly ReferrerDescriptor[],
-  skipped?: SkippedReferrers,
+  skipped: SkippedReferrers,
 ): Promise<TrustResult | undefined> {
-  const candidates = listed ?? (await discoverSignatureCandidates(repositoryRoot, subjectDigest, bundleArtifactType, options));
-  for (const candidate of candidates) {
-    let bundleBytes: Buffer;
-    let referrerManifest: ManifestInfo;
+  // A candidate's document, or `undefined` when it could not be read.
+  const read = async (document: Promise<Buffer>): Promise<Buffer | undefined> => {
     try {
-      referrerManifest = await fetchManifestByDigest([repositoryRoot], candidate.digest, options);
-      requireBundleLayer(referrerManifest);
-      bundleBytes = await fetchBlobBytesByDigest([repositoryRoot], referrerManifest.layer, options);
+      return await document;
     } catch (err) {
       // A 410 (guide §2) is the answer, never a reason to try the next candidate.
       if (isGone(err)) throw err;
-      if (skipped !== undefined) skipped.unreadable += 1;
+      if (!isNotFound(err)) skipped.failure ??= err instanceof Error ? err : new Error(String(err));
+      return undefined;
+    }
+  };
+  for (const candidate of candidates) {
+    const manifestBytes = await read(fetchReferrerManifestBytes(bases, candidate.digest, options));
+    const referrerManifest = manifestBytes === undefined ? undefined : bundleManifest(candidate.digest, manifestBytes);
+    const bundleBytes = referrerManifest === undefined ? undefined : await read(fetchBundleByDigest(bases, referrerManifest.layer, options));
+    if (referrerManifest === undefined || bundleBytes === undefined) {
+      skipped.unreadable += 1;
       continue;
     }
     const verified = verifyBundleSignature(bundleBytes, trustedKeys);
     if (verified === undefined) {
-      if (skipped !== undefined && !isReadableBundle(bundleBytes)) skipped.unreadable += 1;
+      if (!isReadableBundle(bundleBytes)) skipped.unreadable += 1;
       continue;
     }
     const statement = parseStatement(verified.payload);

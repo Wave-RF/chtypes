@@ -31,7 +31,7 @@ pub struct CacheFault {
 ///
 /// Every variant names the v0-carried error code (docs/guides/fetch-v1.md
 /// §8, `constants::ERROR_EXIT_CODES`) through [`Error::code`].
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Error {
     /// No published line or build satisfies the request (`CHTYPES_ARTIFACT_MISSING`).
     ArtifactMissing(String),

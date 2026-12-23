@@ -393,7 +393,9 @@ def test_offline_env_with_an_installed_build_loads_it(
     monkeypatch.setenv(_channel.ENV_OFFLINE_NAME, "1")
     cache = tmp_path / "cache"
     options = Options(cache_dir=cache, system_dirs=(), platform="linux-arm64")
-    entry = _write_record(resolve_cache_root(cache), "26.8.1.1", "20260801.000001")
+    entry = _write_record(
+        resolve_cache_root(cache), "26.8.1.1", "20260801.000001", signed_by=_channel.DEV_KEY_ID
+    )
     # A build of this SDK's own ABI: its predicate names the generated
     # fingerprint, as a dev artifact's signed predicate does, so the dev
     # channel's record filter sees it.

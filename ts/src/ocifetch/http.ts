@@ -126,9 +126,32 @@ export async function withRetry<T>(
     await clock.sleep(waitSeconds);
   }
   const statusPart = last?.status !== undefined ? `, last status ${last.status}` : '';
-  throw new SourceUnreachableError(
+  const err = new SourceUnreachableError(
     `chtypes: ${last?.message ?? 'request failed'} (after ${attempts} attempt${attempts === 1 ? '' : 's'}${statusPart})`,
   );
+  throw last?.status === 404 ? answeredNotFound(err) : err;
+}
+
+const notFoundErrors = new WeakSet<Error>();
+
+/** Marks `err` as a 404 that outlasted its retries: unreachable to the caller that needed the object, but an answer all the same (`isNotFound`). */
+export function answeredNotFound<E extends Error>(err: E): E {
+  notFoundErrors.add(err);
+  return err;
+}
+
+/** Whether `err` is a source's answer that it does not hold the object, rather than a source that did not answer. */
+export function isNotFound(err: unknown): boolean {
+  return err instanceof Error && notFoundErrors.has(err);
+}
+
+/**
+ * The error of a read no base answered, from each base's own in order: the
+ * first that is not temporary (a 401, a 403, an oversize body), at which an
+ * ordinary read stops, else the last one.
+ */
+export function acrossBases(soFar: Error | undefined, next: Error): Error {
+  return soFar === undefined || soFar instanceof SourceUnreachableError ? next : soFar;
 }
 
 /** Is this status one the retry table retries on 408/429/500/502/503/504? */

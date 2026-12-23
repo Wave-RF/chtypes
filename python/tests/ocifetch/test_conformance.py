@@ -39,7 +39,6 @@ from pathlib import Path
 
 import pytest
 
-import chtypes._ocifetch._ensure as _ensure_module
 import chtypes._ocifetch._http as _http_module
 from _fetch_seams import (
     fixture_trusted_keys,
@@ -58,6 +57,7 @@ from chtypes._ocifetch._dsse import (
 from chtypes._ocifetch._ensure import (
     Clock,
     Request,
+    Resolved,
     check_installed,
     ensure,
     fetch_signed,
@@ -66,7 +66,7 @@ from chtypes._ocifetch._ensure import (
 from chtypes._ocifetch._errors import ArtifactMissingError, FetchError
 from chtypes._ocifetch._hold import HELD, hold
 from chtypes._ocifetch._http import TransportError
-from chtypes._ocifetch._layout import VerifiedRecord, resolve_cache_root, write_verified_install
+from chtypes._ocifetch._layout import VerifiedRecord, search_roots, write_verified_install
 from chtypes._ocifetch._oci import manifest_layer_descriptor, manifest_single_layer, parse_digest
 from chtypes._ocifetch._prune import Superseded, prune
 from chtypes._ocifetch._resolve import Resolution, resolve
@@ -314,6 +314,8 @@ _KNOWN_KEYS: dict[str, frozenset[str]] = {
             "build",
             "manifest",
             "library_sha256",
+            "signed_by",
+            "record_signed_by",
             "code",
             "sleeps",
             "warnings",
@@ -380,10 +382,11 @@ def _check_known_keys(doc: dict) -> list[str]:
     return found
 
 
-def _trusted_keys_for(trust: str) -> tuple[TrustedKey, ...]:
-    if trust == "test":
-        return fixture_trusted_keys()
-    return release_trusted_keys()
+def _trusted_keys_for(trust: str) -> tuple[TrustedKey, ...] | None:
+    """The trust list a case's call is handed: the fixture key for `test`, and
+    none for `release`, so that the call resolves its own from the case's
+    environment or the default."""
+    return fixture_trusted_keys() if trust == "test" else None
 
 
 # ---------------------------------------------------------------------------
@@ -752,7 +755,7 @@ def _install_system_dirs(
     (`/usr/local/share/chtypes/v1`, `/opt/chtypes/v1`), so this harness
     never points at them directly: it copies the named layout into a scratch
     dir, chmods it read-only to actually enforce "never written to," and the
-    caller monkeypatches `_ensure.search_roots` to return it in their place.
+    caller names it in the call's own `system_dirs`, which replaces them.
     """
     dirs = []
     for i, name in enumerate(names):
@@ -790,14 +793,62 @@ _NO_BUILD_KINDS = ("resolve-build", "prune", "goldens", "fixtures", "list-tags")
 
 
 def _check_expect_fits_kind(case: dict) -> str | None:
-    """`expect.build` and `expect.version` are judged where the call returns a
-    build, and set anywhere else they are a corpus error."""
+    """`expect.build`, `expect.version` and the signers are judged where the call
+    returns a build, and set anywhere else they are a corpus error. So is a case
+    whose call returns a build and that does not say who signed it: null says
+    nobody did, and a missing member says nothing."""
     kind = _call_kind(case)
+    expect = case["expect"]
+    if kind not in _NO_BUILD_KINDS and expect["ok"]:
+        if "signed_by" not in expect:
+            return "expect.signed_by is missing on a case whose call returns a build"
+        return None
+    for field in ("signed_by", "record_signed_by"):
+        if field in expect:
+            return f"expect.{field} is set on a case whose call returns no build"
     if kind in _NO_BUILD_KINDS:
         for field in ("build", "version"):
-            if case["expect"][field] is not None:
+            if expect[field] is not None:
                 return f"expect.{field} is set on a {kind} call, which returns no {field}"
     return None
+
+
+def _signer_text(signer: str | None) -> str:
+    """A signer as the corpus writes it, null for none."""
+    return "null" if signer is None else signer
+
+
+def _returned_signer_text(signer: str | None) -> str:
+    """The signer a `Resolved` names, as the corpus writes it. No signer is the
+    empty string there and nothing else, so None is named as itself."""
+    return "null" if signer == "" else str(signer)
+
+
+def _signer_mismatches(expect: dict, resolved: Resolved) -> list[str]:
+    """The build a call returned against `expect.signed_by`, and the record of
+    that build on disk, verified.json in the directory the call returned,
+    against `expect.record_signed_by`, which is `signed_by` where the case does
+    not say otherwise."""
+    found: list[str] = []
+    if resolved.signed_by != ("" if expect["signed_by"] is None else expect["signed_by"]):
+        found.append(
+            f"the returned build's signed_by = {_returned_signer_text(resolved.signed_by)}, "
+            f"want {_signer_text(expect['signed_by'])}"
+        )
+    path = resolved.library_path.parent / C.CACHE_VERIFIED_RECORD
+    want = expect.get("record_signed_by", expect["signed_by"])
+    try:
+        record = json.loads(path.read_bytes())
+    except (OSError, ValueError) as e:
+        return [*found, f"the record's signed_by: {path}: {e}"]
+    if not isinstance(record, dict) or "signed_by" not in record:
+        return [*found, f"the record's signed_by: {path} has no such member"]
+    if record["signed_by"] != want:
+        found.append(
+            f"the record's signed_by = {_signer_text(record['signed_by'])}, "
+            f"want {_signer_text(want)} ({path})"
+        )
+    return found
 
 
 def _run_case(case: dict, transport: str, *, tmp_path: Path, **kwargs) -> tuple[str, str]:
@@ -836,6 +887,8 @@ def _run_case_inner(
     if bad:
         return "fail", bad
     trusted_keys = _trusted_keys_for(req["trust"])
+    # A pre-install is not a call, so it has no environment of its own to read.
+    preinstall_keys = trusted_keys if trusted_keys is not None else release_trusted_keys()
 
     bases = tuple(
         _expand_base(
@@ -859,11 +912,11 @@ def _run_case_inner(
         seed = fixtures_root / "layouts" / setup["cache"]
         if seed.is_dir():
             shutil.copytree(seed, layout_dir)
-            _preinstall_listed(layout_dir, f"cache {setup['cache']}", trusted_keys)
+            _preinstall_listed(layout_dir, f"cache {setup['cache']}", preinstall_keys)
 
     system_dir_names = setup.get("system_dirs") or []
     system_dirs = (
-        _install_system_dirs(fixtures_root, system_dir_names, tmp_path, trusted_keys)
+        _install_system_dirs(fixtures_root, system_dir_names, tmp_path, preinstall_keys)
         if system_dir_names
         else ()
     )
@@ -926,10 +979,17 @@ def _run_case_inner(
             allow_revoked=req.get("allow_revoked", False),
             require_revocation_check=req.get("require_revocation_check", False),
         )._to_options(req["platform"]),
+        # Never None: that is the binding's default, its built-in directories, and
+        # a case that names no system directory searches none.
+        system_dirs=system_dirs,
         trusted_keys=trusted_keys,
         clock=clock,
         before_index_rename=before_index_rename,
     )
+    # What the call searches is the case's directories and no other.
+    searched = search_roots(options.cache_dir, options.system_dirs)
+    if searched != (layout_dir, *system_dirs):
+        return "fail", f"the call searches {searched}, want {(layout_dir, *system_dirs)}"
     opens = req.get("opens")
     open_warnings: list[str] = []
 
@@ -952,13 +1012,6 @@ def _run_case_inner(
         if req["own_fingerprint"] is not None
         else None
     )
-    saved_search_roots = _ensure_module.search_roots
-    if system_dirs:
-
-        def _fake_search_roots(cache_dir=None, _sd=None, _system_dirs=system_dirs):
-            return (resolve_cache_root(cache_dir), *_system_dirs)
-
-        _ensure_module.search_roots = _fake_search_roots
     # Whether the call raised: a case that expects a failure fails when nothing
     # did, whatever the call returned.
     raised = False
@@ -1046,7 +1099,6 @@ def _run_case_inner(
     finally:
         if restore_alias is not None:
             restore_alias()
-        _ensure_module.search_roots = saved_search_roots
 
     if not expect["ok"] and not raised:
         if resolved is not None or generic_result is not None:
@@ -1088,6 +1140,7 @@ def _run_case_inner(
             else:
                 if actual != expect["library_sha256"]:
                     mismatches.append(f"library_sha256 {actual!r} != {expect['library_sha256']!r}")
+        mismatches += _signer_mismatches(expect, resolved)
 
     # Warnings are judged on every outcome, against the warnings of every call
     # that returned: a call that raised returned none.
@@ -2492,6 +2545,166 @@ def test_plant_version_or_build_on_a_listing(
         "v1",
         plant,
         f"expect.{field} is set on a list-tags call, which returns no {field}",
+        tmp_path,
+        tmp_path_factory,
+        request_log,
+        monkeypatch,
+        capsys,
+    )
+
+
+# No key's id.
+_PLANTED_SIGNER = "0" * 16
+_FIXTURE_SIGNER = fixture_trusted_keys()[0].keyid
+
+
+@pytest.mark.parametrize(
+    ("case_id", "corpus_name"),
+    [
+        ("line-ok", "v1"),
+        ("no-bundle-allow-unsigned", "v1"),
+        ("resolve-installed-cache-record-canonical", "v1"),
+        ("open-warm-offline-zero", "prod-v2"),
+    ],
+)
+def test_plant_signer_missing(
+    case_id, corpus_name, tmp_path, tmp_path_factory, request_log, monkeypatch, capsys
+) -> None:
+    """A case whose call returns a build and that does not say who signed it
+    fails by name, for each call that returns one: a missing member is never
+    read as null."""
+
+    def plant(case: dict) -> None:
+        del case["expect"]["signed_by"]
+
+    _planted_pair(
+        case_id,
+        "file",
+        corpus_name,
+        plant,
+        "expect.signed_by is missing on a case whose call returns a build",
+        tmp_path,
+        tmp_path_factory,
+        request_log,
+        monkeypatch,
+        capsys,
+    )
+
+
+@pytest.mark.parametrize(
+    ("case_id", "field"),
+    [("no-bundle", "signed_by"), ("list-tags-empty-repository", "record_signed_by")],
+)
+def test_plant_signer_where_no_build_is_returned(
+    case_id, field, tmp_path, tmp_path_factory, request_log, monkeypatch, capsys
+) -> None:
+    """A signer on a case whose call returns no build could never be judged."""
+
+    def plant(case: dict) -> None:
+        case["expect"][field] = None
+
+    _planted_pair(
+        case_id,
+        "file",
+        "v1",
+        plant,
+        f"expect.{field} is set on a case whose call returns no build",
+        tmp_path,
+        tmp_path_factory,
+        request_log,
+        monkeypatch,
+        capsys,
+    )
+
+
+@pytest.mark.parametrize(
+    ("case_id", "corpus_name", "signer", "got"),
+    [
+        ("line-ok", "v1", _PLANTED_SIGNER, _FIXTURE_SIGNER),
+        ("line-ok", "v1", None, _FIXTURE_SIGNER),
+        ("resolve-installed-cache-record-canonical", "v1", None, _FIXTURE_SIGNER),
+        ("open-warm-offline-zero", "prod-v2", None, _FIXTURE_SIGNER),
+        ("no-bundle-allow-unsigned", "v1", _FIXTURE_SIGNER, None),
+    ],
+)
+def test_plant_wrong_signer(
+    case_id,
+    corpus_name,
+    signer,
+    got,
+    tmp_path,
+    tmp_path_factory,
+    request_log,
+    monkeypatch,
+    capsys,
+) -> None:
+    """The signer a call returns with a build is judged, and null and a key id
+    are never taken for each other."""
+
+    def plant(case: dict) -> None:
+        case["expect"]["signed_by"] = signer
+
+    _planted_pair(
+        case_id,
+        "file",
+        corpus_name,
+        plant,
+        f"the returned build's signed_by = {_signer_text(got)}, want {_signer_text(signer)}",
+        tmp_path,
+        tmp_path_factory,
+        request_log,
+        monkeypatch,
+        capsys,
+    )
+
+
+def test_plant_returned_signer_none(
+    tmp_path, tmp_path_factory, request_log, monkeypatch, capsys
+) -> None:
+    """A build no trusted signature covers names the empty string: a call that
+    returns None for it fails."""
+    real_ensure = ensure
+    returned: list[str | None] = []
+
+    def none_for_empty(request, options):
+        resolved = real_ensure(request, options)
+        returned.append(resolved.signed_by)
+        return dataclasses.replace(resolved, signed_by=None)
+
+    monkeypatch.setattr(sys.modules[__name__], "ensure", none_for_empty)
+    case_id = "no-bundle-allow-unsigned"
+    real = _repo_corpus("fetch-v1")
+    run, detail = _run_one_case(
+        _one_case_corpus(tmp_path, real, case_id, name="planted"), real, case_id, "file",
+        tmp_path / "a", tmp_path_factory, request_log, monkeypatch, capsys, corpus=CORPORA["v1"],
+    )  # fmt: skip
+    assert returned == [""], "the plant did not happen: the call returned no unsigned build"
+    assert run.failure is not None, "NOT CAUGHT: a returned signed_by of None passed"
+    assert "the returned build's signed_by = None, want null" in run.failure + detail
+
+
+@pytest.mark.parametrize(
+    ("case_id", "signer", "got"),
+    [
+        ("line-ok", _PLANTED_SIGNER, _FIXTURE_SIGNER),
+        ("line-ok", None, _FIXTURE_SIGNER),
+        ("no-bundle-allow-unsigned", _PLANTED_SIGNER, None),
+    ],
+)
+def test_plant_wrong_record_signer(
+    case_id, signer, got, tmp_path, tmp_path_factory, request_log, monkeypatch, capsys
+) -> None:
+    """The record on disk is judged beside what the call returned."""
+
+    def plant(case: dict) -> None:
+        case["expect"]["record_signed_by"] = signer
+
+    _planted_pair(
+        case_id,
+        "file",
+        "v1",
+        plant,
+        f"the record's signed_by = {_signer_text(got)}, want {_signer_text(signer)}",
         tmp_path,
         tmp_path_factory,
         request_log,

@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "id": "unread-signature-beside-a-valid-one-allow-unsigned",
+  "tree": "installed-signer",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/sha256:41ff75f1dedc17f6e4f0168243d47c2a73d27e1622fce3874d882e6fd39a6d53",
+      "responses": [
+        {
+          "status": 403
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": []
+}

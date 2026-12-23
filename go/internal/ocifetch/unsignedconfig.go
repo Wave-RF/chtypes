@@ -165,6 +165,12 @@ func (s *session) unsignedConfig(ctx context.Context, bases []string, manifest *
 		return nil, "", newError(CodeArtifactCorrupt, request, platform.Key, "", nil,
 			"no trusted signature and no config blob to identify the library")
 	}
+	// The descriptor's own size is judged first, so an oversized blob is never
+	// requested; the read below is capped whatever the descriptor says.
+	if size := manifest.Config.Size; size > ManifestMaxBytes {
+		return nil, "", newError(CodeArtifactCorrupt, request, platform.Key, "", nil,
+			"config blob %s's descriptor names %d bytes, over the %d-byte cap", manifest.Config.Digest, size, int64(ManifestMaxBytes))
+	}
 	result, _, err := s.fetchAcrossBases(ctx, bases, "blobs/"+string(manifest.Config.Digest), notFoundRetryOnLast, requestOptions{maxBytes: ManifestMaxBytes})
 	if err != nil {
 		return nil, "", err

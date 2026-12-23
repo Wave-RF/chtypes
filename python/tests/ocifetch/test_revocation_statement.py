@@ -202,7 +202,7 @@ def test_listing_case(prod_v2: None, listing: dict, tmp_path: Path) -> None:
             dir=entry,
             digests={"manifest": manifest, "layer": _BUILD["layer"], "index": None, "bundle": None},
             predicate=_BUILD["predicate"],
-            signed_by="",
+            signed_by=_KEYS[0].keyid,
             source="cache",
             already_installed=True,
         )

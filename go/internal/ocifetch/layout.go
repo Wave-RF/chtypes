@@ -20,6 +20,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"syscall"
+	"time"
 )
 
 const ociLayoutContent = `{"imageLayoutVersion":"1.0.0"}` + "\n"
@@ -470,17 +472,24 @@ func (l *layout) listAllBlobDigests() []Digest {
 // writeVerifiedRecord writes verified.json into unpackDir (already populated
 // by unpackLibrary) and moves the directory into place as manifestDigest's
 // unpacked directory (installDir). If the destination already holds a record
-// a reader accepts (another fetch landed on the same manifest digest first),
-// unpackDir is discarded and the existing directory is left untouched. If it
-// holds an entry WITHOUT an acceptable record (a foreign, torn or
-// older-format one), the caller has just re-verified from the cache's own
-// blobs, so that entry is moved aside and replaced. unpackDir is consumed
-// either way: it is never left behind, even on an error.
-func (l *layout) writeVerifiedRecord(manifestDigest Digest, unpackDir string, rec verifiedRecord) (dest string, alreadyInstalled bool, err error) {
-	dest = l.unpackedDir(manifestDigest)
-	if _, rerr := readVerifiedRecord(dest); rerr == nil {
+// a reader accepts (another fetch landed on the same manifest digest first)
+// and atLeastAsTrusted(that record's signer, rec's signer) holds, unpackDir is
+// discarded and the existing directory is left untouched. Any other entry
+// there, one WITHOUT an acceptable record (a foreign, torn or older-format
+// one) or one less trusted than what is being installed, is moved aside and
+// replaced, its stored revocation carried over. unpackDir is consumed either
+// way: it is never left behind, even on an error.
+//
+// kept reports that an entry already there stayed; onDisk is the entry as it
+// stands afterwards, its record read back from disk:
+// the caller reports that one, never the one it was about to write.
+func (l *layout) writeVerifiedRecord(manifestDigest Digest, unpackDir string, rec verifiedRecord, atLeastAsTrusted func(existing, incoming string) bool) (onDisk *installedEntry, kept bool, err error) {
+	dest := l.unpackedDir(manifestDigest)
+	keep := func(existing *verifiedRecord) bool { return atLeastAsTrusted(existing.SignedBy, rec.SignedBy) }
+	if keptRecord(dest, keep) {
 		_ = os.RemoveAll(unpackDir)
-		return dest, true, nil
+		onDisk, err = readBack(dest)
+		return onDisk, true, err
 	}
 	out, err := encodeRecord(rec)
 	if err == nil {
@@ -491,66 +500,145 @@ func (l *layout) writeVerifiedRecord(manifestDigest Digest, unpackDir string, re
 	}
 	if err != nil {
 		_ = os.RemoveAll(unpackDir)
-		return "", false, err
+		return nil, false, err
 	}
-	return installDir(unpackDir, dest)
+	if kept, err = installDir(unpackDir, dest, keep); err != nil {
+		return nil, false, err
+	}
+	onDisk, err = readBack(dest)
+	return onDisk, kept, err
+}
+
+// readBack reads the entry an install step just left at dir. Another installer
+// may be replacing that entry at this very moment (it moves the old directory
+// aside, then renames its own into place), so an entry that cannot be read is
+// looked at again for a little while before it is an error.
+func readBack(dir string) (*installedEntry, error) {
+	var lastErr error
+	for range readBackAttempts {
+		rec, err := readVerifiedRecord(dir)
+		if err == nil {
+			return &installedEntry{dir: dir, rec: *rec}, nil
+		}
+		lastErr = err
+		time.Sleep(readBackPause)
+	}
+	return nil, lastErr
+}
+
+const (
+	readBackAttempts = 200 // two seconds in all
+	readBackPause    = 10 * time.Millisecond
+)
+
+// keptRecord is the install step's one question, asked wherever it meets an
+// entry at the path it installs to: does dir hold an acceptable record that
+// keep says may stay?
+func keptRecord(dir string, keep func(*verifiedRecord) bool) bool {
+	rec, err := readVerifiedRecord(dir)
+	return err == nil && keep(rec)
+}
+
+// sameRecord reports whether a and b are written the same.
+func sameRecord(a, b verifiedRecord) bool {
+	x, xerr := encodeRecord(a)
+	y, yerr := encodeRecord(b)
+	return xerr == nil && yerr == nil && bytes.Equal(x, y)
 }
 
 // installDirAttempts bounds installDir's retries: each one follows another
 // process changing the destination under it, so a handful is plenty.
 const installDirAttempts = 8
 
+// installStepObserver, when not nil, is told of the moments at which another
+// process can change dest under installDir: before a rename onto it ("rename"),
+// before what stands there is moved aside ("move-aside") and after a rename
+// that succeeded ("renamed").
+// The test seam that puts another installer's entry there at exactly that
+// moment; only tests set it.
+var installStepObserver func(step, dest string)
+
+func observeInstallStep(step, dest string) {
+	if installStepObserver != nil {
+		installStepObserver(step, dest)
+	}
+}
+
 // installDir moves src, a complete directory carrying its verified.json, to
-// dest by rename, and never removes an entry another process may be using
-// (public issue #482). Several processes may install the same build into one
-// cache at once, and each must end up with a usable dest:
+// dest by rename, and never removes an entry keep says may stay, because
+// another process may be using it (public issue #482). Several processes may
+// install the same build into one cache at once, and each must end up with a
+// usable dest:
 //
 //   - The rename comes first. It fails while dest exists, so the first
 //     installer wins and every later one finds dest in place.
-//   - A dest that holds an acceptable record is kept, and src is discarded:
-//     the same content is already installed.
-//   - Only a dest WITHOUT an acceptable record (foreign, torn or older-format)
-//     is moved aside, and only into a fresh ".stale-*" directory beside it.
-//     If what was moved turns out to carry an acceptable record (another
-//     installer's rename landed between the read and the move), it is put
-//     back.
+//   - A dest that keep accepts is kept, and src is discarded: the same build,
+//     no less trusted, is already installed.
+//   - Any other dest (a foreign, torn or older-format one, or one less trusted
+//     than src) is moved aside, and only into a fresh ".stale-*" directory
+//     beside it. If keep accepts what was moved (another installer's rename
+//     landed between the read and the move), it is put back.
+//   - What was moved aside is dropped only once its stored revocation is in
+//     src (carryRevocation), so the rename that puts src in place puts the
+//     revocation there with it. If src is then discarded after all, because
+//     another installer's entry took dest meanwhile, that entry gets it.
 //
-// It returns alreadyInstalled true when another process's install is the one
+// It returns kept true when another process's install is the one
 // in place. src is consumed either way.
-func installDir(src, dest string) (string, bool, error) {
+func installDir(src, dest string, keep func(*verifiedRecord) bool) (kept bool, err error) {
+	defer func() { _ = os.RemoveAll(src) }()
 	var lastErr error
-	for attempt := 0; attempt < installDirAttempts; attempt++ {
-		err := os.Rename(src, dest)
-		if err == nil {
-			return dest, false, nil
+	for range installDirAttempts {
+		observeInstallStep("rename", dest)
+		if lastErr = os.Rename(src, dest); lastErr == nil {
+			observeInstallStep("renamed", dest)
+			return false, nil
 		}
-		lastErr = err
-		if _, rerr := readVerifiedRecord(dest); rerr == nil {
-			_ = os.RemoveAll(src)
-			return dest, true, nil
+		if keptRecord(dest, keep) {
+			return true, carryRevocation(src, dest)
 		}
 		if _, serr := os.Lstat(dest); serr != nil {
 			continue // whatever stood there went away: try the rename again
 		}
 		stale, terr := os.MkdirTemp(filepath.Dir(dest), ".stale-*")
 		if terr != nil {
-			lastErr = terr
-			break
+			return false, terr
 		}
+		observeInstallStep("move-aside", dest)
 		aside := filepath.Join(stale, "old")
 		if merr := os.Rename(dest, aside); merr != nil {
 			_ = os.RemoveAll(stale)
 			continue // another process moved or replaced it: look again
 		}
-		if _, rerr := readVerifiedRecord(aside); rerr == nil && os.Rename(aside, dest) == nil {
+		if keptRecord(aside, keep) && os.Rename(aside, dest) == nil {
 			_ = os.RemoveAll(stale)
-			_ = os.RemoveAll(src)
-			return dest, true, nil
+			return true, carryRevocation(src, dest)
+		}
+		if cerr := carryRevocation(aside, src); cerr != nil {
+			// The build stays as it was rather than lose what is known of it.
+			_ = os.Rename(aside, dest)
+			_ = os.RemoveAll(stale)
+			return false, cerr
 		}
 		_ = os.RemoveAll(stale)
 	}
-	_ = os.RemoveAll(src)
-	return "", false, lastErr
+	return false, lastErr
+}
+
+// carryRevocation moves the stored revocation in the entry directory from, its
+// bytes untouched and unread, into the entry directory to. One to already
+// holds is its own, and stays. Both are entries of one manifest, and readers
+// verify the record themselves.
+func carryRevocation(from, to string) error {
+	target := filepath.Join(to, CacheRevocationRecord)
+	if _, err := os.Lstat(target); err == nil {
+		return nil
+	}
+	err := os.Rename(filepath.Join(from, CacheRevocationRecord), target)
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		return nil // nothing stored there, or from is no directory at all
+	}
+	return err
 }
 
 // readVerifiedRecord reads one unpacked directory's verified.json. Any
@@ -600,12 +688,10 @@ func listUnpacked(dir string) ([]installedEntry, error) {
 	return out, nil
 }
 
-// newestMatching picks, among entries whose platform equals platform and
-// whose version satisfies versionWithin(request, version), the newest by
-// (version, build) — build compared as the fixed-width string it is
-// (docs/guides/fetch-v1.md §6's offline-newest-build case).
-func newestMatching(entries []installedEntry, platform, request string, ch *channel) (*installedEntry, bool) {
-	var candidates []installedEntry
+// matching is the entries whose platform equals platform, whose version
+// satisfies versionWithin(request, version) and which ch can see.
+func matching(entries []installedEntry, platform, request string, ch *channel) []installedEntry {
+	var out []installedEntry
 	for _, e := range entries {
 		if e.rec.Platform != platform {
 			continue
@@ -616,8 +702,16 @@ func newestMatching(entries []installedEntry, platform, request string, ch *chan
 		if !versionWithin(request, e.rec.Version) {
 			continue
 		}
-		candidates = append(candidates, e)
+		out = append(out, e)
 	}
+	return out
+}
+
+// newestMatching picks the newest of the matching entries by (version, build)
+// — build compared as the fixed-width string it is (docs/guides/fetch-v1.md
+// §6's offline-newest-build case).
+func newestMatching(entries []installedEntry, platform, request string, ch *channel) (*installedEntry, bool) {
+	candidates := matching(entries, platform, request, ch)
 	if len(candidates) == 0 {
 		return nil, false
 	}

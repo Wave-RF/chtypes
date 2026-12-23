@@ -114,9 +114,18 @@ func prune(ro resolvedOptions, p PruneOptions) ([]Superseded, error) {
 	}
 	var superseded []installedEntry
 	for _, members := range groups {
-		sort.Slice(members, func(i, j int) bool { return entryOlder(members[j], members[i]) })
-		if len(members) > p.Keep {
-			superseded = append(superseded, members[p.Keep:]...)
+		for _, e := range members {
+			// Only a newer build at least as trusted supersedes this one: what
+			// an untrusted record says of its own age removes no trusted build.
+			by := 0
+			for _, other := range members {
+				if entryOlder(e, other) && ro.atLeastAsTrusted(other.rec.SignedBy, e.rec.SignedBy) {
+					by++
+				}
+			}
+			if by >= p.Keep {
+				superseded = append(superseded, e)
+			}
 		}
 	}
 	sort.Slice(superseded, func(i, j int) bool {

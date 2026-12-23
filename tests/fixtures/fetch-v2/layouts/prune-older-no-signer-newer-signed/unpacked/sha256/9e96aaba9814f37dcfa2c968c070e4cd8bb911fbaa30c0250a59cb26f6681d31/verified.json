@@ -1,0 +1,35 @@
+{
+  "schema": 2,
+  "platform": "linux-arm64",
+  "version": "26.10.2.2",
+  "channel": "lts",
+  "build": "20261002.000002",
+  "library": "libchtypes.so",
+  "library_sha256": "32d02ac0ee7036c290221ee64723ea6df2785eec85a0b3c9b6d0c5f15a44e098",
+  "library_bytes": 114,
+  "digests": {
+    "index": null,
+    "manifest": "sha256:9e96aaba9814f37dcfa2c968c070e4cd8bb911fbaa30c0250a59cb26f6681d31",
+    "layer": "sha256:7ed24363a801549dc7e16126017e5cdc7c2d078da81bdf6ef43f011ba165b737",
+    "bundle": "sha256:287bacf2f7a0e5d61b9e5308270b9e801d9749267f350f2de1b9c372373d77a4",
+    "bundle_manifest": "sha256:4137e405416e4d1168449a8f2dc6d0bd4a05844e7f1d758d6d3c719b572706f9"
+  },
+  "signed_by": "6c3468e4ec653ac0",
+  "predicate": {
+    "abi": 2,
+    "abi_fingerprint": "sha256:c4415089873be7cea12b2626f8393db654ce1213803b6ecd6c88c4db52402551",
+    "clickhouse_version": "26.10.2.2",
+    "channel": "lts",
+    "clickhouse_minor": "26.10",
+    "clickhouse_commit": "56a81719ce03e5081bf9f80010b0a1950e071728",
+    "os": "linux",
+    "arch": "arm64",
+    "build": "20261002.000002",
+    "core_commit": "6710116a22eac03b90fade9f07964f996b28f9e7",
+    "inputs_sha256": "3ae4183c2798ae08106acb092df92ac897f62ea441631a63f6f57b4dbe44cf21",
+    "library": "libchtypes.so",
+    "library_sha256": "32d02ac0ee7036c290221ee64723ea6df2785eec85a0b3c9b6d0c5f15a44e098",
+    "library_bytes": 114,
+    "glibc_floor": "2.17"
+  }
+}

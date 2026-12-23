@@ -28,6 +28,9 @@ use std::process::Command;
 /// explicit cache's subroot (rule r5).
 const DEV: &str = "v2-dev";
 
+/// The id of the one key the dev channel trusts (`channel::DEV_KEY_ID`).
+const DEV_KEY_ID: &str = "824345f9bcf8e5bf";
+
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("cli-v1-test-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -360,9 +363,20 @@ fn hex(n: u64) -> String {
 }
 
 /// One record of this binary's own fingerprint, written by hand where the dev
-/// CLI reads the explicit cache `cache` (its v2-dev subroot), as an install
-/// leaves it; `n` names its manifest. Returns the entry directory.
+/// CLI reads the explicit cache `cache` (its v2-dev subroot), as a verified
+/// install leaves it; `n` names its manifest. Returns the entry directory.
 fn install_record(cache: &Path, n: u64, version: &str, build: &str) -> PathBuf {
+    install_record_signed_by(cache, n, version, build, Some(DEV_KEY_ID))
+}
+
+/// [`install_record`] with `signed_by` as its record's signer.
+fn install_record_signed_by(
+    cache: &Path,
+    n: u64,
+    version: &str,
+    build: &str,
+    signed_by: Option<&str>,
+) -> PathBuf {
     let entry = cache.join(DEV).join("unpacked/sha256").join(hex(n));
     std::fs::create_dir_all(&entry).unwrap();
     let record = serde_json::json!({
@@ -381,7 +395,7 @@ fn install_record(cache: &Path, n: u64, version: &str, build: &str) -> PathBuf {
             "bundle": null,
             "bundle_manifest": null,
         },
-        "signed_by": null,
+        "signed_by": signed_by,
         "predicate": {
             "clickhouse_version": version,
             "build": build,
@@ -471,5 +485,81 @@ fn resolve_offline_and_prune_over_a_dev_cache() {
         (0, ""),
         "a second prune: nothing left to prune: {err}"
     );
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// `fetch --all --offline` is every line installed for the platform, in numeric
+/// order and with no request. A line held only by builds this CLI does not trust
+/// fails, each with the reason its entry was not used, the lines after it are
+/// still tried, and the command then exits with that failure. Nothing installed
+/// is CHTYPES_ARTIFACT_MISSING, which names a 0.x registry like every such
+/// answer.
+#[test]
+fn fetch_all_offline_is_every_installed_line() {
+    let base = scratch("fetch-all-offline");
+    let cache = base.join("cache");
+    let c = cache.to_str().unwrap();
+    let all = [
+        "fetch",
+        "--all",
+        "--offline",
+        "--platform",
+        "linux-arm64",
+        "--cache",
+        c,
+    ];
+    let missing = "CHTYPES_ARTIFACT_MISSING: no build is installed for linux-arm64; offline";
+    let (code, out, err) = run(&all);
+    assert!(
+        code == 1 && out.is_empty() && err.lines().any(|l| l.ends_with(missing)),
+        "nothing installed: {code} {out:?} {err}"
+    );
+    std::fs::create_dir_all(cache.join(DEV)).unwrap();
+    zero_x_registry(&cache.join(DEV));
+    let (code, _, err) = run(&all);
+    assert!(
+        code == 1 && err.contains(missing) && !err.lines().any(|l| l.ends_with(missing)),
+        "the 0.x hint follows the text: {code} {err}"
+    );
+
+    let ten = install_record(&cache, 1, "26.10.1.1", "20261001.000001");
+    let three = install_record(&cache, 2, "26.3.1.1", "20260301.000001");
+    let dirs = |dirs: &[&PathBuf]| -> String {
+        dirs.iter().map(|d| format!("{}\n", d.display())).collect()
+    };
+    let (code, out, err) = run(&all);
+    assert_eq!((code, out), (0, dirs(&[&three, &ten])), "{err}");
+
+    install_record_signed_by(&cache, 3, "26.4.1.1", "20260401.000001", None);
+    install_record_signed_by(
+        &cache,
+        4,
+        "26.5.1.1",
+        "20260501.000001",
+        Some("00112233445566ff"),
+    );
+    let (code, out, err) = run(&all);
+    assert_eq!(out, dirs(&[&three, &ten]), "{err}");
+    let refused: Vec<&str> = err
+        .lines()
+        .filter(|l| l.contains("CHTYPES_ARTIFACT_UNTRUSTED"))
+        .collect();
+    assert_eq!(refused.len(), 2, "{err}");
+    assert!(
+        refused[0].ends_with("an entry installed without a signature was not used, and no other installed artifact satisfies 26.4 for linux-arm64")
+            && refused[1].ends_with("an entry whose signer this call does not trust was not used, and no other installed artifact satisfies 26.5 for linux-arm64"),
+        "{err}"
+    );
+    let (untrusted, _, _) = run(&[
+        "fetch",
+        "26.4",
+        "--offline",
+        "--platform",
+        "linux-arm64",
+        "--cache",
+        c,
+    ]);
+    assert_ne!(untrusted, 0);
+    assert_eq!(code, untrusted, "{err}");
     let _ = std::fs::remove_dir_all(&base);
 }

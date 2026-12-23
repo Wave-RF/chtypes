@@ -28,6 +28,17 @@ fn scratch(name: &str) -> PathBuf {
 /// config and a layer) and an `index.json` entry; returns the entry
 /// directory.
 fn install(root: &Path, platform: &str, version: &str, build: &str) -> PathBuf {
+    install_signed_by(root, platform, version, build, "")
+}
+
+/// [`install`] with `signed_by` as the record's signer.
+fn install_signed_by(
+    root: &Path,
+    platform: &str,
+    version: &str,
+    build: &str,
+    signed_by: &str,
+) -> PathBuf {
     let blob = |bytes: &[u8]| {
         let digest = format!("sha256:{}", oci::sha256_hex(bytes));
         layout::write_atomic(&layout::blob_path(root, &digest).unwrap(), bytes).unwrap();
@@ -61,7 +72,7 @@ fn install(root: &Path, platform: &str, version: &str, build: &str) -> PathBuf {
         layer_digest: layer,
         bundle_digest: None,
         bundle_manifest_digest: None,
-        signed_by: String::new(),
+        signed_by: signed_by.to_string(),
         library: "lib.so".to_string(),
         library_sha256: oci::sha256_hex(library.as_bytes()),
         library_bytes: library.len() as u64,
@@ -211,5 +222,52 @@ fn superseded_builds_go_oldest_first_and_a_held_one_stays() {
         leftovers.is_empty(),
         "aside directories left: {leftovers:?}"
     );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A build is superseded only by newer builds at least as trusted under this
+/// call's own trust list: a newer build the call does not trust never makes a
+/// trusted one go. A call that trusts none of them prunes by age alone.
+#[test]
+fn an_untrusted_build_never_supersedes_a_trusted_one() {
+    let _v1 = channel::use_fetch_v1_for_tests();
+    let trusted = super::super::dsse::trusted_keys(None).unwrap()[0]
+        .keyid
+        .clone();
+    let root = scratch("trust");
+    let mut builds = Vec::new();
+    for (day, signed_by) in [
+        (1, trusted.as_str()),
+        (2, ""),
+        (3, trusted.as_str()),
+        (4, "00112233445566ff"),
+        (5, ""),
+    ] {
+        builds.push(entry_manifest(&install_signed_by(
+            &root,
+            "linux-arm64",
+            &format!("26.8.{day}.1"),
+            &format!("2026080{day}.000000"),
+            signed_by,
+        )));
+    }
+    let pruned = |options: Options, keep: usize| -> Vec<usize> {
+        prune(options, None, keep, true)
+            .unwrap()
+            .iter()
+            .map(|s| 1 + builds.iter().position(|b| *b == s.manifest).unwrap())
+            .collect()
+    };
+    // The signed build of day 3 stays, with two newer unsigned ones beside it.
+    assert_eq!(pruned(options(&root), 1), [1, 2, 4]);
+    assert_eq!(pruned(options(&root), 2), [2]);
+    // Another call's trust list: none of them is trusted.
+    let others_key = super::super::ensure::entry_trust_support::Key::new(9).hex;
+    let others = || Options {
+        trusted_keys: Some(vec![others_key.clone()]),
+        ..options(&root)
+    };
+    assert_eq!(pruned(others(), 1), [1, 2, 3, 4]);
+    assert_eq!(pruned(others(), 2), [1, 2, 3]);
     let _ = std::fs::remove_dir_all(&root);
 }

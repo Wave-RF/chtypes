@@ -22,6 +22,7 @@ func buildResolveCases(fs *FileSet) []Case {
 	lineOK.Expect.Build = strp("20261001.183455")
 	lineOK.Expect.Manifest = strp(art826["linux-arm64"].ManifestDesc.Digest)
 	lineOK.Expect.LibrarySHA256 = strp(art826["linux-arm64"].Predicate.LibrarySHA256)
+	lineOK.Expect.SignedBy = signedBy(testKey)
 	cases = append(cases, lineOK)
 
 	patchFloatOK := newCase("patch-float-ok", "basic", "file", "http")
@@ -30,6 +31,7 @@ func buildResolveCases(fs *FileSet) []Case {
 	patchFloatOK.Expect.Build = strp("20261001.183455")
 	patchFloatOK.Expect.Manifest = strp(art826["linux-arm64"].ManifestDesc.Digest)
 	patchFloatOK.Expect.LibrarySHA256 = strp(art826["linux-arm64"].Predicate.LibrarySHA256)
+	patchFloatOK.Expect.SignedBy = signedBy(testKey)
 	cases = append(cases, patchFloatOK)
 
 	exactOK := newCase("exact-ok", "basic", "file", "http", "registry")
@@ -38,6 +40,7 @@ func buildResolveCases(fs *FileSet) []Case {
 	exactOK.Expect.Build = strp("20261001.183455")
 	exactOK.Expect.Manifest = strp(art826["linux-arm64"].ManifestDesc.Digest)
 	exactOK.Expect.LibrarySHA256 = strp(art826["linux-arm64"].Predicate.LibrarySHA256)
+	exactOK.Expect.SignedBy = signedBy(testKey)
 	cases = append(cases, exactOK)
 
 	// --- exact-older-version: an exact tag is never shadowed by a line's
@@ -51,6 +54,7 @@ func buildResolveCases(fs *FileSet) []Case {
 	exactOlder.Expect.Build = strp("20260801.120000")
 	exactOlder.Expect.Manifest = strp(art7older["linux-arm64"].ManifestDesc.Digest)
 	exactOlder.Expect.LibrarySHA256 = strp(art7older["linux-arm64"].Predicate.LibrarySHA256)
+	exactOlder.Expect.SignedBy = signedBy(testKey)
 	cases = append(cases, exactOlder)
 
 	// --- two-builds-newest: the registry's current build for an exact tag
@@ -62,6 +66,7 @@ func buildResolveCases(fs *FileSet) []Case {
 	twoBuilds.Expect.Build = strp("20260920.101500")
 	twoBuilds.Expect.Manifest = strp(art938["linux-arm64"].ManifestDesc.Digest)
 	twoBuilds.Expect.LibrarySHA256 = strp(art938["linux-arm64"].Predicate.LibrarySHA256)
+	twoBuilds.Expect.SignedBy = signedBy(testKey)
 	cases = append(cases, twoBuilds)
 
 	// --- unpublished-line: no tag 26.11 anywhere --------------------------

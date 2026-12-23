@@ -10,6 +10,7 @@ in place (PLAN §3.2 "index-race-reapply").
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -288,24 +289,33 @@ def _atomic_write(
         raise
 
 
+def _any_record(_record: VerifiedRecord) -> bool:
+    return True
+
+
 def write_verified_install(
     root: Path,
     manifest_digest: str,
     record: VerifiedRecord,
     *,
     unpacked_tmp_dir: str | os.PathLike[str] | None = None,
+    keep: Callable[[VerifiedRecord], bool] = _any_record,
 ) -> Path:
     """Install an already-unpacked library directory plus its
     `verified.json`, atomically: the caller unpacks into a sibling temp
     directory first (`_unpack.unpack_tar_zst` does), the canonical record is
     written into it, and the whole directory is renamed into place
     (`_install_dir`). A destination that already carries an acceptable
-    record is left alone. One that does not (foreign, torn or older-format)
-    was just re-verified by the caller from the cache's own blobs, so it is
-    moved aside and replaced."""
+    record is left alone when `keep` says so, which it does for one at least as
+    trusted as this build (docs/guides/fetch-v1.md §1). Any other (foreign, torn,
+    older-format, or less trusted than this build) is moved aside and replaced
+    by what the caller just verified.
+
+    The directory returned holds whichever build ended up installed, so a caller
+    reports the record it reads back from it, never `record`."""
     hex_digest = manifest_digest.split(":", 1)[1]
     dest = unpacked_dir_for(root, hex_digest)
-    if read_verified_record(dest) is not None:
+    if _holds_kept(dest, keep):
         if unpacked_tmp_dir is not None:
             shutil.rmtree(str(unpacked_tmp_dir), ignore_errors=True)
         return dest
@@ -318,10 +328,18 @@ def write_verified_install(
             tmp / C.CACHE_VERIFIED_RECORD,
             json.dumps(record.to_json(), sort_keys=True).encode("utf-8"),
         )
-        _install_dir(tmp, dest)
+        _install_dir(tmp, dest, keep)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     return dest
+
+
+def _holds_kept(entry: Path, keep: Callable[[VerifiedRecord], bool]) -> bool:
+    """Whether `entry` holds an acceptable record that `keep` leaves in place. The
+    install step asks it at each of its three checks: before the rename, after a
+    failed one, and of what it moved aside."""
+    record = read_verified_record(entry)
+    return record is not None and keep(record)
 
 
 # _install_dir's bounded retries: each follows another process changing the
@@ -329,7 +347,9 @@ def write_verified_install(
 _INSTALL_ATTEMPTS = 8
 
 
-def _install_dir(src: Path, dest: Path) -> bool:
+def _install_dir(
+    src: Path, dest: Path, keep: Callable[[VerifiedRecord], bool] = _any_record
+) -> bool:
     """Move `src`, a complete directory carrying its `verified.json`, to
     `dest` by rename, and never remove an entry another process may be using
     (public issue #482). Several processes of any binding may install the
@@ -339,12 +359,17 @@ def _install_dir(src: Path, dest: Path) -> bool:
     - The rename comes first. It fails while `dest` exists (POSIX refuses to
       rename a directory onto a non-empty one), so the first installer wins
       and every later one finds `dest` in place.
-    - A `dest` that holds an acceptable record is kept: the same content is
-      already installed.
-    - Only a `dest` WITHOUT an acceptable record (foreign, torn or older
-      format) is moved aside, into a fresh `.stale-*` directory beside it,
-      and replaced. If what was moved turns out to carry an acceptable record
-      (another installer's rename landed in between), it is put back.
+    - A `dest` that holds an acceptable record is kept when `keep` says so: it
+      is at least as trusted as `src`, so installers of one build never replace
+      each other's entry.
+    - Any other `dest` (foreign, torn, older format, or less trusted than
+      `src`) is moved aside, into a fresh `.stale-*` directory beside it, and
+      replaced. If what was moved turns out to be one to keep (another
+      installer's rename landed in between), it is put back.
+    - The stored revocation of an entry moved aside moves into `src`, before the
+      rename that puts `src` in place, or into the entry another installer put
+      there meanwhile (docs/guides/fetch-v1.md, "Build-level revocation"). When
+      it cannot move, the entry goes back and the install fails.
 
     Returns True when another process's install is the one in place. The
     caller removes `src` if it is still there."""
@@ -355,7 +380,8 @@ def _install_dir(src: Path, dest: Path) -> bool:
             return False
         except OSError as exc:
             last = exc
-        if read_verified_record(dest) is not None:
+        if _holds_kept(dest, keep):
+            _carry_revocation(src, dest)
             return True
         if not (dest.exists() or dest.is_symlink()):
             continue  # what stood there went away: try the rename again
@@ -366,16 +392,39 @@ def _install_dir(src: Path, dest: Path) -> bool:
         except OSError:
             shutil.rmtree(stale, ignore_errors=True)
             continue  # another process moved or replaced it: look again
-        if read_verified_record(aside) is not None:
+        if _holds_kept(aside, keep):
             try:
                 os.rename(aside, dest)
-                shutil.rmtree(stale, ignore_errors=True)
-                return True
             except OSError:
                 pass  # re-occupied meanwhile: look again
-        shutil.rmtree(stale, ignore_errors=True)
+            else:
+                shutil.rmtree(stale, ignore_errors=True)
+                _carry_revocation(src, dest)
+                return True
+        try:
+            _carry_revocation(aside, src)
+        except OSError:
+            # Replacing the entry now would drop its revocation: put it back.
+            with contextlib.suppress(OSError):
+                os.rename(aside, dest)
+            raise
+        finally:
+            shutil.rmtree(stale, ignore_errors=True)
     assert last is not None
     raise last
+
+
+def _carry_revocation(source: Path, target: Path) -> None:
+    """Move the stored revocation of the entry at `source`, its bytes untouched and
+    unread, into the entry at `target`. One `target` already holds is its own, and
+    stays. Both are entries of one manifest, and readers verify the record
+    themselves."""
+    record = target / C.CACHE_REVOCATION_RECORD
+    if os.path.lexists(record):
+        return
+    # Nothing stored there, or `source` is no directory at all.
+    with contextlib.suppress(FileNotFoundError, NotADirectoryError):
+        os.rename(source / C.CACHE_REVOCATION_RECORD, record)
 
 
 def read_verified_record(dest_dir: Path) -> VerifiedRecord | None:

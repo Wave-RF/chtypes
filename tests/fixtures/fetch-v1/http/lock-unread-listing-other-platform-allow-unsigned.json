@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "id": "lock-unread-listing-other-platform-allow-unsigned",
+  "tree": "installed-signer",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/referrers/sha256:c35a93d8e23812229397c2f0cf7d210280b4ba67ce850e51ca1c6d811fb9ba63",
+      "responses": [
+        {
+          "status": 503
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/sha256-c35a93d8e23812229397c2f0cf7d210280b4ba67ce850e51ca1c6d811fb9ba63",
+      "responses": [
+        {
+          "status": 503
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": []
+}

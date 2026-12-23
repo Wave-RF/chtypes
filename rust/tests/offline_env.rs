@@ -8,7 +8,9 @@
 //!
 //! The environment is process-wide, so everything that sets it is ONE test.
 //! The fetch layer is not public API, so this suite compiles it under its own
-//! crate root, as tests/devchannel.rs does.
+//! crate root, as tests/devchannel.rs does, and the fetch layer's own unit
+//! tests come with it: the test runs in a process of its own ([`alone`]), so
+//! none of them reads the variable it sets.
 
 #[path = "../src/ocifetch/mod.rs"]
 mod ocifetch;
@@ -22,8 +24,39 @@ use ocifetch::error::Error;
 use ocifetch::layout::{self, VerifiedRecord};
 use ocifetch::oci;
 
+/// The mark a process started by [`alone`] carries.
+const ENV_ALONE: &str = "OFFLINE_ENV_ALONE";
+
+/// Start this binary again for exactly `test`, on one thread, and pass when that
+/// process does. `true` in that process, which goes on to the test's body;
+/// `false` in the first one, which has nothing more to do.
+fn alone(test: &str) -> bool {
+    if std::env::var(ENV_ALONE).as_deref() == Ok(test) {
+        return true;
+    }
+    let exe = std::env::current_exe().expect("the path of this test binary");
+    let ran = std::process::Command::new(exe)
+        .args([test, "--exact", "--nocapture", "--test-threads=1"])
+        .env(ENV_ALONE, test)
+        .output()
+        .expect("starting this test binary again");
+    let stdout = String::from_utf8_lossy(&ran.stdout);
+    print!("{stdout}");
+    eprint!("{}", String::from_utf8_lossy(&ran.stderr));
+    // Its exit status alone would pass a process that ran no test.
+    assert!(
+        ran.status.success() && stdout.contains("test result: ok. 1 passed; 0 failed;"),
+        "{test}, in a process of its own, did not pass ({}); its output is above",
+        ran.status
+    );
+    false
+}
+
 #[test]
 fn offline_env_makes_no_request_and_loads_an_installed_build() {
+    if !alone("offline_env_makes_no_request_and_loads_an_installed_build") {
+        return;
+    }
     let base = std::env::temp_dir().join(format!("offline-env-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let cache = base.join("cache");
@@ -34,7 +67,7 @@ fn offline_env_makes_no_request_and_loads_an_installed_build() {
         ..Options::default()
     };
 
-    // SAFETY: this is the only test in this binary, so nothing else reads the environment.
+    // SAFETY: this process runs this one test, on one thread (`alone`).
     unsafe { std::env::set_var("CHTYPES_OFFLINE", "1") };
     assert!(channel::offline_mode(false));
 
@@ -84,7 +117,8 @@ fn offline_env_makes_no_request_and_loads_an_installed_build() {
         layer_digest: format!("sha256:{}", "c".repeat(64)),
         bundle_digest: None,
         bundle_manifest_digest: None,
-        signed_by: String::new(),
+        // Signed by the key this channel trusts, as a fetch of it leaves it.
+        signed_by: ocifetch::dsse::trusted_keys(None).unwrap()[0].keyid.clone(),
         library: "lib.so".to_string(),
         library_sha256: oci::sha256_hex(library.as_bytes()),
         library_bytes: library.len() as u64,

@@ -101,16 +101,25 @@ type ExpectRequests struct {
 }
 
 type Expect struct {
-	OK            bool           `json:"ok"`
-	Version       *string        `json:"version"`
-	Build         *string        `json:"build"`
-	Manifest      *string        `json:"manifest"`
-	LibrarySHA256 *string        `json:"library_sha256"`
-	Code          *string        `json:"code"`
-	Sleeps        []float64      `json:"sleeps"`
-	Warnings      []string       `json:"warnings"`
-	Requests      ExpectRequests `json:"requests"`
-	LockAfter     *string        `json:"lock_after"`
+	OK            bool    `json:"ok"`
+	Version       *string `json:"version"`
+	Build         *string `json:"build"`
+	Manifest      *string `json:"manifest"`
+	LibrarySHA256 *string `json:"library_sha256"`
+	// SignedBy is the signer the build a call returns must report: a key id, or
+	// null (noSigner) for a build no trusted signature covers. Every case whose
+	// call returns a build has it, and no other case does (checks.go,
+	// signerProblem): an outer nil leaves the member out, and no runner takes a
+	// missing member for null.
+	SignedBy **string `json:"signed_by,omitempty"`
+	// RecordSignedBy is the signer the build's record on disk must name where
+	// that is not SignedBy. An outer nil leaves the member out: the two agree.
+	RecordSignedBy **string       `json:"record_signed_by,omitempty"`
+	Code           *string        `json:"code"`
+	Sleeps         []float64      `json:"sleeps"`
+	Warnings       []string       `json:"warnings"`
+	Requests       ExpectRequests `json:"requests"`
+	LockAfter      *string        `json:"lock_after"`
 	// Tags is what a `list-tags-` case's listing must return, in order: the
 	// tree's own tags/list kept to the two-part lines, in numeric order
 	// (aliascases.go). nil for every other case.
@@ -209,6 +218,18 @@ func newCase(id, tree string, transports ...string) Case {
 			},
 		},
 	}
+}
+
+// signedBy and noSigner are the two values of expect.signed_by and
+// expect.record_signed_by: a key's id, and null.
+func signedBy(k SigningKey) **string {
+	id := strp(k.KeyID)
+	return &id
+}
+
+func noSigner() **string {
+	var none *string
+	return &none
 }
 
 func strp(s string) *string { return &s }

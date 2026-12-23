@@ -24,7 +24,7 @@ import { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, unlink, wri
 import os from 'node:os';
 import path from 'node:path';
 import { activeChannel } from './channel.js';
-import { CACHE_UNPACKED_DIR, CACHE_VERIFIED_RECORD, ENV_CACHE_NAME, PLATFORMS } from './constants.gen.js';
+import { CACHE_REVOCATION_RECORD, CACHE_UNPACKED_DIR, CACHE_VERIFIED_RECORD, ENV_CACHE_NAME, PLATFORMS } from './constants.gen.js';
 import { ArtifactCorruptError } from './errors.js';
 import type { ArtifactPredicate } from './types.js';
 
@@ -517,22 +517,39 @@ const COMMIT_ATTEMPTS = 8;
  *
  * - The rename comes first. It fails while the entry exists, so the first
  *   installer wins and every later one finds the entry in place.
- * - An entry that holds an acceptable record is kept, and the staging
- *   directory is discarded: the same content is already installed.
- * - Only an entry WITHOUT an acceptable record (foreign, torn or older
- *   format; the caller has just re-verified from the blobs) is moved aside,
- *   into a fresh `.stale-*` directory beside it, and replaced. If what was
- *   moved turns out to carry an acceptable record (another installer's
- *   rename landed in between), it is put back.
+ * - An entry is kept, and the staging directory discarded, when it holds a
+ *   readable record that `keeps` accepts: one at least as trusted, by the
+ *   installing call's own trust list, as the build being installed
+ *   (`EntryPolicy.atLeastAsTrusted`). So a verified build replaces an
+ *   untrusted entry, and unsigned installs of one build never keep replacing
+ *   each other's.
+ * - Any other entry (one `keeps` refuses, or one WITHOUT a readable record:
+ *   foreign, torn or older format) is moved aside, into a fresh `.stale-*`
+ *   directory beside it, and replaced. If what was moved turns out to be one
+ *   to keep (another installer's rename landed in between), it is put back.
+ * - A replaced entry's stored revocation moves into the staging directory
+ *   before the rename that puts that directory in place, or into the entry
+ *   another installer put there meanwhile, so a build known to be revoked is
+ *   still refused offline. When it cannot move, the entry goes back and the
+ *   install fails.
  *
- * Returns true when another process's install is the one in place. The
- * staging directory is consumed either way. A filesystem failure is thrown
- * as it came; the public layer types it (`isFilesystemError`).
+ * The one question is asked three times: before the rename, after a rename
+ * that failed, and after the move aside.
+ *
+ * Returns true when the entry already in place was kept. What is on disk
+ * afterwards may not be what was staged, so the caller reads the record there
+ * (`readBack`) rather than answer from the one it staged. The staging directory is consumed
+ * either way. A filesystem failure is thrown as it came; the public layer
+ * types it (`isFilesystemError`).
  */
-export async function commitStaging(stagingDir: string, finalDir: string): Promise<boolean> {
+export async function commitStaging(stagingDir: string, finalDir: string, keeps: (existing: VerifiedRecord) => boolean): Promise<boolean> {
+  const kept = async (dir: string): Promise<boolean> => {
+    const record = await readVerifiedRecord(dir);
+    return record !== undefined && keeps(record);
+  };
   let lastErr: unknown;
   try {
-    if ((await readVerifiedRecord(finalDir)) !== undefined) return true;
+    if (await kept(finalDir)) return true;
     for (let attempt = 0; attempt < COMMIT_ATTEMPTS; attempt++) {
       try {
         await rename(stagingDir, finalDir);
@@ -540,30 +557,92 @@ export async function commitStaging(stagingDir: string, finalDir: string): Promi
       } catch (err) {
         lastErr = err;
       }
-      if ((await readVerifiedRecord(finalDir)) !== undefined) return true;
+      if (await kept(finalDir)) {
+        await carryRevocation(stagingDir, finalDir);
+        return true;
+      }
       if (!(await pathExists(finalDir))) continue; // what stood there went away: try the rename again
       const stale = await mkdtemp(path.join(path.dirname(finalDir), '.stale-'));
       const aside = path.join(stale, 'old');
+      await commitSeam.beforeMoveAside?.(finalDir);
       try {
         await rename(finalDir, aside);
       } catch {
         await rm(stale, { recursive: true, force: true }).catch(() => {});
         continue; // another process moved or replaced it: look again
       }
-      if ((await readVerifiedRecord(aside)) !== undefined) {
-        try {
-          await rename(aside, finalDir);
+      if (await kept(aside)) {
+        const back = await rename(aside, finalDir).then(
+          () => true,
+          () => false, // re-occupied meanwhile: look again
+        );
+        if (back) {
           await rm(stale, { recursive: true, force: true }).catch(() => {});
+          await carryRevocation(stagingDir, finalDir);
           return true;
-        } catch {
-          // The entry was re-occupied meanwhile: look again.
         }
       }
-      await rm(stale, { recursive: true, force: true }).catch(() => {});
+      try {
+        await carryRevocation(aside, stagingDir);
+      } catch (err) {
+        // Replacing the entry now would drop its revocation: put it back.
+        await rename(aside, finalDir).catch(() => {});
+        throw err;
+      } finally {
+        await rm(stale, { recursive: true, force: true }).catch(() => {});
+      }
     }
     throw lastErr;
   } finally {
     await rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+    await commitSeam.afterCommit?.(finalDir);
+  }
+}
+
+/** How long `readBack` looks for a record that is not there. */
+const READ_BACK_MS = 2000;
+
+/**
+ * The record of the entry an install step left at `dir`. Another process may be
+ * replacing that entry at this moment, two renames apart, so a record that
+ * cannot be read is looked for again for a short while before it is
+ * `undefined`. The wait is real time, never a request's own clock.
+ */
+export async function readBack(dir: string): Promise<VerifiedRecord | undefined> {
+  const until = performance.now() + READ_BACK_MS;
+  for (;;) {
+    const record = await readVerifiedRecord(dir);
+    if (record !== undefined || performance.now() >= until) return record;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
+/**
+ * The test seams of `commitStaging`, where a test puts another installer's
+ * entry in between: `beforeMoveAside` is awaited just before an entry is moved
+ * aside, and `afterCommit` when the step is over, before its caller reads the
+ * entry back. Only tests set them.
+ */
+export const commitSeam: {
+  beforeMoveAside: ((finalDir: string) => Promise<void>) | undefined;
+  afterCommit: ((finalDir: string) => Promise<void>) | undefined;
+} = { beforeMoveAside: undefined, afterCommit: undefined };
+
+/**
+ * Moves the stored revocation of the entry `from`, its bytes untouched and
+ * unread, into the entry `to`. One that `to` already holds is its own, and
+ * stays. Both are entries of one manifest, and readers verify the record
+ * themselves.
+ */
+async function carryRevocation(from: string, to: string): Promise<void> {
+  const target = path.join(to, CACHE_REVOCATION_RECORD);
+  if (await pathExists(target)) return;
+  try {
+    await rename(path.join(from, CACHE_REVOCATION_RECORD), target);
+  } catch (err) {
+    // Nothing stored there, or `from` is no directory at all.
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') throw err;
   }
 }
 

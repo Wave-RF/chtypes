@@ -48,6 +48,7 @@ import { type Library, libraryOf } from './library.js';
 import {
   activeChannel,
   ArtifactMissingError,
+  ArtifactUntrustedError,
   cacheRoot as fetchCacheRoot,
   ensure,
   checkInstalled,
@@ -282,9 +283,21 @@ export class Registry {
       throw new ArtifactMissingError(`chtypes: no artifact is published for this host (${os.platform()}-${os.arch()})`);
     }
     let resolved: Resolved | undefined;
+    // What this load has to say, each warning once whichever step raised it.
+    const said = new Set<string>();
+    const say = (warnings: readonly string[]): void => {
+      for (const w of warnings) {
+        if (said.has(w)) continue;
+        said.add(w);
+        process.stderr.write(`${w}\n`);
+      }
+    };
     try {
-      resolved = await this.#lookupHeld(request, platform);
-      if (resolved === undefined && mayFetch) resolved = await this.#ensureHeld(request);
+      resolved = await this.#lookupHeld(request, platform, mayFetch, say);
+      if (resolved === undefined && mayFetch) {
+        resolved = await this.#ensureHeld(request);
+        say(resolved.warnings);
+      }
     } catch (err) {
       throw typedFilesystemError(err);
     }
@@ -324,17 +337,25 @@ export class Registry {
   /**
    * The installed lookup, then this process's hold on the build it found (`hold`), taken before anything reads the
    * library. A build a concurrent prune removed between the two is looked up again, once; removed twice, it is a
-   * miss.
+   * miss. Entries this registry's trust list does not cover are a miss too when the open may fetch, and the lookup's
+   * own error when it may not.
    */
-  async #lookupHeld(request: string, platform: PlatformKey): Promise<Resolved | undefined> {
+  async #lookupHeld(request: string, platform: PlatformKey, mayFetch: boolean, say: (warnings: readonly string[]) => void): Promise<Resolved | undefined> {
     for (let attempt = 0; attempt < 2; attempt++) {
-      const resolved = await resolveInstalled(request, platform, this.#fetch);
+      let resolved: Resolved | undefined;
+      try {
+        resolved = await resolveInstalled(request, platform, this.#fetch);
+      } catch (err) {
+        if (mayFetch && err instanceof ArtifactUntrustedError) return undefined;
+        throw err;
+      }
       if (resolved === undefined) return undefined;
-      // The installed-build revocation check (check_installed; fetch-v1.md,
-      // "Build-level revocation"), before anything reads the library: at most one
-      // per build per process, its warnings printed once on stderr.
+      // The installed-build check (check_installed; fetch-v1.md, "Build-level
+      // revocation"), before anything reads the library: at most one revocation
+      // check per build per process. Its warnings, and the lookup's, are printed
+      // on stderr.
       const checked = await checkInstalled(resolved, this.#fetch);
-      for (const w of checked.warnings) process.stderr.write(`${w}\n`);
+      say([...resolved.warnings, ...checked.warnings]);
       if (checked.error !== undefined) throw checked.error;
       if (hold(resolved.dir) !== 'vanished') return resolved;
     }

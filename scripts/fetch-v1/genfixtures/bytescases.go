@@ -30,7 +30,9 @@ func buildBytesCases(fs *FileSet) []Case {
 		c := newCase(id, "bytes", "file", "http")
 		c.Request.Spelling = tag
 		c.Expect.OK = ok
-		if !ok {
+		if ok {
+			c.Expect.SignedBy = signedBy(testKey)
+		} else {
 			c.Expect.Code = strp(code)
 		}
 		return c

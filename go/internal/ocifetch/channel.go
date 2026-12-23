@@ -42,6 +42,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -175,16 +176,18 @@ func (c *channel) visible(pred map[string]any) bool {
 // lookup this SDK opens through would refuse it. nil in every other case:
 // the alias answered, the tag's build is this SDK's own, or the contract has
 // no own fingerprint.
-func (c *channel) aheadOfRegistry(l *layout, aliasAbsent bool, pred map[string]any, request, platform string) error {
+func (c *channel) aheadOfRegistry(l *layout, aliasAbsent bool, pred map[string]any, request, platform string, admits func(signedBy string) bool) error {
 	if !aliasAbsent || c.visible(pred) {
 		return nil
 	}
 	msg := aheadMessage(c.ownFingerprint, pred)
 	// The expired alias with a usable cache (public issue #581): the cache
 	// still holds a verified build of this SDK's own fingerprint for the
-	// request, found through the filter open uses (newestMatching), so open
-	// works while fetch refuses. Only the message grows.
+	// request, found through the filters open uses (newestMatching, and
+	// admits for the call's trust policy), so open works while fetch refuses.
+	// Only the message grows.
 	if entries, err := listUnpacked(l.dir); err == nil {
+		entries = slices.DeleteFunc(entries, func(e installedEntry) bool { return !admits(e.rec.SignedBy) })
 		if own, ok := newestMatching(entries, platform, request, c); ok {
 			msg += cachedOwnSuffix(own.rec.Build)
 		}

@@ -231,6 +231,7 @@ fn resources_for(root: &Path, bases: Vec<String>, strict: bool, client: Client) 
         client,
         auth: AuthConfig::default(),
         trust: Vec::new(),
+        allow_unsigned: false,
         offline: false,
         allow_revoked: false,
         require_revocation_check: strict,

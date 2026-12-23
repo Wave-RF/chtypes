@@ -26,7 +26,6 @@ import { readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { activeChannel } from './channel.js';
 import {
-  BUNDLE_MAX_BYTES,
   CACHE_REVOCATION_RECORD,
   CODE_SOURCE_FORBIDDEN,
   CODE_SOURCE_UNAUTHORIZED,
@@ -46,10 +45,11 @@ import {
   type Revocation,
 } from './errors.js';
 import type { RequestOptions } from './http.js';
-import { fetchBlobBytesByDigest, fetchManifestByDigest } from './oci.js';
+import { unpackedDir } from './layout.js';
+import { fetchBundleByDigest, fetchReferrerManifestBytes, parseManifest } from './oci.js';
 import { type ReferrerDescriptor, readListing } from './referrers.js';
 import { isGone, sanitizeRetiredText } from './retired.js';
-import type { Resolved, Statement, TrustedKey } from './types.js';
+import { hexOfDigest, type Resolved, type Statement, type TrustedKey } from './types.js';
 
 // ------------------------------------------------------------------ the context
 
@@ -63,6 +63,8 @@ export interface RevocationContext {
   readonly request: Omit<RequestOptions, 'maxBytes'>;
   /** The cache root a writable entry lies under. */
   readonly cacheRoot: string;
+  /** Every directory a lookup searches, in order: the cache root, then each system directory. A stored revocation is looked for in all of them. */
+  readonly roots: readonly string[];
   readonly offline: boolean;
   /** Per call, and never with a lock or an update (`revocationContext` drops it). */
   readonly allowRevoked: boolean;
@@ -251,13 +253,10 @@ function requestFor(ctx: RevocationContext, single: boolean, signal: AbortSignal
   return { ...ctx.request, maxBytes: 0, ...(single ? { single: true } : {}), ...(signal !== undefined ? { signal } : {}) };
 }
 
-/** One referrer's bundle: its manifest by digest, then its one layer, at most `BUNDLE_MAX_BYTES`. */
+/** One referrer's bundle: its manifest by digest, then its one layer. */
 async function fetchReferrerBundle(bases: readonly string[], cand: ReferrerDescriptor, options: RequestOptions): Promise<Buffer> {
-  const manifest = await fetchManifestByDigest(bases, cand.digest, options);
-  if (manifest.layer.size !== undefined && manifest.layer.size > BUNDLE_MAX_BYTES) {
-    throw new ArtifactCorruptError(`chtypes: referrer ${cand.digest}'s layer names ${manifest.layer.size} bytes, over the ${BUNDLE_MAX_BYTES}-byte bundle cap`);
-  }
-  return fetchBlobBytesByDigest(bases, manifest.layer, options);
+  const manifest = parseManifest(cand.digest, await fetchReferrerManifestBytes(bases, cand.digest, options));
+  return fetchBundleByDigest(bases, manifest.layer, options);
 }
 
 /**
@@ -394,39 +393,54 @@ export async function storePending(ctx: RevocationContext, dir: string, pending:
 }
 
 /**
- * Reads `sub`'s stored record, if its entry holds one: verified, it decides the
+ * The stored revocation of `sub`'s manifest, the one every stored-record check
+ * and `chtypes verify` read: its record in `sub`'s own entry, then in the entry
+ * of the same manifest in every other searched root, in order. The first that
+ * verifies is the answer, so a revocation known in one root refuses the build
+ * from any of them.
+ *
+ * Each is verified against `sub`, the build being answered, never against the
+ * `verified.json` beside it: that one may belong to an entry this call does not
+ * trust. One that does not verify is named in `ignored`, and the next is tried.
+ */
+async function findStored(ctx: RevocationContext, sub: RevocationSubject, ignored: string[]): Promise<FoundRevocation | undefined> {
+  const entry = hexOfDigest(sub.manifest);
+  const dirs = [...(sub.dir === '' ? [] : [sub.dir]), ...ctx.roots.map((root) => unpackedDir(root, entry))];
+  const seen = new Set<string>();
+  for (const dir of dirs) {
+    const file = path.join(dir, CACHE_REVOCATION_RECORD);
+    if (seen.has(path.resolve(file))) continue;
+    seen.add(path.resolve(file));
+    let body: Buffer;
+    try {
+      body = await readFile(file);
+    } catch {
+      continue;
+    }
+    const v = verifyRevocation(body, ctx.trustedKeys, sub);
+    if ('revocation' in v) return { bundle: body, revocation: v.revocation };
+    ignored.push(`chtypes: revocation record ${file} for manifest ${sub.manifest} does not verify and is ignored: ${v.reason}`);
+  }
+  return undefined;
+}
+
+/**
+ * Checks `sub`'s stored revocation (`findStored`): verified, it decides the
  * call (returns `true`; a refusal is thrown); one that does not verify is a
  * warning, and the call goes on.
  */
 export async function checkStored(ctx: RevocationContext, sub: RevocationSubject, warn: string[]): Promise<boolean> {
-  if (sub.dir === '') return false;
-  const file = path.join(sub.dir, CACHE_REVOCATION_RECORD);
-  let body: Buffer;
-  try {
-    body = await readFile(file);
-  } catch {
-    return false;
-  }
-  const v = verifyRevocation(body, ctx.trustedKeys, sub);
-  if ('reason' in v) {
-    warn.push(`chtypes: revocation record ${file} for manifest ${sub.manifest} does not verify and is ignored: ${v.reason}`);
-    return false;
-  }
-  await settle(ctx, sub, { verified: { bundle: body, revocation: v.revocation }, warnings: [], unread: undefined }, false, warn);
+  const found = await findStored(ctx, sub, warn);
+  if (found === undefined) return false;
+  await settle(ctx, sub, { verified: found, warnings: [], unread: undefined }, false, warn);
   return true;
 }
 
-/** The revocation `res`'s stored record holds, when it verifies, and its message (`chtypes verify`'s). */
+/** The stored revocation of `res` (`findStored`), and its message (`chtypes verify`'s). */
 export async function storedRevocation(ctx: RevocationContext, res: Resolved): Promise<{ readonly revocation: Revocation; readonly text: string } | undefined> {
   const sub = subjectOf(ctx, res);
-  let body: Buffer;
-  try {
-    body = await readFile(path.join(sub.dir, CACHE_REVOCATION_RECORD));
-  } catch {
-    return undefined;
-  }
-  const v = verifyRevocation(body, ctx.trustedKeys, sub);
-  return 'revocation' in v ? { revocation: v.revocation, text: revokedText(sub, v.revocation) } : undefined;
+  const found = await findStored(ctx, sub, []);
+  return found === undefined ? undefined : { revocation: found.revocation, text: revokedText(sub, found.revocation) };
 }
 
 /** The check every call that answers from the cache with no request makes (`--offline`, `--frozen --offline`): the stored record. */

@@ -105,6 +105,7 @@ func buildAliasCases(fs *FileSet) []Case {
 		c.Expect.Build = strp(art.Predicate.Build)
 		c.Expect.Manifest = strp(art.ManifestDesc.Digest)
 		c.Expect.LibrarySHA256 = strp(art.Predicate.LibrarySHA256)
+		c.Expect.SignedBy = signedBy(testKey)
 	}
 	refused := func(c *Case, code string) {
 		c.Expect.OK = false

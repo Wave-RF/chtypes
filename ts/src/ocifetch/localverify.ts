@@ -27,6 +27,7 @@ import path from 'node:path';
 import { MANIFEST_MAX_BYTES, MEDIA_TYPE_BUNDLE, PREDICATE_TYPE_ARTIFACT } from './constants.gen.js';
 import { visibleToChannel } from './channel.js';
 import { checkArtifactStatement, parseStatement, verifyBundleSignature } from './dsse.js';
+import { EntryPolicy } from './entrypolicy.js';
 import { ArtifactCorruptError } from './errors.js';
 import {
   buildRecord,
@@ -35,6 +36,7 @@ import {
   listLocalBlobHexes,
   localBlobSize,
   readLocalBlob,
+  readBack,
   readVerifiedRecord,
   unpackedDir,
   type VerifiedRecord,
@@ -54,11 +56,13 @@ import { measureLibrary, verifyAndUnpackLayerBytes, verifyInstalledLibrary } fro
  * is that system dir and `writeRoot` is the user's own cache.
  *
  * Idempotent and cheap on a repeat call: if `writeRoot` already has a
- * `verified.json` for this digest, returns it without touching
- * `blobsSourceDir` again. Returns `undefined` (never throws) when this
- * specific entry cannot be locally verified — a bad or incomplete
- * pre-seeded blob is "not usable", not a hard failure for whatever broader
- * scan is trying several candidates. The caller decides whether the
+ * `verified.json` for this digest signed by one of `trustedKeys`, returns it
+ * without touching `blobsSourceDir` again. Any other entry there is replaced
+ * once the local signature verifies. What it returns is the record on disk
+ * after the install step, which may be another process's. Returns `undefined`
+ * (never throws) when this specific entry cannot be locally verified — a bad
+ * or incomplete pre-seeded blob is "not usable", not a hard failure for
+ * whatever broader scan is trying several candidates. The caller decides whether the
  * resulting predicate's own `clickhouse_version` fits whatever request
  * prompted the scan — this function verifies the entry on its own terms,
  * not against any one request.
@@ -75,8 +79,10 @@ export async function verifyAndInstallFromLocalBlobs(
   referrers?: LocalReferrers,
 ): Promise<VerifiedRecord | undefined> {
   const manifestHex = hexOfDigest(manifestDigest);
-  const existing = await readVerifiedRecord(unpackedDir(writeRoot, manifestHex));
-  if (existing !== undefined) return existing;
+  const policy = new EntryPolicy(trustedKeys, false);
+  const finalDir = unpackedDir(writeRoot, manifestHex);
+  const existing = await readVerifiedRecord(finalDir);
+  if (policy.trusts(existing?.signedBy)) return existing;
 
   try {
     const manifestBytes = await readLocalBlob(blobsSourceDir, manifestHex);
@@ -120,8 +126,8 @@ export async function verifyAndInstallFromLocalBlobs(
         signedBy: found.signedBy,
       });
       await writeVerifiedRecord(staging, record);
-      await commitStaging(staging, unpackedDir(writeRoot, manifestHex));
-      return record;
+      await commitStaging(staging, finalDir, (there) => policy.atLeastAsTrusted(there.signedBy, record.signedBy));
+      return await readBack(finalDir);
     } catch {
       await rm(staging, { recursive: true, force: true }).catch(() => {});
       return undefined;

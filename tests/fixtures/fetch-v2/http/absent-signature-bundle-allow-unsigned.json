@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "id": "absent-signature-bundle-allow-unsigned",
+  "tree": "installed-signer",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/blobs/sha256:bcb2d097a9f0e3ddebdf9fbf447534e028754b363afde18bdd198c2188b7853e",
+      "responses": [
+        {
+          "status": 404
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": []
+}

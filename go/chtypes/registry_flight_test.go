@@ -48,7 +48,7 @@ const startBound = 120 * time.Second
 
 // flightCases are the fixture server's case ids, one per test, each served
 // from the one stub tree.
-var flightCases = []string{"flight-install", "flight-held", "flight-one-fetch", "flight-fails", "flight-cancel", "flight-abandon"}
+var flightCases = []string{"flight-install", "flight-held", "flight-one-fetch", "flight-fails", "flight-cancel", "flight-abandon", "flight-trust"}
 
 type flightFixture struct {
 	origin    string

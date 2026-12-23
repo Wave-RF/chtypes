@@ -15,9 +15,10 @@
 import { createHash } from 'node:crypto';
 import { asString, field, items, type Json, parseJsonValue } from '../json.js';
 import { aliasTag } from './channel.js';
-import { MANIFEST_MAX_BYTES, MAX_UNPACKED_BYTES, MEDIA_TYPE_INDEX, MEDIA_TYPE_MANIFEST, SPELLING_REFUSE_HINT_REGEX } from './constants.gen.js';
+import { BUNDLE_MAX_BYTES, MANIFEST_MAX_BYTES, MAX_UNPACKED_BYTES, MEDIA_TYPE_INDEX, MEDIA_TYPE_MANIFEST, SPELLING_REFUSE_HINT_REGEX } from './constants.gen.js';
 import { ArtifactCorruptError, ArtifactUnpublishedError, SourceIncompatibleError, SourceUnreachableError } from './errors.js';
-import { type RequestOptions, readFileUrl, requestBuffered, requestToSink } from './http.js';
+import { acrossBases, answeredNotFound, isNotFound, type RequestOptions, readFileUrl, requestBuffered, requestToSink } from './http.js';
+import { isGone } from './retired.js';
 import { digestOfHex, endpointUrl, hexOfDigest, MANIFEST_ACCEPT_HEADER, type PlatformKey, platformInfo } from './types.js';
 
 /**
@@ -84,7 +85,11 @@ function descriptorField(json: Json, key: string): Descriptor | undefined {
   if (d === undefined) return undefined;
   const digest = asString(field(d, 'digest'));
   if (digest === '') return undefined;
-  return { mediaType: asString(field(d, 'mediaType')), digest, size: numberField(d, 'size') };
+  return {
+    mediaType: asString(field(d, 'mediaType')),
+    digest,
+    ...(field(d, 'size') === undefined ? {} : { size: numberField(d, 'size') }),
+  };
 }
 
 function numberField(json: Json, key: string): number {
@@ -155,6 +160,16 @@ export function verifyDigestAndSize(descriptor: Descriptor, actualSha256Hex: str
   }
 }
 
+/**
+ * When a by-digest read goes on to the next base. A build's own objects
+ * (`temporary`): after a 404 or a temporary error, and any other failure ends
+ * the read. A document of a signature lookup (`unserved`, guide §4): after
+ * every answer that is not the document, a 401 and a 403 included, so one
+ * base's refusal never hides a signature another base serves. Bytes that are
+ * not the document's, an oversize body included, and a 410 end both.
+ */
+type NextBase = 'temporary' | 'unserved';
+
 async function fetchByDigestAcrossBases(
   bases: readonly string[],
   pathFor: (digest: string) => string,
@@ -162,10 +177,15 @@ async function fetchByDigestAcrossBases(
   what: string,
   defaultMaxBytes: number,
   options: RequestOptions,
+  nextBase: NextBase,
   extraHeaders?: Readonly<Record<string, string>>,
 ): Promise<Buffer> {
   if (bases.length === 0) throw new Error('chtypes: no base URLs configured');
-  let lastUnreachable: SourceUnreachableError | undefined;
+  let unserved: Error | undefined;
+  // A base that answered 404 answered for the object, whatever the others do:
+  // the failure then says so (`isNotFound`).
+  let answered = false;
+  const failed = <E extends Error>(err: E): E => (answered ? answeredNotFound(err) : err);
   for (let i = 0; i < bases.length; i++) {
     const base = bases[i]!;
     const isLast = i === bases.length - 1;
@@ -185,23 +205,34 @@ async function fetchByDigestAcrossBases(
       // A temporary error (guide §2: a timeout, a 5xx exhausted, a dead
       // host) moves to the next base — never a verification failure, which
       // propagates immediately (`mirror-no-failover-on-verify-fail`).
-      if (err instanceof SourceUnreachableError && !isLast) {
-        lastUnreachable = err;
+      const goesOn = nextBase === 'unserved' ? !isGone(err) && !(err instanceof ArtifactCorruptError) : err instanceof SourceUnreachableError && !isLast;
+      if (goesOn && err instanceof Error) {
+        answered ||= isNotFound(err);
+        unserved = acrossBases(unserved, err);
         continue;
       }
-      throw err;
+      // Bytes that are not the object's stand, whatever another base answered.
+      throw err instanceof Error && !(err instanceof ArtifactCorruptError) ? failed(err) : err;
     }
-    if (res.status === 404) continue;
-    if (res.status !== 200) throw new SourceUnreachableError(`chtypes: ${url} returned status ${res.status}`);
+    if (res.status === 404) {
+      answered = true;
+      continue;
+    }
+    if (res.status !== 200) {
+      const err = new SourceUnreachableError(`chtypes: ${url} returned status ${res.status}`);
+      if (nextBase === 'temporary') throw failed(err);
+      unserved = acrossBases(unserved, err);
+      continue;
+    }
     verifyDescriptor(descriptor, res.body, what);
     return res.body;
   }
-  if (lastUnreachable !== undefined) throw lastUnreachable;
+  if (unserved !== undefined) throw failed(unserved);
   // Unreachable through an ordinary persistent 404 on the last base: that
   // already throws `SourceUnreachableError` from inside `requestBuffered`
   // (via `retryOn404`) before control returns here. This covers only an
   // empty `bases` list.
-  throw new SourceUnreachableError(`chtypes: ${what} (${descriptor.digest}) was not found on any configured base`);
+  throw answeredNotFound(new SourceUnreachableError(`chtypes: ${what} (${descriptor.digest}) was not found on any configured base`));
 }
 
 /**
@@ -213,24 +244,39 @@ export async function fetchManifestBytesByDigest(
   bases: readonly string[],
   descriptor: Descriptor,
   options: RequestOptions,
+  nextBase: NextBase = 'temporary',
 ): Promise<Buffer> {
   if (descriptor.size !== undefined && descriptor.size > MANIFEST_MAX_BYTES) {
     throw new ArtifactCorruptError(
       `chtypes: manifest ${descriptor.digest}'s descriptor names ${descriptor.size} bytes, over the ${MANIFEST_MAX_BYTES}-byte manifest cap`,
     );
   }
-  return fetchByDigestAcrossBases(bases, (d) => `/manifests/${d}`, descriptor, `manifest ${descriptor.digest}`, MANIFEST_MAX_BYTES, options, {
+  return fetchByDigestAcrossBases(bases, (d) => `/manifests/${d}`, descriptor, `manifest ${descriptor.digest}`, MANIFEST_MAX_BYTES, options, nextBase, {
     accept: MANIFEST_ACCEPT_HEADER,
   });
 }
 
-/** `GET blobs/<digest>`, tried across every base, fully buffered — a bundle, never the (potentially huge) library layer. */
+/** `GET blobs/<digest>`, tried across every base, fully buffered — a bundle, never the (potentially huge) library layer. A descriptor that names no size is read under `defaultMaxBytes`. */
 export async function fetchBlobBytesByDigest(
   bases: readonly string[],
   descriptor: Descriptor,
   options: RequestOptions,
+  defaultMaxBytes: number = MAX_UNPACKED_BYTES,
 ): Promise<Buffer> {
-  return fetchByDigestAcrossBases(bases, (d) => `/blobs/${d}`, descriptor, `blob ${descriptor.digest}`, MAX_UNPACKED_BYTES, options);
+  return fetchByDigestAcrossBases(bases, (d) => `/blobs/${d}`, descriptor, `blob ${descriptor.digest}`, defaultMaxBytes, options, 'temporary');
+}
+
+/** A bundle's bytes, a signature's or a revocation's, at most `BUNDLE_MAX_BYTES`, from the first base that serves them (`NextBase`, `unserved`). */
+export async function fetchBundleByDigest(bases: readonly string[], descriptor: Descriptor, options: RequestOptions): Promise<Buffer> {
+  if (descriptor.size !== undefined && descriptor.size > BUNDLE_MAX_BYTES) {
+    throw new ArtifactCorruptError(`chtypes: bundle ${descriptor.digest}'s descriptor names ${descriptor.size} bytes, over the ${BUNDLE_MAX_BYTES}-byte bundle cap`);
+  }
+  return fetchByDigestAcrossBases(bases, (d) => `/blobs/${d}`, descriptor, `blob ${descriptor.digest}`, BUNDLE_MAX_BYTES, options, 'unserved');
+}
+
+/** A listed referrer's manifest bytes, from the first base that serves them (`NextBase`, `unserved`). */
+export async function fetchReferrerManifestBytes(bases: readonly string[], digest: string, options: RequestOptions): Promise<Buffer> {
+  return fetchManifestBytesByDigest(bases, { mediaType: MEDIA_TYPE_MANIFEST, digest }, options, 'unserved');
 }
 
 export interface ByteSink {

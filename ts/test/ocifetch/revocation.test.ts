@@ -11,7 +11,7 @@ import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { resetRevocationMemoForTests, setRevocationCheckDeadlineForTests, useFetchV1ForTests, useProdV2ForTests } from '../support/active.js';
-import { ERROR_EXIT_CODES, REVOCATION_CHECK_S } from '../../src/ocifetch/constants.gen.js';
+import { ERROR_EXIT_CODES, RELEASE_KEYS, REVOCATION_CHECK_S } from '../../src/ocifetch/constants.gen.js';
 import { checkInstalled, revocationContext } from '../../src/ocifetch/ensure.js';
 import { ArtifactRevokedError, SourceRetiredError, SourceUnreachableError } from '../../src/ocifetch/errors.js';
 import { goneError } from '../../src/ocifetch/retired.js';
@@ -116,7 +116,8 @@ const RESOLVED = {
   dir: '',
   digests: { manifest: `sha256:${'a'.repeat(64)}`, layer: `sha256:${'b'.repeat(64)}`, bundle: '' },
   predicate: {},
-  signedBy: '',
+  // A signer the contract under test trusts, so the build may be used.
+  signedBy: RELEASE_KEYS[0].keyid,
   source: 'cache',
   alreadyInstalled: true,
   warnings: [],

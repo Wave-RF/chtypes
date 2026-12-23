@@ -39,17 +39,18 @@ fn install_unpacked_is_idempotent() {
     let digest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     let record = sample_record().to_json_bytes().unwrap();
     let mut calls = 0;
-    let dir1 = install_unpacked(&root, digest, |tmp| {
+    let first = install_unpacked(&root, digest, &|_| true, |tmp| {
         calls += 1;
         write_atomic(&tmp.join("verified.json"), &record)
     })
     .unwrap();
-    let dir2 = install_unpacked(&root, digest, |tmp| {
+    let second = install_unpacked(&root, digest, &|_| true, |tmp| {
         calls += 1;
         write_atomic(&tmp.join("verified.json"), &record)
     })
     .unwrap();
-    assert_eq!(dir1, dir2);
+    assert_eq!(first.dir, second.dir);
+    assert!(!first.theirs && second.theirs);
     assert_eq!(calls, 1, "the second install must not re-run build()");
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -104,11 +105,12 @@ fn install_unpacked_replaces_an_unreadable_record() {
     std::fs::write(stale.join("manifest.json"), b"{}").unwrap();
     std::fs::write(stale.join("verified.json"), br#"{"platform":"x"}"#).unwrap();
     let record = sample_record().to_json_bytes().unwrap();
-    let dir = install_unpacked(&root, digest, |tmp| {
+    let dir = install_unpacked(&root, digest, &|_| true, |tmp| {
         write_atomic(&tmp.join("libchtypes.so"), b"abc")?;
         write_atomic(&tmp.join("verified.json"), &record)
     })
-    .unwrap();
+    .unwrap()
+    .dir;
     assert!(read_verified(&dir).unwrap().is_some());
     assert!(!dir.join("manifest.json").exists());
     let _ = std::fs::remove_dir_all(&root);
@@ -124,12 +126,12 @@ fn concurrent_installs_all_succeed_and_leave_one_entry() {
     for _ in 0..10 {
         let root = std::env::temp_dir().join(format!("ocifetch-race-test-{}", unique_suffix()));
         let barrier = std::sync::Barrier::new(16);
-        let results: Vec<Result<PathBuf>> = std::thread::scope(|scope| {
+        let results: Vec<Result<Placed>> = std::thread::scope(|scope| {
             let handles: Vec<_> = (0..16)
                 .map(|_| {
                     scope.spawn(|| {
                         barrier.wait();
-                        install_unpacked(&root, digest, |tmp| {
+                        install_unpacked(&root, digest, &|_| true, |tmp| {
                             write_atomic(&tmp.join("libchtypes.so"), b"abc")?;
                             write_atomic(&tmp.join("verified.json"), &record)
                         })
@@ -140,7 +142,7 @@ fn concurrent_installs_all_succeed_and_leave_one_entry() {
         });
         let want = unpacked_dir(&root, digest).unwrap();
         for r in results {
-            assert_eq!(r.unwrap(), want);
+            assert_eq!(r.unwrap().dir, want);
         }
         assert!(read_verified(&want).unwrap().is_some());
         let left: Vec<_> = std::fs::read_dir(want.parent().unwrap())
@@ -201,12 +203,13 @@ fn a_temporary_directory_another_installer_holds_is_never_shared() {
     std::fs::write(theirs.join("half-written"), b"theirs").unwrap();
     force_suffixes(&["held"]);
     let record = sample_record().to_json_bytes().unwrap();
-    let dir = install_unpacked(&root, digest, |tmp| {
+    let dir = install_unpacked(&root, digest, &|_| true, |tmp| {
         std::fs::write(tmp.join("libchtypes.so"), b"abc")?;
         std::fs::write(tmp.join("verified.json"), &record)?;
         Ok(())
     })
-    .unwrap();
+    .unwrap()
+    .dir;
     assert!(read_verified(&dir).unwrap().is_some());
     assert!(
         !dir.join("half-written").exists(),
@@ -255,16 +258,306 @@ fn an_aside_name_another_installer_holds_is_never_reused() {
     // The temporary directory draws the first name, the aside the second.
     force_suffixes(&["mine", "held"]);
     let record = sample_record().to_json_bytes().unwrap();
-    let dir = install_unpacked(&root, digest, |tmp| {
+    let dir = install_unpacked(&root, digest, &|_| true, |tmp| {
         std::fs::write(tmp.join("libchtypes.so"), b"abc")?;
         std::fs::write(tmp.join("verified.json"), &record)?;
         Ok(())
     })
-    .unwrap();
+    .unwrap()
+    .dir;
     assert!(read_verified(&dir).unwrap().is_some());
     assert!(
         theirs.is_dir(),
         "the other installer's aside directory was taken"
     );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// What an install finds at its destination when it looks: an entry its `keep`
+/// refuses is replaced and one it accepts is kept, at each of the three looks
+/// (before the build, after the rename that could not replace it, and after the
+/// entry was moved aside). The library's bytes say which of the two is there.
+#[test]
+fn an_install_asks_keep_at_every_look() {
+    let digest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let record = |signed_by: &str| {
+        VerifiedRecord {
+            signed_by: signed_by.to_string(),
+            ..sample_record()
+        }
+        .to_json_bytes()
+        .unwrap()
+    };
+    let write = |dir: &Path, library: &[u8], signed_by: &str| {
+        let _ = std::fs::remove_dir_all(dir);
+        write_atomic(&dir.join("libchtypes.so"), library).unwrap();
+        write_atomic(&dir.join("verified.json"), &record(signed_by)).unwrap();
+    };
+    for look in [
+        "before the build",
+        "after the rename",
+        "after the move aside",
+    ] {
+        for (found, want) in [("refused", &b"ours"[..]), ("accepted", b"theirs")] {
+            let root = std::env::temp_dir().join(format!("ocifetch-look-{}", unique_suffix()));
+            let entry = unpacked_dir(&root, digest).unwrap();
+            if look == "before the build" {
+                write(&entry, b"theirs", found);
+            }
+            if look == "after the move aside" {
+                // A foreign directory, so the install goes on to move it, and
+                // another installer's entry in its place just before it does.
+                std::fs::create_dir_all(entry.join("foreign")).unwrap();
+                let found = found.to_string();
+                let mut first = true;
+                BEFORE_MOVE_ASIDE.with(|hook| {
+                    *hook.borrow_mut() = Some(Box::new(move |dest: &Path| {
+                        if std::mem::take(&mut first) {
+                            let _ = std::fs::remove_dir_all(dest);
+                            std::fs::create_dir_all(dest).unwrap();
+                            std::fs::write(dest.join("libchtypes.so"), b"theirs").unwrap();
+                            let record = VerifiedRecord {
+                                signed_by: found.clone(),
+                                ..sample_record()
+                            };
+                            let bytes = record.to_json_bytes().unwrap();
+                            std::fs::write(dest.join("verified.json"), bytes).unwrap();
+                        }
+                    }));
+                });
+            }
+            let dir = install_unpacked(
+                &root,
+                digest,
+                &|existing| existing.signed_by == "accepted",
+                |tmp| {
+                    if look == "after the rename" {
+                        write(&entry, b"theirs", found);
+                    }
+                    write_atomic(&tmp.join("libchtypes.so"), b"ours")?;
+                    write_atomic(&tmp.join("verified.json"), &record("ours"))
+                },
+            )
+            .unwrap()
+            .dir;
+            BEFORE_MOVE_ASIDE.with(|hook| *hook.borrow_mut() = None);
+            assert_eq!(
+                std::fs::read(dir.join("libchtypes.so")).unwrap(),
+                want,
+                "an entry that is {found}, met {look}"
+            );
+            let left: Vec<_> = std::fs::read_dir(entry.parent().unwrap())
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect();
+            assert_eq!(left.len(), 1, "{found}, {look}: {left:?}");
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+}
+
+/// A replaced entry's stored revocation is in the new entry, byte for byte, and
+/// the new entry's own is never overwritten; an entry put back keeps its own.
+#[test]
+fn a_replaced_entrys_revocation_is_carried() {
+    let digest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let name = constants::CACHE_REVOCATION_RECORD;
+    for (ours, want) in [(None, &b"theirs"[..]), (Some(&b"ours"[..]), b"ours")] {
+        let root = std::env::temp_dir().join(format!("ocifetch-carry-{}", unique_suffix()));
+        let entry = unpacked_dir(&root, digest).unwrap();
+        let record = sample_record().to_json_bytes().unwrap();
+        write_atomic(&entry.join("verified.json"), &record).unwrap();
+        write_atomic(&entry.join(name), b"theirs").unwrap();
+        let dir = install_unpacked(&root, digest, &|_| false, |tmp| {
+            if let Some(ours) = ours {
+                write_atomic(&tmp.join(name), ours)?;
+            }
+            write_atomic(&tmp.join("verified.json"), &record)
+        })
+        .unwrap()
+        .dir;
+        assert_eq!(std::fs::read(dir.join(name)).unwrap(), want);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+/// The stored revocation moves with its entry, unread: a directory in its place
+/// is one no reader can read. A plain file where the entry belongs holds none.
+#[test]
+fn an_install_moves_a_revocation_it_cannot_read_and_replaces_a_plain_file() {
+    let digest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let name = constants::CACHE_REVOCATION_RECORD;
+    let record = sample_record().to_json_bytes().unwrap();
+    let root = std::env::temp_dir().join(format!("ocifetch-unread-{}", unique_suffix()));
+    let entry = unpacked_dir(&root, digest).unwrap();
+    let install = || {
+        install_unpacked(&root, digest, &|_| false, |tmp| {
+            write_atomic(&tmp.join("verified.json"), &record)
+        })
+        .unwrap()
+    };
+
+    write_atomic(&entry.join("verified.json"), &record).unwrap();
+    write_atomic(&entry.join(name).join("inside"), b"stored").unwrap();
+    assert_eq!(install().dir, entry);
+    assert_eq!(
+        std::fs::read(entry.join(name).join("inside")).unwrap(),
+        b"stored"
+    );
+
+    std::fs::remove_dir_all(&entry).unwrap();
+    std::fs::write(&entry, b"not a directory").unwrap();
+    assert_eq!(install().dir, entry);
+    assert!(entry.join("verified.json").is_file());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The install takes over the revocation of the entry it moves aside. Another
+/// installer's entry that it keeps gets it, whether that one took the place
+/// first or was itself moved aside and put back.
+#[test]
+fn a_revocation_taken_over_goes_to_the_entry_that_is_kept() {
+    let digest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let name = constants::CACHE_REVOCATION_RECORD;
+    let stands = |signed_by: &str| {
+        VerifiedRecord {
+            signed_by: signed_by.to_string(),
+            ..sample_record()
+        }
+        .to_json_bytes()
+        .unwrap()
+    };
+    // It is kept at the fourth look when it takes the place first, and at the
+    // fifth when an entry to replace stands there until that one is moved.
+    for (put_back, looks) in [(false, 4), (true, 5)] {
+        let root = std::env::temp_dir().join(format!("ocifetch-kept-{}", unique_suffix()));
+        let entry = unpacked_dir(&root, digest).unwrap();
+        write_atomic(&entry.join("verified.json"), &stands("replace")).unwrap();
+        write_atomic(&entry.join(name), b"stored").unwrap();
+        let asked = std::cell::Cell::new(0);
+        let keep = |record: &VerifiedRecord| {
+            asked.set(asked.get() + 1);
+            // The third look is at the entry moved aside: the place is free.
+            if asked.get() == 3 {
+                let next = if put_back { "replace" } else { "keep" };
+                write_atomic(&entry.join("verified.json"), &stands(next)).unwrap();
+            }
+            record.signed_by == "keep"
+        };
+        let moved = std::rc::Rc::new(std::cell::Cell::new(0));
+        let (count, kept) = (moved.clone(), stands("keep"));
+        BEFORE_MOVE_ASIDE.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |dest: &Path| {
+                count.set(count.get() + 1);
+                if count.get() == 2 {
+                    write_atomic(&dest.join("verified.json"), &kept).unwrap();
+                }
+            }));
+        });
+        let placed = install_unpacked(&root, digest, &keep, |tmp| {
+            write_atomic(&tmp.join("verified.json"), &stands("ours"))
+        });
+        BEFORE_MOVE_ASIDE.with(|hook| *hook.borrow_mut() = None);
+        let placed = placed.unwrap();
+        assert!(placed.theirs && placed.record.signed_by == "keep");
+        assert_eq!((asked.get(), moved.get()), (looks, 1 + i32::from(put_back)));
+        assert_eq!(std::fs::read(entry.join(name)).unwrap(), b"stored");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+/// An install that cannot take the stored revocation over fails, and the entry
+/// is back where it was, revocation and all.
+#[cfg(unix)]
+#[test]
+fn an_entry_whose_revocation_cannot_move_is_put_back() {
+    let digest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let name = constants::CACHE_REVOCATION_RECORD;
+    let record = sample_record().to_json_bytes().unwrap();
+    let root = std::env::temp_dir().join(format!("ocifetch-stuck-{}", unique_suffix()));
+    let entry = unpacked_dir(&root, digest).unwrap();
+    write_atomic(&entry.join("verified.json"), &record).unwrap();
+    write_atomic(&entry.join(name), b"stored").unwrap();
+    let staged = std::rc::Rc::new(std::cell::RefCell::new(PathBuf::new()));
+    let src = staged.clone();
+    BEFORE_MOVE_ASIDE.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |_: &Path| {
+            // A link to itself: nothing can be moved into it, whoever is asking.
+            let src = src.borrow();
+            std::fs::remove_dir_all(&*src).unwrap();
+            std::os::unix::fs::symlink(&*src, &*src).unwrap();
+        }));
+    });
+    let result = install_unpacked(&root, digest, &|_| false, |tmp| {
+        *staged.borrow_mut() = tmp.to_path_buf();
+        write_atomic(&tmp.join("verified.json"), &record)
+    });
+    BEFORE_MOVE_ASIDE.with(|hook| *hook.borrow_mut() = None);
+    assert!(result.is_err());
+    assert_eq!(std::fs::read(entry.join(name)).unwrap(), b"stored");
+    assert_eq!(std::fs::read(entry.join("verified.json")).unwrap(), record);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Another installer may be replacing the entry an install left in place: for a
+/// moment the entry is gone. The install waits for it, answers with the record
+/// that is there then, and says the entry is the other installer's.
+#[test]
+fn an_install_reads_back_the_entry_that_is_in_place() {
+    let digest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let ours = sample_record();
+    let signed = VerifiedRecord {
+        signed_by: "other".to_string(),
+        ..ours.clone()
+    };
+    let same_signer = VerifiedRecord {
+        index_digest: Some(format!("sha256:{}", "d".repeat(64))),
+        ..ours.clone()
+    };
+    for (after, theirs) in [
+        (None, false),
+        (Some(&ours), false),
+        (Some(&signed), true),
+        (Some(&same_signer), true),
+    ] {
+        let root = std::env::temp_dir().join(format!("ocifetch-read-back-{}", unique_suffix()));
+        let bytes = after.map(|record| record.to_json_bytes().unwrap());
+        let writer = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let slot = writer.clone();
+        BEFORE_READ_BACK.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |entry: &Path| {
+                let Some(bytes) = bytes.clone() else { return };
+                std::fs::remove_dir_all(entry).unwrap();
+                let entry = entry.to_path_buf();
+                *slot.borrow_mut() = Some(std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(60));
+                    write_atomic(&entry.join("verified.json"), &bytes).unwrap();
+                }));
+            }));
+        });
+        let got = install_unpacked(&root, digest, &|_| true, |tmp| {
+            write_atomic(&tmp.join("verified.json"), &ours.to_json_bytes().unwrap())
+        });
+        BEFORE_READ_BACK.with(|hook| *hook.borrow_mut() = None);
+        if let Some(writer) = writer.borrow_mut().take() {
+            writer.join().unwrap();
+        }
+        let got = got.unwrap();
+        assert_eq!(&got.record, after.unwrap_or(&ours));
+        assert_eq!(got.theirs, theirs, "{after:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // An entry found in place is the other installer's even when its record is
+    // the one this install would have written.
+    let root = std::env::temp_dir().join(format!("ocifetch-read-back-{}", unique_suffix()));
+    let record = ours.to_json_bytes().unwrap();
+    let got = install_unpacked(&root, digest, &|_| true, |tmp| {
+        let entry = unpacked_dir(&root, digest)?;
+        write_atomic(&entry.join("verified.json"), &record)?;
+        write_atomic(&tmp.join("verified.json"), &record)
+    })
+    .unwrap();
+    assert!(got.theirs);
     let _ = std::fs::remove_dir_all(&root);
 }

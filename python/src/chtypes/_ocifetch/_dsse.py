@@ -82,9 +82,15 @@ class SkippedReferrers:
     layer of the bundle media type, or hold no bundle this fetcher reads
     (docs/guides/fetch-v1.md §4). A readable bundle no trusted key signed is
     not counted.
+
+    `unread` is the first lookup that read nothing, of the listing's and of each
+    listed referrer's manifest and bundle: the transport error when no base
+    answered, or the error for bytes that are not the document asked for. While it
+    is set, nobody knows whether a signature verifies.
     """
 
     unreadable: int = 0
+    unread: Exception | None = None
 
 
 def skipped_detail(n: int) -> str:
