@@ -8,6 +8,7 @@ package chtypes
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -48,8 +49,8 @@ func TestMemoryLimitTextIsJudgedByTheLibrary(t *testing.T) {
 				_, eval := filter.Rows(JSONEachRow, body, limit)
 				for call, err := range map[string]error{"row": row, "rows": rows, "insert": insert, "parse_block": block, "filter rows": eval} {
 					var usage *UsageError
-					if !errors.As(err, &usage) {
-						t.Errorf("%s with the limit %q: %v, want a *UsageError", call, text, err)
+					if !errors.As(err, &usage) || !strings.Contains(err.Error(), "memory_limit_bytes") {
+						t.Errorf("%s with the limit %q: %v, want a *UsageError that names the member", call, text, err)
 					}
 				}
 			}

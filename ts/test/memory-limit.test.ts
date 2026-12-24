@@ -34,7 +34,9 @@ describe('a memory limit text is judged by the library', () => {
           'filter rows': () => filter.rows(Format.JSONEachRow, BODY, options),
         };
         for (const [name, call] of Object.entries(calls)) {
-          expect(call, `${name} with the limit ${JSON.stringify(memoryLimitBytes)}`).toThrow(UsageError);
+          const what = `${name} with the limit ${JSON.stringify(memoryLimitBytes)}`;
+          expect(call, what).toThrow(UsageError);
+          expect(call, what).toThrow('memory_limit_bytes');
         }
       }
 

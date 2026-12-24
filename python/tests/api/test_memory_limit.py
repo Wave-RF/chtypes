@@ -42,7 +42,7 @@ def test_a_memory_limit_text_is_judged_by_the_library(line: str) -> None:
                 "filter rows": partial(rows_filter.rows, *json_rows, memory_limit_bytes=text),
             }
             for name, call in calls.items():
-                with pytest.raises(UsageError):
+                with pytest.raises(UsageError, match="memory_limit_bytes"):
                     call()
                     pytest.fail(f"{name} took the limit {text!r}")
 

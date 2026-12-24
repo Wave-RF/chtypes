@@ -67,7 +67,7 @@ fn a_memory_limit_text_is_judged_by_the_library() {
                 ("filter rows", filter.rows(JSON, BODY, &eval).map(drop)),
             ] {
                 assert!(
-                    matches!(got, Err(Error::Usage(_))),
+                    matches!(&got, Err(e @ Error::Usage(_)) if e.to_string().contains("memory_limit_bytes")),
                     "{line}: {call} with the limit {text:?}: {got:?}"
                 );
             }

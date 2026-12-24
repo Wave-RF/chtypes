@@ -354,9 +354,6 @@ func TestMemberParityOptions(t *testing.T) {
 	}
 }
 
-// An option the binding has no name for never replaces one the call sets itself:
-// over every member of every options document, in both orders, the clash is a
-// *UsageError, and the same key alone still goes through.
 // describedMembers lists, as "document.member", every member of every document
 // spec/abi-v2/abi.json marks as an options document.
 func describedMembers(t *testing.T) []string {
@@ -391,6 +388,9 @@ func describedMembers(t *testing.T) []string {
 	return out
 }
 
+// An option the binding has no name for never replaces one the call sets itself:
+// over every member of every options document, in both orders, the clash is a
+// *UsageError, and the same key alone still goes through.
 func TestExtraMemberNeverReplacesTheCallsOwn(t *testing.T) {
 	f := loadMemberFixture(t)
 	tried := map[string]bool{}
