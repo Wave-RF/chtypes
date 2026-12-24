@@ -1,8 +1,8 @@
 """Ed25519 signature VERIFICATION, pure Python, verify-only (RFC 8032 §5.1).
 
-The standard library has no ed25519, and this binding is zero-dependency on
-purpose, so the release signature over each platform manifest's signed
-statement (docs/guides/fetch-v1.md §4) is checked here with Python integers
+The standard library has no ed25519, so the release signature over each
+platform manifest's signed statement (docs/guides/fetch-v1.md §4) is checked
+here, with no import outside the standard library, with Python integers
 over the twisted Edwards curve, exactly as RFC 8032 spells it: point decoding
 with the sign-bit recovery, extended coordinates for the group law, and the
 ``[S]B = R + [k]A`` equation.

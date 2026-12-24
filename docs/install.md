@@ -30,7 +30,7 @@ uv pip install chtypes    # in a bare venv
 pip install chtypes       # anywhere else
 ```
 
-Python 3.11 or newer. The binding is stdlib `ctypes`, with no build step and no compiler. On Python before 3.14 it pulls in one dependency, `backports.zstd`, for the artifact's zstd layer.
+Python 3.11 or newer. The binding is stdlib `ctypes`, with no build step and no compiler. It depends on `cryptography` 48 or later, for the composite (post-quantum) signature check, which no channel uses yet, and on Python before 3.14 also on `backports.zstd`, for the artifact's zstd layer. Both have prebuilt wheels for every platform the artifacts are published for.
 
 </details>
 

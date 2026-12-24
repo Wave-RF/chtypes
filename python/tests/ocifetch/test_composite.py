@@ -1,0 +1,151 @@
+"""The composite signature check against RFC 10073's own vector, the shared case
+table (tests/fixtures/signature-v2/cases.json) and Wycheproof's ML-DSA-65 file.
+Each reader counts what it ran: a run that accepts nothing proves nothing about
+its refusals."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from chtypes import _ed25519
+from chtypes._ocifetch import _composite
+from chtypes._ocifetch import _constants as C
+from chtypes._ocifetch._composite import (
+    CompositeUnavailableError,
+    require_composite,
+    verify_composite,
+)
+
+DIR = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "signature-v2"
+
+
+def _read(name: str) -> dict:
+    path = DIR / name
+    if not path.is_file():
+        reason = f"the signature fixtures are not beside this checkout ({path})"
+        if os.environ.get("CHTYPES_REQUIRE_FIXTURES") == "1":
+            pytest.fail(f"CHTYPES_REQUIRE_FIXTURES=1: {reason}")
+        pytest.skip(f"SKIPPED: {reason}")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_the_rfc_vector() -> None:
+    doc = _read("vectors/rfc10073-mldsa65-ed25519.json")
+    (vector,) = doc["tests"]
+    message, context = base64.b64decode(doc["m"]), base64.b64decode(doc["ctx"])
+    key = base64.b64decode(vector["pk"])
+    with_context = base64.b64decode(vector["sWithContext"])
+    assert verify_composite(key, message, base64.b64decode(vector["s"])) is True
+    assert verify_composite(key, message, with_context) is False
+    # The control: that second signature is a real one, under its own context.
+    label = C.MLDSA65_ED25519_SHA512_LABEL.encode()
+    framed = (
+        C.MLDSA65_ED25519_SHA512_PREFIX.encode()
+        + label
+        + bytes([len(context)])
+        + context
+        + hashlib.sha512(message).digest()
+    )
+    assert _composite._verify_mldsa65(key[:1952], framed, with_context[:3309], label) is True
+    assert _ed25519.verify(key[1952:], framed, with_context[3309:]) is True
+
+
+def test_the_shared_cases() -> None:
+    doc = _read("cases.json")
+    assert doc["algorithm"] == C.SIGNATURE_ALGORITHM_MLDSA65_ED25519_SHA512
+    got = {
+        c["name"]: verify_composite(
+            *(base64.b64decode(c[k]) for k in ("public_key", "message", "signature"))
+        )
+        for c in doc["cases"]
+    }
+    assert got == {c["name"]: c["verifies"] for c in doc["cases"]}
+    accepted = sum(got.values())
+    assert (len(got), accepted, len(got) - accepted) == (30, 3, 27)
+
+
+def test_wycheproof_mldsa65() -> None:
+    doc = _read("vectors/wycheproof-mldsa-65-verify.json")
+    accepted = refused = 0
+    wrong = []
+    for group in doc["testGroups"]:
+        key = bytes.fromhex(group["publicKey"])
+        for case in group["tests"]:
+            context = bytes.fromhex(case.get("ctx", ""))
+            args = (key, bytes.fromhex(case["msg"]), bytes.fromhex(case["sig"]), context)
+            if len(context) > 255:
+                # Not a context any caller here can pass: the library refuses it by name.
+                with pytest.raises(ValueError, match="(?i)context"):
+                    _composite._verify_mldsa65(*args)
+                ok = False
+            else:
+                ok = _composite._verify_mldsa65(*args)
+            if ok != (case["result"] == "valid"):
+                wrong.append((case["tcId"], case["comment"], ok))
+            accepted, refused = accepted + ok, refused + (not ok)
+    assert wrong == []
+    assert (doc["numberOfTests"], accepted, refused) == (210, 79, 131)
+
+
+@pytest.fixture
+def unchecked(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The state of a process that has not verified the known answer yet."""
+    monkeypatch.setattr(_composite, "_checked", False)
+
+
+def test_a_library_without_mldsa65_is_a_configuration_error(
+    unchecked: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cryptography.exceptions import UnsupportedAlgorithm
+    from cryptography.hazmat.primitives.asymmetric import mldsa
+
+    class Unsupported:
+        @staticmethod
+        def from_public_bytes(data: bytes) -> object:
+            raise UnsupportedAlgorithm("ML-DSA-65 is not supported by this backend.")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(mldsa, "MLDSA65PublicKey", Unsupported)
+        for _ in range(2):  # a failure is not remembered as an answer
+            with pytest.raises(CompositeUnavailableError, match="no ML-DSA-65.*48.0.0 or later"):
+                verify_composite(b"", b"", b"")
+        monkeypatch.setattr(_composite, "_checked", True)
+        with pytest.raises(CompositeUnavailableError):  # after a pass too
+            verify_composite(bytes(1984), b"", bytes(3373))
+    monkeypatch.setattr(_composite, "_checked", False)
+    require_composite()
+    assert _composite._checked is True
+
+
+def test_a_missing_library_is_a_configuration_error(
+    unchecked: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(sys.modules, "cryptography.hazmat.primitives.asymmetric.mldsa", None)
+    monkeypatch.delattr("cryptography.hazmat.primitives.asymmetric.mldsa", raising=False)
+    with pytest.raises(CompositeUnavailableError, match="does not import"):
+        require_composite()
+
+
+def test_a_known_answer_that_does_not_verify_is_a_configuration_error(
+    unchecked: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(C, "MLDSA65_ED25519_SHA512_KNOWN_ANSWER_MESSAGE_HEX", "00")
+    for _ in range(2):
+        with pytest.raises(CompositeUnavailableError, match="known answer does not verify"):
+            require_composite()
+
+
+def test_importing_chtypes_does_not_import_cryptography() -> None:
+    code = (
+        "import sys, chtypes, chtypes._ocifetch._composite;"
+        "sys.exit(any(m.split('.')[0] == 'cryptography' for m in sys.modules))"
+    )
+    assert subprocess.run([sys.executable, "-c", code], check=False).returncode == 0
