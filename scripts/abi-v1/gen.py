@@ -986,7 +986,7 @@ def _selftest_v2() -> list[str]:
         plant("a rule dropped", lambda w: _edit(w / docs, "(r4)", "(rX)", count=99), "does not state (r4)")
 
         # (r1) a growable function takes exactly one options document, a
-        # function not marked growable takes none, and every input document is
+        # function not marked growable takes no options document, and every input document is
         # a JSON object that closes every object and is taken by a function.
         def drop_param(fn_name: str, param: str):
             def mutate(d: dict) -> None:
@@ -1004,21 +1004,26 @@ def _selftest_v2() -> list[str]:
         )
         plant(
             "(r1) a growable function with two options documents",
-            lambda w: _json_edit(w / abi, lambda d: d["inputs"]["server_profile"].update(options=True)),
-            "function chs_server_create: is marked `growable`, so (r1) it takes exactly one options document "
+            lambda w: _json_edit(
+                w / abi,
+                lambda d: _fn_entry(d, "chs_schema_create")["params"].append(
+                    {"name": "more", "kind": "bytes_in", "content": "input:filter_options"}
+                ),
+            ),
+            "function chs_schema_create: is marked `growable`, so (r1) it takes exactly one options document "
             "(a bytes_in parameter whose content is input:<name>, naming an `inputs` entry with `options` true); "
-            "it takes 2: profile (input:server_profile), options (input:server_options)",
+            "it takes 2: options (input:schema_options), more (input:filter_options)",
         )
         plant(
-            "(r1) a function not marked growable that takes an input document",
+            "(r1) a function not marked growable that takes an options document",
             lambda w: _json_edit(w / abi, lambda d: _fn_entry(d, "chs_schema_create").pop("growable")),
-            "function chs_schema_create: takes the input document 'schema_options' (parameter 'options') but is "
+            "function chs_schema_create: takes the options document 'schema_options' (parameter 'options') but is "
             "not marked `growable`",
         )
         plant(
             "(r1) an options document that does not close its object",
-            lambda w: _json_edit(w / abi, lambda d: d["inputs"]["server_options"]["schema"].pop("additionalProperties")),
-            "inputs.server_options.schema does not close its object",
+            lambda w: _json_edit(w / abi, lambda d: d["inputs"]["filter_options"]["schema"].pop("additionalProperties")),
+            "inputs.filter_options.schema does not close its object",
         )
         plant(
             "(r1) an open object nested in an input document",
@@ -1038,8 +1043,26 @@ def _selftest_v2() -> list[str]:
         )
         plant(
             "(r1) an input document that is not a JSON object",
-            lambda w: _json_edit(w / abi, lambda d: d["inputs"]["server_options"].update(schema={"type": "string"})),
-            "inputs.server_options.schema is not an object schema; (r1) an input document is a JSON object",
+            lambda w: _json_edit(w / abi, lambda d: d["inputs"]["filter_options"].update(schema={"type": "string"})),
+            "inputs.filter_options.schema is not an object schema; (r1) an input document is a JSON object",
+        )
+
+        def fixed_purpose(w: Path) -> None:
+            def mutate(d: dict) -> None:
+                drop_param("chs_schema_create", "options")(d)
+                f = _fn_entry(d, "chs_schema_create")
+                f.pop("growable")
+                f["params"].insert(1, {"name": "profile", "kind": "bytes_in", "content": "input:server_profile"})
+                del d["inputs"]["schema_options"]
+
+            _json_edit(w / abi, mutate)
+            _drop_section(w / docs, "input:schema_options")
+
+        plant(
+            "(r1) the positive control: a function not marked growable takes a document of fixed purpose",
+            fixed_purpose,
+            None,
+            (("--major", "2", "--write"), ("--major", "2", "--check")),
         )
 
         def orphan(w: Path) -> None:
