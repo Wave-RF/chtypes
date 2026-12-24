@@ -19,6 +19,10 @@ A consumer that receives a decline can map it to its documented cause: what trig
 | `retirement`  | `none` (a permanent rule), or the condition under which the entry goes away, such as a line leaving the supported set or a new filter path shipping                                                                                                                                  |
 | `description` | why the library declines it and what a caller can do                                                                                                                                                                                                                                 |
 
+## The ids the text names
+
+`check-declines.py --check` also reads `spec/abi-v2/docs.md`: every decline id it names is an entry of `declines.json`, or is listed in `awaited.json`. That file holds the ids that the text defines and the producer has not added yet, each with its class, the calls that return it, a public issue and why. An entry leaves it with the copy that brings the id, and none may be left when the description is locked.
+
 ## The classes
 
 - `decline`: the library cannot answer the WHERE for these rows, so every row of the evaluation is declined (`d`), because the server's own result cannot be reproduced.

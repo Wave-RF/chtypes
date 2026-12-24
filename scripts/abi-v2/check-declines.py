@@ -23,6 +23,13 @@ Rules (each has a planted case in --selftest):
               path, the private repository's name, a private notes path or
               "#<digit>" (JSON strings and the README)
   table       the README's sha256 line disagrees with the file
+  prose       docs.md names an id that the catalog lacks. Every hyphenated name
+              in backticks is taken for an id, unless abi.json lists it as a
+              value or NOT_IDS does. awaited.json excuses an id that the
+              producer still has to add, with a public issue
+  awaited     an awaited.json entry whose id the catalog has, one that docs.md
+              doesn't name, one with a missing field, or any entry once
+              abi.json is `locked`
 
 Python standard library only.
 """
@@ -47,6 +54,10 @@ CLASSES = frozenset(
 FIELDS = ("id", "class", "trigger", "code", "lines", "paths", "retirement", "description")
 # Built from parts so this file does not itself spell a private name (lint-public).
 PRIVATE = re.compile("|".join(["ci" + "/steps", "chtypes" + "-core", "notes" + "/", "#[0-9]"]))
+# Hyphenated names in docs.md that are neither ids nor values that abi.json lists.
+NOT_IDS = frozenset({"cache-record-foreign-schema2", "filter-observable", "result-truncate", "sha256-first16hex", "v1-abi"})
+NAMED = re.compile(r"`([a-z0-9]+(?:-[a-z0-9]+)+)`")
+AWAITED_FIELDS = {"id", "class", "paths", "issue", "why"}
 ROW = re.compile(r"^- `declines\.json`: `([0-9a-f]{64})`$")
 
 
@@ -112,6 +123,34 @@ def check(raw: bytes, readme: str) -> list[str]:
     return out
 
 
+def check_prose(ids: set[str], docs: str, abi: dict, awaited: list[dict]) -> list[str]:
+    """The ids that docs.md names against the catalog's and the awaited ones."""
+    named = set(NAMED.findall(docs))
+    waiting = {e.get("id") for e in awaited}
+    known = ids | waiting | NOT_IDS | {s for s in strings(abi) if "-" in s}
+    out = [f"docs.md: `{n}` is no id of the catalog and no value of abi.json (prose)" for n in sorted(named - known)]
+    for e in awaited:
+        who = e.get("id")
+        if set(e) != AWAITED_FIELDS or not isinstance(e.get("issue"), int):
+            out.append(f"awaited.json: {who}: wants the fields {sorted(AWAITED_FIELDS)}, the issue a number (awaited)")
+        if who in ids:
+            out.append(f"awaited.json: the catalog has {who}; remove the entry (awaited)")
+        if who not in named:
+            out.append(f"awaited.json: docs.md doesn't name {who} (awaited)")
+        if abi.get("stability") == "locked":
+            out.append(f"awaited.json: {who} is still missing, and abi.json is locked (awaited)")
+    return out
+
+
+def load_prose() -> tuple[str, dict, list[dict]]:
+    spec = DIR.parent
+    return (
+        (spec / "docs.md").read_text(encoding="utf-8"),
+        json.loads((spec / "abi.json").read_text(encoding="utf-8")),
+        json.loads((DIR / "awaited.json").read_text(encoding="utf-8")),
+    )
+
+
 def load(directory: Path) -> tuple[bytes, str]:
     f, rd = directory / NAME, directory / "README.md"
     return (f.read_bytes() if f.exists() else b""), (rd.read_text() if rd.exists() else "")
@@ -168,11 +207,33 @@ def selftest() -> int:
     if not any("(private)" in p for p in check(raw, readme + "\nsee notes/x\n")):
         fails.append("planted case 'private string in README': rule private did not fire")
 
+    ids = {e["id"] for e in json.loads(raw)["declines"]}
+    docs, abi, awaited = load_prose()
+    base = check_prose(ids, docs, abi, awaited)
+    if base:
+        fails.append(f"positive control: docs.md as committed is not clean: {base[:3]}")
+
+    def prose(name: str, rule: str, ids=ids, docs=docs, abi=abi, awaited=awaited):
+        nonlocal planted
+        planted += 1
+        probs = check_prose(ids, docs, abi, awaited)
+        if not any(f"({rule})" in p for p in probs):
+            fails.append(f"planted case {name!r}: rule {rule} did not fire; got {probs[:3]}")
+
+    extra = {"id": "made-up-id", "class": "row-decline", "paths": [], "issue": 1, "why": "x"}
+    prose("a made-up id in docs.md", "prose", docs=docs + "\nDeclined with `made-up-id`.\n")
+    prose("an id the catalog lost", "prose", ids=ids - {"call-memory-budget"})
+    prose("an id nobody awaits any more", "prose", awaited=[])
+    prose("an awaited id the catalog has", "awaited", ids=ids | {awaited[0]["id"]} if awaited else ids, awaited=awaited or [extra])
+    prose("an awaited id docs.md doesn't name", "awaited", awaited=[*awaited, extra])
+    prose("an awaited id with no issue", "awaited", awaited=[{**extra, "issue": None}], docs=docs + "`made-up-id`")
+    prose("an awaited id at the lock", "awaited", awaited=[extra], abi={**abi, "stability": "locked"}, docs=docs + "`made-up-id`")
+
     if fails:
         for f in fails:
             print("SELFTEST FAIL:", f, file=sys.stderr)
         return 1
-    print(f"check-declines selftest: ok ({planted} planted cases, 3 positive controls, every rule fired)")
+    print(f"check-declines selftest: ok ({planted} planted cases, 4 positive controls, every rule fired)")
     return 0
 
 
@@ -185,6 +246,8 @@ def main(argv: list[str]) -> int:
         return 0
     if argv == ["--check"]:
         probs = check(raw, readme)
+        if not probs:
+            probs = check_prose({e["id"] for e in json.loads(raw)["declines"]}, *load_prose())
         for p in probs:
             print("FAIL:", p, file=sys.stderr)
         if probs:
