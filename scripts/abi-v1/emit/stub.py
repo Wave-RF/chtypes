@@ -1297,6 +1297,30 @@ def _status_injection(fn) -> list[str]:
     ]
 
 
+def _server_decline(model, fn) -> list[str]:
+    """The crash breaker's decline as a binding's public call sees it: a profile
+    document cannot begin `!S:`, so the timezone `!crash-previously` asks for
+    CHS_DECLINED with the reason id `vendored-crash-previously`."""
+    if fn.name != "chs_server_create" or not _has_cancel(model):
+        return []
+    profile = fn.params[0].name
+    doc = _c_str('{"timezone":"!crash-previously"}')
+    return [
+        "    {",
+        f"        static const char want[] = {doc}, reason[] = \"vendored-crash-previously\";",
+        '        static const char msg[] = "stub: this profile ended an earlier process of this build";',
+        f"        if ({profile}_len == sizeof(want) - 1 && memcmp({profile}, want, sizeof(want) - 1) == 0) {{",
+        '            chs_error *e = chs_stub_make_error(CHS_DECLINED, 0, "", 0, msg, sizeof(msg) - 1);',
+        "            e->reason = (char *) malloc(sizeof(reason) - 1);",
+        "            memcpy(e->reason, reason, sizeof(reason) - 1);",
+        "            e->reason_len = sizeof(reason) - 1;",
+        "            chs_stub_set_err(err, e);",
+        "            return CHS_DECLINED;",
+        "        }",
+        "    }",
+    ]
+
+
 def _one_create(fn) -> list[str]:
     """The stub's stand-in for the one-CREATE rule (_stubshared.ONE_CREATE):
     after the input checks and any status injection, a `;` followed by
@@ -1856,6 +1880,7 @@ def _gen_generic(model, fn) -> str:
     body += [f"    (void) {cp.name};" for cp in fn.c_params]
     body += _input_checks(model, fn)
     body += _status_injection(fn)
+    body += _server_decline(model, fn)
     body += _input_documents(model, fn)
     body += _cancel(model, fn)
     body += _cancel_probe(model, fn)

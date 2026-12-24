@@ -13,7 +13,7 @@
 //! back for a refusal, read the raw document and the raw bytes. Both documents
 //! of every case go through this crate's real decoders (`decode::batch` and
 //! `decode::insert_result`), so a case proves the decoders as well as the
-//! rule. Each case carries its expected result; the fixture's 35 planted reds
+//! rule. Each case carries its expected result; the fixture's 41 planted reds
 //! and its exception keep the gate honest: a rule that cannot fire fails here.
 //!
 //! This is a unit test of the crate (src/lib.rs declares it with `#[path]`)
@@ -88,7 +88,8 @@ fn line_count(bytes: &[u8]) -> usize {
 }
 
 /// The projection rule, in `check-insert-projection.py`'s order. `format` is
-/// the output format (`None` for NONE).
+/// the output format (`None` for NONE), `facts` the case's one thing about the
+/// server that neither document says.
 fn evaluate(
     batch: &BatchResult,
     ins: &InsertResult,
@@ -96,32 +97,63 @@ fn evaluate(
     raw_ins: &Json,
     out: Option<&[u8]>,
     format: Option<Format>,
+    facts: &Json,
 ) -> Projection {
     let verdicts: Vec<Option<&Verdict>> = batch.rows.iter().map(|r| r.verdict.as_ref()).collect();
     let exp = batch.payload.as_deref();
     let filtered = batch_filtered(batch);
 
-    // e_row_rejects
-    if batch.outcome == Outcome::Accepted && verdicts.contains(&Some(&Verdict::Error)) {
-        let first = batch
-            .rows
-            .iter()
-            .find(|r| r.verdict == Some(Verdict::Error))
-            .expect("an e verdict was just seen");
-        let ok = ins.outcome == Outcome::Rejected
-            && ins.err_code == first.verdict_code
-            && ins.err_msg == first.verdict_err
-            && ins.refused_at == Some(RefusalSite::Where)
+    // partition_count is 0 on a rejected insert when the batch carries it.
+    let rejected = ins.outcome == Outcome::Rejected;
+    let partitions_ok =
+        ins.partition_count == batch.partition_count.map(|n| if rejected { 0 } else { n });
+
+    // e_row_rejects, where_before_later_steps, where_block_throw: the call is
+    // rejected with the throw's own code and err, and carries no row's result.
+    let accepted = batch.outcome == Outcome::Accepted;
+    let first = batch
+        .rows
+        .iter()
+        .find(|r| r.verdict == Some(Verdict::Error))
+        .filter(|_| accepted || facts["refused_after_where"] == true);
+    let throw = match (facts.get("block_throw"), first) {
+        (Some(b), _) => Some((
+            "where_block_throw",
+            b["code"].as_i64().expect("block_throw.code"),
+            b["err"].as_str().expect("block_throw.err").as_bytes(),
+        )),
+        (None, Some(row)) => Some((
+            if accepted {
+                "e_row_rejects"
+            } else {
+                "where_before_later_steps"
+            },
+            i64::from(row.verdict_code),
+            row.verdict_err.as_ref(),
+        )),
+        (None, None) => None,
+    };
+    if let Some((rule, code, err)) = throw {
+        let site = match facts["site_without_filter"].as_str() {
+            Some("row") => RefusalSite::Row,
+            Some("body_step") => RefusalSite::BodyStep,
+            _ => RefusalSite::Where,
+        };
+        let ok = rejected
+            && i64::from(ins.err_code) == code
+            && AsRef::<[u8]>::as_ref(&ins.err_msg) == err
+            && ins.refused_at == Some(site)
             && ins.rows_passed == Some(0)
             && ins.rows_cut == Some(0)
             && ins.rows_undecided == Some(0)
             && is_empty_map(&ins.rows_undecided_reasons)
-            && ins.rows_read == batch.rows_read
+            && (rule != "e_row_rejects" || ins.rows_read == batch.rows_read)
+            && partitions_ok
             && out.is_none();
         return if ok {
             Projection::Equal
         } else {
-            Projection::Violates("e_row_rejects")
+            Projection::Violates(rule)
         };
     }
 
@@ -168,7 +200,7 @@ fn evaluate(
         && batch.rows_skipped == ins.rows_skipped
         && batch.unsupported_settings == ins.unsupported_settings
         && batch.framing == ins.framing
-        && batch.partition_count == ins.partition_count
+        && partitions_ok
         && replaced(batch.export_columns == ins.export_columns)
         && replaced(filtered.then_some(batch.rows_passed) == ins.rows_passed)
         && replaced(filtered.then_some(batch.rows_cut) == ins.rows_cut);
@@ -386,6 +418,7 @@ fn every_case_of_the_shared_fixture_gives_its_expected_projection_result() {
             &case["insert"],
             b64(case, "insert_rows_b64").as_deref(),
             format_of(case["output_format"].as_str().unwrap()),
+            &case["facts"],
         );
         // The cross-binding check: this binding's decoder reads the map the
         // fixture writes, exactly, an absent member as `None` and `{}` as an

@@ -197,6 +197,7 @@ github.com/wave-rf/chtypes/go/v2/chtypes TestStubInsertFilterIsNullableOnTheWire
 github.com/wave-rf/chtypes/go/v2/chtypes TestStubInsertFormatsReachTheABI
 github.com/wave-rf/chtypes/go/v2/chtypes TestStubInsertOptionsSettingsColumnsReachTheABI
 github.com/wave-rf/chtypes/go/v2/chtypes TestStubNewServerAndCloseTwice
+github.com/wave-rf/chtypes/go/v2/chtypes TestStubNewServerDeclinesAProfileThatEndedAProcess
 github.com/wave-rf/chtypes/go/v2/chtypes TestStubNullInput
 github.com/wave-rf/chtypes/go/v2/chtypes TestStubOnServerPassesTheHandle
 github.com/wave-rf/chtypes/go/v2/chtypes TestStubOpenAndBuildInfo

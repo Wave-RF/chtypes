@@ -116,6 +116,24 @@ func TestStubServerProfileIsTheDescriptionsDocument(t *testing.T) {
 	_ = srv.Close()
 }
 
+// TestStubNewServerDeclinesAProfileThatEndedAProcess: the library declines a
+// profile that ended an earlier process of the same build, and the decline
+// reaches the caller as a decline, with its reason, and leaves no handle.
+func TestStubNewServerDeclinesAProfileThatEndedAProcess(t *testing.T) {
+	lib := openStub(t, "ok")
+	srv, err := lib.NewServer(ServerProfile{Timezone: "!crash-previously"})
+	var ue *UnsupportedError
+	if srv != nil || !errors.As(err, &ue) {
+		t.Fatalf("NewServer = %v, %T, want no server and an *UnsupportedError", srv, err)
+	}
+	if ue.Reason != "vendored-crash-previously" || ue.ChCode != 0 {
+		t.Errorf("reason %q, code %d", ue.Reason, ue.ChCode)
+	}
+	if n := liveServers(t, lib); n != 0 {
+		t.Errorf("%d live server(s) after the decline", n)
+	}
+}
+
 func TestStubNewServerAndCloseTwice(t *testing.T) {
 	lib := openStub(t, "ok")
 	srv, err := lib.NewServer(ServerProfile{Timezone: "UTC"})

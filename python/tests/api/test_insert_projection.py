@@ -35,6 +35,8 @@ needs_fixture = pytest.mark.skipif(
 
 RULES = (
     "e_row_rejects",
+    "where_before_later_steps",
+    "where_block_throw",
     "export_decline_is_call_decline",
     "shared_members",
     "counts",
@@ -64,6 +66,7 @@ def first_violation(
     out_format: str,
     raw_insert: dict,
     out: bytes | None,
+    facts: dict,
 ):
     """("equal", None), ("exception", name) or ("violates", rule).
 
@@ -78,22 +81,36 @@ def first_violation(
     # rows' verdicts (present exactly with a filter) and from a nonzero count.
     filtered = any(v is not None for v in verdicts) or batch.rows_passed > 0 or batch.rows_cut > 0
 
-    if batch.outcome == Outcome.ACCEPTED and Verdict.ERROR in verdicts:
+    # partition_count is 0 on a rejected insert when the batch carries it.
+    want_partitions = batch.partition_count
+    if want_partitions is not None and ins.outcome == Outcome.REJECTED:
+        want_partitions = 0
+    partitions_ok = ins.partition_count == want_partitions
+
+    # The three throws: the call is rejected with the throw's own code and err.
+    rule = throw = None
+    if "block_throw" in facts:
+        rule = "where_block_throw"
+        throw = (facts["block_throw"]["code"], facts["block_throw"]["err"].encode())
+    elif Verdict.ERROR in verdicts and (
+        batch.outcome == Outcome.ACCEPTED or facts.get("refused_after_where")
+    ):
         first = rows[verdicts.index(Verdict.ERROR)]
-        if not (
+        accepted = batch.outcome == Outcome.ACCEPTED
+        rule = "e_row_rejects" if accepted else "where_before_later_steps"
+        throw = (first.verdict_code, first.verdict_err)
+    if rule is not None:
+        good = (
             ins.outcome == Outcome.REJECTED
-            and ins.err_code == first.verdict_code
-            and ins.err_msg == first.verdict_err
-            and ins.refused_at == RefusalSite.WHERE
-            and ins.rows_passed == 0
-            and ins.rows_cut == 0
-            and ins.rows_undecided == 0
+            and (ins.err_code, ins.err_msg) == throw
+            and ins.refused_at == RefusalSite(facts.get("site_without_filter", "where"))
+            and (ins.rows_passed, ins.rows_cut, ins.rows_undecided) == (0, 0, 0)
             and _is_empty_map(ins.rows_undecided_reasons)
-            and ins.rows_read == batch.rows_read
+            and (rule != "e_row_rejects" or ins.rows_read == batch.rows_read)
+            and partitions_ok
             and out is None
-        ):
-            return "violates", "e_row_rejects"
-        return "equal", None
+        )
+        return ("equal", None) if good else ("violates", rule)
 
     declined = batch.outcome == Outcome.ACCEPTED and (
         batch.export_declined != b"" or batch.export_declined_reason is not None
@@ -149,9 +166,8 @@ def first_violation(
         (batch.rows_skipped, ins.rows_skipped),
         (batch.unsupported_settings, ins.unsupported_settings),
         (batch.framing, ins.framing),
-        (batch.partition_count, ins.partition_count),
     )
-    if any(a != b for a, b in shared):
+    if not partitions_ok or any(a != b for a, b in shared):
         return "violates", "shared_members"
 
     t = verdicts.count(Verdict.TRUE)
@@ -231,18 +247,23 @@ def decode_case(case: dict):
 def verdict(case: dict):
     batch, ins = decode_case(case)
     return first_violation(
-        batch, ins, case["output_format"], case["insert"], _b64(case, "insert_rows_b64")
+        batch,
+        ins,
+        case["output_format"],
+        case["insert"],
+        _b64(case, "insert_rows_b64"),
+        case.get("facts", {}),
     )
 
 
 @needs_fixture
 def test_the_fixture_is_the_shape_this_gate_expects() -> None:
-    assert sum(c["expect"] == "equal" for c in CASES) == 21
+    assert sum(c["expect"] == "equal" for c in CASES) == 28
     assert sum(isinstance(c["expect"], dict) and "exception" in c["expect"] for c in CASES) == 1
     for rule in RULES:
         assert any(c["expect"] == {"violates": rule} for c in CASES), rule
     assert any(c["expect"] == {"exception": "generator_draw"} for c in CASES)
-    assert sum(isinstance(c["expect"], dict) and "violates" in c["expect"] for c in CASES) == 35
+    assert sum(isinstance(c["expect"], dict) and "violates" in c["expect"] for c in CASES) == 41
 
 
 @needs_fixture
@@ -316,7 +337,7 @@ def test_the_fixture_gate_ran_cases() -> None:
                 f"CHTYPES_REQUIRE_FIXTURES=1 and the insert-projection fixture is absent: {FIXTURE}"
             )
         pytest.skip(f"insert-projection fixture absent ({FIXTURE}): not a full-repository tree")
-    assert len(CASES) == 57
+    assert len(CASES) == 70
 
 
 def _decode_reasons(extra: str):

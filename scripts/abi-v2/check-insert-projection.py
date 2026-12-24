@@ -13,16 +13,27 @@ and mirror the rule names below.
 
 A case: id, output_format (a chs_format name, or NONE), batch, batch_export_b64
 (null when no export ran), insert, insert_rows_b64 (null when no output), expect:
-"equal", {"exception": "<name>"} or {"violates": "<rule>"}.
+"equal", {"exception": "<name>"} or {"violates": "<rule>"}. An optional `facts`
+holds one thing about the server that neither document says:
+  site_without_filter  the first e row's failure was not the WHERE's own, and
+                       this is the refused_at the body gets without a filter
+  refused_after_where  true: the step that refused the batch runs after the WHERE
+  block_throw          {code, err}: the WHERE threw for the block, on no single row
 
 Rules, checked in this order (the first that fails is the answer):
   e_row_rejects    a batch with an `e` verdict (outcome accepted): the insert is
                    rejected with the FIRST e row's code and err, refused_at
-                   `where` (the INSERT's WHERE threw on a row; never `row`,
-                   which is the body's parse), rows_passed, rows_cut and
+                   `where` (the INSERT's WHERE threw; never `row`, unless
+                   site_without_filter says so), rows_passed, rows_cut and
                    rows_undecided 0,
                    rows_undecided_reasons {}, rows_read the batch's, and no
-                   output
+                   output; partition_count as in shared_members
+  where_before_later_steps
+                   a batch refused after the WHERE that has an `e` verdict: the
+                   same as e_row_rejects, but rows_read is not compared
+  where_block_throw
+                   block_throw: the insert is rejected at `where` with that code
+                   and err, and the rest is as in where_before_later_steps
   export_decline_is_call_decline
                    a batch that is accepted with `export_declined` R (reason id
                    I): the insert is `unsupported`, reason I, code -2, refused_at
@@ -34,7 +45,8 @@ Rules, checked in this order (the first that fails is the answer):
   shared_members   every member both documents may carry is equal, absent where
                    absent (outcome, code, reason, refused_at, export_columns,
                    rows_passed and rows_cut are skipped under a declined output); an insert never carries
-                   export_declined or export_declined_reason
+                   export_declined or export_declined_reason. partition_count
+                   is 0 on a rejected insert when the batch carries it
   counts           rows_passed = #t, rows_cut = #f + #d, rows_undecided = #d
                    when the insert is accepted, and all three 0 on any other
                    outcome (the batch's rows_passed and rows_cut are 0 and 0 on
@@ -86,8 +98,8 @@ import model as abimodel  # noqa: E402
 FIXTURE = ROOT / "tests" / "fixtures" / "abi-v2" / "insert-projection.json"
 SCHEMA = "chtypes.abi-v2.insert-projection-fixture/1"
 
-RULES = ("e_row_rejects", "export_decline_is_call_decline", "shared_members", "counts", "err_prefix", "err_suffix",
-         "output_presence", "non_t_row", "line_output", "native_output")
+RULES = ("e_row_rejects", "where_before_later_steps", "where_block_throw", "export_decline_is_call_decline", "shared_members", "counts",
+         "err_prefix", "err_suffix", "output_presence", "non_t_row", "line_output", "native_output")
 EXCEPTIONS = ("generator_draw",)
 
 # docs.md, chs_preview_insert, "The projection rule", first bullet.
@@ -196,6 +208,16 @@ def shape(case: dict, batch_schema, insert_schema) -> None:
                 bad("the Native block's row count is not the number of exported rows")
     if case["output_format"] == "NONE" and (ran or "export_columns" in case["insert"]):
         bad("NONE: an export member is present")
+    facts = case.get("facts", {})
+    refused = batch["outcome"] in ("rejected", "unsupported")
+    throw = facts.get("block_throw")
+    if "facts" in case and not (
+            len(facts) == 1 and (
+                (facts.get("site_without_filter") in ("row", "body_step") and not refused and "e" in verdicts)
+                or (facts.get("refused_after_where") is True and refused and "e" in verdicts)
+                or (isinstance(throw, dict) and set(throw) == {"code", "err"} and "rows_passed" in batch
+                    and batch["outcome"] != "rejected" and "e" not in verdicts))):
+        bad(f"facts {facts!r} is not one known fact that fits the batch")
     e = case["expect"]
     ok = e == "equal" or (isinstance(e, dict) and len(e) == 1 and (
         e.get("exception") in EXCEPTIONS or e.get("violates") in RULES))
@@ -213,17 +235,27 @@ def evaluate(case: dict):
     exp = _b64(case, "batch_export_b64")
     filtered = "rows_passed" in batch
 
-    # e_row_rejects
-    if batch["outcome"] == "accepted" and "e" in verdicts:
+    def partition_count_ok() -> bool:
+        want = _member(batch, "partition_count")
+        return _member(ins, "partition_count") == (0 if want is not _ABSENT and ins["outcome"] == "rejected" else want)
+
+    # e_row_rejects, where_before_later_steps, where_block_throw: the call is
+    # rejected with the throw's own code and err, and carries no row's result
+    facts = case.get("facts", {})
+    throw = rule = None
+    if "block_throw" in facts:
+        rule, throw = "where_block_throw", (facts["block_throw"]["code"], facts["block_throw"]["err"].encode("utf-8"))
+    elif "e" in verdicts and (batch["outcome"] == "accepted" or facts.get("refused_after_where")):
         first = rows[verdicts.index("e")]
-        want_err = _bytes(first, "verdict_err")
-        if not (ins["outcome"] == "rejected" and ins["code"] == first["verdict_code"]
-                and _bytes(ins, "err") == want_err and ins.get("refused_at") == "where"
-                and ins.get("rows_passed") == 0 and ins.get("rows_cut") == 0 and ins.get("rows_undecided") == 0
-                and ins.get("rows_undecided_reasons") == {}
-                and ins["rows_read"] == batch["rows_read"] and out is None):
-            return "violates", "e_row_rejects"
-        return "equal", None
+        rule = "e_row_rejects" if batch["outcome"] == "accepted" else "where_before_later_steps"
+        throw = (first["verdict_code"], _bytes(first, "verdict_err"))
+    if throw is not None:
+        good = (ins["outcome"] == "rejected" and (ins["code"], _bytes(ins, "err")) == throw
+                and ins.get("refused_at") == facts.get("site_without_filter", "where")
+                and all(ins.get(k) == 0 for k in COUNTS) and ins.get(REASONS) == {}
+                and (rule != "e_row_rejects" or ins["rows_read"] == batch["rows_read"])
+                and partition_count_ok() and out is None)
+        return ("equal", None) if good else ("violates", rule)
 
     # export_decline_is_call_decline
     declined = batch["outcome"] == "accepted" and any(k in batch for k in ("export_declined", "export_declined_b64"))
@@ -241,7 +273,7 @@ def evaluate(case: dict):
     for m in SHARED:
         if declined and m in DECLINE_REPLACES:
             continue
-        if _member(batch, m) != _member(ins, m):
+        if not partition_count_ok() if m == "partition_count" else _member(batch, m) != _member(ins, m):
             return "violates", "shared_members"
 
     # counts: #t, #f + #d and #d on an accepted call, 0 on any other outcome
@@ -347,6 +379,7 @@ def selftest() -> int:
         "an invalid batch document": lambda c: c["batch"].pop("rows"),
         "an invalid insert document": lambda c: c["insert"].update(rows_read=-1),
         "a span outside the export": lambda c: c["batch"]["row_spans"][0].update(len=1),
+        "a fact that does not fit": lambda c: c.update(facts={"refused_after_where": True}),
         "an unknown rule": lambda c: c.update(expect={"violates": "nope"}),
     }.items():
         c = copy.deepcopy(base)

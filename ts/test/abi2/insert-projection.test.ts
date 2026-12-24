@@ -16,7 +16,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { decodeBatch, decodeInsert } from '../../src/documents.js';
-import { EXCEPTIONS, projectionVerdict, RULES } from './insert-projection-rule.js';
+import { EXCEPTIONS, projectionVerdict, RULES, type ProjectionFacts } from './insert-projection-rule.js';
 
 interface Case {
   readonly id: string;
@@ -26,6 +26,7 @@ interface Case {
   readonly insert: unknown;
   readonly insert_rows_b64: string | null;
   readonly expect: 'equal' | { readonly exception: string } | { readonly violates: string };
+  readonly facts?: ProjectionFacts;
 }
 
 const FIXTURE = path.resolve(import.meta.dirname, '../../../tests/fixtures/abi-v2/insert-projection.json');
@@ -42,7 +43,7 @@ function run(c: Case) {
   const ins = decodeInsert(Buffer.from(JSON.stringify(c.insert)), undefined);
   // The comparator is handed the RAW insert document and the raw output bytes: the public result has
   // no export_declined* member and hides an output that does not exist.
-  return projectionVerdict(ins, bytes(c.insert_rows_b64), batch, bytes(c.batch_export_b64), c.output_format, c.insert as Record<string, unknown>);
+  return projectionVerdict(ins, bytes(c.insert_rows_b64), batch, bytes(c.batch_export_b64), c.output_format, c.insert as Record<string, unknown>, c.facts);
 }
 
 function expected(c: Case) {
@@ -60,15 +61,17 @@ describe.skipIf(!present)('the insert projection gate over the shared fixture', 
   it('reads the fixture it was written for, and refuses a zero-run', () => {
     expect(doc.schema).toBe('chtypes.abi-v2.insert-projection-fixture/1');
     const reds = doc.cases.filter((c) => typeof c.expect === 'object' && 'violates' in c.expect);
-    expect(doc.cases).toHaveLength(57);
-    expect(doc.cases.filter((c) => c.expect === 'equal')).toHaveLength(21);
+    expect(doc.cases).toHaveLength(70);
+    expect(doc.cases.filter((c) => c.expect === 'equal')).toHaveLength(28);
     expect(doc.cases.filter((c) => typeof c.expect === 'object' && 'exception' in c.expect)).toHaveLength(1);
-    expect(reds).toHaveLength(35);
+    expect(reds).toHaveLength(41);
     const byRule: Record<string, number> = {};
     for (const c of reds) byRule[(c.expect as { violates: string }).violates] = (byRule[(c.expect as { violates: string }).violates] ?? 0) + 1;
     expect(byRule).toEqual({
-      e_row_rejects: 10,
-      shared_members: 3,
+      e_row_rejects: 12,
+      where_before_later_steps: 2,
+      where_block_throw: 1,
+      shared_members: 4,
       counts: 8,
       line_output: 2,
       non_t_row: 2,

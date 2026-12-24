@@ -23,7 +23,7 @@ import (
 	"testing"
 )
 
-var projectionRules = []string{"e_row_rejects", "export_decline_is_call_decline", "shared_members", "counts", "err_prefix", "err_suffix",
+var projectionRules = []string{"e_row_rejects", "where_before_later_steps", "where_block_throw", "export_decline_is_call_decline", "shared_members", "counts", "err_prefix", "err_suffix",
 	"output_presence", "non_t_row", "line_output", "native_output"}
 
 var projectionSuffix = regexp.MustCompile(`^: \(at row [0-9]+\)\n$`)
@@ -36,7 +36,7 @@ var projectionSuffix = regexp.MustCompile(`^: \(at row [0-9]+\)\n$`)
 // library handed back. insRaw is the insert document's raw members: the public
 // InsertResult has no export_declined member, so a document that carries one is
 // seen there.
-func projectionVerdict(outFormat string, batch BatchResult, batchExport []byte, ins InsertResult, insRaw map[string]json.RawMessage, output []byte) (string, string) {
+func projectionVerdict(outFormat string, batch BatchResult, batchExport []byte, ins InsertResult, insRaw map[string]json.RawMessage, output []byte, facts projectionFacts) (string, string) {
 	verdicts := make([]string, len(batch.Rows))
 	for i, r := range batch.Rows {
 		if r.Verdict != nil {
@@ -73,13 +73,36 @@ func projectionVerdict(outFormat string, batch BatchResult, batchExport []byte, 
 		}
 	}
 
-	// e_row_rejects
-	if batch.Outcome == Accepted && count("e") > 0 {
+	// partition_count is 0 on a rejected insert when the batch carries it.
+	wantPartitions := batch.PartitionCount
+	if wantPartitions != nil && ins.Outcome == Rejected {
+		wantPartitions = new(*wantPartitions)
+		*wantPartitions = 0
+	}
+	partitionCountOK := reflect.DeepEqual(wantPartitions, ins.PartitionCount)
+
+	// e_row_rejects, where_before_later_steps, where_block_throw: the call is
+	// rejected with the throw's own code and err, and carries no row's result.
+	rule, code, msg, site := "", int32(0), "", RefusedAtWhere
+	switch {
+	case facts.BlockThrow != nil:
+		rule, code, msg = "where_block_throw", facts.BlockThrow.Code, facts.BlockThrow.Err
+	case count("e") > 0 && (batch.Outcome == Accepted || facts.RefusedAfterWhere):
 		first := batch.Rows[slices.Index(verdicts, "e")]
-		if !(ins.Outcome == Rejected && ins.ErrCode == first.VerdictCode && ins.ErrMsg == first.VerdictErr &&
-			ins.RefusedAt == RefusedAtWhere && isZero(ins.RowsPassed) && isZero(ins.RowsCut) && isZero(ins.RowsUndecided) &&
-			isEmptyReasons(ins.RowsUndecidedReasons) && ins.RowsRead == batch.RowsRead && output == nil) {
-			return "violates", "e_row_rejects"
+		rule, code, msg = "where_before_later_steps", first.VerdictCode, first.VerdictErr
+		if batch.Outcome == Accepted {
+			rule = "e_row_rejects"
+		}
+	}
+	if facts.SiteWithoutFilter != "" {
+		site = RefusalSite(facts.SiteWithoutFilter)
+	}
+	if rule != "" {
+		if !(ins.Outcome == Rejected && ins.ErrCode == code && ins.ErrMsg == msg &&
+			ins.RefusedAt == site && isZero(ins.RowsPassed) && isZero(ins.RowsCut) && isZero(ins.RowsUndecided) &&
+			isEmptyReasons(ins.RowsUndecidedReasons) && (rule != "e_row_rejects" || ins.RowsRead == batch.RowsRead) &&
+			partitionCountOK && output == nil) {
+			return "violates", rule
 		}
 		return "equal", ""
 	}
@@ -109,7 +132,7 @@ func projectionVerdict(outFormat string, batch BatchResult, batchExport []byte, 
 	}
 	if batch.RowsRead != ins.RowsRead || batch.RowsSkipped != ins.RowsSkipped ||
 		!slices.Equal(batch.UnsupportedSettings, ins.UnsupportedSettings) ||
-		!reflect.DeepEqual(batch.Framing, ins.Framing) || !reflect.DeepEqual(batch.PartitionCount, ins.PartitionCount) {
+		!reflect.DeepEqual(batch.Framing, ins.Framing) || !partitionCountOK {
 		return "violates", "shared_members"
 	}
 	if !declined {
@@ -228,6 +251,17 @@ func countLines(b []byte) int {
 	return n
 }
 
+// projectionFacts is a case's `facts`: one thing about the server that neither
+// document says.
+type projectionFacts struct {
+	SiteWithoutFilter string `json:"site_without_filter"`
+	RefusedAfterWhere bool   `json:"refused_after_where"`
+	BlockThrow        *struct {
+		Code int32  `json:"code"`
+		Err  string `json:"err"`
+	} `json:"block_throw"`
+}
+
 type projectionCase struct {
 	ID             string          `json:"id"`
 	OutputFormat   string          `json:"output_format"`
@@ -236,6 +270,7 @@ type projectionCase struct {
 	Insert         json.RawMessage `json:"insert"`
 	InsertRowsB64  *string         `json:"insert_rows_b64"`
 	Expect         json.RawMessage `json:"expect"`
+	Facts          projectionFacts `json:"facts"`
 }
 
 func b64Or(t *testing.T, s *string) []byte {
@@ -285,8 +320,8 @@ func loadProjectionFixture(t *testing.T) []projectionCase {
 
 func TestInsertProjectionFixture(t *testing.T) {
 	cases := loadProjectionFixture(t)
-	if len(cases) != 57 {
-		t.Fatalf("the fixture holds %d cases, want 57", len(cases))
+	if len(cases) != 70 {
+		t.Fatalf("the fixture holds %d cases, want 70", len(cases))
 	}
 	reds := map[string]int{}
 	var equal, exceptions int
@@ -321,7 +356,7 @@ func TestInsertProjectionFixture(t *testing.T) {
 					t.Errorf("rows_undecided_reasons decoded as %#v, the document has %s", ins.RowsUndecidedReasons, rawReasons)
 				}
 			}
-			kind, name := projectionVerdict(c.OutputFormat, batch, export, ins, insRaw, output)
+			kind, name := projectionVerdict(c.OutputFormat, batch, export, ins, insRaw, output, c.Facts)
 			var want struct {
 				Exception string `json:"exception"`
 				Violates  string `json:"violates"`
@@ -351,13 +386,13 @@ func TestInsertProjectionFixture(t *testing.T) {
 			t.Errorf("no planted red for rule %s", r)
 		}
 	}
-	wantReds := map[string]int{"e_row_rejects": 10, "export_decline_is_call_decline": 4, "shared_members": 3, "counts": 8,
+	wantReds := map[string]int{"e_row_rejects": 12, "where_before_later_steps": 2, "where_block_throw": 1, "export_decline_is_call_decline": 4, "shared_members": 4, "counts": 8,
 		"line_output": 2, "non_t_row": 2, "output_presence": 2, "err_prefix": 1, "err_suffix": 2, "native_output": 1}
 	if !reflect.DeepEqual(reds, wantReds) {
 		t.Errorf("planted reds per rule = %v, want %v", reds, wantReds)
 	}
-	if exceptions != 1 || equal != 21 {
-		t.Errorf("equal=%d exceptions=%d, want 21 and 1", equal, exceptions)
+	if exceptions != 1 || equal != 28 {
+		t.Errorf("equal=%d exceptions=%d, want 28 and 1", equal, exceptions)
 	}
 }
 

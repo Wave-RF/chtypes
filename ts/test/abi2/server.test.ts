@@ -12,7 +12,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { DeclinedLayer, declinedLayerKnown, DeclinedTier, declinedTierKnown, InternalError, Status, UsageError } from '../../src/abi2/index.js';
+import { DeclinedLayer, declinedLayerKnown, DeclinedTier, declinedTierKnown, InternalError, Status, UnsupportedError, UsageError } from '../../src/abi2/index.js';
 import { type LoadedImage, openAbi2, type Predicate } from '../../src/abi2/loader.js';
 import { decodeSchemaDescription } from '../../src/documents.js';
 import { type Library, libraryOf } from '../../src/library.js';
@@ -222,6 +222,20 @@ describe.skipIf(!stubsAvailable)('the server handle over the stub library', () =
     expect(first[1]?.length).toBe(0);
     expect((spy.mock.calls[1] as unknown as Buffer[])[0]?.toString()).toBe('{}');
     spy.mockRestore();
+  });
+
+  it('declines a profile that ended an earlier process, with its reason and no handle', () => {
+    const { library } = openStub('ok');
+    const before = liveServers(library);
+    let caught: unknown;
+    try {
+      library.newServer({ timezone: '!crash-previously' });
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(UnsupportedError);
+    expect(caught).toMatchObject({ reason: 'vendored-crash-previously', chCode: 0 });
+    expect(liveServers(library)).toBe(before);
   });
 
   it('new_server, then close twice', () => {

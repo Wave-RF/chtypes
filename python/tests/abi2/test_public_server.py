@@ -21,6 +21,7 @@ from chtypes import (
     SchemaServer,
     ServerProfile,
     Status,
+    UnsupportedError,
     UsageError,
 )
 from chtypes import _decode as decode
@@ -89,6 +90,13 @@ def test_every_profile_member_is_the_descriptions_document(lib) -> None:
     # refuses a key the description does not list.
     with lib.new_server(ServerProfile(timezone="Asia/Tokyo", settings={"a": "b"}, macros={})):
         pass
+
+
+def test_a_profile_that_ended_a_process_is_a_decline_with_its_reason(lib) -> None:
+    with pytest.raises(UnsupportedError) as e:
+        lib.new_server(ServerProfile(timezone="!crash-previously"))
+    assert (e.value.reason, e.value.ch_code) == ("vendored-crash-previously", 0)
+    assert _servers(lib) == 0
 
 
 def test_new_server_and_close_twice(lib) -> None:
