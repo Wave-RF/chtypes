@@ -469,7 +469,7 @@ The transform entry keeps v0's shape (`column`, `input`, `stored`, `reason`, `ro
 | `unconsumed`                | `unconsumed`: the byte ranges the reader's error recovery skipped                                                                                                                                                                                       | list of `Span`                                     |
 | `framing`                   | `framing`: what the reader decided about the body's framing                                                                                                                                                                                             | optional `Framing`                                 |
 
-**What a batch does not report: later merges.** The result describes the part the `INSERT` writes. A later merge can delete rows or reset columns by the table's TTL, and the library does not report that.
+**What a batch does not report: later merges.** The result describes the part the `INSERT` writes. A later merge can merge that part with others under the engine's rules, and can delete rows or reset columns by the table's TTL, and the library does not report that.
 
 **The batch's own `unsupported_settings` (ABI v2)** names the call's settings the library declined. The list is empty when the document names none. [`spec/abi-v2/docs.md`](../../spec/abi-v2/docs.md) is normative.
 

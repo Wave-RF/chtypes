@@ -45,7 +45,7 @@ If you need to know whether the whole insert would succeed, views included, inse
 
 ## A result describes what the INSERT writes, not what a later merge does
 
-A batch or insert result describes the part the `INSERT` writes. A later merge can delete rows or reset columns by the table's TTL, in the background or by `OPTIMIZE TABLE ... FINAL`, and the library does not report that: no member names the rows or the columns such a merge would change.
+A batch result describes the part the `INSERT` writes. A later merge can merge that part with others under the engine's rules, and can delete rows or reset columns by the table's TTL, in the background or by `OPTIMIZE TABLE ... FINAL`, and the library does not report that: no member names the rows or the columns such a merge would change.
 
 **Workaround:** ask the server after the merge. This is not planned for 2.x.
 
@@ -296,6 +296,14 @@ Until then:
 - preview such bodies with `chs_preview_batch`, which answers those rows `d`;
 - or treat every row `chs_preview_insert` outputs for such a body as undecided: don't rely on its verdict when the filter reads a column the body omits and the server fills itself;
 - or supply the column's value in the body: a row that carries the value gets a verdict on that value.
+
+### `engine_rows` shows the rows a filter dropped
+
+**Wrong answer, through `chs_preview_batch` with a filter, on a table with a merging engine or a TTL.** `engine_rows` is the rows the `INSERT` writes. When the filter drops rows, the library still computes it over the whole body, so it holds rows the filtered `INSERT` does not write, and a merge in it can have used them.
+
+**Measured** by the artifact producer on `26.3`, `26.8` and `26.10` against each line's server: with no row dropped, `engine_rows` equals the server's new part in every case; with rows dropped, it is the whole body's.
+
+**Workaround:** with a filter attached, take the rows from the export, or from `chs_preview_insert`'s output, and not from `engine_rows`.
 
 ### `chs_preview_insert` can accept a body whose `Nested` arrays differ in size
 
