@@ -407,13 +407,16 @@ describe('installs of one build at once', () => {
 
   it('wait for an entry another process is replacing to be read back, with no second download', async () => {
     const aside = path.join(tmp, 'aside');
+    let installs = 0;
     commitSeam.afterCommit = async () => {
-      commitSeam.afterCommit = undefined;
+      installs += 1;
+      if (installs > 1) return;
       renameSync(finalDir, aside);
       setTimeout(() => renameSync(aside, finalDir), 150);
     };
     const got = await ensure('26.8', from(signed, false));
     expect({ signedBy: got.signedBy, warnings: got.warnings }).toEqual({ signedBy: trusted.key.keyid, warnings: [] });
+    expect(installs).toBe(1);
     expect(signed.count(layer)).toBe(1);
   });
 

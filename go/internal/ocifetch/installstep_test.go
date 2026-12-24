@@ -302,7 +302,13 @@ func TestASignedBuildAnotherInstallerMovedAwayGoesInAgain(t *testing.T) {
 	}
 	t.Cleanup(func() { installStepObserver = nil })
 	res, err := r.ensure("26.8")
-	for name, got := range map[string]answer{"slow": {res, err}, "quick": <-quick} {
+	answers := map[string]answer{"slow": {res, err}}
+	select {
+	case answers["quick"] = <-quick:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the interleaving did not happen: the quick call is not over")
+	}
+	for name, got := range answers {
 		if got.err != nil {
 			t.Errorf("the %s call: %v", name, got.err)
 			continue
