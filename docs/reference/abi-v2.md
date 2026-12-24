@@ -52,6 +52,8 @@ The v2 header has its own include guard and refuses, with `#error`, to follow AB
 | `reuse_v0_names`      | true                                                                                |
 | stability             | UNSTABLE: the fingerprint moves with every change to the description until the lock |
 
+The Preamble that the sections below name (Codes, Settings, Input documents and the rest) is the comment at the top of `include/v2/chtypes.h`, and is only there.
+
 ### Rules
 
 These rules bind generation 2 from its first draft: the library, every binding and the artifact producer. They are normative; `MUST`, `MUST NOT` and `SHOULD` are RFC 2119. `scripts/abi-v1/gen.py --major 2 --check` enforces the part of each rule that a description can be checked against, as each rule says. Rules (r5), (r6) and (r7) are binding behavior, which the dev bindings implement in their own pull requests.

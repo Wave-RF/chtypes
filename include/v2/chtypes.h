@@ -1551,6 +1551,7 @@ CHS_API chs_status chs_schema_describe(const chs_schema *schema, chs_buf **out, 
  * options document, `options`.
  *
  * - `schema`: required.
+ * - `format`: a `chs_format` value; any other number is CHS_INVALID_ARGUMENT.
  * - `body`, `body_len`: arbitrary bytes: a body, a string value, an export; length 0 is none, and
  *   the pointer may then be NULL.
  * - `settings`, `settings_len`: a JSON object whose values are JSON strings, or the object `{"b64":
@@ -1618,6 +1619,7 @@ CHS_API chs_status chs_preview_row(
  * options document, `options`.
  *
  * - `schema`: required.
+ * - `format`: a `chs_format` value; any other number is CHS_INVALID_ARGUMENT.
  * - `body`, `body_len`: arbitrary bytes: a body, a string value, an export; length 0 is none, and
  *   the pointer may then be NULL.
  * - `settings`, `settings_len`: a JSON object whose values are JSON strings, or the object `{"b64":
@@ -1626,6 +1628,8 @@ CHS_API chs_status chs_preview_row(
  * - `columns`, `columns_len`: a JSON array of column names, each an object carrying the name as
  *   byte_strings says; length 0 is none, and the pointer may then be NULL.
  * - `filter`: may be NULL.
+ * - `export_format`: a number, described above.
+ * - `doc_flags`: a number, described above.
  * - `options`, `options_len`: the input document `insert_options`; length 0 is `{}`, and the
  *   pointer may then be NULL.
  * - `out`: receives the JSON document `batch`, owned by the caller, freed with chs_buf_free;
@@ -1790,6 +1794,7 @@ CHS_API chs_status chs_preview_batch(
  * options document, `options`.
  *
  * - `schema`: required.
+ * - `format`: a `chs_format` value; any other number is CHS_INVALID_ARGUMENT.
  * - `body`, `body_len`: arbitrary bytes: a body, a string value, an export; length 0 is none, and
  *   the pointer may then be NULL.
  * - `settings`, `settings_len`: a JSON object whose values are JSON strings, or the object `{"b64":
@@ -1798,6 +1803,7 @@ CHS_API chs_status chs_preview_batch(
  * - `columns`, `columns_len`: a JSON array of column names, each an object carrying the name as
  *   byte_strings says; length 0 is none, and the pointer may then be NULL.
  * - `filter`: may be NULL.
+ * - `output_format`: a number, described above.
  * - `options`, `options_len`: the input document `insert_options`; length 0 is `{}`, and the
  *   pointer may then be NULL.
  * - `out`: receives the JSON document `insert_result`, owned by the caller, freed with
@@ -1958,6 +1964,7 @@ CHS_API void chs_filter_free(chs_filter *filter);
  * options document, `options`.
  *
  * - `filter`: required.
+ * - `format`: a `chs_format` value; any other number is CHS_INVALID_ARGUMENT.
  * - `body`, `body_len`: arbitrary bytes: a body, a string value, an export; length 0 is none, and
  *   the pointer may then be NULL.
  * - `settings`, `settings_len`: a JSON object whose values are JSON strings, or the object `{"b64":
@@ -2001,6 +2008,7 @@ CHS_API chs_status chs_filter_eval_body(
  * options document, `options`.
  *
  * - `schema`: required.
+ * - `format`: a `chs_format` value; any other number is CHS_INVALID_ARGUMENT.
  * - `body`, `body_len`: arbitrary bytes: a body, a string value, an export; length 0 is none, and
  *   the pointer may then be NULL.
  * - `settings`, `settings_len`: a JSON object whose values are JSON strings, or the object `{"b64":

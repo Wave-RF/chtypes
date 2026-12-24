@@ -126,6 +126,12 @@ def render(model) -> str:
             *([["stability", _stability(model)]] if model.stability else []),
         ],
     )
+    if model.major > 1:
+        out += [
+            "",
+            f"The Preamble that the sections below name (Codes, Settings, Input documents and the rest) is the comment at "
+            f"the top of `include/v{model.major}/chtypes.h`, and is only there.",
+        ]
     if model.docs.rules:
         out += ["", "### Rules", "", model.docs.rules]
 
