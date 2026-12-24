@@ -193,6 +193,8 @@ def main(argv):
         return 2
     doc = json.loads(CASES.read_text(encoding="utf-8"))
     named = {c.get("page", HOME) for c in doc.get("cases", [])} - {HOME}
+    # A page with a marker is read though no case names it: its cases may be gone.
+    named |= {p.relative_to(ROOT).as_posix() for p in (ROOT / "docs").rglob("*.md") if MARKER.search(p.read_text(encoding="utf-8"))} - {HOME}
     others = {n: (ROOT / n).read_text(encoding="utf-8") for n in sorted(named) if (ROOT / n).is_file()}
     faults = check((ROOT / HOME).read_text(encoding="utf-8"), doc, kinds(), others)
     for fault in faults:
