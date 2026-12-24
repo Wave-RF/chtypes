@@ -1665,9 +1665,9 @@ CHS_API chs_status chs_preview_batch(
 /*
  * chs_preview_insert: Models one INSERT of a whole body, synchronous or through the async insert
  * queue, as the call's `async_insert` says. The body is as a producer sends it, never a read of
- * stored rows. The call returns the `insert_result` document, with no per-row documents. Inside the
- * library the body is streamed as a server's INSERT streams it: the reader's chunks of
- * `max_insert_block_size` rows, squashed to `min_insert_block_size_rows` and
+ * stored rows. The call returns the `insert_result` document, with no per-row documents. For a
+ * synchronous INSERT the body is streamed inside the library as the server streams it: the reader's
+ * chunks of `max_insert_block_size` rows, squashed to `min_insert_block_size_rows` and
  * `min_insert_block_size_bytes`, then every per-block step, one server block at a time. Its inputs
  * are `chs_preview_batch`'s without `doc_flags`, with `output_format` in place of `export_format`
  * and `out_rows` in place of `out_export`, and `settings`, `columns` and `options`

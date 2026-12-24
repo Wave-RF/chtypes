@@ -406,10 +406,10 @@ class Schema(_Handle):
         cancel: CancelToken | None = None,
     ) -> InsertResult:
         """One INSERT of a whole body, synchronous or, from 2.0's library on, through
-        the async insert queue, as the call's `async_insert` says, streamed block by
-        block as a server's INSERT streams it (`chs_preview_insert`): the
-        `insert_result` document and, when `out_format` names a format, the output
-        rows in it.
+        the async insert queue, as the call's `async_insert` says
+        (`chs_preview_insert`): the `insert_result` document and, when `out_format`
+        names a format, the output rows in it. A synchronous one is streamed block by
+        block as a server streams it.
 
         `row_filter` judges each row as the INSERT computes it, with its `DEFAULT`
         and `MATERIALIZED` values: only its `t` rows are output, in body order;

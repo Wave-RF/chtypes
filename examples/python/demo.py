@@ -1309,9 +1309,10 @@ def section18(lib: chtypes.Library) -> None:
 # ---------------------------------------------------------------------------
 # SECTIONS 19-21 - The insert call
 #
-# WHAT: schema.insert streams a whole body block by block, as a server's INSERT
-# does, and returns the insert_result document plus the output rows in the
-# format you name. A WHERE filter attached to the call keeps only its `t` rows.
+# WHAT: schema.insert takes a whole body as one INSERT, a synchronous one block
+# by block as a server streams it, and returns the insert_result document plus
+# the output rows in the format you name. A WHERE filter attached to the call
+# keeps only its `t` rows.
 # WHY: an ingest gateway that forwards what it accepted wants the bytes to send
 # on, not a verdict to re-assemble. Three claims make that safe: the call agrees
 # with the batch call, Native output reads back to the same values, and a

@@ -285,8 +285,9 @@ export class Schema {
 
   /**
    * One INSERT of a whole body (`chs_preview_insert`), synchronous or, from 2.0's library on, through the async
-   * insert queue, as the call's `async_insert` says, streamed block by block as a server streams it: the outcome, the
-   * counts and the output rows in `outFormat`, with no per-row documents. A refusal or a decline is the result, never an error; only misuse and
+   * insert queue, as the call's `async_insert` says: the outcome, the counts and the output rows in `outFormat`, with
+   * no per-row documents. A synchronous one is streamed block by block as a server streams it. A refusal or a decline
+   * is the result, never an error; only misuse and
    * internal errors raise. `outFormat` is `EXPORT_NONE` (validate only: `output` is `undefined`) or a `Format` the
    * build can write. The output exists only if the whole call succeeded; an `e` verdict from the filter fails the
    * call. It blocks the thread; `insertAsync` is the cancelable twin.

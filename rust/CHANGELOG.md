@@ -222,7 +222,7 @@ The changes since 1.1.0 that a program can notice. This SDK speaks ABI generatio
 
 ### Added
 
-- `Schema::insert` and `InsertResult`: one whole INSERT, run block by block as a server runs it, with its output and no per-row documents.
+- `Schema::insert` and `InsertResult`: one whole INSERT, with its output and no per-row documents. A synchronous one is run block by block as a server runs it.
 - `Library::new_server`, `ServerProfile` and the `server` field of `CompileOptions`: a server's time zone and settings, given once (#419).
 - `CancelToken`, and the `cancel` field of the option structs of `row`, `rows`, `insert`, `parse_block`, a filter's `rows` and `compile_table`. A canceled call is `Error::Canceled`.
 - `memory_limit_bytes`: a memory bound for one call.
