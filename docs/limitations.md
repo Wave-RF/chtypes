@@ -585,7 +585,7 @@ Where the host lacks the file, the library refuses the name with ClickHouse's er
 
 When the filter evaluates in a different time zone than the batch it runs over, the preview is declined. It never answers wrongly.
 
-**Workaround:** use one zone for both, or a per-row preview. **Planned.**
+**Workaround:** use one zone for both, or evaluate the filter on its own, with its `rows` call, which takes the two zones as they are. The row preview takes no filter. **Planned.**
 
 ### Per-call settings values are not validated the way a server's `SET` validates them
 
