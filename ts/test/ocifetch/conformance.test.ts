@@ -34,7 +34,7 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 import { withEnvironment } from '../../src/env.js';
 import { checkInstalled, ensure, fetchSigned, listTags, resolveInstalled } from '../../src/ocifetch/ensure.js';
 import { onRequestForTests, readFileUrl, requestBuffered, USER_AGENT } from '../../src/ocifetch/http.js';
-import { FIXTURES_REPO_SUFFIX, PREDICATE_TYPE_FIXTURES, PREDICATE_TYPE_GOLDENS, RELEASE_KEYS } from '../../src/ocifetch/constants.gen.js';
+import { CACHE_VERIFIED_RECORD, FIXTURES_REPO_SUFFIX, PREDICATE_TYPE_FIXTURES, PREDICATE_TYPE_GOLDENS, RELEASE_KEYS } from '../../src/ocifetch/constants.gen.js';
 import { TEST_KEYS } from '../support/fixture-keys.gen.js';
 import { ArtifactMissingError, type FetchV1ErrorCode } from '../../src/ocifetch/errors.js';
 import { hold } from '../../src/ocifetch/hold.js';
@@ -161,6 +161,13 @@ interface ConformanceCase {
     readonly build: string | null;
     readonly manifest: string | null;
     readonly library_sha256: string | null;
+    /**
+     * The signer the build a call returns must report: a key id, or null for none. Present in every case whose call
+     * returns a build, and in no other (expectFitsKind): a missing member is never read as null.
+     */
+    readonly signed_by?: string | null;
+    /** The signer the build's record on disk must name, where that is not `signed_by`. */
+    readonly record_signed_by?: string | null;
     readonly code: FetchV1ErrorCode | null;
     readonly sleeps: readonly number[];
     readonly warnings: readonly string[];
@@ -251,6 +258,8 @@ const CASE_KEYS = {
       build: 'value',
       manifest: 'value',
       library_sha256: 'value',
+      signed_by: 'value',
+      record_signed_by: 'value',
       code: 'value',
       sleeps: 'value',
       warnings: 'value',
@@ -838,8 +847,17 @@ function callKind(c: ConformanceCase): CallKind {
 /** The calls that return a build, and with it a version. */
 const RETURNS_A_BUILD: ReadonlySet<CallKind> = new Set<CallKind>(['open', 'resolve-installed', 'ensure']);
 
-/** `expect.version` or `expect.build` on a call that returns neither is a corpus error: nothing could judge it. */
+/**
+ * `expect.version`, `expect.build` or a signer on a call that returns no build is a corpus error: nothing could judge
+ * it. So is a case whose call returns a build and that does not say who signed it.
+ */
 function expectFitsKind(c: ConformanceCase, kind: CallKind): string {
+  if (RETURNS_A_BUILD.has(kind) && c.expect.ok) {
+    return c.expect.signed_by === undefined ? 'expect.signed_by is missing on a case whose call returns a build' : '';
+  }
+  for (const field of ['signed_by', 'record_signed_by'] as const) {
+    if (c.expect[field] !== undefined) return `expect.${field} is set on a case whose call returns no build`;
+  }
   if (RETURNS_A_BUILD.has(kind)) return '';
   if (c.expect.version !== null) return `expect.version is set on a ${kind} call, which returns no version`;
   if (c.expect.build !== null) return `expect.build is set on a ${kind} call, which returns no build`;
@@ -999,12 +1017,14 @@ async function runOne(c: ConformanceCase, transport: Transport, env: PairEnv): P
       await cp(path.join(env.dir, 'layouts', c.setup.cache), layoutDir, { recursive: true });
     }
 
-    const trustedKeys =
-      c.request.trust === 'test'
-        ? [{ keyid: TEST_KEYS[0]!.keyid, ed25519Hex: TEST_KEYS[0]!.ed25519Hex }]
-        : RELEASE_KEYS.map((k) => ({ keyid: k.keyid, ed25519Hex: k.ed25519Hex }));
+    // The call is handed the fixture key for `test`, and no key for `release`: it
+    // then resolves its own trust list, from the case's environment or the
+    // default. A pre-install is not a call, so there it is handed the default.
+    const trustedKeys: readonly TrustedKey[] | undefined =
+      c.request.trust === 'test' ? [{ keyid: TEST_KEYS[0]!.keyid, ed25519Hex: TEST_KEYS[0]!.ed25519Hex }] : undefined;
+    const preInstallKeys = trustedKeys ?? RELEASE_KEYS.map((k) => ({ keyid: k.keyid, ed25519Hex: k.ed25519Hex }));
 
-    const cacheInstalled = await preInstall(layoutDir, 'the cache', c.request.platform, trustedKeys);
+    const cacheInstalled = await preInstall(layoutDir, 'the cache', c.request.platform, preInstallKeys);
     if (cacheInstalled !== '') return cacheInstalled;
 
     // Each system directory is a scratch copy of its layout, pre-installed from
@@ -1016,7 +1036,7 @@ async function runOne(c: ConformanceCase, transport: Transport, env: PairEnv): P
       const sysDir = path.join(work, 'system', name);
       await mkdir(sysDir, { recursive: true });
       await cp(path.join(env.dir, 'layouts', name), sysDir, { recursive: true });
-      const installed = await preInstall(sysDir, `system dir ${name}`, c.request.platform, trustedKeys);
+      const installed = await preInstall(sysDir, `system dir ${name}`, c.request.platform, preInstallKeys);
       if (installed !== '') return installed;
       readOnly.push(sysDir);
       await setTreeWritable(sysDir, false);
@@ -1047,7 +1067,7 @@ async function runOne(c: ConformanceCase, transport: Transport, env: PairEnv): P
       cacheDir,
       systemDirs: systemDirRoots,
       lockPath,
-      trustedKeys,
+      ...(trustedKeys !== undefined ? { trustedKeys } : {}),
       ...(c.request.allow_revoked === true ? { allowRevoked: true } : {}),
       ...(c.request.require_revocation_check === true ? { requireRevocationCheck: true } : {}),
       ...(beforeIndexRename !== undefined ? { beforeIndexRename } : {}),
@@ -1177,6 +1197,40 @@ async function librarySha256Detail(c: ConformanceCase, libraryPath: string): Pro
   return got === c.expect.library_sha256 ? '' : `library_sha256 ${got} != expected ${c.expect.library_sha256}`;
 }
 
+/** A signer as the corpus writes it, null for none. */
+const signerText = (signer: string | null): string => (signer === null ? 'null' : signer);
+
+/**
+ * The signer a `Resolved` names, as the corpus writes it. No signer is the empty string there and nothing else, so any
+ * other value is shown as what it is.
+ */
+const returnedSignerText = (signer: unknown): string => {
+  if (signer === '') return 'null';
+  return typeof signer === 'string' ? signer : `${String(signer)} (not a string)`;
+};
+
+/**
+ * The build a call returned against `expect.signed_by`, and the record of that build on disk, verified.json in the
+ * directory the call returned, against `expect.record_signed_by`, which is `signed_by` where the case does not say
+ * otherwise.
+ */
+async function signerDetail(c: ConformanceCase, resolved: Pick<Awaited<ReturnType<typeof ensure>>, 'signedBy' | 'libraryPath'>): Promise<string> {
+  const want = signerText(c.expect.signed_by ?? null);
+  const got = returnedSignerText(resolved.signedBy);
+  if (got !== want) return `the returned build's signed_by = ${got}, want ${want}`;
+  const file = path.join(path.dirname(resolved.libraryPath), CACHE_VERIFIED_RECORD);
+  let record: unknown;
+  try {
+    record = JSON.parse(await readFile(file, 'utf8'));
+  } catch (err) {
+    return `the record's signed_by: ${file}: ${describeError(err)}`;
+  }
+  if (record === null || typeof record !== 'object' || !Object.hasOwn(record, 'signed_by')) return `the record's signed_by: ${file} has no such member`;
+  const onDisk = (record as { signed_by: string | null }).signed_by;
+  const wantOnDisk = c.expect.record_signed_by === undefined ? c.expect.signed_by ?? null : c.expect.record_signed_by;
+  return onDisk === wantOnDisk ? '' : `the record's signed_by = ${signerText(onDisk)}, want ${signerText(wantOnDisk)} (${file})`;
+}
+
 /** A failed call against an expected failure: its code, its message, and the warnings of the calls that returned. */
 function failureDetail(c: ConformanceCase, err: unknown, warnings: readonly string[]): string {
   if (c.expect.ok) return `unexpected throw: ${err instanceof Error ? err.message : String(err)}`;
@@ -1215,7 +1269,7 @@ async function runEnsure(c: ConformanceCase, baseOptions: EnsureOptions, lockPat
     if (c.expect.manifest !== null && resolved.digests.manifest !== c.expect.manifest) {
       return `manifest ${resolved.digests.manifest} != expected ${c.expect.manifest}`;
     }
-    const library = await librarySha256Detail(c, resolved.libraryPath);
+    const library = (await librarySha256Detail(c, resolved.libraryPath)) || (await signerDetail(c, resolved));
     if (library !== '') return library;
     const warned = warningsDetail(c, resolved.warnings);
     if (warned !== '') return warned;
@@ -1242,7 +1296,8 @@ async function runEnsure(c: ConformanceCase, baseOptions: EnsureOptions, lockPat
  * is judged; the warnings of every call that returned are counted, and a
  * `checkInstalled` that refused the build returned none (a binding that cannot
  * return warnings beside its error cannot be judged on them). A miss is
- * `CHTYPES_ARTIFACT_MISSING`.
+ * `CHTYPES_ARTIFACT_MISSING`, and a `resolveInstalled` that throws is that
+ * open's failure.
  */
 async function runOpens(c: ConformanceCase, baseOptions: EnsureOptions, calls: Calls): Promise<string> {
   const warnings: string[] = [];
@@ -1251,7 +1306,13 @@ async function runOpens(c: ConformanceCase, baseOptions: EnsureOptions, calls: C
   for (let i = 0; i < (c.request.opens ?? 0); i++) {
     last = undefined;
     failure = undefined;
-    const found = await calls.resolveInstalled(c.request.spelling, c.request.platform as PlatformKey, baseOptions);
+    let found: Awaited<ReturnType<typeof resolveInstalled>>;
+    try {
+      found = await calls.resolveInstalled(c.request.spelling, c.request.platform as PlatformKey, baseOptions);
+    } catch (err) {
+      failure = err;
+      continue;
+    }
     if (found === undefined) {
       failure = new ArtifactMissingError(`chtypes: no installed artifact satisfies ${c.request.spelling}`);
       continue;
@@ -1278,7 +1339,7 @@ async function runOpens(c: ConformanceCase, baseOptions: EnsureOptions, calls: C
       if (c.expect.version !== null && last.version !== c.expect.version) return `version ${last.version} != expected ${c.expect.version}`;
       if (c.expect.build !== null && last.build !== c.expect.build) return `build ${last.build} != expected ${c.expect.build}`;
       if (c.expect.manifest !== null && last.digests.manifest !== c.expect.manifest) return `manifest ${last.digests.manifest} != expected ${c.expect.manifest}`;
-      const library = await librarySha256Detail(c, last.libraryPath);
+      const library = (await librarySha256Detail(c, last.libraryPath)) || (await signerDetail(c, last));
       if (library !== '') return library;
     }
   }
@@ -1386,7 +1447,9 @@ async function runListTags(c: ConformanceCase, baseOptions: EnsureOptions): Prom
 
 async function runGenericFetch(c: ConformanceCase, bases: readonly string[], baseOptions: EnsureOptions): Promise<string> {
   const isGoldens = c.id.startsWith('goldens-');
-  const repository = isGoldens ? bases[0]! : `${bases[0]}${FIXTURES_REPO_SUFFIX}`;
+  // A goldens document is read from one repository: a case that names more bases fails, so that none is left out unseen.
+  if (isGoldens && bases.length > 1) return `a goldens case names ${bases.length} bases, and only one would be asked`;
+  const repository = isGoldens ? bases[0]! : bases.map((base) => `${base}${FIXTURES_REPO_SUFFIX}`);
   const predicateType = isGoldens ? PREDICATE_TYPE_GOLDENS : PREDICATE_TYPE_FIXTURES;
   try {
     // A goldens case's `request.spelling` is the SUBJECT (a platform
@@ -2174,6 +2237,31 @@ describe.skipIf(!corpusPresent)('the conformance runner, planted, one pair at a 
     expect(counted.rows.map((r) => `${r.verdict} ${r.detail}`), "NOT COUNTED: the failing open's resolve_installed warning").toEqual(['pass ']);
   }, 120_000);
 
+  it("P8f: a resolve_installed that throws is that open's failure, judged as any other", async () => {
+    let thrown = 0;
+    const judged = await runPair(
+      {
+        corpus: 'fetch-v2',
+        id: 'open-revoked-record',
+        transport: 'file',
+        edit: (c) => {
+          c.expect.code = 'CHTYPES_ARTIFACT_MISSING';
+          c.expect.message_contains = 'planted-failure';
+        },
+        calls: {
+          resolveInstalled: async () => {
+            thrown += 1;
+            throw new ArtifactMissingError('chtypes: planted-failure');
+          },
+        },
+      },
+      true,
+    );
+    expect(thrown, 'the plant did not happen: resolve_installed was never called').toBeGreaterThan(0);
+    expect(judged.aborted).toBeUndefined();
+    expect(judged.rows.map((r) => `${r.verdict} ${r.detail}`)).toEqual(['pass ']);
+  }, 120_000);
+
   it('P8c: expect.version on a listing is a corpus error', async () => {
     await expectCaught(
       'P8c',
@@ -2188,6 +2276,91 @@ describe.skipIf(!corpusPresent)('the conformance runner, planted, one pair at a 
       { corpus: 'fetch-v1', id: 'list-tags-empty-repository', transport: 'file', edit: (c) => { c.expect.build = '20261001.183455'; } },
       'expect.build is set on a list-tags call, which returns no build',
     );
+  }, 120_000);
+
+  // A key id no key has.
+  const PLANTED_SIGNER = '0'.repeat(16);
+  const FIXTURE_SIGNER = TEST_KEYS[0]!.keyid;
+
+  it('P9a: a case whose call returns a build and that does not say who signed it fails by name, for each call that returns one', async () => {
+    for (const [corpus, id] of [
+      ['fetch-v1', 'line-ok'],
+      ['fetch-v1', 'no-bundle-allow-unsigned'],
+      ['fetch-v1', 'resolve-installed-cache-record-canonical'],
+      ['fetch-v2', 'open-warm-offline-zero'],
+    ] as const) {
+      await expectCaught(
+        'P9a',
+        { corpus, id, transport: 'file', edit: (c) => { delete c.expect.signed_by; } },
+        'expect.signed_by is missing on a case whose call returns a build',
+      );
+    }
+  }, 120_000);
+
+  it('P9b: a signer on a case whose call returns no build is a corpus error', async () => {
+    for (const [id, field] of [['no-bundle', 'signed_by'], ['list-tags-empty-repository', 'record_signed_by']] as const) {
+      await expectCaught(
+        'P9b',
+        { corpus: 'fetch-v1', id, transport: 'file', edit: (c) => { c.expect[field] = null; } },
+        `expect.${field} is set on a case whose call returns no build`,
+      );
+    }
+  }, 120_000);
+
+  it('P9c: the signer a call returns with a build is judged, and null and a key id are never taken for each other', async () => {
+    for (const [corpus, id, signer, got] of [
+      ['fetch-v1', 'line-ok', PLANTED_SIGNER, FIXTURE_SIGNER],
+      ['fetch-v1', 'line-ok', null, FIXTURE_SIGNER],
+      ['fetch-v1', 'resolve-installed-cache-record-canonical', null, FIXTURE_SIGNER],
+      ['fetch-v2', 'open-warm-offline-zero', null, FIXTURE_SIGNER],
+      ['fetch-v1', 'no-bundle-allow-unsigned', FIXTURE_SIGNER, null],
+    ] as const) {
+      await expectCaught(
+        'P9c',
+        { corpus, id, transport: 'file', edit: (c) => { c.expect.signed_by = signer; } },
+        `the returned build's signed_by = ${String(got)}, want ${String(signer)}`,
+      );
+    }
+  }, 120_000);
+
+  it('P9d: the record on disk is judged beside what the call returned', async () => {
+    for (const [id, signer, got] of [
+      ['line-ok', PLANTED_SIGNER, FIXTURE_SIGNER],
+      ['line-ok', null, FIXTURE_SIGNER],
+      ['no-bundle-allow-unsigned', PLANTED_SIGNER, null],
+    ] as const) {
+      await expectCaught(
+        'P9d',
+        { corpus: 'fetch-v1', id, transport: 'file', edit: (c) => { c.expect.record_signed_by = signer; } },
+        `the record's signed_by = ${String(got)}, want ${String(signer)}`,
+      );
+    }
+  }, 120_000);
+
+  it('P9e: a returned signer of null or undefined is not the empty string a build without one names', async () => {
+    for (const signer of [null, undefined]) {
+      const returned: string[] = [];
+      const planted = await runPair(
+        {
+          corpus: 'fetch-v1',
+          id: 'no-bundle-allow-unsigned',
+          transport: 'file',
+          calls: {
+            ensure: async (...args) => {
+              const resolved = await ensure(...args);
+              returned.push(resolved.signedBy);
+              return { ...resolved, signedBy: signer as unknown as string };
+            },
+          },
+        },
+        true,
+      );
+      expect(returned, 'the plant did not happen: the call returned no unsigned build').toEqual(['']);
+      expect(planted.aborted).toBeUndefined();
+      expect(planted.rows.map((r) => `${r.verdict} ${r.detail}`), 'NOT CAUGHT').toEqual([
+        `fail the returned build's signed_by = ${String(signer)} (not a string), want null`,
+      ]);
+    }
   }, 120_000);
 
   it("a request observer that throws leaves the call's outcome as it was, and the pair fails naming the error", async () => {

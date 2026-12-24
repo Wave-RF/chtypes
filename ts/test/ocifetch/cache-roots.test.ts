@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Registry, searchDirs } from '../../src/registry.js';
+import { RELEASE_KEYS } from '../../src/ocifetch/constants.gen.js';
 import { ArtifactMissingError } from '../../src/ocifetch/errors.js';
 import { ensure, listInstalled, missingNotes, resolveInstalled, verifyInstalled } from '../../src/ocifetch/ensure.js';
 import {
@@ -69,7 +70,8 @@ function recordFor(version: string, build: string, salt: string): { record: Veri
       layerDigest: `sha256:${'c'.repeat(64)}`,
       bundleDigest: null,
       bundleManifestDigest: null,
-      signedBy: null,
+      // A signer the contract under test trusts, so the record is an install a lookup answers with.
+      signedBy: RELEASE_KEYS[0].keyid,
       predicate: { clickhouse_version: version, build } as unknown as ArtifactPredicate,
     },
   };
@@ -132,7 +134,7 @@ describe('modes follow the umask (public issue #486)', () => {
         await writeFile(path.join(staging, 'lib.so'), library);
         await writeVerifiedRecord(staging, record);
         entry = unpackedDir(root, hex);
-        await commitStaging(staging, entry);
+        await commitStaging(staging, entry, () => true);
         await upsertIndexEntry(root, { mediaType: 'application/vnd.oci.image.manifest.v1+json', digest: `sha256:${hex}`, size: 2 });
       } finally {
         process.umask(old);

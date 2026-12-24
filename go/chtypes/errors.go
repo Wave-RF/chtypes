@@ -219,8 +219,8 @@ type ArtifactError struct {
 	// appended where it gives a suffix; Want and Got only where the refusal
 	// names both. For CodeCacheUnusable, Path is the exact path that failed,
 	// Reason one of unreadable_root, not_a_directory, unreadable_entry,
-	// unacceptable_record, layout_0x and unwritable, and OSError the errno
-	// name ("EACCES") when there is one.
+	// unacceptable_record, layout_0x, unwritable and contended, and OSError the
+	// errno name ("EACCES") when there is one.
 	Reason  string
 	Path    string
 	Want    string

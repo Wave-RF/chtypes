@@ -32,7 +32,7 @@ pub struct CacheFault {
     /// The exact path that failed.
     pub path: PathBuf,
     /// `unreadable_root`, `not_a_directory`, `unreadable_entry`,
-    /// `unacceptable_record`, `layout_0x` or `unwritable`.
+    /// `unacceptable_record`, `layout_0x`, `unwritable` or `contended`.
     pub reason: String,
     /// The errno name (`EACCES`), or `None` when there is none.
     pub os_error: Option<String>,

@@ -248,6 +248,12 @@ func (s *session) fetchAcrossBases(ctx context.Context, bases []string, suffix s
 		return nil, "", errors.New("chtypes: no base URL is configured")
 	}
 	var lastErr error
+	fail := func(err error) {
+		if !opts.signature || lastErr == nil || temporary(lastErr) {
+			lastErr = err
+		}
+	}
+	notFound := false
 	for i, base := range bases {
 		u, err := buildRequestURL(base, suffix)
 		if err != nil {
@@ -265,35 +271,41 @@ func (s *session) fetchAcrossBases(ctx context.Context, bases []string, suffix s
 			// a reason to fall back to the tag.
 			return nil, "", err
 		}
+		if opts.signature && errors.Is(err, errBodyTooLarge) {
+			return nil, "", err
+		}
 		if err != nil {
 			// doGet only returns an error once its retry schedule is
 			// exhausted: a transport failure, repeated 5xx, or — on the
 			// last base under the digest policy only — a 404 that never
 			// clears. Any of these is cause to try the next base, if any.
-			lastErr = err
+			var status statusError
+			notFound = notFound || (errors.As(err, &status) && status == http.StatusNotFound)
+			fail(err)
 			continue
 		}
 		if result.status == http.StatusNotFound {
+			notFound = true
 			if policy == notFoundAlias {
 				continue // not found here; only a 404 on every base is "not found"
 			}
 			if policy == notFoundUnpublished {
-				lastErr = newError(CodeArtifactUnpublished, "", "", u, nil, "no tag at %s", u)
+				fail(newError(CodeArtifactUnpublished, "", "", u, nil, "no tag at %s", u))
 			} else {
-				lastErr = newError(CodeSourceUnreachable, "", "", u, nil, "digest not found at %s", u)
+				fail(newError(CodeSourceUnreachable, "", "", u, nil, "digest not found at %s", u))
 			}
 			continue
 		}
 		if result.status == http.StatusUnauthorized {
-			lastErr = newError(CodeSourceUnauthorized, "", "", u, nil, "%s returned 401", u)
+			fail(newError(CodeSourceUnauthorized, "", "", u, nil, "%s returned 401", u))
 			continue
 		}
 		if result.status == http.StatusForbidden {
-			lastErr = newError(CodeSourceForbidden, "", "", u, nil, "%s returned 403", u)
+			fail(newError(CodeSourceForbidden, "", "", u, nil, "%s returned 403", u))
 			continue
 		}
 		if result.status != http.StatusOK {
-			lastErr = newError(CodeSourceUnreachable, "", "", u, nil, "%s returned unexpected status %d", u, result.status)
+			fail(newError(CodeSourceUnreachable, "", "", u, nil, "%s returned unexpected status %d", u, result.status))
 			continue
 		}
 		return result, base, nil
@@ -301,7 +313,19 @@ func (s *session) fetchAcrossBases(ctx context.Context, bases []string, suffix s
 	if policy == notFoundAlias && lastErr == nil {
 		return nil, "", errAliasNotFound
 	}
+	var fe *FetchError
+	if notFound && errors.As(lastErr, &fe) {
+		fe.answered = true
+	}
 	return nil, "", lastErr
+}
+
+// temporary reports whether a failed request may succeed later: it is none of a
+// 401, a 403 and an oversize body. The error of a signature lookup that no base
+// answered is the first failure that is not temporary, else the last one.
+func temporary(err error) bool {
+	var fe *FetchError
+	return errors.As(err, &fe) && fe.Code == CodeSourceUnreachable
 }
 
 // fetchTag fetches manifests/<tag> across bases under the tag policy. Under a

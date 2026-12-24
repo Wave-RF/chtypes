@@ -185,7 +185,7 @@ class CacheUnusableError(FetchError):
     Attributes:
         path: the exact path that failed.
         reason: `unreadable_root`, `not_a_directory`, `unreadable_entry`,
-            `unacceptable_record`, `layout_0x` or `unwritable`.
+            `unacceptable_record`, `layout_0x`, `unwritable` or `contended`.
         os_error: the errno name (`"EACCES"`), or `None` when there is none.
     """
 

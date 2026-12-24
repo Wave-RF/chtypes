@@ -124,7 +124,7 @@ func listingServer(t *testing.T, hold func(*http.Request)) (*httptest.Server, *a
 }
 
 // installedBuild is a Resolved for a build installed in a fresh cache: what
-// the installed-build check needs (its digests, predicate and entry).
+// the installed-build check needs (its signer, digests, predicate and entry).
 func installedBuild(t *testing.T, cache, seed string) *Resolved {
 	t.Helper()
 	m := digestOf([]byte("manifest " + seed))
@@ -133,7 +133,7 @@ func installedBuild(t *testing.T, cache, seed string) *Resolved {
 		t.Fatal(err)
 	}
 	return &Resolved{
-		Platform: "linux-arm64", Request: "26.13", Version: "26.13.1.1", Build: "20261013.000001", Dir: dir,
+		Platform: "linux-arm64", Request: "26.13", Version: "26.13.1.1", Build: "20261013.000001", Dir: dir, SignedBy: ReleaseKeys[0].KeyID,
 		Digests:   Digests{Manifest: m, Layer: digestOf([]byte("layer " + seed))},
 		Predicate: map[string]any{"abi": float64(2), "os": "linux", "arch": "arm64", "clickhouse_version": "26.13.1.1", "build": "20261013.000001"},
 	}

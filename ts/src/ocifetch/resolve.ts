@@ -8,12 +8,12 @@
 
 import { noteIgnoredOverrides, offlineMode } from './channel.js';
 import { PLATFORMS } from './constants.gen.js';
-import { missingNotes, requestOptionsFor, resolveBases, resolveInstalled, verifyManifestTrust, withNotes } from './ensure.js';
-import { ArtifactMissingError, ArtifactUnpublishedError } from './errors.js';
+import { missingNotes, requestOptionsFor, resolveBases, resolveInstalled, verifyManifestTrust, WARN_UNSIGNED_REFERRER, withNotes } from './ensure.js';
+import { ArtifactMissingError, ArtifactUnpublishedError, ArtifactUntrustedError } from './errors.js';
 import { unwritable } from './faults.js';
 import { cacheRoot } from './layout.js';
 import { checkSpelling, type Descriptor, fetchManifestBytesByDigest, parseManifest, resolveIndex, selectPlatformDescriptor } from './oci.js';
-import type { FetchV1Options, PlatformKey } from './types.js';
+import type { FetchV1Options, PlatformKey, Resolved } from './types.js';
 
 /** What a request resolves to on one platform. */
 export interface Resolution {
@@ -41,8 +41,10 @@ export interface ResolveBuildsResult {
  * written. A platform the index does not offer is left out, and an index that
  * offers none of them is `ArtifactUnpublishedError`. Offline it answers from
  * the cache: each platform's `resolveInstalled`, and `ArtifactMissingError`
- * when no platform has an installed build. A refused spelling is refused
- * first, before anything is read (`SpellingRefusedError`).
+ * when no platform has an installed build. A platform with only entries this
+ * call does not trust is left out like one with none, and when no platform
+ * answers it is the first such platform's `ArtifactUntrustedError`. A refused
+ * spelling is refused first, before anything is read (`SpellingRefusedError`).
  */
 export async function resolveBuilds(spelling: string, options: FetchV1Options = {}): Promise<ResolveBuildsResult> {
   noteIgnoredOverrides(options);
@@ -59,18 +61,28 @@ async function resolveIn(spelling: string, options: FetchV1Options): Promise<Res
   checkSpelling(spelling);
   if (offlineMode(options.offline)) {
     const resolutions: Resolution[] = [];
+    const warnings: string[] = [];
+    let untrusted: ArtifactUntrustedError | undefined;
     for (const p of PLATFORMS) {
-      const hit = await resolveInstalled(spelling, p.key, options);
+      let hit: Resolved | undefined;
+      try {
+        hit = await resolveInstalled(spelling, p.key, options);
+      } catch (err) {
+        if (!(err instanceof ArtifactUntrustedError)) throw err;
+        untrusted ??= err;
+      }
       if (hit !== undefined) {
         resolutions.push({ platform: p.key, version: hit.version, build: hit.build, manifest: hit.digests.manifest });
+        if (hit.signedBy === '') warnings.push(WARN_UNSIGNED_REFERRER);
       }
     }
     if (resolutions.length === 0) {
+      if (untrusted !== undefined) throw untrusted;
       throw new ArtifactMissingError(
         withNotes(`chtypes: no installed artifact for ${spelling} on any platform, and --offline forbids a network fetch`, await missingNotes(options)),
       );
     }
-    return { resolutions, warnings: [] };
+    return { resolutions, warnings };
   }
 
   const bases = resolveBases(options);
@@ -90,7 +102,7 @@ async function resolveIn(spelling: string, options: FetchV1Options): Promise<Res
     const manifest = parseManifest(descriptor.digest, await fetchManifestBytesByDigest(bases, descriptor, reqOptions));
     // Under allow-unsigned with no verified statement, the version and build
     // are the config blob's, as an unsigned install records them.
-    const verified = await verifyManifestTrust(index.repositoryRoot, manifest, index.aliasAbsent, p.key, spelling, options, baseReqOptions);
+    const verified = await verifyManifestTrust(bases, index.repositoryRoot, manifest, index.aliasAbsent, p.key, spelling, options, baseReqOptions);
     warnings.push(...verified.warnings);
     resolutions.push({
       platform: p.key,

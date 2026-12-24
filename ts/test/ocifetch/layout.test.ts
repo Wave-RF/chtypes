@@ -86,6 +86,9 @@ describe('the canonical verified.json', () => {
   });
 });
 
+/** The install step's question for builds that are all equally trusted: any readable record is kept. */
+const sameTrust = (): boolean => true;
+
 /** A staged install: a library and its record, the shape commitStaging receives. */
 async function staged(parent: string, name: string): Promise<{ dir: string; ino: number }> {
   const dir = path.join(parent, name);
@@ -103,7 +106,7 @@ describe('installing an entry (public issue #482)', () => {
       const parent = path.join(root, 'unpacked', 'sha256');
       const finalDir = path.join(parent, 'a'.repeat(64));
       const stagings = await Promise.all(Array.from({ length: 16 }, (_, i) => staged(parent, `.staging-${i}`)));
-      const lost = await Promise.all(stagings.map((s) => commitStaging(s.dir, finalDir)));
+      const lost = await Promise.all(stagings.map((s) => commitStaging(s.dir, finalDir, sameTrust)));
       expect(lost.filter((l) => !l)).toHaveLength(1);
       const winner = stagings[lost.indexOf(false)]!;
       expect((await stat(finalDir)).ino).toBe(winner.ino);
@@ -118,16 +121,16 @@ describe('installing an entry (public issue #482)', () => {
     const parent = path.join(root, 'unpacked', 'sha256');
     const finalDir = path.join(parent, 'a'.repeat(64));
     const first = await staged(parent, '.staging-first');
-    expect(await commitStaging(first.dir, finalDir)).toBe(false);
+    expect(await commitStaging(first.dir, finalDir, sameTrust)).toBe(false);
     const second = await staged(parent, '.staging-second');
-    expect(await commitStaging(second.dir, finalDir)).toBe(true);
+    expect(await commitStaging(second.dir, finalDir, sameTrust)).toBe(true);
     expect((await stat(finalDir)).ino).toBe(first.ino);
 
     const torn = path.join(parent, 'b'.repeat(64));
     await mkdir(torn);
     await writeFile(path.join(torn, 'verified.json'), 'not json {');
     const fresh = await staged(parent, '.staging-fresh');
-    expect(await commitStaging(fresh.dir, torn)).toBe(false);
+    expect(await commitStaging(fresh.dir, torn, sameTrust)).toBe(false);
     expect((await stat(torn)).ino).toBe(fresh.ino);
     expect(await readVerifiedRecord(torn)).toEqual(record);
     expect((await readdir(parent)).sort()).toEqual(['a'.repeat(64), 'b'.repeat(64)]);

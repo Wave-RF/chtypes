@@ -42,8 +42,14 @@ func ListTags(ctx context.Context, opts *Options) ([]string, error) {
 			lines = append(lines, t)
 		}
 	}
-	sort.Slice(lines, func(i, j int) bool { return lineLess(lines[i], lines[j]) })
+	SortLines(lines)
 	return lines, nil
+}
+
+// SortLines sorts two-part lines in numeric order by component, the order
+// every list of lines has: 26.3 before 26.10.
+func SortLines(lines []string) {
+	sort.Slice(lines, func(i, j int) bool { return lineLess(lines[i], lines[j]) })
 }
 
 func lineLess(a, b string) bool {

@@ -35,6 +35,7 @@ func buildCacheCases(fs *FileSet) []Case {
 		c.Expect.Requests.Max = intp(0)
 		if ok {
 			c.Expect.Version, c.Expect.Build, c.Expect.LibrarySHA256 = version, build, librarySHA256
+			c.Expect.SignedBy = signedBy(testKey)
 		} else {
 			c.Expect.Code = strp(code)
 		}
@@ -90,6 +91,7 @@ func buildCacheCases(fs *FileSet) []Case {
 	noop.Expect.Version = strp(artNoop.Predicate.ClickHouseVersion)
 	noop.Expect.Build = strp(artNoop.Predicate.Build)
 	noop.Expect.LibrarySHA256 = strp(artNoop.Predicate.LibrarySHA256)
+	noop.Expect.SignedBy = signedBy(testKey)
 	noop.Expect.Requests.NoneMatching = []string{"GET .*/blobs/" + artNoop.LayerDesc.Digest}
 	cases = append(cases, noop)
 
@@ -111,6 +113,7 @@ func buildCacheCases(fs *FileSet) []Case {
 	monoCase.Expect.Version = strp(artMonoInstalled.Predicate.ClickHouseVersion)
 	monoCase.Expect.Build = strp(artMonoInstalled.Predicate.Build)
 	monoCase.Expect.LibrarySHA256 = strp(artMonoInstalled.Predicate.LibrarySHA256)
+	monoCase.Expect.SignedBy = signedBy(testKey)
 	monoCase.Expect.Warnings = []string{"monotonic"}
 	cases = append(cases, monoCase)
 	_ = artMonoLive
@@ -130,6 +133,7 @@ func buildCacheCases(fs *FileSet) []Case {
 	sysDirCase.Expect.Version = strp(artSys.Predicate.ClickHouseVersion)
 	sysDirCase.Expect.Build = strp(artSys.Predicate.Build)
 	sysDirCase.Expect.LibrarySHA256 = strp(artSys.Predicate.LibrarySHA256)
+	sysDirCase.Expect.SignedBy = signedBy(testKey)
 	cases = append(cases, sysDirCase)
 
 	// --- index-race-reapply: the runner's own hook races a competing
@@ -145,6 +149,7 @@ func buildCacheCases(fs *FileSet) []Case {
 	raceCase.Expect.Version = strp(artRace.Predicate.ClickHouseVersion)
 	raceCase.Expect.Build = strp(artRace.Predicate.Build)
 	raceCase.Expect.LibrarySHA256 = strp(artRace.Predicate.LibrarySHA256)
+	raceCase.Expect.SignedBy = signedBy(testKey)
 	cases = append(cases, raceCase)
 
 	// --- preseed-oras: layouts/oras-preseed/ is written ONLY by a real
@@ -177,6 +182,7 @@ func buildCacheCases(fs *FileSet) []Case {
 		preseed.Request.Offline = true
 		preseed.Setup.Cache = "oras-preseed"
 		preseed.Expect.OK = true
+		preseed.Expect.SignedBy = signedBy(testKey)
 		preseed.Expect.Requests.Max = intp(0)
 		cases = append(cases, preseed)
 	} else {
@@ -238,6 +244,7 @@ func buildCacheCases(fs *FileSet) []Case {
 				c.Expect.Version = strp(artInst.Predicate.ClickHouseVersion)
 				c.Expect.Build = strp(artInst.Predicate.Build)
 				c.Expect.LibrarySHA256 = strp(artInst.Predicate.LibrarySHA256)
+				c.Expect.SignedBy = signedBy(testKey)
 			} else {
 				c.Expect.OK = false
 				if mode == "frozen" {
@@ -287,6 +294,7 @@ func buildCacheCases(fs *FileSet) []Case {
 					c.Expect.Version = strp(artInst.Predicate.ClickHouseVersion)
 					c.Expect.Build = strp(artInst.Predicate.Build)
 					c.Expect.LibrarySHA256 = strp(artInst.Predicate.LibrarySHA256)
+					c.Expect.SignedBy = signedBy(testKey)
 				} else {
 					c.Expect.OK = false
 					c.Expect.Code = strp("CHTYPES_ARTIFACT_MISSING")
@@ -363,6 +371,7 @@ func buildCacheCases(fs *FileSet) []Case {
 		c.Expect.Version = strp(r.want.Predicate.ClickHouseVersion)
 		c.Expect.Build = strp(r.want.Predicate.Build)
 		c.Expect.LibrarySHA256 = strp(r.want.Predicate.LibrarySHA256)
+		c.Expect.SignedBy = signedBy(testKey)
 		if r.warning != "" {
 			c.Expect.Warnings = []string{r.warning}
 		}

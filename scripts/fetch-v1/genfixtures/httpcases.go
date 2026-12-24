@@ -47,6 +47,7 @@ func buildHTTPCases(fs *FileSet) []Case {
 			c.Expect.Build = strp(live.Predicate.Build)
 			c.Expect.Manifest = strp(live.ManifestDesc.Digest)
 			c.Expect.LibrarySHA256 = strp(live.Predicate.LibrarySHA256)
+			c.Expect.SignedBy = signedBy(testKey)
 		} else {
 			c.Expect.Code = strp(code)
 		}
@@ -294,6 +295,7 @@ func buildHTTPCases(fs *FileSet) []Case {
 	refused.Expect.Build = strp(live.Predicate.Build)
 	refused.Expect.Manifest = strp(live.ManifestDesc.Digest)
 	refused.Expect.LibrarySHA256 = strp(live.Predicate.LibrarySHA256)
+	refused.Expect.SignedBy = signedBy(testKey)
 	cases = append(cases, refused)
 
 	// --- stall-timeout-retried: the first attempt hangs past the

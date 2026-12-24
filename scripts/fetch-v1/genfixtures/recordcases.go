@@ -93,6 +93,7 @@ func buildRecordCases(fs *FileSet) []Case {
 		c.Expect.Version = strp(art.Predicate.ClickHouseVersion)
 		c.Expect.Build = strp(art.Predicate.Build)
 		c.Expect.LibrarySHA256 = strp(art.Predicate.LibrarySHA256)
+		c.Expect.SignedBy = signedBy(testKey)
 	}
 	expectMissing := func(c *Case) {
 		c.Expect.OK = false

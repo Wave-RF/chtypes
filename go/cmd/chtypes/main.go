@@ -47,6 +47,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"runtime"
 	"runtime/debug"
 	"sort"
 	"strings"
@@ -269,7 +270,7 @@ func cmdFetch(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	cf.bind(fs, true, true)
 	var all, frozen, update, allowRevoked, requireRevocationCheck bool
 	var lock string
-	fs.BoolVar(&all, "all", false, "every line the registry publishes (or, with --frozen, every request the lock pins)")
+	fs.BoolVar(&all, "all", false, "every line the registry publishes (with --offline, every line installed; with --frozen, every request the lock pins)")
 	fs.StringVar(&lock, "lock", "", "write the lock to this file after resolving (with --frozen: the lock to enforce; default chtypes.lock)")
 	fs.BoolVar(&update, "update", false, "re-resolve every locked request and rewrite the lock (requires --lock)")
 	fs.BoolVar(&frozen, "frozen", false, "fetch exactly what the lock pins, by digest, without resolving")
@@ -311,18 +312,37 @@ func cmdFetch(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	opts.AllowRevoked, opts.RequireRevocationCheck = allowRevoked, requireRevocationCheck
 	if update {
 		// An update's requests are the lock's own, whatever was named.
-		spellings, err = allSpellings(ctx, opts, true, lock)
+		spellings, err = lockedSpellings(lock)
 		if err != nil {
 			return err
 		}
 	} else if all {
-		spellings, err = allSpellings(ctx, opts, frozen, lock)
+		switch {
+		case frozen:
+			spellings, err = lockedSpellings(lock)
+		case cf.offlineMode():
+			spellings, err = installedLines(opts, platform)
+		default:
+			spellings, err = ocifetch.ListTags(ctx, opts)
+		}
 		if err != nil {
 			return err
 		}
 	}
+	// --all --offline goes over the installed lines. One held only by builds
+	// this call does not trust fails, and the lines after it are still tried:
+	// each such failure is printed, and the last is the command's.
+	// (Under --frozen the lines are the lock's, and any failure stops.)
+	var refused error
 	for _, s := range spellings {
 		res, err := ocifetch.Ensure(ctx, ocifetch.Request{Spelling: s, Platform: platform}, opts)
+		if all && !frozen && cf.offlineMode() && errors.Is(err, ocifetch.ErrArtifactUntrusted) {
+			if refused != nil {
+				fmt.Fprintln(stderr, refused)
+			}
+			refused = err
+			continue
+		}
 		if err != nil {
 			return err
 		}
@@ -331,45 +351,55 @@ func cmdFetch(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		}
 		fmt.Fprintln(stdout, res.Dir)
 	}
-	return nil
+	return refused
 }
 
-// allSpellings is what --all means: the published lines, or under --frozen
-// the requests the lock pins, which is every request the lock names.
-func allSpellings(ctx context.Context, opts *ocifetch.Options, frozen bool, lock string) ([]string, error) {
-	if frozen {
-		path := lock
-		if path == "" {
-			path = ocifetch.LockDefaultFile
-		}
-		l, err := ocifetch.ReadLock(path)
-		if err != nil {
-			return nil, err
-		}
-		out := make([]string, 0, len(l.Requests))
-		for s := range l.Requests {
-			out = append(out, s)
-		}
-		sort.Strings(out)
-		return out, nil
+// What --all means: every two-part line the registry publishes, or offline
+// every line installed for the platform (installedLines), or with --frozen
+// every request the lock pins (lockedSpellings), which is also what --update
+// re-resolves.
+
+// lockedSpellings is the requests the lock at path holds, sorted.
+func lockedSpellings(path string) ([]string, error) {
+	if path == "" {
+		path = ocifetch.LockDefaultFile
 	}
-	if opts.Offline {
-		inst, err := ocifetch.ListInstalled(opts)
-		if err != nil {
-			return nil, err
-		}
-		seen := map[string]bool{}
-		var out []string
-		for _, r := range inst {
-			if s := lineOf(r.Version); s != "" && !seen[s] {
-				seen[s] = true
-				out = append(out, s)
-			}
-		}
-		sort.Strings(out)
-		return out, nil
+	l, err := ocifetch.ReadLock(path)
+	if err != nil {
+		return nil, err
 	}
-	return ocifetch.ListTags(ctx, opts)
+	out := make([]string, 0, len(l.Requests))
+	for s := range l.Requests {
+		out = append(out, s)
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// installedLines is the lines that have an installed build for platform (""
+// means this host), in numeric order, whoever signed it. It makes no request.
+// With no such build it is CHTYPES_ARTIFACT_MISSING.
+func installedLines(opts *ocifetch.Options, platform string) ([]string, error) {
+	if platform == "" {
+		platform = runtime.GOOS + "-" + runtime.GOARCH
+	}
+	inst, err := ocifetch.ListInstalled(opts)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	var lines []string
+	for _, r := range inst {
+		if s := lineOf(r.Version); r.Platform == platform && s != "" && !seen[s] {
+			seen[s] = true
+			lines = append(lines, s)
+		}
+	}
+	if len(lines) == 0 {
+		return nil, ocifetch.NothingInstalled(opts, platform)
+	}
+	ocifetch.SortLines(lines)
+	return lines, nil
 }
 
 // lineOf is the two-part spelling of a four-part version.

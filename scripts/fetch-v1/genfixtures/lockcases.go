@@ -74,6 +74,7 @@ func buildLockCases(fs *FileSet) []Case {
 	frozenNoDiscovery.Expect.Build = strp(ndArt.Predicate.Build)
 	frozenNoDiscovery.Expect.Manifest = strp(ndArt.ManifestDesc.Digest)
 	frozenNoDiscovery.Expect.LibrarySHA256 = strp(ndArt.Predicate.LibrarySHA256)
+	frozenNoDiscovery.Expect.SignedBy = signedBy(testKey)
 	if revocationCorpus() {
 		// Generation 2 reads one referrers listing for a revocation, and a tree
 		// with no discovery names no signature: the status cannot be read, so
@@ -156,6 +157,7 @@ func buildLockCases(fs *FileSet) []Case {
 	lockWriteAll.Expect.Build = strp(lwArts["linux-arm64"].Predicate.Build)
 	lockWriteAll.Expect.Manifest = strp(lwArts["linux-arm64"].ManifestDesc.Digest)
 	lockWriteAll.Expect.LibrarySHA256 = strp(lwArts["linux-arm64"].Predicate.LibrarySHA256)
+	lockWriteAll.Expect.SignedBy = signedBy(testKey)
 	for _, pk := range C.platformKeys() {
 		if pk == "linux-arm64" {
 			continue
@@ -188,6 +190,7 @@ func buildLockCases(fs *FileSet) []Case {
 	updateCase.Expect.Build = strp(updArtNew.Predicate.Build)
 	updateCase.Expect.Manifest = strp(updArtNew.ManifestDesc.Digest)
 	updateCase.Expect.LibrarySHA256 = strp(updArtNew.Predicate.LibrarySHA256)
+	updateCase.Expect.SignedBy = signedBy(testKey)
 	updateCase.Expect.LockAfter = strp("update-re-resolves")
 	cases = append(cases, updateCase)
 
@@ -217,6 +220,7 @@ func buildLockCases(fs *FileSet) []Case {
 	frozenMirror.Expect.Build = strp(mirrorArt.Predicate.Build)
 	frozenMirror.Expect.Manifest = strp(mirrorArt.ManifestDesc.Digest)
 	frozenMirror.Expect.LibrarySHA256 = strp(mirrorArt.Predicate.LibrarySHA256)
+	frozenMirror.Expect.SignedBy = signedBy(testKey)
 	cases = append(cases, frozenMirror)
 
 	// --- offline-frozen: a valid lock plus a cache holding exactly its
@@ -241,6 +245,7 @@ func buildLockCases(fs *FileSet) []Case {
 	offlineFrozen.Expect.Build = strp(ofArt.Predicate.Build)
 	offlineFrozen.Expect.Manifest = strp(ofArt.ManifestDesc.Digest)
 	offlineFrozen.Expect.LibrarySHA256 = strp(ofArt.Predicate.LibrarySHA256)
+	offlineFrozen.Expect.SignedBy = signedBy(testKey)
 	offlineFrozen.Expect.Requests.Max = intp(0)
 	cases = append(cases, offlineFrozen)
 
@@ -300,6 +305,7 @@ func buildLockCases(fs *FileSet) []Case {
 			c.Expect.Build = strp(warmArt.Predicate.Build)
 			c.Expect.Manifest = strp(warmArt.ManifestDesc.Digest)
 			c.Expect.LibrarySHA256 = strp(warmArt.Predicate.LibrarySHA256)
+			c.Expect.SignedBy = signedBy(testKey)
 		} else {
 			c.Expect.Code = strp("CHTYPES_ARTIFACT_PINNED")
 			if w.id == "frozen-offline-lock-not-installed" {

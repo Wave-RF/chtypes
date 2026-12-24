@@ -70,9 +70,10 @@ type Revocation = ocifetch.Revocation
 // Advisory is one advisory a Revocation names, every string made safe to print.
 type Advisory = ocifetch.Advisory
 
-// revocationWarnings is where an open prints its revocation check's warnings,
-// once per build per process; a test may redirect it.
-var revocationWarnings io.Writer = os.Stderr
+// openWarnings is where an open prints what the fetch layer says of the build
+// it loads, the resolved build's own warnings and the installed-build check's,
+// once per load; a test may redirect it.
+var openWarnings io.Writer = os.Stderr
 
 // CacheRoot is the cache root a fetch, list or `chtypes where` with o would
 // use: o.CacheDir, else CHTYPES_CACHE, each through the dev channel's v2-dev
@@ -278,6 +279,11 @@ func (r *Registry) lead(ctx context.Context, f *flight, request string, mayFetch
 	opts := r.fetch.internal()
 	req := ocifetch.Request{Spelling: request}
 	res, err := lookupHeld(req, opts)
+	if mayFetch && errors.Is(err, ocifetch.ErrArtifactUntrusted) {
+		// The cache holds only builds this registry's trust list does not
+		// cover: not an answer, so the fetch looks for a signed one.
+		res, err = nil, nil
+	}
 	switch {
 	case err != nil:
 		// A refused version spelling is the caller's own misuse, refused
@@ -286,13 +292,12 @@ func (r *Registry) lead(ctx context.Context, f *flight, request string, mayFetch
 		var spelling *ocifetch.SpellingError
 		r.land(f, request, nil, fetchError(err), !errors.As(err, &spelling))
 	case res != nil:
-		// The installed-build revocation check, before anything reads the
-		// library (check_installed; docs/guides/fetch-v1.md, "Build-level
-		// revocation").
+		// The installed-build check, trust and then revocation, before
+		// anything reads the library (check_installed; docs/guides/fetch-v1.md,
+		// "Build-level revocation").
 		warnings, err := ocifetch.CheckInstalled(ctx, res, opts)
-		for _, w := range warnings {
-			fmt.Fprintln(revocationWarnings, w)
-		}
+		printWarnings(res.Warnings)
+		printWarnings(warnings)
 		if err != nil {
 			r.land(f, request, nil, fetchError(err), true)
 			break
@@ -313,11 +318,20 @@ func (r *Registry) lead(ctx context.Context, f *flight, request string, mayFetch
 				r.land(f, request, nil, fetchError(err), true)
 				return
 			}
+			printWarnings(res.Warnings)
 			l, err := r.load(request, res)
 			r.land(f, request, l, err, true)
 		}()
 	}
 	landed = true
+}
+
+// printWarnings prints what a load has to say, once: an open the memo answers
+// loads nothing and prints nothing.
+func printWarnings(warnings []string) {
+	for _, w := range warnings {
+		fmt.Fprintln(openWarnings, w)
+	}
 }
 
 // lookupHeld is the installed lookup, then this process's hold on the build

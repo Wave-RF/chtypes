@@ -13,6 +13,7 @@ import { lstat, readdir, readFile, rename, rm, unlink, writeFile } from 'node:fs
 import path from 'node:path';
 import { noteIgnoredOverrides, visibleToChannel } from './channel.js';
 import { CACHE_UNPACKED_DIR, MANIFEST_MAX_BYTES, PLATFORMS } from './constants.gen.js';
+import { entryPolicy } from './ensure.js';
 import { probeRoots, strictMode, unwritable } from './faults.js';
 import { claim } from './hold.js';
 import { blobsDir, cacheRoot, listVerified, type VerifiedRecord } from './layout.js';
@@ -69,7 +70,9 @@ interface Entry {
 
 /**
  * Removes, from the cache, every installed build that at least `keep` newer
- * installed builds of its own line and platform supersede, oldest first.
+ * installed builds of its own line and platform supersede, oldest first. A
+ * newer build supersedes an older one only when it is also at least as trusted
+ * under this call's trust list: an unsigned build never removes a signed one.
  * Builds are ordered by (version, build), then the manifest digest, and the
  * report by platform (the constants' order), then oldest first. A superseded
  * build a live process holds is reported `inUse` and kept. For each build it
@@ -114,10 +117,14 @@ async function pruneIn(root: string, options: FetchV1Options, line: string, keep
     if (group === undefined) groups.set(key, [entry]);
     else group.push(entry);
   }
+  const policy = entryPolicy(options);
   const superseded: Entry[] = [];
   for (const members of groups.values()) {
     members.sort((a, b) => compareAge(b, a)); // newest first
-    superseded.push(...members.slice(keep));
+    for (const [i, e] of members.entries()) {
+      const over = members.slice(0, i).filter((newer) => policy.atLeastAsTrusted(newer.record.signedBy, e.record.signedBy));
+      if (over.length >= keep) superseded.push(e);
+    }
   }
   superseded.sort((a, b) => platformRank(a.record.platform) - platformRank(b.record.platform) || compareAge(a, b));
 

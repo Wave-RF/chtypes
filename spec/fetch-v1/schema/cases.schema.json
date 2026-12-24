@@ -76,7 +76,7 @@
             "lock_write": {"type": "boolean"},
             "update": {"type": "boolean"},
             "allow_unsigned": {"type": "boolean"},
-            "trust": {"type": "string", "enum": ["release", "test"], "description": "Which trust list the runner configures: the default release key, or the fixture test key (opt-in, see test-key/README.md)."},
+            "trust": {"type": "string", "enum": ["release", "test"], "description": "Which trust list the runner configures. `test`: the fixture test key (opt-in, see test-key/README.md). `release`: none, so the binding resolves its own: CHTYPES_TRUSTED_KEYS where the case's `env` sets it, else the default release key."},
             "bases": {
               "type": "array",
               "minItems": 1,
@@ -132,6 +132,16 @@
             "build": {"type": ["string", "null"]},
             "manifest": {"type": ["string", "null"], "pattern": "^sha256:[0-9a-f]{64}$"},
             "library_sha256": {"type": ["string", "null"], "pattern": "^[0-9a-f]{64}$"},
+            "signed_by": {
+              "type": ["string", "null"],
+              "pattern": "^[0-9a-f]{16}$",
+              "description": "The signer the build the call returned must report: a key id, or null for none. Present in every case whose call returns a build, and in no other: such a case without it fails by name in every runner, which never reads a missing member as null."
+            },
+            "record_signed_by": {
+              "type": ["string", "null"],
+              "pattern": "^[0-9a-f]{16}$",
+              "description": "The signer that verified.json, read from the directory the call returned, must name, where that is not `signed_by`: an installed build whose signer the call does not trust reports none while its record still names one. Absent, the record must name `signed_by`."
+            },
             "code": {
               "type": ["string", "null"],
               "enum": [null, "CHTYPES_ARTIFACT_MISSING", "CHTYPES_ARTIFACT_UNTRUSTED",

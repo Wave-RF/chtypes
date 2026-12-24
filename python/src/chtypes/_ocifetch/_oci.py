@@ -5,6 +5,7 @@ shared with `_referrers.py` (layout-v2 spec §5.1, §7.1).
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import tempfile
@@ -26,11 +27,13 @@ from chtypes._ocifetch._http import (
 
 __all__ = [
     "Descriptor",
+    "WrongBytesError",
     "copy_blob_verified",
     "fetch_blob_bytes",
     "fetch_blob_to_path",
     "fetch_manifest_by_digest",
     "fetch_manifest_by_tag",
+    "fetch_referrer_manifest",
     "manifest_config_descriptor",
     "manifest_layer_descriptor",
     "manifest_single_layer",
@@ -114,6 +117,11 @@ def version_within_request(predicate_version: str, requested_spelling: str) -> b
     return pred[: len(req)] == req
 
 
+class WrongBytesError(ArtifactCorruptError):
+    """What a base served for a digest is not the document of that digest. No other
+    base is asked for it (docs/guides/fetch-v1.md §2)."""
+
+
 def verify_json_descriptor(body: bytes, descriptor: Descriptor, *, what: str) -> None:
     """Check a downloaded JSON document's bytes against its own descriptor,
     BEFORE any further parsing — size and sha256, exactly as §7.3 requires
@@ -123,13 +131,13 @@ def verify_json_descriptor(body: bytes, descriptor: Descriptor, *, what: str) ->
     descriptor from the body being checked, which would make the size check
     vacuous."""
     if len(body) != descriptor.size:
-        raise ArtifactCorruptError(
+        raise WrongBytesError(
             f"{what}: size {len(body)} disagreed with the descriptor's {descriptor.size}"
         )
     actual = hashlib.sha256(body).hexdigest()
     expected = parse_digest(descriptor.digest)
     if actual != expected:
-        raise ArtifactCorruptError(f"{what}: sha256 {actual} disagreed with {expected}")
+        raise WrongBytesError(f"{what}: sha256 {actual} disagreed with {expected}")
 
 
 def verify_body_matches_digest(body: bytes, digest: str, *, what: str) -> None:
@@ -139,9 +147,7 @@ def verify_body_matches_digest(body: bytes, digest: str, *, what: str) -> None:
     actual = hashlib.sha256(body).hexdigest()
     expected = parse_digest(digest)
     if actual != expected:
-        raise ArtifactCorruptError(
-            f"{what}: sha256 {actual} disagreed with the requested {expected}"
-        )
+        raise WrongBytesError(f"{what}: sha256 {actual} disagreed with the requested {expected}")
 
 
 def copy_blob_verified(src_path: str, descriptor: Descriptor, dest_path: str, *, what: str) -> None:
@@ -412,4 +418,29 @@ def fetch_manifest_by_digest(
         retry=retry,
     )
     verify_body_matches_digest(resp.body, digest, what="manifest")
+    return doc, resp.body
+
+
+def fetch_referrer_manifest(
+    bases, digest: str, *, policy: FetchPolicy, retry: RetryPolicy
+) -> tuple[dict, bytes]:
+    """The manifest of a listed signature or revocation, by digest. Its bytes are
+    checked before they are parsed, so a page that is not this document is
+    `WrongBytesError` whether or not it is JSON."""
+    resp = fetch_from_bases(
+        bases,
+        f"/manifests/{digest}",
+        mode="digest",
+        accept=(C.MEDIA_TYPE_INDEX, C.MEDIA_TYPE_MANIFEST),
+        max_bytes=C.MANIFEST_MAX_BYTES,
+        policy=policy,
+        retry=retry,
+    )
+    verify_body_matches_digest(resp.body, digest, what="manifest")
+    try:
+        doc = json.loads(resp.body.decode("utf-8"))
+    except (ValueError, RecursionError) as e:  # UnicodeDecodeError is a ValueError
+        raise ArtifactCorruptError(f"manifest {digest} is not JSON: {e}") from e
+    if not isinstance(doc, dict):
+        raise ArtifactCorruptError(f"manifest {digest} is not a JSON object")
     return doc, resp.body

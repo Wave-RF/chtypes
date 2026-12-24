@@ -1,6 +1,7 @@
 package ocifetch
 
 import (
+	"crypto/ed25519"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -117,10 +118,11 @@ func TestWriteVerifiedRecordAndReuse(t *testing.T) {
 	}
 	rec := testRecord(manifestDigest)
 
-	gotDir, already, err := l.writeVerifiedRecord(manifestDigest, unpackDir, rec)
+	got, already, err := l.writeVerifiedRecord(manifestDigest, unpackDir, rec, trustingReleaseKey)
 	if err != nil {
 		t.Fatalf("writeVerifiedRecord: %v", err)
 	}
+	gotDir := got.dir
 	if already {
 		t.Fatalf("first install reported already=true")
 	}
@@ -138,15 +140,15 @@ func TestWriteVerifiedRecordAndReuse(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(unpackDir2, "lib.so"), []byte("y"), 0o644); err != nil {
 		t.Fatalf("seed second unpack dir: %v", err)
 	}
-	gotDir2, already2, err := l.writeVerifiedRecord(manifestDigest, unpackDir2, rec)
+	got2, already2, err := l.writeVerifiedRecord(manifestDigest, unpackDir2, rec, trustingReleaseKey)
 	if err != nil {
 		t.Fatalf("writeVerifiedRecord (second): %v", err)
 	}
 	if !already2 {
 		t.Fatalf("second install at the same manifest digest should report already=true")
 	}
-	if gotDir2 != gotDir {
-		t.Fatalf("second install dir = %q, want the same as the first %q", gotDir2, gotDir)
+	if got2.dir != gotDir {
+		t.Fatalf("second install dir = %q, want the same as the first %q", got2.dir, gotDir)
 	}
 	if _, err := os.Stat(unpackDir2); !os.IsNotExist(err) {
 		t.Fatalf("the redundant second unpack dir should have been removed")
@@ -199,17 +201,26 @@ func TestVersionLess(t *testing.T) {
 	}
 }
 
+// trustingReleaseKey is the install step's trust comparison for a call with
+// the default trust list, which testRecord's signer is on.
+var trustingReleaseKey = func(existing, incoming string) bool {
+	k, err := hexToPublicKey(ReleaseKeys[0].Ed25519Hex)
+	return err == nil && resolvedOptions{trustedKeys: []ed25519.PublicKey{k}}.atLeastAsTrusted(existing, incoming)
+}
+
+// testRecord is an installed build's record, signed by the release key.
 func testRecord(manifestDigest Digest) verifiedRecord {
 	return verifiedRecord{
 		Schema: 1, Platform: "linux-arm64", Version: "26.8.15.10", Build: "20261001.183455",
 		LibraryPath: "lib.so", LibrarySHA256: hex64('b'), LibraryBytes: 1,
 		Digests:   Digests{Manifest: manifestDigest, Layer: Digest("sha256:" + hex64('c'))},
-		Predicate: map[string]any{"clickhouse_version": "26.8.15.10"},
+		Predicate: map[string]any{"clickhouse_version": "26.8.15.10"}, SignedBy: ReleaseKeys[0].KeyID,
 	}
 }
 
 func TestRecordRoundTripAndNulls(t *testing.T) {
 	rec := testRecord(Digest("sha256:" + hex64('a')))
+	rec.SignedBy = "" // an unsigned install's record
 	b, err := encodeRecord(rec)
 	if err != nil {
 		t.Fatal(err)
@@ -251,7 +262,7 @@ func TestDecodeRecordRefusesForeignShapes(t *testing.T) {
 		"abs library":  strings.Replace(string(good), `"library":"lib.so"`, `"library":"/etc/passwd"`, 1),
 		"dotdot":       strings.Replace(string(good), `"library":"lib.so"`, `"library":"../lib.so"`, 1),
 		"short sha":    strings.Replace(string(good), hex64('b'), "abc", 1),
-		"missing sign": strings.Replace(string(good), `"signed_by":null,`, ``, 1),
+		"missing sign": strings.Replace(string(good), `"signed_by":"`+ReleaseKeys[0].KeyID+`",`, ``, 1),
 	} {
 		if _, err := decodeRecord([]byte(doc)); err == nil {
 			t.Errorf("%s: decodeRecord accepted it", name)
@@ -282,10 +293,11 @@ func TestWriteVerifiedRecordReplacesAnUnreadableRecord(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(fresh, "lib.so"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	dir, already, err := l.writeVerifiedRecord(manifestDigest, fresh, testRecord(manifestDigest))
+	got, already, err := l.writeVerifiedRecord(manifestDigest, fresh, testRecord(manifestDigest), trustingReleaseKey)
 	if err != nil || already {
-		t.Fatalf("replace: dir=%s already=%v err=%v", dir, already, err)
+		t.Fatalf("replace: %+v already=%v err=%v", got, already, err)
 	}
+	dir := got.dir
 	if _, err := readVerifiedRecord(dir); err != nil {
 		t.Fatalf("replaced record unreadable: %v", err)
 	}
@@ -337,8 +349,11 @@ func TestWriteVerifiedRecordConcurrentInstallsKeepTheFirst(t *testing.T) {
 			go func(i int) {
 				defer wg.Done()
 				<-start
-				dir, already, err := l.writeVerifiedRecord(manifestDigest, dirs[i], testRecord(manifestDigest))
-				results[i] = result{dir, already, err}
+				got, already, err := l.writeVerifiedRecord(manifestDigest, dirs[i], testRecord(manifestDigest), trustingReleaseKey)
+				if err != nil {
+					got = &installedEntry{}
+				}
+				results[i] = result{got.dir, already, err}
 			}(i)
 		}
 		close(start)

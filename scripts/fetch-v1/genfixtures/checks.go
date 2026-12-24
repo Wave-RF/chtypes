@@ -167,6 +167,8 @@ var expectFields = []expectField{
 	{"build", func(e Expect) bool { return e.Build != nil }},
 	{"manifest", func(e Expect) bool { return e.Manifest != nil }},
 	{"library_sha256", func(e Expect) bool { return e.LibrarySHA256 != nil }},
+	{"signed_by", func(e Expect) bool { return e.SignedBy != nil }},
+	{"record_signed_by", func(e Expect) bool { return e.RecordSignedBy != nil }},
 	{"code", func(e Expect) bool { return e.Code != nil }},
 	{"sleeps", func(e Expect) bool { return len(e.Sleeps) > 0 }},
 	{"warnings", func(e Expect) bool { return len(e.Warnings) > 0 }},
@@ -183,8 +185,8 @@ var expectFields = []expectField{
 
 // What each call returns:
 //
-//	ensure             a build (version, build, manifest, library), its warnings,
-//	                   the lock it writes, the revocations it stores
+//	ensure             a build (version, build, manifest, library, signer), its
+//	                   warnings, the lock it writes, the revocations it stores
 //	open               the same, from the registry-open driver (no lock)
 //	resolve-installed  a build and its warnings, from the cache alone
 //	resolve-build      one resolution per platform and the warnings of the
@@ -199,11 +201,11 @@ var expectFields = []expectField{
 // Every kind that fails may carry code, message_contains and message_excludes;
 // a kind that sends requests may carry sleeps (resolve-installed sends none).
 var expectFieldsByKind = map[string][]string{
-	"ensure": {"version", "build", "manifest", "library_sha256", "code", "sleeps", "warnings",
+	"ensure": {"version", "build", "manifest", "library_sha256", "signed_by", "record_signed_by", "code", "sleeps", "warnings",
 		"warnings_max", "lock_after", "records_intact", "message_contains", "message_excludes", "stored_revocations"},
-	"open": {"version", "build", "manifest", "library_sha256", "code", "sleeps", "warnings",
+	"open": {"version", "build", "manifest", "library_sha256", "signed_by", "record_signed_by", "code", "sleeps", "warnings",
 		"warnings_max", "records_intact", "message_contains", "message_excludes", "stored_revocations"},
-	"resolve-installed": {"version", "build", "manifest", "library_sha256", "code", "warnings",
+	"resolve-installed": {"version", "build", "manifest", "library_sha256", "signed_by", "record_signed_by", "code", "warnings",
 		"warnings_max", "records_intact", "message_contains", "message_excludes"},
 	"resolve-build": {"code", "sleeps", "warnings", "warnings_max", "message_contains", "message_excludes", "resolutions"},
 	"prune":         {"code", "records_intact", "message_contains", "message_excludes", "prune"},
@@ -228,6 +230,44 @@ func expectFitsKindProblem(c Case) string {
 	return ""
 }
 
+// signerProblem holds expect.signed_by to the cases whose call returns a build:
+// one that has none asserts nothing about who signed what was returned, and one
+// on a call that returns no build would be judged against nothing. A
+// record_signed_by equal to signed_by says nothing a runner does not already
+// require.
+func signerProblem(c Case) string {
+	returnsBuild := false
+	for _, f := range expectFieldsByKind[callKind(c)] {
+		returnsBuild = returnsBuild || f == "signed_by"
+	}
+	e := c.Expect
+	if !e.OK || !returnsBuild {
+		for _, f := range []struct {
+			name string
+			set  bool
+		}{{"signed_by", e.SignedBy != nil}, {"record_signed_by", e.RecordSignedBy != nil}} {
+			if f.set {
+				return fmt.Sprintf("case %s: expect.%s is set on a case whose call returns no build", c.ID, f.name)
+			}
+		}
+		return ""
+	}
+	if e.SignedBy == nil {
+		return fmt.Sprintf("case %s: its call returns a build and expect.signed_by is missing (a key id, or null for no signer)", c.ID)
+	}
+	if e.RecordSignedBy != nil && signerText(*e.RecordSignedBy) == signerText(*e.SignedBy) {
+		return fmt.Sprintf("case %s: expect.record_signed_by repeats expect.signed_by (%s); leave it out", c.ID, signerText(*e.SignedBy))
+	}
+	return ""
+}
+
+func signerText(s *string) string {
+	if s == nil {
+		return "null"
+	}
+	return *s
+}
+
 // callShapeProblem refuses two shapes the four runners would read differently:
 // request.opens on a case whose id does not say it opens (a runner that tests
 // the id prefixes first would take another call), and an auth_on_second_origin
@@ -250,6 +290,9 @@ func callShapeProblem(c Case) string {
 func checkExpectFitsKind(cases []Case) {
 	for _, c := range cases {
 		if p := expectFitsKindProblem(c); p != "" {
+			panic("genfixtures: " + p)
+		}
+		if p := signerProblem(c); p != "" {
 			panic("genfixtures: " + p)
 		}
 		if p := callShapeProblem(c); p != "" {

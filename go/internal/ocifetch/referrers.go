@@ -25,6 +25,10 @@ package ocifetch
 // at all (§4 of the guide: "both are implemented in every binding — never
 // only one, because which a given host serves is a property of that host, not
 // of this fetcher").
+//
+// The lookup of a build's own signature (readListing, revocation.go) asks every
+// base before it concludes that: a listing with no signature in it sends it on
+// to the next base, and then to the fallback tag on every base.
 
 import (
 	"context"
@@ -64,10 +68,12 @@ func (s *session) fetchAuxIndex(ctx context.Context, bases []string, suffix, acc
 	return nil, false, nil
 }
 
-// findReferrers returns every referrer descriptor of artifactType for
-// subjectDigest: the referrers API's matches, and — whenever that set comes
-// up empty, for any reason — also the fallback tag's matches. Capped at
-// MaxReferrers. The error is only ever a retired repository's (fetchAuxIndex).
+// findReferrers is the lookup of goldens, and of their signatures; readListing
+// is a build's own (revocation.go). It returns every referrer descriptor of
+// artifactType for subjectDigest: the referrers API's matches, and — whenever
+// that set comes up empty, for any reason — also the fallback tag's matches.
+// Capped at MaxReferrers. The error is only ever a retired repository's
+// (fetchAuxIndex).
 func (s *session) findReferrers(ctx context.Context, bases []string, subjectDigest Digest, artifactType string) ([]Descriptor, error) {
 	var matches []Descriptor
 	// The referrers API is not a manifests/<ref> GET, so it carries no
@@ -106,13 +112,13 @@ func appendMatchingArtifactType(into []Descriptor, idx *ReferrersIndex, artifact
 }
 
 // fetchReferrerContent resolves one signature referrer descriptor (from
-// findReferrers) to its bundle bytes. A referrer is itself a one-layer OCI
+// readListing) to its bundle bytes. A referrer is itself a one-layer OCI
 // manifest; this fetches that manifest by digest, verifies it against desc,
 // then fetches and verifies its single layer, which must be of the bundle
 // media type. It returns the layer bytes, the layer's own digest ("bundle" in
 // Resolved.Digests) and the referrer manifest's digest ("bundle_manifest").
 func (s *session) fetchReferrerContent(ctx context.Context, bases []string, desc Descriptor) (body []byte, layerDigest, manifestDigest Digest, err error) {
-	return s.fetchReferrerContentWith(ctx, bases, desc, MediaTypeBundle, BundleMaxBytes, false)
+	return s.fetchReferrerContentWith(ctx, bases, desc, MediaTypeBundle, requestOptions{maxBytes: BundleMaxBytes, signature: true})
 }
 
 // fetchReferrerContentMax is fetchReferrerContent for a referrer that is not
@@ -120,15 +126,16 @@ func (s *session) fetchReferrerContent(ctx context.Context, bases []string, desc
 // the caller (a goldens document is not small; maxBytes 0 means the
 // transport's default ceiling).
 func (s *session) fetchReferrerContentMax(ctx context.Context, bases []string, desc Descriptor, maxBytes int64) (body []byte, layerDigest, manifestDigest Digest, err error) {
-	return s.fetchReferrerContentWith(ctx, bases, desc, "", maxBytes, false)
+	return s.fetchReferrerContentWith(ctx, bases, desc, "", requestOptions{maxBytes: maxBytes})
 }
 
 // fetchReferrerContentWith fetches one referrer's single layer. layerType,
-// when not empty, is the media type that layer must have. single is the
-// installed-build revocation check's one attempt per request.
-func (s *session) fetchReferrerContentWith(ctx context.Context, bases []string, desc Descriptor, layerType string, maxBytes int64, single bool) (body []byte, layerDigest, manifestDigest Digest, err error) {
-	result, _, err := s.fetchAcrossBases(ctx, bases, "manifests/"+string(desc.Digest), notFoundRetryOnLast,
-		requestOptions{maxBytes: ManifestMaxBytes, accept: manifestAccept, single: single})
+// when not empty, is the media type that layer must have. opts are the layer's
+// request; the referrer manifest's differs only in its cap and Accept header.
+func (s *session) fetchReferrerContentWith(ctx context.Context, bases []string, desc Descriptor, layerType string, opts requestOptions) (body []byte, layerDigest, manifestDigest Digest, err error) {
+	manifestOpts := opts
+	manifestOpts.maxBytes, manifestOpts.accept = ManifestMaxBytes, manifestAccept
+	result, _, err := s.fetchAcrossBases(ctx, bases, "manifests/"+string(desc.Digest), notFoundRetryOnLast, manifestOpts)
 	if err != nil {
 		return nil, "", "", err
 	}
@@ -137,19 +144,18 @@ func (s *session) fetchReferrerContentWith(ctx context.Context, bases []string, 
 	}
 	var m ImageManifest
 	if uerr := strictUnmarshal(result.body, &m); uerr != nil {
-		return nil, "", "", newError(CodeArtifactCorrupt, "", "", result.url, uerr, "referrer manifest at %s is not valid JSON: %v", result.url, uerr)
+		return nil, "", "", notTheDocument(result.url, uerr, "referrer manifest at %s is not valid JSON: %v", result.url, uerr)
 	}
 	if len(m.Layers) != 1 {
-		return nil, "", "", newError(CodeArtifactCorrupt, "", "", result.url, nil,
+		return nil, "", "", notTheDocument(result.url, nil,
 			"referrer manifest at %s carries %d layers, expected exactly 1", result.url, len(m.Layers))
 	}
 	layerDesc := m.Layers[0]
 	if layerType != "" && layerDesc.MediaType != layerType {
-		return nil, "", "", newError(CodeArtifactCorrupt, "", "", result.url, nil,
+		return nil, "", "", notTheDocument(result.url, nil,
 			"referrer manifest at %s has a layer of media type %q, expected %q", result.url, layerDesc.MediaType, layerType)
 	}
-	blobResult, _, err := s.fetchAcrossBases(ctx, bases, "blobs/"+string(layerDesc.Digest), notFoundRetryOnLast,
-		requestOptions{maxBytes: maxBytes, single: single})
+	blobResult, _, err := s.fetchAcrossBases(ctx, bases, "blobs/"+string(layerDesc.Digest), notFoundRetryOnLast, opts)
 	if err != nil {
 		return nil, "", "", err
 	}
@@ -159,11 +165,21 @@ func (s *session) fetchReferrerContentWith(ctx context.Context, bases []string, 
 	return blobResult.body, layerDesc.Digest, desc.Digest, nil
 }
 
+// notTheDocument is CHTYPES_ARTIFACT_CORRUPT for the bytes a descriptor names,
+// read whole and intact, that are not a referrer of the kind asked for.
+func notTheDocument(url string, cause error, format string, args ...any) error {
+	err := newError(CodeArtifactCorrupt, "", "", url, cause, format, args...)
+	err.answered = true
+	return err
+}
+
 // verifyManifestTrust finds and verifies the signature for a platform
-// manifest: discovery via findReferrers, then a signature and content check
+// manifest: discovery via readListing, then a signature and content check
 // on each candidate until one verifies (docs/guides/fetch-v1.md §4). It
 // returns the accepted statement, or warnings and a nil statement when
-// allowUnsigned let it through unsigned.
+// allowUnsigned let it through unsigned: everything asked for was read, and no
+// signature verifies. With allowUnsigned, a listing or a listed signature that
+// no base answered, or answered with other bytes, is that failure's own error.
 func (s *session) verifyManifestTrust(ctx context.Context, bases []string, manifestDigest, layerDigest Digest, platform Platform, request string, trustedKeys []ed25519.PublicKey, allowUnsigned bool) (*verifiedStatement, []string, error) {
 	stmt, _, warnings, err := s.verifyManifestTrustListing(ctx, bases, manifestDigest, layerDigest, platform, request, trustedKeys, allowUnsigned)
 	return stmt, warnings, err
@@ -195,6 +211,7 @@ func (s *session) verifyManifestTrustListing(ctx context.Context, bases []string
 			return nil, nil, nil, ferr
 		}
 		if ferr != nil {
+			listing.missed(ferr)
 			skipped++
 			continue
 		}
@@ -219,6 +236,11 @@ func (s *session) verifyManifestTrustListing(ctx context.Context, bases []string
 		}, listing, nil, nil
 	}
 	if allowUnsigned {
+		// "No signature verified" is a finding only over what could be read:
+		// when something could not be, the call fails as that read did.
+		if listing.unread != nil {
+			return nil, nil, nil, listing.unread
+		}
 		return nil, listing, []string{warnUnsignedReferrer}, nil
 	}
 	return nil, nil, nil, newError(CodeArtifactUntrusted, request, platform.Key, "", nil,

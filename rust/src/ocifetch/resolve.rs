@@ -11,6 +11,7 @@ use super::ensure::{
     find_installed, library_fields, notes_for, probe, resources, unsigned_config,
     validate_predicate, with_notes,
 };
+use super::entrypolicy::PassedOver;
 use super::error::{Error, Result};
 use super::oci::{self, Source, VersionRequest};
 use super::referrers;
@@ -38,8 +39,10 @@ pub struct Resolution {
 /// the index does not offer is left out, and an index that offers none is
 /// `CHTYPES_ARTIFACT_UNPUBLISHED`. Offline (the option or
 /// `CHTYPES_OFFLINE=1`) it answers from the cache: each platform's installed
-/// lookup, and `CHTYPES_ARTIFACT_MISSING` when no platform has an installed
-/// build.
+/// lookup. A platform whose only installed builds this call does not trust is
+/// left out like one with none, or with allow-unsigned answered with its
+/// warning. When no platform is answered it is `CHTYPES_ARTIFACT_UNTRUSTED`
+/// naming the first such platform, else `CHTYPES_ARTIFACT_MISSING`.
 pub fn resolve(spelling: &str, mut options: Options) -> Result<(Vec<Resolution>, Vec<String>)> {
     // The spelling is refused first, as a fetch refuses it.
     let version_request = VersionRequest::parse(spelling)?;
@@ -52,22 +55,36 @@ pub fn resolve(spelling: &str, mut options: Options) -> Result<(Vec<Resolution>,
 
     if channel::offline_mode(options.offline) {
         probe(&res)?;
+        let policy = res.policy();
         let mut out = Vec::new();
+        let mut warnings = Vec::new();
+        let mut first_passed: Option<(PassedOver, &str)> = None;
         for platform in constants::PLATFORMS {
-            if let Some((_, record, _)) = find_installed(
+            let lookup = find_installed(
                 &res.root,
                 &res.system_dirs,
                 &version_request,
                 platform.key,
-                &res.trust,
-            )? {
-                out.push(Resolution {
-                    platform: platform.key.to_string(),
-                    version: record.version,
-                    build: record.build,
-                    manifest: record.manifest_digest,
-                });
+                policy,
+            )?;
+            let Some((_, record, _)) = lookup.found else {
+                if lookup.passed.any() {
+                    first_passed.get_or_insert((lookup.passed, platform.key));
+                }
+                continue;
+            };
+            if !policy.trusts(&record.signed_by) {
+                warnings.push(WARN_UNSIGNED_REFERRER.to_string());
             }
+            out.push(Resolution {
+                platform: platform.key.to_string(),
+                version: record.version,
+                build: record.build,
+                manifest: record.manifest_digest,
+            });
+        }
+        if let (true, Some((passed, platform))) = (out.is_empty(), first_passed) {
+            return Err(passed.refusal(spelling, platform));
         }
         if out.is_empty() {
             return Err(Error::ArtifactMissing(with_notes(
@@ -77,12 +94,9 @@ pub fn resolve(spelling: &str, mut options: Options) -> Result<(Vec<Resolution>,
                 &notes_for(&res),
             )));
         }
-        return Ok((out, Vec::new()));
+        return Ok((out, warnings));
     }
 
-    // The option or `CHTYPES_ALLOW_UNSIGNED=1`, where the contract honors
-    // them; never under the dev channel.
-    let allow_unsigned = channel::allow_unsigned(options.allow_unsigned);
     let source = Source {
         bases: &res.bases,
         client: &res.client,
@@ -106,36 +120,43 @@ pub fn resolve(spelling: &str, mut options: Options) -> Result<(Vec<Resolution>,
         let manifest: oci::Manifest = serde_json::from_slice(&fetched_manifest.bytes)?;
         oci::check_platform_manifest(&manifest, &format!("manifest {manifest_digest}"))?;
         let layer = &manifest.layers[0];
-        let predicate =
-            match referrers::find_trusted_statement(&source, &manifest_digest, &res.trust) {
-                Ok(stmt) => {
-                    check_artifact_statement(&stmt, &layer.digest)?;
-                    validate_predicate(&stmt.predicate, platform.key, Some(&version_request))?;
-                    // The shared field check, as a fetch runs it on the signed
-                    // predicate, right after the statement is validated.
-                    library_fields(&stmt.predicate, WHAT_SIGNED)?;
-                    // An SDK ahead of the registry (public issue #578), from the
-                    // signed statement, exactly as a fetch refuses it.
-                    channel::ahead_of_registry(alias_absent, &stmt.predicate, || {
-                        cached_own_build(
-                            &res.root,
-                            &res.system_dirs,
-                            &version_request,
-                            platform.key,
-                        )
-                    })?;
-                    stmt.predicate
-                }
-                // Allow-unsigned: no statement verified, so the version and
-                // build are the config blob's, as an unsigned install records
-                // them, and the blob is checked against the request exactly as
-                // a fetch checks it.
-                Err(Error::ArtifactUntrusted(_)) if allow_unsigned => {
-                    warnings.push(WARN_UNSIGNED_REFERRER.to_string());
-                    unsigned_config(&source, &manifest, platform.key, &version_request)?
-                }
-                Err(e) => return Err(e),
-            };
+        // The signature lookup a fetch makes.
+        let found = referrers::artifact_statement(
+            &source,
+            &manifest_digest,
+            &res.trust,
+            res.allow_unsigned,
+        );
+        let predicate = match found {
+            Ok((stmt, _)) => {
+                check_artifact_statement(&stmt, &layer.digest)?;
+                validate_predicate(&stmt.predicate, platform.key, Some(&version_request))?;
+                // The shared field check, as a fetch runs it on the signed
+                // predicate, right after the statement is validated.
+                library_fields(&stmt.predicate, WHAT_SIGNED)?;
+                // An SDK ahead of the registry (public issue #578), from the
+                // signed statement, exactly as a fetch refuses it.
+                channel::ahead_of_registry(alias_absent, &stmt.predicate, || {
+                    cached_own_build(
+                        &res.root,
+                        &res.system_dirs,
+                        &version_request,
+                        platform.key,
+                        res.policy(),
+                    )
+                })?;
+                stmt.predicate
+            }
+            // Allow-unsigned: no statement verified, so the version and
+            // build are the config blob's, as an unsigned install records
+            // them, and the blob is checked against the request exactly as
+            // a fetch checks it.
+            Err(Error::ArtifactUntrusted(_)) if res.allow_unsigned => {
+                warnings.push(WARN_UNSIGNED_REFERRER.to_string());
+                unsigned_config(&source, &manifest, platform.key, &version_request)?
+            }
+            Err(e) => return Err(e),
+        };
         out.push(Resolution {
             platform: platform.key.to_string(),
             version: predicate["clickhouse_version"]

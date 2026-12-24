@@ -111,6 +111,7 @@ export interface Resolved {
   readonly signedBy: string;
   /** A base URL, `"cache"`, or `"system:<dir>"`. */
   readonly source: string;
+  /** Whether the call downloaded no layer, because the build was on this machine already, installed or pre-seeded. `false` when it downloaded one, also when the install step then kept another process's entry. */
   readonly alreadyInstalled: boolean;
   readonly warnings: readonly string[];
 }

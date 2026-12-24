@@ -368,6 +368,16 @@ registry-flight.test.ts :: registry.fetch, the fetch-only call (public issue #49
 registry-flight.test.ts :: the registry with a fetch in flight (public issue #491), on the stub gives every open waiting on a failed fetch its error, and never remembers the failure
 registry-flight.test.ts :: the registry with a fetch in flight (public issue #491), on the stub makes one fetch for concurrent opens of one request, and every open gets its Library
 registry-flight.test.ts :: the registry with a fetch in flight (public issue #491), on the stub never makes an installed line wait for another line's fetch: with 26.3's fetch held at the gate, 26.8 opens
+registry-trust.test.ts :: an open over installed entries its trust list does not cover, on the stub fetches past an entry with a signer it does not trust when it may, and loads the signed library
+registry-trust.test.ts :: an open over installed entries its trust list does not cover, on the stub fetches past an entry with no signer when it may, and loads the signed library
+registry-trust.test.ts :: an open over installed entries its trust list does not cover, on the stub is refused when it may fetch and no signature of the published build verifies
+registry-trust.test.ts :: an open over installed entries its trust list does not cover, on the stub loads an entry with a signer it does not trust when unsigned artifacts are allowed, asking the registry for no build and printing the warning once
+registry-trust.test.ts :: an open over installed entries its trust list does not cover, on the stub loads an entry with no signer when unsigned artifacts are allowed, asking the registry for no build and printing the warning once
+registry-trust.test.ts :: an open over installed entries its trust list does not cover, on the stub prints the warning once for a build it fetches unsigned, and nothing when the same open is asked again
+registry-trust.test.ts :: an open over installed entries its trust list does not cover, on the stub prints what else a fetch and a lookup have to say, once for each load
+registry-trust.test.ts :: an open over installed entries its trust list does not cover, on the stub prints what the lookup says of a directory it cannot read, once
+registry-trust.test.ts :: an open over installed entries its trust list does not cover, on the stub refuses an entry with a signer it does not trust when it may not fetch, and prints nothing
+registry-trust.test.ts :: an open over installed entries its trust list does not cover, on the stub refuses an entry with no signer when it may not fetch, and prints nothing
 server.test.ts :: the description decoder: server and replicated (no library) a server described by {}: the image zone, settings {}, macros absent (unknown)
 server.test.ts :: the description decoder: server and replicated (no library) absent: the document is the one from before servers existed
 server.test.ts :: the description decoder: server and replicated (no library) macros present but empty is the complete (empty) set, never read as absent

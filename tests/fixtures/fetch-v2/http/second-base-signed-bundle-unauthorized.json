@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "id": "second-base-signed-bundle-unauthorized",
+  "tree": "installed-signer",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/blobs/sha256:bcb2d097a9f0e3ddebdf9fbf447534e028754b363afde18bdd198c2188b7853e",
+      "responses": [
+        {
+          "status": 401
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/sha256:affd05cd60ed38713f1c4a94ab570ed1284db1fc852a7e9c3b7b3b375543108c",
+      "responses": [
+        {
+          "from_tree": true
+        }
+      ]
+    }
+  ]
+}

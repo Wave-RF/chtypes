@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "id": "unread-listing-fallback-tag-other-signer-allow-unsigned",
+  "tree": "installed-signer",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/referrers/sha256:d31e4f2c9e4d4d9d48177bf60045f508ba9b633c6592ebe59ce30936a08bece1",
+      "responses": [
+        {
+          "status": 503
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": []
+}

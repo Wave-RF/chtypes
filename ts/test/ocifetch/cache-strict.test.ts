@@ -12,6 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ChtypesError } from '../../src/abi2/index.js';
+import { RELEASE_KEYS } from '../../src/ocifetch/constants.gen.js';
 import { CacheUnusableError, exitStatusOf, type FetchV1Options } from '../../src/ocifetch/index.js';
 import { ensure, listInstalled, missingNotes, probeCache, resolveInstalled, verifyInstalled } from '../../src/ocifetch/ensure.js';
 import { encodeRecord, unpackedDir, type VerifiedRecord } from '../../src/ocifetch/layout.js';
@@ -61,7 +62,8 @@ async function writeRecord(root: string, version: string, build: string): Promis
     layerDigest: `sha256:${'c'.repeat(64)}`,
     bundleDigest: null,
     bundleManifestDigest: null,
-    signedBy: null,
+    // A signer the contract under test trusts, so the record is an install a lookup answers with.
+    signedBy: RELEASE_KEYS[0].keyid,
     predicate: { clickhouse_version: version, build } as unknown as ArtifactPredicate,
   };
   const entry = unpackedDir(root, hex);

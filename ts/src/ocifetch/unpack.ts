@@ -130,7 +130,7 @@ async function* decompressAllZstdFrames(compressed: Buffer, windowLogMax: number
 /**
  * Verifies already-in-memory layer bytes against their own descriptor, then
  * zstd-decodes and unpacks into `destDir` (guide §5, steps 1-4) — the shared
- * core both `fetchVerifyAndUnpackLayer` (downloaded bytes) and
+ * core both `ensure.ts` (downloaded bytes) and
  * `localverify.ts` (bytes read straight from a local `blobs/sha256/<hex>`,
  * for a pre-seeded cache entry) build on.
  */
@@ -153,28 +153,19 @@ export async function verifyAndUnpackLayerBytes(layerBytes: Buffer, layer: Descr
 }
 
 /**
- * Downloads `layer` (verified against its own descriptor) and unpacks it
- * into `destDir`, which must already exist and be empty. `tempLayerPath` is
- * a caller-owned scratch file for the compressed bytes (removed by the
- * caller once this returns, success or failure).
+ * Downloads `layer` and returns its compressed bytes, which the caller unpacks
+ * with `verifyAndUnpackLayerBytes`. `tempLayerPath` is a caller-owned scratch
+ * file for them (removed by the caller, success or failure).
  */
-export async function fetchVerifyAndUnpackLayer(
-  bases: readonly string[],
-  layer: Descriptor,
-  tempLayerPath: string,
-  destDir: string,
-  options: RequestOptions,
-): Promise<readonly ExtractedEntry[]> {
+export async function fetchLayer(bases: readonly string[], layer: Descriptor, tempLayerPath: string, options: RequestOptions): Promise<Buffer> {
   const sink = new HashingFileSink(tempLayerPath);
-  let downloaded: { sha256: string; size: number; bytes: Buffer };
   try {
     await fetchBlobToSink(bases, layer, options, sink);
-    downloaded = sink.finish();
+    return sink.finish().bytes;
   } catch (err) {
     sink.abort();
     throw err;
   }
-  return verifyAndUnpackLayerBytes(downloaded.bytes, layer, destDir);
 }
 
 /** The sha256 (lowercase hex) and byte length of the unpacked library, as the canonical `verified.json` records them. */

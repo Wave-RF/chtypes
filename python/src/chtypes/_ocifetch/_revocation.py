@@ -65,7 +65,7 @@ from chtypes._ocifetch._http import (
 from chtypes._ocifetch._layout import _atomic_write
 from chtypes._ocifetch._oci import (
     Descriptor,
-    fetch_manifest_by_digest,
+    fetch_referrer_manifest,
     parse_digest,
     verify_json_descriptor,
 )
@@ -88,6 +88,7 @@ __all__ = [
     "revoked_text",
     "settle",
     "store_pending",
+    "stored_revocation",
     "subject_of",
     "subject_of_statement",
     "verify_revocation",
@@ -103,7 +104,8 @@ _check_deadline_s: float = C.REVOCATION_CHECK_S
 class Context:
     """What the checks read of a call's options: whether the contract has
     revocation at all, the bases and transport, the trust, the override and strict
-    mode, offline, and the user cache root (the only place a record is written)."""
+    mode, offline, and the searched roots: the user cache, the only place a record
+    is written, then the system directories, in the order a lookup reads them."""
 
     enabled: bool
     bases: tuple[str, ...]
@@ -113,7 +115,11 @@ class Context:
     allow_revoked: bool
     require_check: bool
     offline: bool
-    cache_root: Path
+    roots: tuple[Path, ...]
+
+    @property
+    def cache_root(self) -> Path:
+        return self.roots[0]
 
 
 @dataclass(frozen=True)
@@ -393,25 +399,41 @@ def settle(ctx: Context, sub: Subject, out: Outcome, warnings: list[str], *, sto
         warnings.append("chtypes: " + text)
 
 
-def check_stored(ctx: Context, sub: Subject, warnings: list[str]) -> bool:
-    """Read `sub`'s stored record, if its entry holds one: verified, it decides
-    the call (True, or the refusal raised); one that does not verify is a warning,
-    and the call goes on (False)."""
-    if sub.dir is None:
-        return False
-    path = sub.dir / C.CACHE_REVOCATION_RECORD
-    try:
-        body = path.read_bytes()
-    except OSError:
-        return False
-    rev, reason = verify_revocation(body, ctx.trusted_keys, sub)
-    if rev is None:
+def stored_revocation(ctx: Context, sub: Subject, warnings: list[str]) -> Found | None:
+    """The stored revocation of `sub`, or None: the one place every stored record is
+    read. `revocation.json` is looked for at the build's manifest in its own entry,
+    then in every other searched root in order, so a revocation known in one root
+    holds for the build wherever it answers from. The first that verifies is the
+    answer, and one that does not is a warning.
+
+    Each is verified against `sub`, the build that would answer, never against the
+    `verified.json` beside it: that record may be any writer's."""
+    unpacked = [root / C.CACHE_UNPACKED_DIR / parse_digest(sub.manifest) for root in ctx.roots]
+    entries = [sub.dir, *unpacked] if sub.dir is not None else unpacked
+    for entry in dict.fromkeys(entries):
+        path = entry / C.CACHE_REVOCATION_RECORD
+        try:
+            body = path.read_bytes()
+        except OSError:
+            continue
+        rev, reason = verify_revocation(body, ctx.trusted_keys, sub)
+        if rev is not None:
+            return Found(body, rev)
         warnings.append(
             f"chtypes: revocation record {path} for manifest {sub.manifest} "
             f"does not verify and is ignored: {reason}"
         )
+    return None
+
+
+def check_stored(ctx: Context, sub: Subject, warnings: list[str]) -> bool:
+    """Read `sub`'s stored revocation (`stored_revocation`): one that verifies
+    decides the call (True, or the refusal raised). With none, the call goes on
+    (False)."""
+    found = stored_revocation(ctx, sub, warnings)
+    if found is None:
         return False
-    settle(ctx, sub, Outcome(verified=Found(body, rev)), warnings, store=False)
+    settle(ctx, sub, Outcome(verified=found), warnings, store=False)
     return True
 
 
@@ -428,8 +450,10 @@ def _fetch_candidate(
 ) -> bytes:
     """A revocation referrer's bundle bytes: its manifest by digest, checked
     against the listing's descriptor, then its one layer, at most
-    `BUNDLE_MAX_BYTES`, checked against its own descriptor."""
-    doc, raw = fetch_manifest_by_digest(ctx.bases, cand.digest, policy=policy, retry=retry)
+    `BUNDLE_MAX_BYTES`, checked against its own descriptor. A base that refuses
+    either with a 401 or a 403 is passed over for the next, as a signature's is."""
+    policy = replace(policy, past_refusal=True)
+    doc, raw = fetch_referrer_manifest(ctx.bases, cand.digest, policy=policy, retry=retry)
     verify_json_descriptor(raw, cand, what=f"referrer manifest {cand.digest}")
     layers = doc.get("layers")
     if not isinstance(layers, list) or len(layers) != 1 or not isinstance(layers[0], dict):

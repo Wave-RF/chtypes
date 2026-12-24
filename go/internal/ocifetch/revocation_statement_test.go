@@ -200,6 +200,10 @@ func referrerRegistry(t *testing.T, dir string, build statementBuild, referrers 
 func TestRevocationListingTable(t *testing.T) {
 	dir, keyHex, build, _, listings := loadStatementTable(t)
 	defer UseProdV2ForTests()()
+	pub, err := hexToPublicKey(keyHex)
+	if err != nil {
+		t.Fatal(err)
+	}
 	revoked := 0
 	for _, l := range listings {
 		t.Run(l.Name, func(t *testing.T) {
@@ -213,7 +217,7 @@ func TestRevocationListingTable(t *testing.T) {
 			}
 			res := &Resolved{
 				Platform: "linux-amd64", Request: "26.8", Version: "26.8.15.10", Build: "20260101.000000", Dir: bdir,
-				Digests: Digests{Manifest: build.Manifest, Layer: build.Layer}, Predicate: build.Predicate,
+				Digests: Digests{Manifest: build.Manifest, Layer: build.Layer}, Predicate: build.Predicate, SignedBy: keyIDFor(pub),
 			}
 			w, err := CheckInstalled(context.Background(), res, &Options{Bases: []string{base}, CacheDir: cache, TrustedKeys: []string{keyHex}})
 

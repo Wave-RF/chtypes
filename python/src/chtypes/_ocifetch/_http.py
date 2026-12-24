@@ -87,7 +87,11 @@ _LINUX_CA_BUNDLE_FALLBACKS = (
 
 
 class TransportError(Exception):
-    """Base of every exception this module raises."""
+    """Base of every exception this module raises. `not_found` is true on the
+    failure of a lookup some base answered 404: that base said it has no such
+    document, whatever became of the others."""
+
+    not_found: bool = False
 
 
 class NotFoundHttpError(TransportError):
@@ -226,7 +230,9 @@ class FetchPolicy:
     `revocation` reads a 410 whose body says the tag is revoked as
     `RevokedHttpError` (generation 2; off, every 410 is a retired repository's).
     `deadline`, a `time.monotonic()` time, bounds every request made under this
-    policy: the installed-build revocation check's one deadline."""
+    policy: the installed-build revocation check's one deadline. `past_refusal`
+    sends a lookup on to the next base after a 401 or a 403, as after a 404 or a
+    5xx: the documents of a signature lookup (docs/guides/fetch-v1.md §4)."""
 
     token: str | None = None
     max_redirects: int = C.MAX_REDIRECTS
@@ -235,6 +241,7 @@ class FetchPolicy:
     clock: Clock = field(default_factory=Clock)
     revocation: bool = field(default_factory=_channel_revocation)
     deadline: float | None = None
+    past_refusal: bool = False
 
 
 @dataclass(frozen=True)
@@ -506,11 +513,13 @@ def _http_get_once(
             if not treat_404_as_retryable:
                 raise NotFoundHttpError(f"{current_url}: 404")
             if attempt >= retry.attempts - 1:
-                raise UnreachableHttpError(
+                failure = UnreachableHttpError(
                     f"{current_url}: 404 after {attempt + 1} attempts (a listed digest that "
                     f"404s is a host fault)",
                     retryable=True,
                 )
+                failure.not_found = True
+                raise failure
             policy.clock.sleep(retry.wait_before_attempt(attempt))
             attempt += 1
             continue
@@ -627,6 +636,10 @@ def fetch_from_bases(
     bases are an explicit preference order and the last one is the final
     word a caller configured.
 
+    A 401 or a 403 ends the loop on the base that answered it, unless the policy
+    says `past_refusal`: then the next base is tried, and when none serves `path`
+    the first such refusal is raised.
+
     In every mode a 410 (`GoneHttpError`: a retired repository, or under
     generation 2 a revoked tag) ends the
     loop on the base that answered it: it is permanent, never a reason to try
@@ -636,6 +649,8 @@ def fetch_from_bases(
         raise UnreachableHttpError("no base URLs configured")
     last_index = len(bases) - 1
     last_error: TransportError | None = None
+    not_found = False  # some base answered 404
+    refused: TransportError | None = None  # the first 401 or 403 gone past
     alias_failure: TransportError | None = None  # mode="alias": a base's non-404 failure
     for i, base in enumerate(bases):
         is_last = i == last_index
@@ -656,12 +671,23 @@ def fetch_from_bases(
             )
         except NotFoundHttpError as e:
             last_error = e
+            not_found = True
             continue
         except UnreachableHttpError as e:
             last_error = e
+            not_found = not_found or e.not_found
             alias_failure = e
             continue
+        except TransportError as e:
+            if policy.past_refusal and isinstance(e, (UnauthorizedHttpError, ForbiddenHttpError)):
+                last_error = refused = refused or e
+                continue
+            e.not_found = not_found
+            raise
     assert last_error is not None
+    if refused is not None:
+        refused.not_found = not_found
+        raise refused
     if mode == "alias":
         if alias_failure is None:
             raise AliasNotFoundError(f"{path}: not found on any configured base")
@@ -670,9 +696,9 @@ def fetch_from_bases(
         raise last_error
     if isinstance(last_error, (UnauthorizedHttpError, ForbiddenHttpError)):
         raise last_error
-    raise UnreachableHttpError(
-        f"{path}: unreachable on every configured base ({last_error})"
-    ) from last_error
+    failure = UnreachableHttpError(f"{path}: unreachable on every configured base ({last_error})")
+    failure.not_found = not_found
+    raise failure from last_error
 
 
 def get_json(

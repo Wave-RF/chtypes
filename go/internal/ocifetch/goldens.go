@@ -107,14 +107,24 @@ func (s *session) fetchGoldens(ctx context.Context, ro resolvedOptions, bases []
 	}
 
 	var verified []goldensCandidate
-	var firstFailure error
+	var firstFailure, firstMismatch error
 	note := func(err error) {
 		if firstFailure == nil {
 			firstFailure = err
 		}
 	}
+	// A trusted key signed a statement for this document that does not fit it.
+	// Only a verified document that does fit outweighs that, never an unsigned
+	// one, wherever either is listed.
+	mismatch := func(err error) {
+		if firstMismatch == nil {
+			firstMismatch = err
+		}
+	}
 	// What an unsigned run (CHTYPES_ALLOW_UNSIGNED) can still return: only an
-	// unambiguous single document.
+	// unambiguous single document, and only when no bundle of any document
+	// verifies: one that does ends in verified or in firstMismatch, and both
+	// are answered first.
 	type unsignedDoc struct {
 		manifest, blob Digest
 		body           []byte
@@ -143,7 +153,7 @@ func (s *session) fetchGoldens(ctx context.Context, ro resolvedOptions, bases []
 			return nil, err
 		}
 		for _, sigDesc := range sigDescs {
-			bundleBody, bundleDigest, bundleManifestDigest, berr := s.fetchReferrerContent(ctx, bases, sigDesc)
+			bundleBody, bundleDigest, bundleManifestDigest, berr := s.fetchReferrerContentWith(ctx, bases, sigDesc, MediaTypeBundle, requestOptions{maxBytes: BundleMaxBytes})
 			if isGone(berr) {
 				return nil, berr
 			}
@@ -152,7 +162,7 @@ func (s *session) fetchGoldens(ctx context.Context, ro resolvedOptions, bases []
 			}
 			vr, verr := verifyBundle(bundleBody, ro.trustedKeys)
 			if verr != nil {
-				note(newError(CodeArtifactCorrupt, ref, "", "", verr, "signed statement is corrupt: %v", verr))
+				mismatch(newError(CodeArtifactCorrupt, ref, "", "", verr, "signed statement is corrupt: %v", verr))
 				continue
 			}
 			if !vr.verified {
@@ -160,7 +170,7 @@ func (s *session) fetchGoldens(ctx context.Context, ro resolvedOptions, bases []
 				continue
 			}
 			if cerr := validateStatement(vr.statement, PredicateTypeGoldens, blobDigest, nil, ""); cerr != nil {
-				note(newError(CodeArtifactCorrupt, ref, "", "", cerr, "%v", cerr))
+				mismatch(newError(CodeArtifactCorrupt, ref, "", "", cerr, "%v", cerr))
 				continue
 			}
 			rev, rerr := statementRevision(vr.payload)
@@ -193,6 +203,9 @@ func (s *session) fetchGoldens(ctx context.Context, ro resolvedOptions, bases []
 			Digests:   Digests{Manifest: best.manifest, Layer: best.blob, Bundle: best.bundle, BundleManifest: best.bundleManifest},
 			SignedBy:  best.keyID,
 		}, nil
+	}
+	if firstMismatch != nil {
+		return nil, firstMismatch
 	}
 	if ro.allowUnsigned && len(unsigned) == 1 {
 		return &SignedArtifact{

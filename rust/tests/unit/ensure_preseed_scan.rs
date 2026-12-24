@@ -111,8 +111,14 @@ type Lookup = (
 fn lookup(cache: &Path, request: &str, key: &str) -> Lookup {
     let req = VersionRequest::parse(request).unwrap();
     let trust = trust(key);
+    let policy = EntryPolicy {
+        trust: &trust,
+        allow_unsigned: false,
+    };
     layout::blob_reads::count(cache, || {
-        find_installed(cache, &[], &req, "linux-arm64", &trust).unwrap()
+        find_installed(cache, &[], &req, "linux-arm64", policy)
+            .unwrap()
+            .found
     })
 }
 

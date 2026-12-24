@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use super::channel;
 use super::constants;
-use super::error::{Error, Result, unwritable};
+use super::error::{Error, REASON_CONTENDED, Result, unwritable};
 
 /// One verified, unpacked install — the durable record this module reads
 /// back for `resolve_installed`/`list_installed`/`--offline`, and what
@@ -21,7 +21,7 @@ use super::error::{Error, Result, unwritable};
 /// `docs/guides/fetch-v1.md` §1): see [`VerifiedRecord::to_json_bytes`] and
 /// [`VerifiedRecord::from_json_bytes`]. `channel`, the optional digests and
 /// an empty `signed_by` are `null` on disk.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct VerifiedRecord {
     pub platform: String,
     pub version: String,
@@ -376,13 +376,18 @@ pub fn read_verified(dir: &Path) -> Result<Option<VerifiedRecord>> {
 
 /// Install one unpacked artifact atomically: `build` populates a fresh temp
 /// directory (unpack the tar, write `verified.json`), which [`install_dir`]
-/// then moves into place. If the final directory already carries an
-/// acceptable record (another process won the race, or this exact build was
-/// already installed), the temp directory is discarded and the existing one
-/// is left untouched. If it exists WITHOUT one (a foreign, torn or
-/// older-format record), the caller has just re-verified from the cache's
-/// own blobs, so the stale directory is moved aside and replaced. The temp
-/// directory is consumed either way.
+/// then moves into place. If the final directory already carries an acceptable
+/// record that `keep` accepts (another process won the race, or this exact
+/// build was already installed), the temp directory is discarded and the
+/// existing one is left untouched. If it holds no acceptable record (a
+/// foreign, torn or older-format one), or one `keep` refuses, the caller has
+/// just verified this content itself, so the old directory is moved aside and
+/// replaced. The temp directory is consumed either way.
+///
+/// `keep` is the caller's trust decision
+/// ([`super::entrypolicy::EntryPolicy::keeps`]): a verified install never
+/// yields to an entry the call does not trust. The caller answers from what
+/// [`Placed`] says is in place, never from the record it was about to write.
 ///
 /// The temp directory is a new one, `.tmp-<pid>-<random>`, made with
 /// `create_dir`, never `create_dir_all`: two installers never share one, even
@@ -390,21 +395,113 @@ pub fn read_verified(dir: &Path) -> Result<Option<VerifiedRecord>> {
 pub fn install_unpacked(
     root: &Path,
     manifest_digest: &str,
+    keep: &dyn Fn(&VerifiedRecord) -> bool,
     build: impl FnOnce(&Path) -> Result<()>,
-) -> Result<PathBuf> {
+) -> Result<Placed> {
     let final_dir = unpacked_dir(root, manifest_digest)?;
-    if read_verified(&final_dir)?.is_some() {
-        return Ok(final_dir);
+    if kept(&final_dir, keep)? {
+        return Ok(Placed {
+            record: read_back(&final_dir)?,
+            dir: final_dir,
+            theirs: true,
+        });
     }
     let parent = final_dir
         .parent()
         .ok_or_else(|| Error::InvalidInput("unpacked dir has no parent".to_string()))?;
     std::fs::create_dir_all(parent).map_err(unwritable(parent))?;
     let tmp = create_unique_dir(parent, ".tmp-")?;
-    let result = build(&tmp).and_then(|()| install_dir(&tmp, &final_dir));
+    let result = build(&tmp).and_then(|()| {
+        let ours = read_verified(&tmp)?;
+        Ok((ours, install_dir(&tmp, &final_dir, keep)?))
+    });
     // Gone already after a successful rename; removed here otherwise.
     let _ = std::fs::remove_dir_all(&tmp);
-    result.map(|_| final_dir)
+    let (ours, kept) = result?;
+    before_read_back(&final_dir);
+    let record = read_back(&final_dir)?;
+    // Another record means that the entry was replaced after this install.
+    let theirs = kept || ours.as_ref() != Some(&record);
+    Ok(Placed {
+        dir: final_dir,
+        record,
+        theirs,
+    })
+}
+
+/// How many times a call puts its build in place. Each time but the first
+/// follows another process taking the entry's place, so a handful is plenty.
+const INSTALL_ROUNDS: usize = 8;
+
+/// [`install_unpacked`], until the entry read back is one `serves` accepts.
+///
+/// Installers cannot swap two directories at once, so one of them can move away
+/// an entry that landed just after it looked, and a build this call does not
+/// trust can take the place before that entry is back
+/// (docs/guides/fetch-v1.md §1). `build` unpacks the layer this call holds, so
+/// the build goes in again with no second download. An entry removed meanwhile
+/// is the same case.
+pub fn install_until_usable(
+    root: &Path,
+    manifest_digest: &str,
+    keep: &dyn Fn(&VerifiedRecord) -> bool,
+    serves: &dyn Fn(&VerifiedRecord) -> bool,
+    mut build: impl FnMut(&Path) -> Result<()>,
+) -> Result<Placed> {
+    let entry = unpacked_dir(root, manifest_digest)?;
+    let mut last = Error::cache_unusable(&entry, REASON_CONTENDED, None);
+    for _ in 0..INSTALL_ROUNDS {
+        last = match install_unpacked(root, manifest_digest, keep, &mut build) {
+            Ok(placed) if serves(&placed.record) => return Ok(placed),
+            Ok(_) => Error::cache_unusable(&entry, REASON_CONTENDED, None),
+            Err(Error::ArtifactCorrupt(m)) if m == GONE => Error::ArtifactCorrupt(m),
+            Err(e) => return Err(e),
+        };
+    }
+    Err(last)
+}
+
+/// What an install left in place.
+#[derive(Debug)]
+pub struct Placed {
+    /// The installed entry.
+    pub dir: PathBuf,
+    /// Its record, read after the install.
+    pub record: VerifiedRecord,
+    /// Whether another installer put it there: the install found and kept it,
+    /// or it has since replaced this one's. It is then a build used without a
+    /// download, whatever was downloaded on the way.
+    pub theirs: bool,
+}
+
+/// How long an install waits to read back the entry it left in place, and how
+/// often it looks: another installer replacing that entry moves it aside first,
+/// so for a moment there is none.
+const READ_BACK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+const READ_BACK_STEP: std::time::Duration = std::time::Duration::from_millis(10);
+
+/// What [`read_back`] says of an entry that is gone.
+const GONE: &str = "install succeeded but no verified.json was written";
+
+/// The record of the entry at `dir`, which an install has just left there.
+fn read_back(dir: &Path) -> Result<VerifiedRecord> {
+    let start = std::time::Instant::now();
+    loop {
+        if let Some(record) = read_verified(dir)? {
+            return Ok(record);
+        }
+        if start.elapsed() >= READ_BACK_WAIT {
+            return Err(Error::ArtifactCorrupt(GONE.to_string()));
+        }
+        std::thread::sleep(READ_BACK_STEP);
+    }
+}
+
+/// Whether the entry at `dir` stays: it holds an acceptable record, and `keep`
+/// accepts it. An install asks this at each of the three places it meets an
+/// existing entry, so the three always agree.
+fn kept(dir: &Path, keep: &dyn Fn(&VerifiedRecord) -> bool) -> Result<bool> {
+    Ok(read_verified(dir)?.is_some_and(|record| keep(&record)))
 }
 
 /// `install_dir`'s bounded retries: each follows another process changing
@@ -420,26 +517,34 @@ const INSTALL_ATTEMPTS: usize = 8;
 /// - The rename comes first. It fails while `dest` exists (POSIX refuses to
 ///   rename a directory onto a non-empty one), so the first installer wins
 ///   and every later one finds `dest` in place.
-/// - A `dest` that holds an acceptable record is kept: the same content is
-///   already installed.
-/// - Only a `dest` WITHOUT an acceptable record (foreign, torn or older
-///   format) is moved aside, into a fresh `.stale-*` directory beside it
-///   (created with `create_dir`, so never one another process holds), and
-///   replaced. If what was moved turns out to carry an acceptable record
+/// - A `dest` that holds an acceptable record `keep` accepts is kept: the same
+///   content is already installed, at least as trusted.
+/// - Only a `dest` without one (foreign, torn or older format, or a record
+///   `keep` refuses) is moved aside, into a fresh `.stale-*` directory beside
+///   it (created with `create_dir`, so never one another process holds), and
+///   replaced. If what was moved turns out to carry a record `keep` accepts
 ///   (another installer's rename landed in between), it is put back.
+/// - A stored revocation in the entry being replaced moves into `src` before
+///   the rename that puts `src` in place, so replacing an entry never drops
+///   one ([`carry_revocation`]).
 ///
 /// Returns true when another process's install is the one in place.
-fn install_dir(src: &Path, dest: &Path) -> Result<bool> {
+fn install_dir(src: &Path, dest: &Path, keep: &dyn Fn(&VerifiedRecord) -> bool) -> Result<bool> {
+    use std::io::ErrorKind;
     let parent = dest
         .parent()
         .ok_or_else(|| Error::InvalidInput("unpacked dir has no parent".to_string()))?;
     let mut last: Option<std::io::Error> = None;
+    let mut unmovable: Option<std::io::Error> = None;
     for _ in 0..INSTALL_ATTEMPTS {
         match std::fs::rename(src, dest) {
             Ok(()) => return Ok(false),
             Err(e) => last = Some(e),
         }
-        if read_verified(dest)?.is_some() {
+        if kept(dest, keep)? {
+            // One carried from an entry this call moved aside goes with the
+            // install that is in place instead of `src`.
+            carry_revocation(src, dest)?;
             return Ok(true);
         }
         if std::fs::symlink_metadata(dest).is_err() {
@@ -447,21 +552,112 @@ fn install_dir(src: &Path, dest: &Path) -> Result<bool> {
         }
         let stale = create_unique_dir(parent, ".stale-")?;
         let aside = stale.join("old");
-        if std::fs::rename(dest, &aside).is_err() {
+        before_move_aside(dest);
+        if let Err(e) = std::fs::rename(dest, &aside) {
             let _ = std::fs::remove_dir_all(&stale);
-            continue; // another process moved or replaced it: look again
+            // Not found: another process moved it.
+            unmovable = Some(e).filter(|e| e.kind() != ErrorKind::NotFound);
+            continue; // look again
         }
-        if read_verified(&aside)?.is_some() && std::fs::rename(&aside, dest).is_ok() {
+        unmovable = None;
+        if kept(&aside, keep)? {
+            before_put_back(dest);
+            if std::fs::rename(&aside, dest).is_ok() {
+                let _ = std::fs::remove_dir_all(&stale);
+                carry_revocation(src, dest)?;
+                return Ok(true);
+            }
+        }
+        if let Err(e) = carry_revocation(&aside, src) {
+            // Replacing the entry now would drop its revocation: put it back.
+            let _ = std::fs::rename(&aside, dest);
             let _ = std::fs::remove_dir_all(&stale);
-            return Ok(true);
+            return Err(e);
         }
         let _ = std::fs::remove_dir_all(&stale);
     }
+    if let Some(e) = unmovable {
+        return Err(unwritable(dest)(e));
+    }
     Err(match last {
+        // An entry stood there at each rename.
+        Some(e)
+            if matches!(
+                e.kind(),
+                ErrorKind::DirectoryNotEmpty | ErrorKind::AlreadyExists
+            ) =>
+        {
+            Error::cache_unusable(dest, REASON_CONTENDED, None)
+        }
         Some(e) => unwritable(dest)(e),
         None => Error::InvalidInput(format!("could not install {}", dest.display())),
     })
 }
+
+/// Move the stored revocation of the entry at `from` (its bytes untouched)
+/// into the directory `to`, unless `from` has none or `to` already has one.
+fn carry_revocation(from: &Path, to: &Path) -> Result<()> {
+    use std::io::ErrorKind;
+    let source = from.join(constants::CACHE_REVOCATION_RECORD);
+    let target = to.join(constants::CACHE_REVOCATION_RECORD);
+    if std::fs::symlink_metadata(&target).is_ok() {
+        return Ok(());
+    }
+    match std::fs::rename(&source, &target) {
+        Ok(()) => Ok(()),
+        // Nothing stored there, or `from` is not a directory at all.
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(()),
+        Err(e) => Err(unwritable(&target)(e)),
+    }
+}
+
+/// Test seams: each runs at one point of an install, with the entry's path, to
+/// play another installer's rename landing there.
+#[cfg(test)]
+pub(crate) type InstallHook = std::cell::RefCell<Option<Box<dyn FnMut(&Path)>>>;
+
+#[cfg(test)]
+thread_local! {
+    /// Just before the install moves the entry it found aside.
+    pub(crate) static BEFORE_MOVE_ASIDE: InstallHook = const { std::cell::RefCell::new(None) };
+    /// Just before the install puts back an entry it moved aside.
+    pub(crate) static BEFORE_PUT_BACK: InstallHook = const { std::cell::RefCell::new(None) };
+    /// Just before the install reads back the entry it left in place.
+    pub(crate) static BEFORE_READ_BACK: InstallHook = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn run_hook(hook: &'static std::thread::LocalKey<InstallHook>, dest: &Path) {
+    hook.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().as_mut() {
+            hook(dest);
+        }
+    });
+}
+
+#[cfg(test)]
+fn before_move_aside(dest: &Path) {
+    run_hook(&BEFORE_MOVE_ASIDE, dest);
+}
+
+#[cfg(not(test))]
+fn before_move_aside(_dest: &Path) {}
+
+#[cfg(test)]
+fn before_put_back(dest: &Path) {
+    run_hook(&BEFORE_PUT_BACK, dest);
+}
+
+#[cfg(not(test))]
+fn before_put_back(_dest: &Path) {}
+
+#[cfg(test)]
+fn before_read_back(dest: &Path) {
+    run_hook(&BEFORE_READ_BACK, dest);
+}
+
+#[cfg(not(test))]
+fn before_read_back(_dest: &Path) {}
 
 /// An entry under `unpacked/sha256/`: its manifest digest's 64 lowercase hex.
 /// An installer's temporary directory beside the entries (`.tmp-*`,

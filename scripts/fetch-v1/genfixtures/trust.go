@@ -62,6 +62,7 @@ func buildTrustCases(fs *FileSet) []Case {
 			c.Expect.Build = strp(art.Predicate.Build)
 			c.Expect.Manifest = strp(art.ManifestDesc.Digest)
 			c.Expect.LibrarySHA256 = strp(art.Predicate.LibrarySHA256)
+			c.Expect.SignedBy = signedBy(testKey)
 		} else {
 			c.Expect.Code = strp(code)
 		}
@@ -179,6 +180,7 @@ func buildTrustCases(fs *FileSet) []Case {
 	noBundleAllow.Expect.Build = strp(art12.Predicate.Build)
 	noBundleAllow.Expect.Manifest = strp(art12.ManifestDesc.Digest)
 	noBundleAllow.Expect.LibrarySHA256 = strp(art12.Predicate.LibrarySHA256)
+	noBundleAllow.Expect.SignedBy = noSigner()
 	noBundleAllow.Expect.Warnings = []string{warnUnsignedReferrer}
 	noBundleAllow.Expect.WarningsMax = intp(1)
 	cases = append(cases, noBundleAllow)
@@ -263,6 +265,7 @@ func buildTrustCases(fs *FileSet) []Case {
 	configUnknown.Expect.Build = strp(art19.Predicate.Build)
 	configUnknown.Expect.Manifest = strp(art19.ManifestDesc.Digest)
 	configUnknown.Expect.LibrarySHA256 = strp(art19.Predicate.LibrarySHA256)
+	configUnknown.Expect.SignedBy = noSigner()
 	configUnknown.Expect.Warnings = []string{warnUnsignedReferrer}
 	configUnknown.Expect.WarningsMax = intp(1)
 	cases = append(cases, configUnknown)
@@ -315,6 +318,7 @@ func buildTrustReferrerCases(fs *FileSet) []Case {
 		c.Expect.Build = strp(art.Predicate.Build)
 		c.Expect.Manifest = strp(art.ManifestDesc.Digest)
 		c.Expect.LibrarySHA256 = strp(art.Predicate.LibrarySHA256)
+		c.Expect.SignedBy = signedBy(testKey)
 		cases = append(cases, c)
 	}
 
@@ -490,6 +494,7 @@ func buildTrustReferrerRefusedCases(fs *FileSet) []Case {
 	frozenAllow.Expect.Build = strp(art.Predicate.Build)
 	frozenAllow.Expect.Manifest = strp(art.ManifestDesc.Digest)
 	frozenAllow.Expect.LibrarySHA256 = strp(art.Predicate.LibrarySHA256)
+	frozenAllow.Expect.SignedBy = noSigner()
 	frozenAllow.Expect.Warnings = []string{warnUnsignedLocked}
 	frozenAllow.Expect.WarningsMax = intp(1)
 	cases = append(cases, frozenAllow)
@@ -586,6 +591,7 @@ func buildTrustRepeatedKeyCases(fs *FileSet) []Case {
 		c.Expect.Build = strp(art.Predicate.Build)
 		c.Expect.Manifest = strp(art.ManifestDesc.Digest)
 		c.Expect.LibrarySHA256 = strp(art.Predicate.LibrarySHA256)
+		c.Expect.SignedBy = signedBy(testKey)
 		cases = append(cases, c)
 	}
 	refusedCase := func(id, tag string, art PlatformArtifact, code string, message *string) {
@@ -883,6 +889,7 @@ func buildUnsignedConfigCases(fs *FileSet) []Case {
 		c.Expect.Build = strp(art.Predicate.Build)
 		c.Expect.Manifest = strp(art.ManifestDesc.Digest)
 		c.Expect.LibrarySHA256 = strp(art.Predicate.LibrarySHA256)
+		c.Expect.SignedBy = noSigner()
 		c.Expect.Warnings = []string{warning}
 		c.Expect.WarningsMax = intp(1)
 	}

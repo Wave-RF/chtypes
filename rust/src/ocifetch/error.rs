@@ -18,12 +18,12 @@ use super::revocation::Revocation;
 pub struct CacheFault {
     pub path: PathBuf,
     /// `unreadable_root`, `not_a_directory`, `unreadable_entry`,
-    /// `unacceptable_record`, `layout_0x` or `unwritable`.
+    /// `unacceptable_record`, `layout_0x`, `unwritable` or `contended`.
     pub reason: String,
     /// The errno name (`EACCES`), or `None` when there is none.
     pub os_error: Option<String>,
     /// The sentence every binding prints: `<path> is unusable as a cache:
-    /// <reason> (<errno>)`, and for `layout_0x` the 0.x hint after it.
+    /// <reason> (<errno>)`, and for `layout_0x` and `contended` a hint after it.
     pub message: String,
 }
 
@@ -31,7 +31,7 @@ pub struct CacheFault {
 ///
 /// Every variant names the v0-carried error code (docs/guides/fetch-v1.md
 /// §8, `constants::ERROR_EXIT_CODES`) through [`Error::code`].
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Error {
     /// No published line or build satisfies the request (`CHTYPES_ARTIFACT_MISSING`).
     ArtifactMissing(String),
@@ -148,6 +148,12 @@ impl Error {
                 message.push_str(&format!(". {hint}"));
             }
         }
+        if reason == REASON_CONTENDED {
+            message.push_str(&format!(
+                ". Other processes kept putting their own build in its place; try again, or use another cache directory ({}).",
+                constants::ENV_CACHE_NAME
+            ));
+        }
         Error::CacheUnusable(CacheFault {
             path: path.to_path_buf(),
             reason: reason.to_string(),
@@ -156,6 +162,10 @@ impl Error {
         })
     }
 }
+
+/// An entry that other processes kept taking the place of: the reason of a
+/// [`Error::CacheUnusable`], in any mode.
+pub const REASON_CONTENDED: &str = "contended";
 
 /// The errno spelling of an I/O error (`EACCES`), the same in every binding
 /// whatever the platform's numbers are; `None` when it carries no errno.

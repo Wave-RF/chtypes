@@ -151,15 +151,20 @@ def discover_referrers(
 @dataclass
 class ReferrerListing:
     """One platform manifest's referrers listing: the first answer that names a
-    signature referrer (the referrers API on the bases in order, then the fallback
-    tag), its signature and revocation referrers, and, when no answer named a
-    signature, the last failure that kept a base from answering (None when every
-    base answered 404 or a listing without one)."""
+    signature referrer (the referrers API on every base in order, then the fallback
+    tag on every base), its signature and revocation referrers, and, when no answer
+    named a signature, the last failure that kept a base from answering (None when
+    every base answered 404 or a listing without one).
+
+    `unread` is the failure of the first of the two lookups, the referrers API and
+    the fallback tag, that no base answered with a listing or a 404. A 404 for the
+    tag says only that there is no tag, never what the API would have listed."""
 
     found: bool = False
     signatures: list[Descriptor] = field(default_factory=list)
     revocations: list[Descriptor] = field(default_factory=list)
     failure: TransportError | None = None
+    unread: TransportError | None = None
 
 
 def _parse_listing(body: bytes) -> list[Descriptor]:
@@ -193,8 +198,15 @@ def _listing_index(
     policy: FetchPolicy,
     retry: RetryPolicy,
 ) -> list[Descriptor] | None:
-    """The entries of the first base that serves `path` with a 200 and a listing,
-    recording on `listing` why a base before it did not answer. A 410 is raised."""
+    """The entries of the first listing at `path` that names a signature referrer.
+    Any other answer goes on to the next base, a listing without one included: a
+    mirror that has the build but not its signature says nothing about the bases
+    after it. None when no base has such a listing. `listing` records the last
+    failure, and, when no base answered with a listing or a 404, the failure the
+    lookup ends with: the first 401, 403 or body over the cap, else the last. A 410
+    is raised."""
+    answered = False
+    refused: TransportError | None = None
     for base in bases:
         try:
             resp = fetch_from_bases(
@@ -209,16 +221,25 @@ def _listing_index(
         except GoneHttpError:
             raise
         except NotFoundHttpError:
+            answered = True
             continue
         except TransportError as exc:
             listing.failure = exc
+            if refused is None and not isinstance(exc, UnreachableHttpError):
+                refused = exc
             continue
         try:
-            return _parse_listing(resp.body)
+            entries = _parse_listing(resp.body)
         except ArtifactCorruptError as exc:
             listing.failure = UnreachableHttpError(
                 f"{resp.url} is not a referrers listing: {exc}", retryable=False
             )
+            continue
+        if any(d.artifact_type == C.MEDIA_TYPE_BUNDLE for d in entries):
+            return entries
+        answered = True
+    if not answered and listing.unread is None:
+        listing.unread = refused or listing.failure
     return None
 
 
@@ -231,11 +252,12 @@ def read_listing(
 ) -> ReferrerListing:
     """`subject_digest`'s listing exactly as the signature lookup reads it
     (docs/guides/fetch-v1.md §4): the referrers API, unfiltered (this filters by
-    `artifactType` itself), on the bases in order; then, when no answer of the API
-    names a signature referrer, the `sha256-<hex>` fallback tag. The listing that
-    names a signature referrer is the one read; its signature and revocation
-    referrers are capped at `MAX_REFERRERS` each. A retry policy of one attempt
-    makes the installed-build check's budget. Raises only a 410's `GoneHttpError`."""
+    `artifactType` itself), on the bases in order; then, when no base's API names a
+    signature referrer, the `sha256-<hex>` fallback tag on the bases in order. The
+    first listing that names a signature referrer is the one read; its signature
+    and revocation referrers are capped at `MAX_REFERRERS` each. A retry policy of
+    one attempt makes the installed-build check's budget. Raises only a 410's
+    `GoneHttpError`."""
     hex_digest = subject_digest.split(":", 1)[1] if ":" in subject_digest else subject_digest
     listing = ReferrerListing()
     for path, accept in (
@@ -246,11 +268,10 @@ def read_listing(
         entries = _listing_index(bases, path, accept, listing, policy=policy, retry=retry)
         if entries is None:
             continue
-        signatures = [d for d in entries if d.artifact_type == C.MEDIA_TYPE_BUNDLE]
-        if not signatures:
-            continue  # not a listing of this manifest's signature: try the fallback tag
         listing.found = True
-        listing.signatures = signatures[: C.MAX_REFERRERS]
+        listing.signatures = [d for d in entries if d.artifact_type == C.MEDIA_TYPE_BUNDLE][
+            : C.MAX_REFERRERS
+        ]
         listing.revocations = [d for d in entries if d.artifact_type == C.REVOCATION_ARTIFACT_TYPE][
             : C.MAX_REFERRERS
         ]

@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "id": "unread-listing-not-json-allow-unsigned",
+  "tree": "installed-signer",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/referrers/sha256:37a07643d19d89d74d42abd028ee5642f4635a4f88c9bab925bc48504befea01",
+      "responses": [
+        {
+          "status": 200,
+          "body": "not a listing\n"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/sha256-37a07643d19d89d74d42abd028ee5642f4635a4f88c9bab925bc48504befea01",
+      "responses": [
+        {
+          "status": 404
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": []
+}

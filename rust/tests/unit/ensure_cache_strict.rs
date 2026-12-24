@@ -25,6 +25,8 @@ fn scratch(name: &str) -> PathBuf {
     ))
 }
 
+/// One record installed by hand under `root`, signed by the active contract's
+/// own key.
 fn write_record(root: &Path, version: &str, build: &str) -> PathBuf {
     let library = format!("library {version} {build}");
     let manifest = oci::sha256_hex(format!("{}{version}{build}", root.display()).as_bytes());
@@ -38,7 +40,7 @@ fn write_record(root: &Path, version: &str, build: &str) -> PathBuf {
         layer_digest: format!("sha256:{}", "c".repeat(64)),
         bundle_digest: None,
         bundle_manifest_digest: None,
-        signed_by: String::new(),
+        signed_by: dsse::trusted_keys(None).unwrap()[0].keyid.clone(),
         library: "lib.so".to_string(),
         library_sha256: oci::sha256_hex(library.as_bytes()),
         library_bytes: library.len() as u64,

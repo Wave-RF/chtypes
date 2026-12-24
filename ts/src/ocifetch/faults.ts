@@ -11,7 +11,7 @@
 
 import { lstat, readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
-import { CACHE_UNPACKED_DIR, CACHE_VERIFIED_RECORD, ENV_CACHE_STRICT_NAME } from './constants.gen.js';
+import { CACHE_UNPACKED_DIR, CACHE_VERIFIED_RECORD, ENV_CACHE_NAME, ENV_CACHE_STRICT_NAME } from './constants.gen.js';
 import { CacheUnusableError } from './errors.js';
 import { decodeRecord, isFilesystemError, zeroXHint, zeroXShape } from './layout.js';
 
@@ -21,6 +21,9 @@ export const REASON_UNREADABLE_ENTRY = 'unreadable_entry';
 export const REASON_UNACCEPTABLE_RECORD = 'unacceptable_record';
 export const REASON_LAYOUT_0X = 'layout_0x';
 export const REASON_UNWRITABLE = 'unwritable';
+export const REASON_CONTENDED = 'contended';
+
+const CONTENDED_HINT = `Other processes kept putting their own build in its place; try again, or use another cache directory (${ENV_CACHE_NAME}).`;
 
 const ENTRY_NAME = /^[0-9a-f]{64}$/;
 
@@ -42,6 +45,7 @@ export async function cacheError(faultPath: string, reason: string, osError: str
     const hint = await zeroXHint(faultPath);
     if (hint !== undefined) detail += `. ${hint}`;
   }
+  if (reason === REASON_CONTENDED) detail += `. ${CONTENDED_HINT}`;
   return new CacheUnusableError(
     `chtypes: ${faultPath} is unusable as a cache: ${detail}`,
     { path: faultPath, reason, osError: osError === '' ? undefined : osError },

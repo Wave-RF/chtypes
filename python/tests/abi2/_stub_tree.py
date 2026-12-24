@@ -43,7 +43,11 @@ class StubTree:
     library_bytes: bytes
 
 
-def build_stub_tree(root: Path, stub_path: str, stub_predicate: dict, tag: str) -> StubTree:
+def build_stub_tree(
+    root: Path, stub_path: str, stub_predicate: dict, tag: str, *, signed: bool = True
+) -> StubTree:
+    """`signed=False` publishes no signature, and the predicate as the manifest's
+    config blob, which is what identifies the build then."""
     seed, trusted = test_key()
     library_bytes = Path(stub_path).read_bytes()
     name = "libchtypes.so"
@@ -55,11 +59,26 @@ def build_stub_tree(root: Path, stub_path: str, stub_predicate: dict, tag: str) 
     layer_digest = _digest(layer)
     _write(repo / "blobs" / layer_digest, layer)
     config = {"mediaType": C.MEDIA_TYPE_EMPTY_CONFIG, "digest": EMPTY_CONFIG_DIGEST, "size": 2}
+    predicate = dict(
+        stub_predicate,
+        library=name,
+        library_sha256=hashlib.sha256(library_bytes).hexdigest(),
+        library_bytes=len(library_bytes),
+    )
+    manifest_config = config
+    if not signed:
+        config_bytes = json.dumps(predicate, sort_keys=True).encode()
+        manifest_config = {
+            "mediaType": "application/vnd.oci.image.config.v1+json",
+            "digest": _digest(config_bytes),
+            "size": len(config_bytes),
+        }
+        _write(repo / "blobs" / manifest_config["digest"], config_bytes)
     manifest = {
         "schemaVersion": 2,
         "mediaType": C.MEDIA_TYPE_MANIFEST,
         "artifactType": C.ARTIFACT_TYPE,
-        "config": config,
+        "config": manifest_config,
         "layers": [{"mediaType": C.MEDIA_TYPE_LAYER, "digest": layer_digest, "size": len(layer)}],
     }
     manifest_bytes = json.dumps(manifest, sort_keys=True).encode()
@@ -82,12 +101,11 @@ def build_stub_tree(root: Path, stub_path: str, stub_predicate: dict, tag: str) 
     }
     _write(repo / "manifests" / tag, json.dumps(index, sort_keys=True).encode())
 
-    predicate = dict(
-        stub_predicate,
-        library=name,
-        library_sha256=hashlib.sha256(library_bytes).hexdigest(),
-        library_bytes=len(library_bytes),
+    tree = StubTree(
+        base_url=f"file://{repo}", predicate=predicate, trusted=trusted, library_bytes=library_bytes
     )
+    if not signed:
+        return tree
     bundle = build_bundle(
         seed,
         trusted.keyid,
@@ -129,6 +147,4 @@ def build_stub_tree(root: Path, stub_path: str, stub_predicate: dict, tag: str) 
     referrers_bytes = json.dumps(referrers, sort_keys=True).encode()
     _write(repo / "referrers" / manifest_digest, referrers_bytes)
     _write(repo / "manifests" / f"sha256-{manifest_digest.split(':', 1)[1]}", referrers_bytes)
-    return StubTree(
-        base_url=f"file://{repo}", predicate=predicate, trusted=trusted, library_bytes=library_bytes
-    )
+    return tree
