@@ -273,6 +273,26 @@ impl<'a> Obj<'a> {
             .map(Some)
     }
 
+    /// An object of counts keyed by decline catalog id, each value an integer
+    /// of at least 1: `None` when absent, `Some`, even of an empty map, when
+    /// present, so absent and `{}` stay apart. Keys are kept verbatim; like
+    /// every other id member they are not checked against the catalog pattern
+    /// here.
+    fn reason_counts(&self, key: &str) -> Result<Option<BTreeMap<String, u64>>> {
+        let Some(o) = self.object(key)? else {
+            return Ok(None);
+        };
+        let mut out = BTreeMap::new();
+        for (k, v) in o.map {
+            let n = o.uint64_of(k, v)?;
+            if n < 1 {
+                return Err(o.fail(k, "an integer of at least 1"));
+            }
+            out.insert(k.clone(), n);
+        }
+        Ok(Some(out))
+    }
+
     /// An object whose values are byte values (`json_object_byte_values`): a
     /// JSON string, or the object `{"b64": "<standard base64>"}` for bytes that
     /// are not valid UTF-8. `None` when absent, `Some`, even of an empty map,
@@ -676,6 +696,7 @@ pub(crate) fn insert_result(bytes: &[u8], output: Option<Vec<u8>>) -> Result<Ins
         rows_passed: o.opt_uint64("rows_passed")?,
         rows_cut: o.opt_uint64("rows_cut")?,
         rows_undecided: o.opt_uint64("rows_undecided")?,
+        rows_undecided_reasons: o.reason_counts("rows_undecided_reasons")?,
         unsupported_settings: o.name_objects("unsupported_settings")?,
         framing,
         partition_count: o.opt_uint64("partition_count")?,
@@ -1302,6 +1323,54 @@ mod tests {
     }
 
     #[test]
+    fn an_insert_result_reads_rows_undecided_reasons_one_to_one() {
+        let doc = |extra: &str| {
+            insert_result(
+                format!(r#"{{"outcome":"accepted","rows_read":3{extra}}}"#).as_bytes(),
+                None,
+            )
+        };
+        // Two reasons, keys verbatim.
+        let r = doc(
+            r#","rows_undecided":3,"rows_undecided_reasons":{"admission-memory-budget":1,"drawn-value":2}"#,
+        )
+        .unwrap();
+        let want: BTreeMap<String, u64> = [("admission-memory-budget", 1), ("drawn-value", 2)]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+        assert_eq!(r.rows_undecided_reasons, Some(want));
+        // `{}` (a filter and nothing undecided) is not absent.
+        let r = doc(r#","rows_undecided":0,"rows_undecided_reasons":{}"#).unwrap();
+        assert_eq!(r.rows_undecided_reasons, Some(BTreeMap::new()));
+        // Absent (no filter).
+        assert_eq!(doc("").unwrap().rows_undecided_reasons, None);
+        // A wrong type, a wrong value type and a count below 1 are decode errors.
+        for (name, extra) in [
+            ("not an object", r#","rows_undecided_reasons":[1]"#),
+            (
+                "a string count",
+                r#","rows_undecided_reasons":{"drawn-value":"x"}"#,
+            ),
+            (
+                "a float count",
+                r#","rows_undecided_reasons":{"drawn-value":1.5}"#,
+            ),
+            ("zero", r#","rows_undecided_reasons":{"drawn-value":0}"#),
+            (
+                "negative",
+                r#","rows_undecided_reasons":{"drawn-value":-1}"#,
+            ),
+        ] {
+            let err = doc(extra).unwrap_err();
+            assert!(
+                matches!(err, Error::Internal(_)) && err.to_string().contains("insert_result"),
+                "{name}: {err:?}"
+            );
+        }
+    }
+
+    #[test]
     fn the_error_code_table_looks_up_by_code_and_exact_name() {
         let t = error_code_table(
             br#"[{"code":0,"name":"OK"},{"code":27,"name":"CANNOT_PARSE_INPUT_ASSERTION_FAILED"}]"#,
@@ -1552,6 +1621,32 @@ mod tests {
         assert_eq!(
             f.refused_at,
             Some(RefusalSite::Unknown("somewhere_new".into()))
+        );
+    }
+
+    /// An `e` row, one the INSERT's WHERE threw on, fails the call at `where`:
+    /// a listed site, never `row`; a site nobody lists yet is still `Unknown`.
+    #[test]
+    fn an_insert_whose_where_threw_is_refused_at_where() {
+        let doc = |site: &str| {
+            format!(
+                r#"{{"outcome":"rejected","code":72,"err":"Cannot parse number","refused_at":"{site}",
+                "rows_read":3,"rows_skipped":0,"rows_passed":0,"rows_cut":0,"rows_undecided":0,
+                "unsupported_settings":[],"framing":{{"bom_skipped":false,"container":null,"header":null}}}}"#
+            )
+        };
+        let ins = insert_result(doc("where").as_bytes(), None).unwrap();
+        assert_eq!(ins.refused_at, Some(RefusalSite::Where));
+        assert_ne!(ins.refused_at, Some(RefusalSite::Row));
+        assert!(ins.refused_at.as_ref().is_some_and(RefusalSite::is_known));
+        assert_eq!(ins.outcome, Outcome::Rejected);
+        assert_eq!(ins.err_code, 72);
+        assert_eq!(ins.err_msg.as_bytes(), b"Cannot parse number");
+        assert_eq!(ins.output, None);
+        let future = insert_result(doc("a_site_nobody_listed").as_bytes(), None).unwrap();
+        assert_eq!(
+            future.refused_at,
+            Some(RefusalSite::Unknown("a_site_nobody_listed".into()))
         );
     }
 
