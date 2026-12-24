@@ -54,6 +54,12 @@
       "enabled": false
     },
     {
+      "description": "sha2 0.11.1 and later need Rust 1.88, above the minimum Rust this crate supports (rust-version in rust/Cargo.toml). Remove this rule when that minimum reaches 1.88.",
+      "matchManagers": ["cargo"],
+      "matchPackageNames": ["sha2"],
+      "allowedVersions": "<0.11.1"
+    },
+    {
       "description": "Python requirements here are minimums (ruff>=0.14), which no new version falls outside, so Renovate's default for pyproject.toml never updates uv.lock. Update the locked version instead, as it already does for the Rust and npm lockfiles.",
       "matchManagers": ["pep621"],
       "rangeStrategy": "update-lockfile"
