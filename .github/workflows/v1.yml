@@ -1064,6 +1064,8 @@ jobs:
         run: python3 scripts/fetch-v1/cache-interop.py --selftest
       - name: selftest — line selection skips a line with no build at this SDK's fingerprint, and forcing one or finding only one such line fails
         run: python3 scripts/fetch-v1/own_fp_lines.py --selftest
+      - name: "selftest — the rows that need a published build are left out only on macOS, and only if the platform list and the registry both say there is none; one line of two, a Linux platform or an unreadable answer is red"
+        run: python3 scripts/fetch-v1/interop_platform.py --selftest
       # /opt/chtypes/v1 is one of the CLIs' default system dirs (spec/fetch-v1/constants.json);
       # the fault rows fill it with a readable build to prove the default mode answers from it
       # and strict mode never falls through to it, and leave it empty again.
@@ -1312,6 +1314,8 @@ jobs:
         run: python3 scripts/fetch-v1/cache-interop.py --selftest
       - name: selftest — line selection skips a line with no build at this SDK's fingerprint, and forcing one or finding only one such line fails
         run: python3 scripts/fetch-v1/own_fp_lines.py --selftest
+      - name: "selftest — the rows that need a published build are left out only on macOS, and only if the platform list and the registry both say there is none; one line of two, a Linux platform or an unreadable answer is red"
+        run: python3 scripts/fetch-v1/interop_platform.py --selftest
       # /opt/chtypes/v2-dev is one of the v2-dev CLIs' default system dirs
       # (r5), as the required job's step fills it. The work directory is made
       # under /tmp so the other uid can reach it (macOS's per-user temp
