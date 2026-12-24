@@ -138,8 +138,20 @@ def verdicts(rows):
 
 
 def fmt(env, name):
+    """The library's format for a server's format name."""
     f = env.chtypes.Format
-    return {"JSONEachRow": f.JSON_EACH_ROW, "JSONCompactEachRow": f.JSON_COMPACT_EACH_ROW, "Native": f.NATIVE}[name]
+    return {
+        "JSONEachRow": f.JSON_EACH_ROW,
+        "JSONCompactEachRow": f.JSON_COMPACT_EACH_ROW,
+        "CSV": f.CSV,
+        "CSVWithNames": f.CSV_WITH_NAMES,
+        "TSV": f.TSV,
+        "TSVWithNames": f.TSV_WITH_NAMES,
+        "Values": f.VALUES,
+        "Native": f.NATIVE,
+        "RowBinaryWithDefaults": f.ROW_BINARY_WITH_DEFAULTS,
+        "RowBinaryWithNamesAndTypesAndDefaults": f.ROW_BINARY_WITH_NAMES_AND_TYPES_AND_DEFAULTS,
+    }[name]
 
 
 def outcome(env, result):
