@@ -26,12 +26,12 @@ An INSERT whose explicit column list names an EPHEMERAL column cannot be preview
 
 Detect the intersection at compile time and decline it rather than mispreview:
 
-|            |                                                          |
-| ---------- | -------------------------------------------------------- |
-| Go         | `schema.Columns`, `DefaultKind == chtypes.KindEphemeral` |
-| Python     | `schema.columns`, `DefaultKind.EPHEMERAL`                |
-| TypeScript | `schema.columns`, `defaultKind === 'EPHEMERAL'`          |
-| Rust       | `schema.columns()`, `DefaultKind::Ephemeral`             |
+|            |                                                                                         |
+| ---------- | --------------------------------------------------------------------------------------- |
+| Go         | `d, err := schema.Describe()`, then `d.Columns[i].DefaultKind == chtypes.KindEphemeral` |
+| Python     | `schema.describe().columns`, `DefaultKind.EPHEMERAL`                                    |
+| TypeScript | `schema.describe().columns`, `defaultKind === 'EPHEMERAL'`                              |
+| Rust       | `schema.describe()?.columns`, `DefaultKind::Ephemeral`                                  |
 
 A gateway that previews the intersection anyway shows a row that cannot exist.
 
@@ -210,6 +210,8 @@ Every entry here has a machine-checkable twin in [`docs/divergences.json`](diver
 
 ### The row preview skips the engine's insert-time merge step on Collapsing and Replacing-with-`is_deleted` tables
 
+**Not reproduced on build `20261109.134249`.** On that build the row preview refuses both rows below with **117**, as the server and the batch preview do. Measured by this repository through the Python SDK on linux-arm64, against stock servers 26.3.60.2, 26.8.34.13 and 26.10.2.103. The rest of this entry describes the build it was first measured on.
+
 **Over-accept, on every supported line, through the row preview only.** `chs_preview_row` (the row preview) does not run the table engine's insert-time merge step. A real server's single-row INSERT runs it, and it refuses a row whose `sign` or `is_deleted` is out of range. For example, a one-row preview is accepted for each of:
 
 - `CollapsingMergeTree(sign)` with `sign = 7`;
@@ -222,9 +224,9 @@ Every entry here has a machine-checkable twin in [`docs/divergences.json`](diver
 
 The batch preview (`chs_preview_batch`) of the same row answers correctly, with 117, so it agrees with the server.
 
-**Measured**: by the artifact producer, against the production library build `20261004.052404` on the four lines supported at the time (`26.3`, `26.7`, `26.8`, `26.9`), on linux-amd64 and linux-arm64; the server half against the server's single-row INSERT. A library fix is in progress. This entry has no machine check (see its register twin), so it retires on the artifact producer's measured re-run against the production library build that ships the fix, never on a CI result.
+**Measured**: by the artifact producer, against the production library build `20261004.052404` on the four lines supported at the time (`26.3`, `26.7`, `26.8`, `26.9`), on linux-amd64 and linux-arm64; the server half against the server's single-row INSERT. This entry has no machine check (see its register twin), so it retires on the artifact producer's measured re-run against the production library build that ships the fix, never on a CI result.
 
-Until then, use the batch preview, even for one row, on `CollapsingMergeTree`, `VersionedCollapsingMergeTree` and `ReplacingMergeTree` with an `is_deleted` column.
+On a build with this defect, use the batch preview, even for one row, on `CollapsingMergeTree`, `VersionedCollapsingMergeTree` and `ReplacingMergeTree` with an `is_deleted` column.
 
 ### Creating a schema accepts MergeTree-family CREATE statements that a real server refuses
 
@@ -273,13 +275,15 @@ Until then, do not treat a successful schema creation with a Nullable sorting ke
 
 ### A clock-reading MATERIALIZED expression reports 1970 in a batch preview when no row omits a Volatile DEFAULT column
 
+**Not reproduced on build `20261109.134249`.** On that build the batch preview reports the current time in `computed` for `now()`, `now64()` and `today()`, whether or not a row omits the column with the Volatile DEFAULT, and with a pinned clock and an offset the `MATERIALIZED` values carry the offset. Measured by this repository through the Python SDK on linux-arm64, against stock servers 26.3.60.2, 26.8.34.13 and 26.10.2.103. The rest of this entry describes the builds it was first measured on.
+
 **Value divergence, on every supported line, through the batch preview only.** In a batch preview with no pinned clock, where no row omits a Volatile DEFAULT column, a clock-reading `MATERIALIZED` expression (`now()`, `now64()`, `today()`) reports `1970-01-01` in the batch document's `computed` values. A real server stores the current time. In a mixed batch, the rows that supply the defaulted column get 1970, and the rows that omit it get the current time.
 
 With a pinned clock (`chtypes_now_epoch_nanos`) plus `chtypes_clock_offset_nanos`, an omitted DEFAULT applies the offset, but a `MATERIALIZED` expression ignores it. The row preview is not yet measured.
 
-**Measured**: by the artifact producer, against the production library build `20261004.052404` and its successor `20261006.170903`, on the four lines supported at the time (`26.3`, `26.7`, `26.8`, `26.9`), on linux-amd64 only, with identical results. A library fix is in progress. This entry has no machine check (see its register twin), so it retires on the artifact producer's measured re-run against the production library build that ships the fix, never on a CI result.
+**Measured**: by the artifact producer, against the production library build `20261004.052404` and its successor `20261006.170903`, on the four lines supported at the time (`26.3`, `26.7`, `26.8`, `26.9`), on linux-amd64 only, with identical results. This entry has no machine check (see its register twin), so it retires on the artifact producer's measured re-run against the production library build that ships the fix, never on a CI result.
 
-Until then, do not trust `computed` clock values from a batch preview unless at least one row omits a Volatile DEFAULT column, or the clock is pinned with no offset.
+On a build with this defect, do not trust `computed` clock values from a batch preview unless at least one row omits a Volatile DEFAULT column, or the clock is pinned with no offset.
 
 ### A projection with no ORDER BY is accepted at schema creation; a real server refuses the CREATE
 
@@ -577,9 +581,11 @@ Where the host lacks the file, the library refuses the name with ClickHouse's er
 
 ### `SHOW CREATE` of a Memory table is declined
 
+**Not reproduced on build `20261109.134249`.** On that build the `SHOW CREATE TABLE` text of a `Memory`, `Log`, `TinyLog` or `StripeLog` table compiles. Measured by this repository through the Python SDK on linux-arm64, against stock servers 26.3.60.2, 26.8.34.13 and 26.10.2.103.
+
 `SHOW CREATE TABLE` text from live 26.3, 26.7, 26.8 and 26.9 servers compiles with the schema call for every MergeTree-family shape measured, which is 28 of the 32 shapes. The 4 `ENGINE = Memory` tables are declined, not mis-compiled.
 
-**Workaround:** use the discovery calls for those tables. **Planned.**
+**Workaround on a build that declines them:** use the discovery calls for those tables.
 
 ### A batch preview with a filter in a different zone than the batch is declined
 
@@ -609,9 +615,11 @@ On ABI v2, a table a server already holds was created under that CREATE's own se
 
 ### A time-dependent TTL in a CREATE comes back as an internal error
 
-`TTL now() + INTERVAL 1 DAY` in a `CREATE TABLE` returns an `InternalError` (`CHS_INTERNAL`) where a server refuses the statement with its own error. Measured against the 26.9.8.3 library (`measured`).
+**Not reproduced on build `20261109.134249`.** On that build the library refuses `TTL now() + INTERVAL 1 DAY` with error **36**, as the server does. Measured by this repository through the Python SDK on linux-arm64, against stock servers 26.3.60.2, 26.8.34.13 and 26.10.2.103.
 
-**Workaround:** treat an internal error from a CREATE whose TTL does not reference a column as that refusal. **Planned:** fixed in 1.0.x.
+On the 26.9.8.3 library of the 1.0 line, `TTL now() + INTERVAL 1 DAY` in a `CREATE TABLE` returned an `InternalError` (`CHS_INTERNAL`) where a server refuses the statement with its own error (`measured`).
+
+**Workaround on a library with this defect:** treat an internal error from a CREATE whose TTL does not reference a column as that refusal.
 
 ## Pre-1.0
 
