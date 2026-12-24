@@ -133,6 +133,7 @@ In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. 
 - An unsigned build's config blob is read under a 4194304-byte cap, and one whose descriptor names more is `CHTYPES_ARTIFACT_CORRUPT` before any request for it.
 - **Breaking (ABI v2 dev): an option without a name in this binding never replaces one the call sets itself.** A key of `insertOptionsExtra`, `schemaOptionsExtra` or `filterOptionsExtra` that the member's own option also sets, or `cancel` when the call has a `signal`, is now a `UsageError`, and the call is not made; the extra value won, and the call's own token won over an extra `cancel`.
 - `memoryLimitBytes` is passed to the library as given, as in the other bindings: a `bigint` or a decimal string goes digit for digit, and the library, not the binding, refuses one it does not take. A `number` that is not an integer JavaScript holds exactly stays a `UsageError`, because its digits may already be lost.
+- `SchemaServer.settings` is always a map: `{}` when the document carries none, as in the other bindings. Its type no longer includes `undefined`.
 
 ### Removed
 

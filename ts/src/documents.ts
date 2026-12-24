@@ -335,7 +335,7 @@ export interface SchemaServer {
   /** The zone the schema's types bind: the profile's, else the image zone. */
   readonly timezone: string;
   /** The server's settings as the profile gave them; `{}` when it gave none. A value the document carries as `{"b64": ...}` (bytes that are not UTF-8) is a `Buffer` of those bytes; any other is its text. */
-  readonly settings: Readonly<Record<string, string | Buffer>> | undefined;
+  readonly settings: Readonly<Record<string, string | Buffer>>;
   /** The server's macro set: `undefined` exactly when the profile carried no macros (unknown); present, even `{}`, is the complete set. */
   readonly macros: Readonly<Record<string, string>> | undefined;
 }
@@ -799,7 +799,7 @@ export function decodeSchemaDescription(bytes: Uint8Array): SchemaDescription {
     const so = asObject(doc, '$.server', serverValue);
     server = {
       timezone: strOr(doc, so, 'timezone', ''),
-      settings: byteValueMapOf(doc, so, 'settings', '$.server'),
+      settings: byteValueMapOf(doc, so, 'settings', '$.server') ?? {},
       macros: stringMapOf(doc, so, 'macros', '$.server'),
     };
   }
