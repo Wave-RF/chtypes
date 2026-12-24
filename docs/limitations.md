@@ -89,6 +89,18 @@ Each of these is `unsupported` — an `UnsupportedError`, `Error::Unsupported`, 
 
   **Measured** by the artifact producer against stock servers of all four lines: a body whose bytes continue after an empty block is stored up to that block, and the rest is dropped without an error.
 
+## A date written without a year depends on the clock
+
+ClickHouse's `best_effort` date parser accepts a date with no year, such as `28 Dec 10:00:00`. It then takes the year from the clock of the machine it runs on: this year if that date is today or earlier, else last year. chtypes runs the same parser, so **its answer depends on the day you ask, and on the clock of the machine the library runs on.** On 24 December 2026, `20 Dec 10:00:00` is read as 2026 and `28 Dec 10:00:00` as 2025. Ask again on 28 December, and the second one is read as 2026.
+
+- **In a body.** A preview and the real INSERT can store different years when the date changes between them, or when the two machines disagree about the date. `date_time_input_format` is `best_effort` by default on `26.8` and `26.10`. On `26.3` the default refuses such a value (error 27), and `best_effort` has to be asked for.
+- **In an expression.** The same holds for `parseDateTimeBestEffort('28 Dec')` in a `DEFAULT` or in a filter. A filter that calls `now()` or `today()` is declined. A filter that holds a date with no year is **not** declined, so its verdict can change from one day to the next.
+- **A pinned clock does not help.** `chtypes_now_epoch_nanos` pins `now()` and the other clock functions. It does not change the year chosen here.
+
+**What to do:** write the year. Refuse or rewrite a value or a filter constant that has none before you pass it in.
+
+**Measured** on build `20261109.134249` by this repository, through the Python SDK on linux-arm64, against stock servers of `26.3`, `26.8` and `26.10` with the same date: the library and the server chose the same year in every case.
+
 ## Constants are not payloads
 
 Everything on the row path is **insert-side** coercion. Never reuse it to fold a `WHERE`-clause constant.

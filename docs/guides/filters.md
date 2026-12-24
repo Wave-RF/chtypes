@@ -126,7 +126,7 @@ for (i, v) in res.verdicts.iter().enumerate() {
 
 The call itself has its own outcome, separate from the per-row verdicts. On anything but `ok` the verdict list is not populated, so check it first.
 
-Clock reads are refused at **compile** time, as a decline: a predicate whose truth depends on when you ask it is not a predicate this surface will answer.
+Clock reads are refused at **compile** time, as a decline: a predicate whose truth depends on when you ask it is not a predicate this surface will answer. One case is not caught: a date constant with no year, such as `parseDateTimeBestEffort('28 Dec')`, takes its year from the clock, so always write the year ([`limitations.md`](../limitations.md#a-date-written-without-a-year-depends-on-the-clock)).
 
 ## Subcolumns, and a JSON value typed by its batch
 
