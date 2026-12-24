@@ -138,6 +138,7 @@ In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. 
 
 - **Breaking (ABI v2 dev): `RowResult::unsupported_settings`**: the row document no longer carries `unsupported_settings`; the batch's and the filter result's lists stay.
 - `SchemaServer::filter_declined_settings` (a breaking change inside v2 dev, #588): the server member no longer carries the list. Read `SchemaDescription::filter_declined_settings`, whose `server`-layer entries are the profile's.
+- **Breaking (ABI v2 dev): `DiscoverQueryParam::ch_type`.** No other binding had it, and the discovery query names each parameter's type itself (`{database:String}`).
 
 ### Fixed
 

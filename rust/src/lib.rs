@@ -261,7 +261,6 @@ mod every_vocabulary_has_its_unknown {
         assert!(Reason::Unknown("x".into()).lossy());
         assert!(!Source::Unknown("x".into()).is_stored());
         assert_eq!(Format::Unknown(99).ch_name(), None);
-        assert_eq!(DiscoverQueryParam::Unknown("x".into()).ch_type(), None);
     }
 }
 
