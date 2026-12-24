@@ -16,12 +16,18 @@ and the types that admit null. conditions.json, beside it, says the rest:
                         never that it is missing. A binding reports nothing
                call     only the call, or its schema, decides it; names what.
                         A binding reports nothing
+  rules      every conformance case that docs.md or a condition cites, sorted
 
 `iff` and `only_if` hold a list of tests, and all must hold. A test is
 {"member": M, "in": [...]} (or "not_in") over a sibling (with "or_absent": true
 it also holds where M is absent), or {"document_has": [M, ...]} over the whole
-document, which holds where it has one of them (F_b64 counts as F). A value of M that the description does not list suspends the condition
-(rule r3): a later library may write it.
+document, which holds where it has one of them (F_b64 counts as F). A value of M
+that the description does not list suspends the condition (rule r3): a later
+library may write it.
+
+A `text` begins with its tests in words (`words`), so neither changes without
+the other: an `iff` adds nothing but an explanation after a colon, an `only_if`
+goes on after a comma with what the document cannot show.
 
 A condition may name its conformance case (`rule`). A released binding holds a
 library to the conditions of its own release, so for a member that is already
@@ -39,6 +45,8 @@ import re
 from typing import Any
 
 KINDS = ("iff", "only_if", "call")
+_CONSTANTS = {-2: "CHS_CODE_DECLINED"}
+_RULE = re.compile(r"\[`([a-z_]+(?:\.[a-z_]+)+)`\]")
 _LEAD = {"iff": "exactly when", "call": "exactly when", "only_if": "only when"}
 
 # What the prose of a document may not say: the tables say it.
@@ -133,13 +141,42 @@ def _values(root: dict, sub: Any) -> set | None:
     return set(vals) if vals else None
 
 
+def _never(root: dict, sub: Any, listed: set) -> list:
+    """The listed values that the member's enum lacks or its type refuses."""
+    vals, types = _values(root, sub), set()
+    for b in _branches(root, sub):
+        t = b.get("type", ())
+        types |= {t} if isinstance(t, str) else set(t)
+    kind = {str: "string", bool: "boolean", int: "integer", type(None): "null"}
+    return sorted((v for v in listed if (vals and v not in vals) or (types and kind[type(v)] not in types)), key=str)
+
+
+def words(tests: list[dict]) -> str:
+    """The tests as a condition's text says them."""
+
+    def one(v: Any) -> str:
+        if isinstance(v, bool):
+            return str(v).lower()
+        return "empty" if v == "" else f"`{_CONSTANTS.get(v, v)}`"
+
+    out = []
+    for t in tests:
+        if "document_has" in t:
+            out.append("the document has " + " or ".join(f"`{m}`" for m in t["document_has"]))
+        else:
+            says = " or ".join(one(v) for v in t.get("in", t.get("not_in")))
+            out.append(f"`{t['member']}` is {'' if 'in' in t else 'not '}{says}" + (" or absent" if t.get("or_absent") else ""))
+    return " and ".join(out)
+
+
 def _entry(facts: dict, doc: str, path: str) -> tuple[dict, dict]:
     e = facts["objects"].get(doc, {}).get(path, {})
     return e.get("presence", {}), e.get("null_when", {})
 
 
-def problems(documents: dict[str, dict], facts: dict, prose: dict[str, str]) -> list[str]:
-    """`documents`: name -> schema. `prose`: name -> its section of docs.md."""
+def problems(documents: dict[str, dict], facts: dict, prose: dict[str, str], docs_md: str) -> list[str]:
+    """`documents`: name -> schema. `prose`: name -> its section of docs.md.
+    `docs_md`: the whole file."""
     out: list[str] = []
     used: set[str] = set()
     conditions = facts["conditions"]
@@ -154,6 +191,18 @@ def problems(documents: dict[str, dict], facts: dict, prose: dict[str, str]) -> 
                 {"member", "not_in", "or_absent"},
             ):
                 out.append(f"conditions.{cid}: a test is a member with `in` or `not_in`, or `document_has`, not {t}")
+                break
+        else:
+            says, text = words(_tests(c)), str(c.get("text", ""))
+            goes_on = ": " if "iff" in c else ", "
+            if says and text != says and not text.startswith(says + goes_on):
+                out.append(f"conditions.{cid}: the text is {text!r}, and its tests say {says!r}")
+    listed_rules = facts.get("rules", [])
+    cited = {c["rule"] for c in conditions.values() if "rule" in c} | set(_RULE.findall(docs_md))
+    if listed_rules != sorted(set(listed_rules)):
+        out.append("rules: wants each id once, sorted")
+    out += [f"rules: {i!r} is cited and not listed" for i in sorted(cited - set(listed_rules))]
+    out += [f"rules: nothing cites {i!r}" for i in sorted(set(listed_rules) - cited)]
     for doc, schema in documents.items():
         seen = set()
         for path, obj in objects(schema):
@@ -186,8 +235,8 @@ def problems(documents: dict[str, dict], facts: dict, prose: dict[str, str]) -> 
                     listed = set(t.get("in", t.get("not_in", ())))
                     if not listed or t.get("member") not in obj["properties"]:
                         out.append(f"{at}: condition {cid} tests `{t.get('member')}`, which is no sibling of `{m}`")
-                    elif (vals := _values(schema, obj["properties"][t["member"]])) and not listed <= vals:
-                        out.append(f"{at}: condition {cid}: `{t['member']}` never holds {sorted(listed - vals)}")
+                    elif never := _never(schema, obj["properties"][t["member"]], listed):
+                        out.append(f"{at}: condition {cid}: `{t['member']}` never holds {never}")
         out += [f"document {doc}: no object is at {p!r}" for p in facts["objects"].get(doc, {}) if p not in seen]
         for hit in _CLAIM.finditer(prose.get(doc, "")):
             out.append(

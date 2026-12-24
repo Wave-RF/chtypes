@@ -1348,6 +1348,7 @@ def load(root: Path, major: int = 1) -> Model:
                     {n: d.schema for n, d in documents.items() if d.schema is not None},
                     conditions,
                     {n: d.doc for n, d in documents.items()},
+                    docs_text,
                 )
             ]
 

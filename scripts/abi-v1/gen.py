@@ -1311,21 +1311,57 @@ def _selftest_v2() -> list[str]:
             ),
             (
                 "a changed condition whose tables were not regenerated",
-                in_cond(lambda d: d["conditions"]["declined"].update(text="`code` is negative")),
+                in_cond(lambda d: d["conditions"]["wire"].update(text="the format is a text one")),
                 "docs/reference/abi-v2.md: differs",
             ),
+            (
+                "an `iff`'s value list narrowed, its text kept",
+                in_cond(lambda d: d["conditions"]["refused"]["iff"][0].update({"in": ["rejected"]})),
+                "conditions.refused: the text is",
+            ),
+            (
+                "an `only_if`'s value list narrowed, its text kept",
+                in_cond(lambda d: d["conditions"]["engine"]["only_if"][0].update({"in": ["accepted"]})),
+                "conditions.engine: the text is",
+            ),
+            (
+                "a condition's text changed, its test kept",
+                in_cond(lambda d: d["conditions"]["declined"].update(text="`code` is negative")),
+                "conditions.declined: the text is",
+            ),
+            (
+                "an `iff`'s text that adds a second condition",
+                in_cond(lambda d: d["conditions"]["stored"].update(text="`is_stored` is true and the call asks for it")),
+                "conditions.stored: the text is",
+            ),
+            (
+                "a string test on an integer member",
+                in_cond(lambda d: d["conditions"]["declined"].update(iff=[{"member": "code", "in": ["rejected"]}], text="`code` is `rejected`")),
+                "`code` never holds ['rejected']",
+            ),
+            (
+                "a condition that cites a rule nothing lists",
+                in_cond(lambda d: d["conditions"]["refused"].update(rule="doc.no_such_rule")),
+                "rules: 'doc.no_such_rule' is cited and not listed",
+            ),
+            (
+                "a rule cited in the prose that nothing lists",
+                lambda w: _edit(w / docs, "[`insert.where_block_throw`]", "[`insert.where_block_thrown`]"),
+                "rules: 'insert.where_block_thrown' is cited and not listed",
+            ),
+            ("a listed rule nothing cites", in_cond(lambda d: d["rules"].append("zz.unused")), "nothing cites 'zz.unused'"),
         ):
             plant(f"(members) {what}", mutate, expect)
 
         def reword(w: Path) -> None:
-            in_cond(lambda d: d["conditions"]["declined"].update(text="`code` is negative"))(w)
+            in_cond(lambda d: d["conditions"]["wire"].update(text="the format is a text one"))(w)
 
         before = jcs.fingerprint((pristine / abi).read_bytes())
         work = Path(tmp) / "reworded"
         shutil.copytree(pristine, work)
         reword(work)
         rc, log = _run(work, "--major", "2", "--write")
-        if rc or before not in log or "`code` is negative" not in (work / "docs/reference/abi-v2.md").read_text(encoding="utf-8"):
+        if rc or before not in log or "the format is a text one" not in (work / "docs/reference/abi-v2.md").read_text(encoding="utf-8"):
             fails.append(f"a reworded condition did not reach the tables, or moved the fingerprint:\n{log}")
 
         # (r4) generation 1's published codes keep their names and numbers.
