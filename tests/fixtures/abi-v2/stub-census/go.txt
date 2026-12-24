@@ -501,6 +501,12 @@ github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestAnonymousTokenFlow
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestArtifactIncompatibleHasNoSentinel
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestBuildRequestURL
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestBuildRequestURLRejectsUnsupportedScheme
+github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestCompositeCapabilityCheck
+github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestCompositeCases
+github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestCompositeRFCVector
+github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestCompositeTrustEntries
+github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestCompositeVerifyRunsTheCheck
+github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestCompositeWycheproofMLDSA65
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestConcurrentSignedAndUnsignedInstallsEachEndWithAUsableBuild
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestConcurrentUnsignedInstallsShareOneEntry
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestConformancePreInstallNeedsTheKey
