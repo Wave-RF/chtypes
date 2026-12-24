@@ -1,0 +1,106 @@
+/**
+ * Verification of the composite signature MLDSA65-Ed25519-SHA512 (RFC 10073,
+ * id-MLDSA65-Ed25519-SHA512). ML-DSA-65 comes from `@noble/post-quantum`, because
+ * Node 22 has none, and Ed25519 and SHA-512 from `node:crypto`. What this module
+ * adds is only the combining: split the key and the signature, frame the message,
+ * and require both parts.
+ *
+ * Nothing imports it yet: every channel still verifies Ed25519 (`dsse.ts`).
+ */
+
+import { createHash } from 'node:crypto';
+import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
+import {
+  MLDSA65_ED25519_SHA512_KNOWN_ANSWER_MESSAGE_HEX,
+  MLDSA65_ED25519_SHA512_KNOWN_ANSWER_PUBLIC_KEY_HEX,
+  MLDSA65_ED25519_SHA512_KNOWN_ANSWER_SIGNATURE_HEX,
+  MLDSA65_ED25519_SHA512_LABEL,
+  MLDSA65_ED25519_SHA512_MLDSA_PUBLIC_KEY_BYTES,
+  MLDSA65_ED25519_SHA512_MLDSA_SIGNATURE_BYTES,
+  MLDSA65_ED25519_SHA512_PREFIX,
+  MLDSA65_ED25519_SHA512_PUBLIC_KEY_BYTES,
+  MLDSA65_ED25519_SHA512_SIGNATURE_BYTES,
+  SIGNATURE_ALGORITHM_MLDSA65_ED25519_SHA512,
+} from './constants.gen.js';
+import { verifyEd25519 } from './dsse.js';
+
+/** This installation cannot verify composite signatures at all: a configuration error, never "this signature does not verify". */
+export class CompositeUnavailableError extends Error {
+  override readonly name = 'CompositeUnavailableError';
+  constructor(missing: string, options?: ErrorOptions) {
+    super(
+      `chtypes: cannot verify ${SIGNATURE_ALGORITHM_MLDSA65_ED25519_SHA512} signatures: ${missing}; reinstall @wavehouse/chtypes with the exact @noble/post-quantum version it names`,
+      options,
+    );
+  }
+}
+
+type Verify = (publicKey: Buffer, message: Buffer, signature: Buffer) => boolean;
+
+/** Remembers a known answer that verified. A failure is not remembered, so every call reports it. */
+export class CompositeCheck {
+  private passed = false;
+
+  require(verify: Verify): void {
+    if (this.passed) return;
+    let ok: boolean;
+    try {
+      ok = verify(
+        Buffer.from(MLDSA65_ED25519_SHA512_KNOWN_ANSWER_PUBLIC_KEY_HEX, 'hex'),
+        Buffer.from(MLDSA65_ED25519_SHA512_KNOWN_ANSWER_MESSAGE_HEX, 'hex'),
+        Buffer.from(MLDSA65_ED25519_SHA512_KNOWN_ANSWER_SIGNATURE_HEX, 'hex'),
+      );
+    } catch (err) {
+      throw new CompositeUnavailableError(`its known answer cannot be checked (${String(err)})`, { cause: err });
+    }
+    if (!ok) throw new CompositeUnavailableError('its known answer does not verify');
+    this.passed = true;
+  }
+}
+
+const checked = new CompositeCheck();
+
+/**
+ * The capability check: the known answer in the constants must verify through
+ * the code that verifies artifacts. A caller runs it before any request.
+ */
+export function requireComposite(): void {
+  checked.require(verifyParts);
+}
+
+/** Whether `signature` is a composite signature of `message` by `publicKey`. A key or signature of the wrong length does not verify. */
+export function verifyComposite(publicKey: Buffer, message: Buffer, signature: Buffer): boolean {
+  requireComposite();
+  return verifyParts(publicKey, message, signature);
+}
+
+function verifyParts(publicKey: Buffer, message: Buffer, signature: Buffer): boolean {
+  if (publicKey.length !== MLDSA65_ED25519_SHA512_PUBLIC_KEY_BYTES) return false;
+  if (signature.length !== MLDSA65_ED25519_SHA512_SIGNATURE_BYTES) return false;
+  const mldsaKey = publicKey.subarray(0, MLDSA65_ED25519_SHA512_MLDSA_PUBLIC_KEY_BYTES);
+  const edKey = publicKey.subarray(MLDSA65_ED25519_SHA512_MLDSA_PUBLIC_KEY_BYTES);
+  const mldsaSignature = signature.subarray(0, MLDSA65_ED25519_SHA512_MLDSA_SIGNATURE_BYTES);
+  const edSignature = signature.subarray(MLDSA65_ED25519_SHA512_MLDSA_SIGNATURE_BYTES);
+  const framed = compositeMessage(message);
+  const label = Buffer.from(MLDSA65_ED25519_SHA512_LABEL, 'ascii');
+  return verifyMlDsa65(mldsaKey, framed, mldsaSignature, label) && verifyEd25519(edKey.toString('hex'), framed, edSignature);
+}
+
+/**
+ * RFC 10073's M', what both parts sign: Prefix || Label || len(ctx) || ctx ||
+ * SHA-512(message), with the empty context every channel uses.
+ */
+function compositeMessage(message: Buffer): Buffer {
+  return Buffer.concat([
+    Buffer.from(MLDSA65_ED25519_SHA512_PREFIX, 'ascii'),
+    Buffer.from(MLDSA65_ED25519_SHA512_LABEL, 'ascii'),
+    Buffer.from([0]),
+    createHash('sha512').update(message).digest(),
+  ]);
+}
+
+/** One ML-DSA-65 verification. The library throws on a key of the wrong length, so the length is checked first. */
+export function verifyMlDsa65(publicKey: Buffer, message: Buffer, signature: Buffer, context: Buffer): boolean {
+  if (publicKey.length !== MLDSA65_ED25519_SHA512_MLDSA_PUBLIC_KEY_BYTES) return false;
+  return ml_dsa65.verify(signature, message, publicKey, { context });
+}
