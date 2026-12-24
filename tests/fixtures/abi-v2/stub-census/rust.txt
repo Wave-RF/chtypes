@@ -149,6 +149,7 @@ lib ocifetch::ensure::entry_trust_tests::a_trusted_entry_answers_before_a_newer_
 lib ocifetch::ensure::entry_trust_tests::a_verified_install_wins_over_an_untrusted_entry_written_meanwhile
 lib ocifetch::ensure::entry_trust_tests::allow_unsigned_does_not_cover_a_signature_no_base_answered_for
 lib ocifetch::ensure::entry_trust_tests::allow_unsigned_uses_an_untrusted_entry_as_an_unsigned_build
+lib ocifetch::ensure::entry_trust_tests::an_entry_that_cannot_be_moved_is_unwritable
 lib ocifetch::ensure::entry_trust_tests::an_installed_trusted_build_is_answered_without_its_signature
 lib ocifetch::ensure::entry_trust_tests::an_offline_lookup_refuses_an_entry_this_call_does_not_trust
 lib ocifetch::ensure::entry_trust_tests::an_offline_pin_takes_a_trusted_build_before_an_untrusted_entry
@@ -156,7 +157,7 @@ lib ocifetch::ensure::entry_trust_tests::an_oversized_config_blob_is_refused_bef
 lib ocifetch::ensure::entry_trust_tests::an_unsigned_build_yields_to_any_newer_install
 lib ocifetch::ensure::entry_trust_tests::an_untrusted_cached_build_is_not_offered_as_this_sdks_own
 lib ocifetch::ensure::entry_trust_tests::check_installed_refuses_an_entry_this_call_does_not_trust
-lib ocifetch::ensure::entry_trust_tests::concurrent_signed_and_unsigned_installs_end_with_the_signed_one
+lib ocifetch::ensure::entry_trust_tests::concurrent_signed_and_unsigned_installs_each_end_with_a_usable_build
 lib ocifetch::ensure::entry_trust_tests::concurrent_unsigned_installs_keep_the_first_entry
 lib ocifetch::ensure::entry_trust_tests::offline_resolve_leaves_out_an_untrusted_platform
 lib ocifetch::ensure::entry_trust_tests::resolve_and_a_lock_do_not_take_an_unread_signature_for_none
@@ -202,6 +203,7 @@ lib ocifetch::layout::tests::install_unpacked_replaces_an_unreadable_record
 lib ocifetch::layout::tests::only_manifest_hex_names_are_listed
 lib ocifetch::layout::tests::record_round_trips_and_writes_every_member
 lib ocifetch::layout::tests::temporary_names_carry_the_process_id_and_differ
+lib ocifetch::layout::tests::the_last_attempt_says_whether_an_entry_is_contended
 lib ocifetch::layout::tests::write_atomic_then_read_back
 lib ocifetch::lock::tests::refuses_schema_2
 lib ocifetch::lock::tests::round_trip

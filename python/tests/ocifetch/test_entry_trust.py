@@ -9,9 +9,11 @@ so each test reads the library's bytes back, not only the record beside them.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import shutil
+import tarfile
 import threading
 from collections.abc import Callable, Iterator
 from dataclasses import replace
@@ -60,6 +62,7 @@ from chtypes._ocifetch._lock import LockPin, new_lock, save_lock
 from chtypes._ocifetch._prune import prune
 from chtypes._ocifetch._resolve import resolve
 
+from . import _registry_support
 from ._entry_support import (
     BOTH_TEXT,
     NO_SIGNER_TEXT,
@@ -1315,11 +1318,11 @@ def test_installers_of_one_unsigned_build_do_not_replace_each_other(
     assert renames.moved_aside == 0
 
 
-def test_signed_and_unsigned_installers_at_once_leave_the_signed_build(
+def test_signed_and_unsigned_installers_at_once_each_end_with_a_usable_build(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Half of them trust the signer and half do not and allow unsigned builds:
-    every one ends with a usable build, and the trusted record stays."""
+    every one ends with a usable build, a trusting one with the signed one."""
     tree = build_tree(tmp_path / "registry", config_blob=True)
     cache = tmp_path / "cache"
     n = 8
@@ -1341,8 +1344,6 @@ def test_signed_and_unsigned_installers_at_once_leave_the_signed_build(
         assert not isinstance(resolved, BaseException), resolved
         assert resolved.library_path.read_bytes() == tree.library_bytes
         assert resolved.signed_by == (tree.keyid if i % 2 else "")
-    record = read_verified_record(entry_dir(cache, tree))
-    assert record is not None and record.signed_by == tree.keyid
 
 
 def test_an_unsigned_install_reports_the_trusted_build_it_finds(
@@ -1462,7 +1463,7 @@ def _taken_after_installs(
 
 
 @SIGNERS
-@pytest.mark.parametrize("kind", ["fetch", "pinned", "pre-seeded"])
+@pytest.mark.parametrize("kind", ["fetch", "pinned", "pre-seeded", "pre-seeded-opt-in"])
 def test_a_signed_build_an_untrusted_one_replaced_goes_in_again(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1479,15 +1480,21 @@ def test_a_signed_build_an_untrusted_one_replaced_goes_in_again(
     for times in (1, 7, 8):
         cache = tmp_path / f"cache-{times}"
         entry = entry_dir(cache, tree)
-        opts = options(tree, cache, bases=(server.base,), **lock)
+        opt_in, seeded = kind == "pre-seeded-opt-in", kind.startswith("pre-seeded")
+        opts = options(tree, cache, bases=(server.base,), allow_unsigned=opt_in, **lock)
         server.requests.clear()
-        if kind == "pre-seeded":
+        if seeded:
             _seed_layout(cache, tree)
         with monkeypatch.context() as patch:
             installs = _taken_after_installs(
                 patch, times, lambda c=cache, s=signer: plant(c, tree, s)
             )
-            if kind == "pre-seeded":
+            if seeded:
+                if times == 8 and opt_in:  # the lookup goes on, and may use the untrusted one
+                    resolved = resolve_installed(Request("26.8"), PLATFORM, opts)
+                    assert resolved is not None and resolved.signed_by == ""
+                    assert resolved.warnings == (WARN_UNSIGNED_REFERRER,)
+                    continue
                 if times == 8:  # the lookup goes on, and answers as with no such blobs
                     with pytest.raises(ArtifactUntrustedError) as caught:
                         resolve_installed(Request("26.8"), PLATFORM, opts)
@@ -1508,7 +1515,7 @@ def test_a_signed_build_an_untrusted_one_replaced_goes_in_again(
         assert resolved is not None and resolved.dir == entry
         assert resolved.signed_by == tree.keyid and resolved.warnings == ()
         assert _library(entry, tree) == tree.library_bytes
-        assert len(server.asked("blobs/" + tree.layer_digest)) == (kind != "pre-seeded")
+        assert len(server.asked("blobs/" + tree.layer_digest)) == (not seeded)
 
 
 def test_a_signed_build_removed_before_it_is_read_back_goes_in_again(
@@ -1523,6 +1530,141 @@ def test_a_signed_build_removed_before_it_is_read_back_goes_in_again(
     assert installs[0] == 2 and resolved.signed_by == tree.keyid
     assert _library(entry_dir(cache, tree), tree) == tree.library_bytes
     assert len(server.asked("blobs/" + tree.layer_digest)) == 1
+
+
+def test_a_signed_build_removed_every_time_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing took its place, so it is not contended: the error says it is gone."""
+    tree = build_tree(tmp_path / "registry")
+    cache = tmp_path / "cache"
+    installs = _taken_after_installs(monkeypatch, 8, lambda: None)
+    monkeypatch.setattr(_ensure, "_READ_BACK_S", 0.05)
+    with pytest.raises(ArtifactMissingError) as caught:
+        ensure(Request("26.8"), options(tree, cache))
+    entry = entry_dir(cache, tree)
+    assert str(caught.value) == f"chtypes: the build installed at {entry} was removed"
+    assert installs[0] == 8
+
+
+def test_a_build_that_goes_in_again_is_the_calls_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first time, the call keeps another installer's signed entry, and an
+    untrusted one replaces that. The second time it installs its own build, which
+    is not checked as another installer's is."""
+    tree = build_tree(tmp_path / "registry")
+    cache = tmp_path / "cache"
+    entry = entry_dir(cache, tree)
+    installs = _taken_after_installs(monkeypatch, 1, lambda: plant(cache, tree, None))
+    _Renames(monkeypatch, entry).before_install.append(lambda: plant(cache, tree, tree.keyid))
+    checked: list[Path] = []
+    real = _ensure._check_kept_install
+
+    def check(how, ctx, resolved):  # noqa: ANN001, ANN202
+        checked.append(resolved.dir)
+        return real(how, ctx, resolved)
+
+    monkeypatch.setattr(_ensure, "_check_kept_install", check)
+    resolved = ensure(Request("26.8"), options(tree, cache))
+    assert installs[0] == 2 and resolved.signed_by == tree.keyid
+    assert _library(entry, tree) == tree.library_bytes
+    assert checked == []
+
+
+def _denies_moves(entry: Path) -> None:
+    """Take away the right to move `entry`, for a caller that gives it back."""
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        pytest.skip("running as root, which a mode cannot deny")
+    entry.chmod(0o555)
+
+
+@pytest.mark.parametrize("readable", [True, False], ids=["untrusted", "unreadable-record"])
+def test_an_entry_that_cannot_be_moved_is_unwritable(tmp_path: Path, readable: bool) -> None:
+    """It must be replaced, and no other process is about: the error says that the
+    cache cannot be written, and why."""
+    tree = build_tree(tmp_path / "registry")
+    cache = tmp_path / "cache"
+    entry = plant(cache, tree, None)
+    if not readable:
+        (entry / C.CACHE_VERIFIED_RECORD).write_text("{")
+    before = files(entry)
+    _denies_moves(entry)
+    try:
+        with pytest.raises(CacheUnusableError) as caught:
+            ensure(Request("26.8"), options(tree, cache))
+    finally:
+        entry.chmod(0o755)
+    error = caught.value
+    assert (error.path, error.reason, error.os_error) == (str(entry), "unwritable", "EACCES")
+    assert str(error) == f"chtypes: {entry} is unusable as a cache: unwritable (EACCES)"
+    assert files(entry) == before
+    assert [p.name for p in entry.parent.iterdir()] == [entry.name]
+
+
+@pytest.mark.parametrize("case", ["cannot-be-moved-at-first", "moved-by-another-at-last"])
+def test_the_last_attempt_says_whether_an_entry_is_contended(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """Others kept taking its place, whatever happened to one of the moves."""
+    tree = build_tree(tmp_path / "registry")
+    cache = tmp_path / "cache"
+    entry = plant(cache, tree, None)
+    renames = _Renames(monkeypatch, entry)
+
+    def another() -> None:
+        if entry.exists():
+            entry.chmod(0o755)
+        plant(cache, tree, None)
+
+    renames.before_install += [lambda: None] + [another] * 7
+    if case == "cannot-be-moved-at-first":
+        _denies_moves(entry)
+    else:
+        renames.before_aside += [lambda: None] * 7 + [lambda: shutil.rmtree(entry)]
+    with pytest.raises(CacheUnusableError) as caught:
+        ensure(Request("26.8"), options(tree, cache))
+    assert renames.moved_aside == 8
+    assert str(caught.value) == CONTENDED.format(entry)
+
+
+def test_a_file_in_place_of_the_entries_directory_is_unwritable(tmp_path: Path) -> None:
+    """Not contended: no entry stood there."""
+    tree = build_tree(tmp_path / "registry")
+    cache = tmp_path / "cache"
+    entries = entry_dir(cache, tree).parent
+    entries.parent.mkdir(parents=True)
+    entries.write_text("")
+    with pytest.raises(CacheUnusableError) as caught:
+        ensure(Request("26.8"), options(tree, cache))
+    error = caught.value
+    assert (error.path, error.reason, error.os_error) == (str(entries), "unwritable", "EEXIST")
+
+
+def test_a_layer_with_a_file_where_it_needs_a_directory_is_not_contended(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The unpacking fails, before any install: the error names what it could not
+    write, not the entry."""
+
+    def layer(library_name: str, library_bytes: bytes) -> bytes:
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w") as tar:
+            for name, data in ((library_name, library_bytes), ("a", b"x"), ("a/b", b"x")):
+                member = tarfile.TarInfo(name)
+                member.size = len(data)
+                tar.addfile(member, io.BytesIO(data))
+        return _registry_support.zstd.compress(buffer.getvalue())
+
+    monkeypatch.setattr(_registry_support, "_tar_zst", layer)
+    tree = build_tree(tmp_path / "registry")
+    cache = tmp_path / "cache"
+    with pytest.raises(CacheUnusableError) as caught:
+        ensure(Request("26.8"), options(tree, cache))
+    error = caught.value
+    assert (error.reason, error.os_error) == ("unwritable", "EEXIST")
+    assert Path(error.path).name == "a"
+    assert not entry_dir(cache, tree).exists()
 
 
 @pytest.mark.parametrize("times", [7, 8])

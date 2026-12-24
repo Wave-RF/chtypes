@@ -510,6 +510,61 @@ fn an_entry_that_keeps_taking_the_place_first_is_contended() {
     }
 }
 
+/// The last attempt decides which of the two errors it is: an entry that could not
+/// be moved at first, or that another process moved first at the end, is still
+/// contended when others kept taking its place.
+#[cfg(unix)]
+#[test]
+fn the_last_attempt_says_whether_an_entry_is_contended() {
+    use std::os::unix::fs::PermissionsExt;
+    let digest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let theirs = sample_record().to_json_bytes().unwrap();
+    let mode = |dir: &Path, mode| {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    for denied_at_first in [true, false] {
+        let root = std::env::temp_dir().join(format!("ocifetch-last-{}", unique_suffix()));
+        let entry = unpacked_dir(&root, digest).unwrap();
+        write_atomic(&entry.join("verified.json"), &theirs).unwrap();
+        if denied_at_first {
+            mode(&entry, 0o555);
+        }
+        let moves = std::rc::Rc::new(std::cell::Cell::new(0));
+        let count = moves.clone();
+        BEFORE_MOVE_ASIDE.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |entry| {
+                count.set(count.get() + 1);
+                match (denied_at_first, count.get()) {
+                    (true, 2) => mode(entry, 0o755),
+                    (false, 8) => std::fs::remove_dir_all(entry).unwrap(),
+                    _ => {}
+                }
+            }));
+        });
+        let keep = |_: &VerifiedRecord| {
+            // Asked of the entry moved aside: the place is free, and the next one takes it.
+            if !entry.exists() && moves.get() < 8 {
+                write_atomic(&entry.join("verified.json"), &theirs).unwrap();
+            }
+            false
+        };
+        let got = install_until_usable(&root, digest, &keep, &|_| false, |tmp| {
+            write_atomic(&tmp.join("verified.json"), &theirs)
+        });
+        BEFORE_MOVE_ASIDE.with(|hook| *hook.borrow_mut() = None);
+        assert_eq!(moves.get(), 8, "denied at first: {denied_at_first}");
+        let Err(Error::CacheUnusable(fault)) = got else {
+            panic!("{got:?}, want a contended entry");
+        };
+        assert_eq!(
+            (fault.path, fault.reason.as_str()),
+            (entry, "contended"),
+            "denied at first: {denied_at_first}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
 /// An install that cannot take the stored revocation over fails, and the entry
 /// is back where it was, revocation and all.
 #[cfg(unix)]

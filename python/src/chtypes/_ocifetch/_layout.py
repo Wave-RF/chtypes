@@ -11,6 +11,7 @@ in place (PLAN §3.2 "index-race-reapply").
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import os
 import re
@@ -372,8 +373,14 @@ def _install_dir(
       it cannot move, the entry goes back and the install fails.
 
     Returns True when another process's install is the one in place. The
-    caller removes `src` if it is still there."""
+    caller removes `src` if it is still there. When the attempts run out, the
+    error names `dest`: `unwritable` when it could not be moved aside, else
+    `contended`, because an entry stood there at each rename."""
+    # `_faults` reads this module's records, so it is imported where it is used.
+    from chtypes._ocifetch import _faults
+
     last: OSError | None = None
+    unmovable: OSError | None = None
     for _ in range(_INSTALL_ATTEMPTS):
         try:
             os.rename(src, dest)
@@ -389,9 +396,12 @@ def _install_dir(
         aside = stale / "old"
         try:
             os.rename(dest, aside)
-        except OSError:
+        except OSError as exc:
             shutil.rmtree(stale, ignore_errors=True)
-            continue  # another process moved or replaced it: look again
+            # Not found: another process moved it.
+            unmovable = None if isinstance(exc, FileNotFoundError) else exc
+            continue  # look again
+        unmovable = None
         if _holds_kept(aside, keep):
             try:
                 os.rename(aside, dest)
@@ -410,7 +420,12 @@ def _install_dir(
             raise
         finally:
             shutil.rmtree(stale, ignore_errors=True)
+    if unmovable is not None:
+        reason, name = _faults.REASON_UNWRITABLE, _faults.errno_name(unmovable)
+        raise _faults.cache_error(dest, reason, name) from unmovable
     assert last is not None
+    if last.errno in (errno.ENOTEMPTY, errno.EEXIST):
+        raise _faults.cache_error(dest, _faults.REASON_CONTENDED) from last
     raise last
 
 

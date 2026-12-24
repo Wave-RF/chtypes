@@ -629,7 +629,7 @@ func observeInstallStep(step, dest string) {
 // in place. src is consumed either way.
 func installDir(src, dest string, keep func(*verifiedRecord) bool) (kept bool, err error) {
 	defer func() { _ = os.RemoveAll(src) }()
-	var lastErr error
+	var lastErr, moveErr error
 	for range installDirAttempts {
 		observeInstallStep("rename", dest)
 		if lastErr = os.Rename(src, dest); lastErr == nil {
@@ -648,9 +648,12 @@ func installDir(src, dest string, keep func(*verifiedRecord) bool) (kept bool, e
 		}
 		observeInstallStep("move-aside", dest)
 		aside := filepath.Join(stale, "old")
-		if merr := os.Rename(dest, aside); merr != nil {
+		if moveErr = os.Rename(dest, aside); moveErr != nil {
 			_ = os.RemoveAll(stale)
-			continue // another process moved or replaced it: look again
+			if errors.Is(moveErr, fs.ErrNotExist) {
+				moveErr = nil // another process moved it
+			}
+			continue // look again
 		}
 		if keptRecord(aside, keep) {
 			observeInstallStep("put-back", dest)
@@ -666,6 +669,9 @@ func installDir(src, dest string, keep func(*verifiedRecord) bool) (kept bool, e
 			return false, cerr
 		}
 		_ = os.RemoveAll(stale)
+	}
+	if moveErr != nil { // the entry is there and cannot be moved
+		return false, newCacheError(dest, ReasonUnwritable, errnoName(moveErr), moveErr)
 	}
 	if errors.Is(lastErr, syscall.ENOTEMPTY) || errors.Is(lastErr, syscall.EEXIST) {
 		return false, newCacheError(dest, ReasonContended, "", lastErr)

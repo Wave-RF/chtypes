@@ -12,7 +12,6 @@ against this seam once the ABI v1 design is approved.
 
 from __future__ import annotations
 
-import errno
 import hashlib
 import json
 import os
@@ -866,12 +865,7 @@ def _install_until_usable(
     (docs/guides/fetch-v1.md §1). The layer is still here, so the build goes in
     again with no second download. An entry removed meanwhile is the same case."""
     for left in reversed(range(_INSTALL_ROUNDS)):
-        try:
-            dest = install()
-        except OSError as exc:
-            if exc.errno in (errno.ENOTEMPTY, errno.EEXIST):
-                raise cache_error(entry, REASON_CONTENDED) from exc
-            raise
+        dest = install()
         try:
             record = _installed_record(dest)
         except ArtifactMissingError:

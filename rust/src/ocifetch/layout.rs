@@ -535,6 +535,7 @@ fn install_dir(src: &Path, dest: &Path, keep: &dyn Fn(&VerifiedRecord) -> bool) 
         .parent()
         .ok_or_else(|| Error::InvalidInput("unpacked dir has no parent".to_string()))?;
     let mut last: Option<std::io::Error> = None;
+    let mut unmovable: Option<std::io::Error> = None;
     for _ in 0..INSTALL_ATTEMPTS {
         match std::fs::rename(src, dest) {
             Ok(()) => return Ok(false),
@@ -552,10 +553,13 @@ fn install_dir(src: &Path, dest: &Path, keep: &dyn Fn(&VerifiedRecord) -> bool) 
         let stale = create_unique_dir(parent, ".stale-")?;
         let aside = stale.join("old");
         before_move_aside(dest);
-        if std::fs::rename(dest, &aside).is_err() {
+        if let Err(e) = std::fs::rename(dest, &aside) {
             let _ = std::fs::remove_dir_all(&stale);
-            continue; // another process moved or replaced it: look again
+            // Not found: another process moved it.
+            unmovable = Some(e).filter(|e| e.kind() != ErrorKind::NotFound);
+            continue; // look again
         }
+        unmovable = None;
         if kept(&aside, keep)? {
             before_put_back(dest);
             if std::fs::rename(&aside, dest).is_ok() {
@@ -571,6 +575,9 @@ fn install_dir(src: &Path, dest: &Path, keep: &dyn Fn(&VerifiedRecord) -> bool) 
             return Err(e);
         }
         let _ = std::fs::remove_dir_all(&stale);
+    }
+    if let Some(e) = unmovable {
+        return Err(unwritable(dest)(e));
     }
     Err(match last {
         // An entry stood there at each rename.

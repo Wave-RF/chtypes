@@ -5,7 +5,7 @@
  */
 
 import type { Signer } from './entrypolicy.js';
-import { cacheError, REASON_CONTENDED } from './faults.js';
+import { cacheError, REASON_CONTENDED, REASON_UNWRITABLE } from './faults.js';
 import { commitStaging, freshStagingDir, isFilesystemError, readBack, removeStaging, type VerifiedRecord } from './layout.js';
 
 /** How many times a call puts its build in place. Each time but the first follows another process taking the entry's place, so a handful is plenty. */
@@ -45,13 +45,18 @@ export async function installUntilUsable(
     let kept: boolean;
     try {
       wrote = await stage(staging);
-      kept = await commitStaging(staging, finalDir, (there) => atLeastAsTrusted(there.signedBy, wrote.signedBy));
     } catch (err) {
       await removeStaging(staging);
+      throw err;
+    }
+    try {
+      kept = await commitStaging(staging, finalDir, (there) => atLeastAsTrusted(there.signedBy, wrote.signedBy));
+    } catch (err) {
+      if (!isFilesystemError(err)) throw err;
       // The rename onto the entry failed each time, because one stood there each time.
-      if (isFilesystemError(err) && (err.code === 'ENOTEMPTY' || err.code === 'EEXIST')) {
-        throw await cacheError(finalDir, REASON_CONTENDED, '', err);
-      }
+      if (err.code === 'ENOTEMPTY' || err.code === 'EEXIST') throw await cacheError(finalDir, REASON_CONTENDED, '', err);
+      // The entry itself could not be moved aside.
+      if (err.path === finalDir) throw await cacheError(finalDir, REASON_UNWRITABLE, err.code ?? '', err);
       throw err;
     }
     const onDisk = await readBack(finalDir);

@@ -6,20 +6,21 @@
  */
 
 import { existsSync, readdirSync, renameSync, rmSync } from 'node:fs';
-import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { ensure, WARN_UNSIGNED_REFERRER } from '../../src/ocifetch/ensure.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ensure, resolveInstalled, WARN_UNSIGNED_REFERRER } from '../../src/ocifetch/ensure.js';
 import { EntryPolicy, type Signer } from '../../src/ocifetch/entrypolicy.js';
 import { installUntilUsable } from '../../src/ocifetch/installstep.js';
 import { commitSeam, commitStaging, freshStagingDir, readVerifiedRecord, type VerifiedRecord } from '../../src/ocifetch/layout.js';
 import { emptyLock, withPin, writeLock } from '../../src/ocifetch/lock.js';
 import type { FetchV1Options } from '../../src/ocifetch/types.js';
 import { resetRevocationMemoForTests, useProdV2ForTests } from '../support/active.js';
-import { entryAt, entryDir, FakeRegistry, type InstallOptions, install, newBuild, newSigner, noWait, PLATFORM, revocationOf, signatureOf, type TestSigner, writeEntry } from '../support/trust-fixtures.js';
+import { entryAt, entryDir, FakeRegistry, type InstallOptions, install, newBuild, newSigner, noWait, PLATFORM, preseed, revocationOf, signatureOf, type TestSigner, writeEntry } from '../support/trust-fixtures.js';
 
 const A = WARN_UNSIGNED_REFERRER;
+const asRoot = typeof process.geteuid === 'function' && process.geteuid() === 0;
 const trusted = newSigner();
 const unknown = newSigner();
 const policy = new EntryPolicy([trusted.key], false);
@@ -37,6 +38,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   commitSeam.beforeMoveAside = undefined;
   commitSeam.beforePutBack = undefined;
   commitSeam.afterCommit = undefined;
@@ -307,12 +309,11 @@ describe('installs of one build at once', () => {
     expect(await beside()).toEqual([path.basename(finalDir)]);
   });
 
-  it('end with the signed one when signed and unsigned installs meet, over an untrusted entry too', async () => {
+  it('each end with a usable build when signed and unsigned installs meet, a trusting one with the signed one, over an untrusted entry too', async () => {
     for (const before of [false, true]) {
       await rm(path.join(tmp, 'cache'), { recursive: true, force: true });
       if (before) await install(cache, BUILD, bytes('other bytes', { signedBy: unknown }));
       const all = await Promise.all(Array.from({ length: 12 }, (_, i) => ensure('26.8', i % 2 === 0 ? from(signed, false) : from(unsigned, true))));
-      expect(await entryAt(finalDir)).toEqual({ library: ours, signedBy: trusted.key.keyid });
       for (const [i, r] of all.entries()) {
         // An unsigned call may have been answered before or after the signed install, and says which.
         if (i % 2 === 0) expect({ signedBy: r.signedBy, warnings: r.warnings }).toEqual({ signedBy: trusted.key.keyid, warnings: [] });
@@ -520,6 +521,107 @@ describe('installs of one build at once', () => {
     expect(signed.count(layer)).toBe(++downloads);
     expect((await entryAt(finalDir)).library).toBe('theirs');
     expect(await beside()).toEqual([path.basename(finalDir)]);
+  });
+
+  it.each([
+    { allowUnsigned: false, signer: undefined },
+    { allowUnsigned: false, signer: unknown },
+    { allowUnsigned: true, signer: undefined },
+    { allowUnsigned: true, signer: unknown },
+  ])('of a pre-seeded build go in again while untrusted ones take their place, up to eight times, and then the lookup goes on (%o)', async ({ allowUnsigned, signer }) => {
+    const lookup = (): ReturnType<typeof resolveInstalled> => resolveInstalled('26.8', PLATFORM, from(signed, allowUnsigned));
+    await preseed(cache, BUILD, trusted);
+    for (const times of [1, 7]) {
+      await rm(finalDir, { recursive: true, force: true });
+      contest(times, signer);
+      const got = await lookup();
+      expect({ signedBy: got?.signedBy, warnings: got?.warnings }).toEqual({ signedBy: trusted.key.keyid, warnings: [] });
+      expect(await entryAt(finalDir)).toEqual({ library: ours, signedBy: trusted.key.keyid });
+    }
+    await rm(finalDir, { recursive: true });
+    contest(8, signer);
+    if (allowUnsigned) {
+      const got = await lookup();
+      expect({ signedBy: got?.signedBy, warnings: got?.warnings }).toEqual({ signedBy: '', warnings: [A] });
+    } else {
+      await expect(lookup()).rejects.toMatchObject({ code: 'CHTYPES_ARTIFACT_UNTRUSTED' });
+    }
+    expect((await entryAt(finalDir)).library).toBe('theirs');
+    expect(signed.requests).toEqual([]);
+  });
+
+  it('say that the build was removed when it is gone each of the eight times (pinned too), not that it is contended', async () => {
+    // Each look at the clock is past the wait for a record that is not there.
+    let now = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => (now += 3000));
+    for (const pinned of [false, true]) {
+      const options = await pinnedOr(pinned, from(signed, false));
+      let installs = 0;
+      commitSeam.afterCommit = async () => {
+        installs += 1;
+        await rm(finalDir, { recursive: true });
+      };
+      await expect(ensure('26.8', options)).rejects.toMatchObject({ code: 'CHTYPES_ARTIFACT_MISSING', message: expect.stringContaining(`${finalDir} was removed`) });
+      expect(installs).toBe(8);
+    }
+  });
+
+  it.skipIf(asRoot).each(['an untrusted record', 'no readable record'])('say that the cache cannot be written when an entry with %s cannot be moved', async (record) => {
+    await install(cache, BUILD, bytes('theirs', { signedBy: unknown }));
+    if (record === 'no readable record') await writeFile(path.join(finalDir, 'verified.json'), '{');
+    await chmod(finalDir, 0o555);
+    try {
+      await expect(ensure('26.8', from(signed, false))).rejects.toMatchObject({
+        code: 'CHTYPES_CACHE_UNUSABLE',
+        path: finalDir,
+        reason: 'unwritable',
+        osError: 'EACCES',
+        message: `chtypes: ${finalDir} is unusable as a cache: unwritable (EACCES)`,
+      });
+    } finally {
+      await chmod(finalDir, 0o755);
+    }
+    expect(await readFile(path.join(finalDir, 'libchtypes.so'), 'utf8')).toBe('theirs');
+    expect(await beside()).toEqual([path.basename(finalDir)]);
+  });
+
+  it.skipIf(asRoot).each(['cannot be moved at first', 'is moved by another process at last'])('say that the entry is contended when others kept taking its place, though it %s', async (what) => {
+    const first = what === 'cannot be moved at first';
+    const root = path.join(tmp, 'cache', 'v2');
+    for (let i = 1; i < 8; i++) await writeEntry(path.join(tmp, `another-${i}`), BUILD, bytes('theirs', { signedBy: unknown }));
+    await install(cache, BUILD, bytes('theirs', { signedBy: unknown }));
+    if (first) await chmod(finalDir, 0o555);
+    let moves = 0;
+    commitSeam.beforeMoveAside = async () => {
+      moves += 1;
+      if (first && moves === 2) await chmod(finalDir, 0o755);
+      if (!first && moves === 8) await rm(finalDir, { recursive: true });
+    };
+    const step = installUntilUsable(
+      root,
+      finalDir,
+      () => {
+        // Asked of the entry just moved aside: the place is free, and the next one takes it.
+        if (!existsSync(finalDir) && moves < 8) renameSync(path.join(tmp, `another-${moves}`), finalDir);
+        return false;
+      },
+      (signer) => policy.serves(signer),
+      (staging) => writeEntry(staging, BUILD, bytes('ours', { signedBy: trusted })).then(async () => (await readVerifiedRecord(staging))!),
+    );
+    await expect(step).rejects.toMatchObject(contended());
+    expect(moves).toBe(8);
+  });
+
+  it('of a build whose unpacking fails on a file in the way are not contended', async () => {
+    const inTheWay = Object.assign(new Error('EEXIST'), { code: 'EEXIST', errno: -17, syscall: 'mkdir' });
+    const step = installUntilUsable(
+      path.join(tmp, 'cache', 'v2'),
+      finalDir,
+      () => false,
+      () => true,
+      () => Promise.reject(inTheWay),
+    );
+    await expect(step).rejects.toBe(inTheWay);
   });
 
   it('say that the entry is contended when an untrusted one is there at each of the eight renames', async () => {

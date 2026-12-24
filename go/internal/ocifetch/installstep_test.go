@@ -355,7 +355,8 @@ func wantContended(t *testing.T, what string, err error, entry string) {
 // times, and it goes in again from the one layer the call downloaded. The eighth
 // time is an error of its own, and the untrusted build is never the answer.
 func TestASignedBuildAnUntrustedOneReplacedGoesInAgain(t *testing.T) {
-	for _, kind := range []string{"a fetch", "a pinned fetch", "a lookup that installs a pre-seeded build"} {
+	const lookup, allowing = "a lookup that installs a pre-seeded build", "the same lookup, allowing unsigned builds"
+	for _, kind := range []string{"a fetch", "a pinned fetch", lookup, allowing} {
 		for _, signer := range []string{"", "stranger"} {
 			for _, times := range []int{1, 7, 8} {
 				r := newEntryRig(t)
@@ -382,7 +383,11 @@ func TestASignedBuildAnUntrustedOneReplacedGoesInAgain(t *testing.T) {
 				default:
 					layers = 0
 					r.preseed(r.cache, p)
-					res, err = ResolveInstalled(Request{Spelling: "26.8"}, rigPlatform, r.opts())
+					opts := r.opts()
+					if kind == allowing {
+						opts = r.opts(allowUnsigned)
+					}
+					res, err = ResolveInstalled(Request{Spelling: "26.8"}, rigPlatform, opts)
 				}
 				installStepObserver = nil
 				entry := r.entryDir(r.cache, p)
@@ -451,6 +456,79 @@ func TestAnUntrustedEntryThatKeepsTakingThePlaceFirst(t *testing.T) {
 		if err != nil || res.SignedBy != r.trustedID {
 			t.Errorf("seven times: %+v, %v; want the signed build", res, err)
 		}
+	}
+}
+
+// denyMoves takes away the right to move the directory dir, and gives it back
+// when the test ends.
+func denyMoves(t *testing.T, dir string) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("SKIPPED: running as root, which a mode cannot deny")
+	}
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+}
+
+// An entry that must be replaced and cannot be moved is a cache that cannot be
+// written, with no other process about: the error says so, and why.
+func TestAnEntryThatCannotBeMovedIsUnwritable(t *testing.T) {
+	for _, record := range []string{"an untrusted record", "no readable record"} {
+		r := newEntryRig(t)
+		p := r.publish("26.8", olderBuild.signedBy(r))
+		dest := r.plant(r.cache, p, "")
+		if record == "no readable record" {
+			r.write(filepath.Join(dest, CacheVerifiedRecord), []byte("{"))
+		}
+		before := r.files(dest)
+		denyMoves(t, dest)
+		_, err := r.ensure("26.8")
+		var fe *FetchError
+		if !errors.As(err, &fe) || fe.Code != CodeCacheUnusable || fe.Reason != ReasonUnwritable || fe.Path != dest || fe.OSError != "EACCES" {
+			t.Errorf("%s: %v, want unwritable (EACCES) at %s", record, err, dest)
+		}
+		if after := r.files(dest); !reflect.DeepEqual(after, before) {
+			t.Errorf("%s: the entry holds %v, want %v", record, after, before)
+		}
+		if left, err := os.ReadDir(filepath.Dir(dest)); err != nil || len(left) != 1 {
+			t.Errorf("%s: %v, %v beside the entry; want it alone", record, left, err)
+		}
+	}
+}
+
+// The last attempt decides which of the two errors it is: an entry that could
+// not be moved at first, or that another process moved first at the end, is still
+// contended when others kept taking its place.
+func TestTheLastAttemptSaysWhetherAnEntryIsContended(t *testing.T) {
+	for _, tc := range []string{"cannot be moved at first", "moved by another process at last"} {
+		r := newEntryRig(t)
+		p := r.publish("26.8", olderBuild.signedBy(r))
+		dest := r.plant(r.cache, p, "")
+		if tc == "cannot be moved at first" {
+			denyMoves(t, dest)
+		}
+		moves := 0
+		installStepObserver = func(step, dest string) {
+			switch {
+			case step == "move-aside":
+				if moves++; moves == installDirAttempts && tc != "cannot be moved at first" {
+					if err := os.RemoveAll(dest); err != nil {
+						t.Error(err)
+					}
+				}
+			case step == "rename" && moves > 0:
+				_ = os.Chmod(dest, 0o755)
+				swap(t, r.anotherInstall(p, r.strangerID), dest)
+			}
+		}
+		_, err := r.ensure("26.8")
+		installStepObserver = nil
+		if moves != installDirAttempts {
+			t.Errorf("%s: %d moves aside, want %d", tc, moves, installDirAttempts)
+		}
+		wantContended(t, tc, err, dest)
 	}
 }
 

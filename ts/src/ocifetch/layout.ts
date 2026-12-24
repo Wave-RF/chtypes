@@ -539,8 +539,10 @@ const COMMIT_ATTEMPTS = 8;
  * Returns true when the entry already in place was kept. What is on disk
  * afterwards may not be what was staged, so the caller reads the record there
  * (`readBack`) rather than answer from the one it staged. The staging directory is consumed
- * either way. A filesystem failure is thrown as it came; the public layer
- * types it (`isFilesystemError`).
+ * either way. A filesystem failure is thrown as it came; the caller and the
+ * public layer type it (`isFilesystemError`). When the attempts run out it is
+ * the last one's: the failure to move the entry aside, else the rename's, onto
+ * an entry that was there each time.
  */
 export async function commitStaging(stagingDir: string, finalDir: string, keeps: (existing: VerifiedRecord) => boolean): Promise<boolean> {
   const kept = async (dir: string): Promise<boolean> => {
@@ -548,6 +550,7 @@ export async function commitStaging(stagingDir: string, finalDir: string, keeps:
     return record !== undefined && keeps(record);
   };
   let lastErr: unknown;
+  let moveErr: unknown;
   try {
     if (await kept(finalDir)) return true;
     for (let attempt = 0; attempt < COMMIT_ATTEMPTS; attempt++) {
@@ -567,9 +570,11 @@ export async function commitStaging(stagingDir: string, finalDir: string, keeps:
       await commitSeam.beforeMoveAside?.(finalDir);
       try {
         await rename(finalDir, aside);
-      } catch {
+        moveErr = undefined;
+      } catch (err) {
         await rm(stale, { recursive: true, force: true }).catch(() => {});
-        continue; // another process moved or replaced it: look again
+        moveErr = isFilesystemError(err) && err.code === 'ENOENT' ? undefined : err; // ENOENT: another process moved it
+        continue; // look again
       }
       if (await kept(aside)) {
         await commitSeam.beforePutBack?.(finalDir);
@@ -593,7 +598,7 @@ export async function commitStaging(stagingDir: string, finalDir: string, keeps:
         await rm(stale, { recursive: true, force: true }).catch(() => {});
       }
     }
-    throw lastErr;
+    throw moveErr ?? lastErr;
   } finally {
     await rm(stagingDir, { recursive: true, force: true }).catch(() => {});
     await commitSeam.afterCommit?.(finalDir);

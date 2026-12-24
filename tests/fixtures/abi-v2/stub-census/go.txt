@@ -474,6 +474,7 @@ github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestAddIndexEntrySurvivesConc
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestAllowRevokedNeverPinsALock
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestAllowUnsignedNeedsTheSignatureLookupAnswered
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestAlreadyInstalledMeansNoLayerWasDownloaded
+github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestAnEntryThatCannotBeMovedIsUnwritable
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestAnInstallThatEndsOnAnotherEntryChecksItForARevocation
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestAnInstallThatEndsOnItsOwnEntryListsOnce
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestAnUnsignedConfigIsJudgedByItsDescriptorFirst
@@ -485,7 +486,7 @@ github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestAnonymousTokenFlow
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestArtifactIncompatibleHasNoSentinel
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestBuildRequestURL
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestBuildRequestURLRejectsUnsupportedScheme
-github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestConcurrentSignedAndUnsignedInstallsEndWithTheSignedOne
+github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestConcurrentSignedAndUnsignedInstallsEachEndWithAUsableBuild
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestConcurrentUnsignedInstallsShareOneEntry
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestConformancePreInstallNeedsTheKey
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestConformanceRowCheck
@@ -619,6 +620,7 @@ github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestStatementRevision
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestStrictComesFromTheOptionThenTheEnvironment
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestTheDevChannelRefusesAnUntrustedEntry
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestTheInstalledLookupPrefersTrustedBuilds
+github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestTheLastAttemptSaysWhetherAnEntryIsContended
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestTheOwnBuildHintNamesOnlyAUsableEntry
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestThePinnedLookupAsksForTrustFirst
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestTooManyRedirectsFailsWithZeroSleeps
