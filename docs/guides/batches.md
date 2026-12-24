@@ -236,6 +236,8 @@ When the result carries `engine_rows` (`EngineRows` in Go, `engineRows` in TypeS
 
 The result describes the part the `INSERT` writes. A row whose TTL has already expired comes back exactly as the server's `INSERT` writes it, or with a named decline, never missing. A later merge can delete rows or reset columns by the table's TTL, and the library does not report that.
 
+`engine_rows` is what the table would hold only for a call with no filter. With a filter attached, `engine_rows` and `partition_count` also include the rows the filter cut, in the current builds ([`limitations.md`](../limitations.md#under-a-filter-engine_rows-and-partition_count-include-rows-the-filter-cut)).
+
 ## Exporting the accepted rows as wire bytes
 
 Sometimes the point of validating a batch is to forward it. The export channel hands back the accepted rows already serialized, from the **same single call** — never a second pass, never a re-parse.
@@ -297,13 +299,15 @@ Attaching a compiled filter to this same call narrows the export further, to the
 
 `column_defaults` is a per-call list of `{name, value}`. In a cell the server would have filled from the column's DEFAULT, the call uses your `value` instead. The library decides which cells those are, by ClickHouse's own reader and the call's format settings: a field the record omits, a `null` for a non-Nullable column under `input_format_null_as_default`, an empty CSV field under `input_format_csv_empty_as_default`. A field the record supplied is never overridden, and `""` is a value like any other. A cell an override fills reads `default_override` (`Source` in each binding), which is stored, and the export carries it as a present value, so inserting the export needs no override.
 
+Write `value` as the body's format writes the field, so in `JSONEachRow` a string has its JSON quotes.
+
 The binding only passes the list: `name` and `value` are byte strings (UTF-8, else the `name_b64` and `value_b64` forms), the order is kept, and an empty list is sent as `[]`. It validates nothing. An entry that names an unknown, non-insertable, MATERIALIZED or ALIAS column, or a value that does not read as the column's type, is `CHS_INVALID_ARGUMENT` at the call, naming `column_defaults[i]`. A build that does not implement the member declines it. The option exists on the four calls that model an INSERT of a body: row, rows, parse a block and filter rows.
 
 <details open><summary><b>Go</b></summary>
 
 ```go
 batch, err := schema.Rows(chtypes.JSONEachRow, body,
-	chtypes.WithColumnDefaults([]chtypes.ColumnDefault{{Name: "region", Value: "eu"}}))
+	chtypes.WithColumnDefaults([]chtypes.ColumnDefault{{Name: "region", Value: `"eu"`}}))
 // a cell filled from the override: batch.Rows[i].Columns[j].Source == chtypes.SourceDefaultOverride
 ```
 
@@ -313,7 +317,7 @@ batch, err := schema.Rows(chtypes.JSONEachRow, body,
 
 ```python
 batch = schema.rows(
-    Format.JSON_EACH_ROW, body, column_defaults=[ColumnDefault("region", "eu")]
+    Format.JSON_EACH_ROW, body, column_defaults=[ColumnDefault("region", '"eu"')]
 )
 # a cell filled from the override has source == Source.DEFAULT_OVERRIDE
 ```
@@ -324,7 +328,7 @@ batch = schema.rows(
 
 ```ts
 const batch = schema.rows(Format.JSONEachRow, body, {
-  columnDefaults: [{ name: 'region', value: 'eu' }],
+  columnDefaults: [{ name: 'region', value: '"eu"' }],
 });
 // a cell filled from the override has source Source.DefaultOverride
 ```
@@ -335,7 +339,7 @@ const batch = schema.rows(Format.JSONEachRow, body, {
 
 ```rust
 let options = RowsOptions {
-    column_defaults: Some(vec![ColumnDefault { name: b"region".to_vec(), value: b"eu".to_vec() }]),
+    column_defaults: Some(vec![ColumnDefault { name: b"region".to_vec(), value: br#""eu""#.to_vec() }]),
     ..Default::default()
 };
 let batch = schema.rows(Format::JsonEachRow, body, &options)?;

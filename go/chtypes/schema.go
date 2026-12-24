@@ -181,8 +181,8 @@ func (s *Schema) RowsContext(ctx context.Context, format Format, body []byte, op
 // returns its insert_result: the outcome, the counts and, when outFormat is
 // not ExportNone and the outcome is Accepted, the output rows in that format.
 // With WithRowFilter the filter judges each row as the INSERT computes it, with
-// its DEFAULT and MATERIALIZED values: only the t rows are output, and an e row fails the whole call (a Rejected result). A refusal or
-// decline is a result, never an error; only misuse and internal errors are.
+// its DEFAULT and MATERIALIZED values: only the t rows are output, and an e row fails
+// the whole call (a Rejected result). A refusal or decline is a result, never an error; only misuse and internal errors are.
 // Nothing of a refused body is ever output.
 func (s *Schema) Insert(format Format, body []byte, outFormat Format, opts ...InsertCallOption) (InsertResult, error) {
 	return s.InsertContext(context.Background(), format, body, outFormat, opts...)
