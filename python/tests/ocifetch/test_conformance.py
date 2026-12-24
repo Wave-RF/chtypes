@@ -41,7 +41,7 @@ import pytest
 
 import chtypes._ocifetch._http as _http_module
 from _fetch_seams import (
-    fixture_trusted_keys,
+    corpus_trusted_keys,
     reset_revocation_memo_for_tests,
     use_own_fingerprint_for_tests,
     use_prod_v2_for_tests,
@@ -382,11 +382,11 @@ def _check_known_keys(doc: dict) -> list[str]:
     return found
 
 
-def _trusted_keys_for(trust: str) -> tuple[TrustedKey, ...] | None:
-    """The trust list a case's call is handed: the fixture key for `test`, and
-    none for `release`, so that the call resolves its own from the case's
-    environment or the default."""
-    return fixture_trusted_keys() if trust == "test" else None
+def _trusted_keys_for(trust: str, fixtures_root: Path) -> tuple[TrustedKey, ...] | None:
+    """The trust list a case's call is handed: the corpus's own test key for
+    `test`, and none for `release`, so that the call resolves its own from the
+    case's environment or the default."""
+    return corpus_trusted_keys(fixtures_root) if trust == "test" else None
 
 
 # ---------------------------------------------------------------------------
@@ -886,7 +886,7 @@ def _run_case_inner(
     bad = _unparseable_pattern(expect["requests"]) or _check_expect_fits_kind(case)
     if bad:
         return "fail", bad
-    trusted_keys = _trusted_keys_for(req["trust"])
+    trusted_keys = _trusted_keys_for(req["trust"], fixtures_root)
     # A pre-install is not a call, so it has no environment of its own to read.
     preinstall_keys = trusted_keys if trusted_keys is not None else release_trusted_keys()
 
@@ -2555,7 +2555,15 @@ def test_plant_version_or_build_on_a_listing(
 
 # No key's id.
 _PLANTED_SIGNER = "0" * 16
-_FIXTURE_SIGNER = fixture_trusted_keys()[0].keyid
+# The id of the corpus's own test key, which `_signer` looks up when a test runs.
+_FIXTURE_SIGNER = "the corpus's test key"
+
+
+def _signer(signer: str | None, corpus_name: str) -> str | None:
+    if signer != _FIXTURE_SIGNER:
+        return signer
+    corpus = _repo_corpus("fetch-v1" if corpus_name == "v1" else "fetch-v2")
+    return corpus_trusted_keys(corpus)[0].keyid
 
 
 @pytest.mark.parametrize(
@@ -2640,6 +2648,7 @@ def test_plant_wrong_signer(
 ) -> None:
     """The signer a call returns with a build is judged, and null and a key id
     are never taken for each other."""
+    signer, got = _signer(signer, corpus_name), _signer(got, corpus_name)
 
     def plant(case: dict) -> None:
         case["expect"]["signed_by"] = signer
@@ -2655,6 +2664,28 @@ def test_plant_wrong_signer(
         request_log,
         monkeypatch,
         capsys,
+    )
+
+
+@pytest.mark.parametrize(("case_id", "corpus_name"), [("line-ok", "v1"), ("line-ok", "prod-v2")])
+def test_plant_corpus_key(
+    case_id, corpus_name, tmp_path, tmp_path_factory, request_log, monkeypatch, capsys
+) -> None:
+    """The key a case trusts is the corpus's own: the same bundles in a corpus
+    whose test key is another key are refused."""
+    real = _repo_corpus("fetch-v1" if corpus_name == "v1" else "fetch-v2")
+    _planted_pair(
+        case_id,
+        "file",
+        corpus_name,
+        lambda case: None,
+        "ArtifactUntrustedError",
+        tmp_path,
+        tmp_path_factory,
+        request_log,
+        monkeypatch,
+        capsys,
+        replace_planted={"test-key": real / "other-key"},
     )
 
 
@@ -2695,6 +2726,7 @@ def test_plant_wrong_record_signer(
     case_id, signer, got, tmp_path, tmp_path_factory, request_log, monkeypatch, capsys
 ) -> None:
     """The record on disk is judged beside what the call returned."""
+    got = _signer(got, "v1")
 
     def plant(case: dict) -> None:
         case["expect"]["record_signed_by"] = signer
