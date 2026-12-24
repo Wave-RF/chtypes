@@ -149,6 +149,10 @@ In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. 
 - A signature bundle whose DSSE envelope carries more than 4 signatures (`dsse.max_signatures`) is skipped like any other unreadable bundle, as the Go binding does. It ended the fetch with `CHTYPES_ARTIFACT_CORRUPT`, even with a valid bundle listed beside it.
 - A signature bundle whose JSON repeats a key in any object (the bundle, its DSSE envelope or a signature) is skipped like any other unreadable bundle, and the next referrer is tried, as the Go and Rust bindings do. It was read keeping the last value, so it verified when a trusted key had signed its payload. A revocation bundle that repeats a key is ignored in the same way. A repeated key in a statement a trusted key signed is still `CHTYPES_ARTIFACT_CORRUPT`.
 
+### Security
+
+- A trust list (`FetchOptions(trusted_keys=…)`, `CHTYPES_TRUSTED_KEYS`) cannot hold an Ed25519 public key of small order: where a list is honored, such a key is an error before any request. Anyone can make a signature that verifies under such a key. All 14 encodings are refused. The release and dev keys are not among them.
+
 ## [1.1.0] — 2026-10-06
 
 ### Added
