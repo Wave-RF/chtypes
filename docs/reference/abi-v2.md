@@ -357,6 +357,8 @@ The batch answers the first of these that applies:
 4. **`accepted_poisoned`:** a stored value the server itself cannot read back. The INSERT succeeds, but nothing is exported.
 5. **`accepted`,** the only verdict that exports bytes.
 
+The library doesn't predict refusals that depend on a server's load at that moment, for example limits on concurrent queries or on CPU wait time (`min_os_cpu_wait_time_ratio_to_throw`, `max_os_cpu_wait_time_ratio_to_throw`).
+
 A skipped row never changes the verdict. Steps 2 and 3 depart from "rejected if any row is refused" for one reason: never a refusal that is not definite. Both answer `unsupported`, which a caller never scores as agreement.
 
 A filter's verdicts follow the batch. When the batch's outcome is not `accepted`, by any of steps 1 to 4, every row's filter verdict is `d`. A row the parse accepted carries `verdict_code` -2, its `verdict_reason`, and `verdict_err` `batch outcome is '<outcome>': only a fully accepted batch has filter verdicts`; a refused row carries its own code and message. Nothing from such a batch is stored for a WHERE to read, exported or counted, so no verdict of it is an answer.
