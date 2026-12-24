@@ -1676,20 +1676,21 @@ CHS_API chs_status chs_preview_batch(
  * over the whole body, then the body steps block by block.
  *
  * The filter is the INSERT's WHERE. `filter`, when given, models `INSERT INTO t SELECT * FROM
- * input(…) WHERE <filter>`: it is evaluated per block over the stored rows, and only the `t` rows
- * are output, in body order. An `f` row is dropped and counted in `rows_cut`. A `d` row, one the
- * library declines to answer for, is withheld, never output, and counted in `rows_undecided` (and
- * in `rows_cut`, which is the `f` rows and the `d` rows), under the catalog id of its reason in
- * `rows_undecided_reasons`, so a caller of this call alone can tell why it was withheld. An `e`
- * row, one the WHERE throws on, fails the whole call with ClickHouse's own code and message,
- * verbatim, as the server's `INSERT … SELECT … WHERE` fails as a whole and stores nothing, and the
- * document says where: `refused_at` `where` (`refusal_site`). The code cannot say it, because one
- * code can come from the body's parse and from the filter alike; the site is how a caller tells its
- * own filter failing from a malformed body. `where` is only for the WHERE's own expression: any
- * other failure keeps the site the same body gets without a filter. With no filter (NULL) every
- * accepted row is output. The counts are present whenever a filter is attached, so a caller whose
- * rule is all-or-nothing refuses on `rows_cut` greater than 0 itself. `filter` must have been
- * compiled on `schema`: a filter from another schema handle is `CHS_INVALID_ARGUMENT`.
+ * input(…) WHERE <filter>`: it is evaluated per block over the rows as the INSERT computes them,
+ * before an insert-time merge, and only the `t` rows are output, in body order. An `f` row is
+ * dropped and counted in `rows_cut`. A `d` row, one the library declines to answer for, is
+ * withheld, never output, and counted in `rows_undecided` (and in `rows_cut`, which is the `f` rows
+ * and the `d` rows), under the catalog id of its reason in `rows_undecided_reasons`, so a caller of
+ * this call alone can tell why it was withheld. An `e` row, one the WHERE throws on, fails the
+ * whole call with ClickHouse's own code and message, verbatim, as the server's `INSERT … SELECT …
+ * WHERE` fails as a whole and stores nothing, and the document says where: `refused_at` `where`
+ * (`refusal_site`). The code cannot say it, because one code can come from the body's parse and
+ * from the filter alike; the site is how a caller tells its own filter failing from a malformed
+ * body. `where` is only for the WHERE's own expression: any other failure keeps the site the same
+ * body gets without a filter. With no filter (NULL) every accepted row is output. The counts are
+ * present whenever a filter is attached, so a caller whose rule is all-or-nothing refuses on
+ * `rows_cut` greater than 0 itself. `filter` must have been compiled on `schema`: a filter from
+ * another schema handle is `CHS_INVALID_ARGUMENT`.
  *
  * Refusals are ClickHouse's own. A reader refusal and a whole-body refusal carry ClickHouse's code,
  * and its message verbatim in `err`, exactly as the server's error carries it, `(at row N)`
