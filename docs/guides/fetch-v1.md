@@ -449,7 +449,11 @@ A fix to a library arrives as a newer `build` under the same version tag, and a 
 - its predicate carries `manifest` (the revoked platform manifest's digest), `abi`, `abi_fingerprint`, `os`, `arch`, `clickhouse_version`, `build`, `advisory` (`id`, `url`), `class` (`over-accept`, `crash` or `other`), `summary`, `superseded_by` and `revoked_at`;
 - it is signed by exactly the key that signs artifacts in that repository: no new key and no new trust setting.
 
-An advisory is a GitHub security advisory on this repository, published before its revocation is pushed (a draft advisory's URL is not readable), and its id is its GHSA id. Who authorizes a production revocation changes nothing in the client.
+The advisory of a released build is a GitHub security advisory on this repository, published before its revocation is pushed (a draft advisory's URL is not readable), and its id is its GHSA id. Who authorizes a production revocation changes nothing in the client.
+
+**A development build can be withdrawn too.** The SDKs refuse it with `CHTYPES_ARTIFACT_REVOKED`, by the rules that "Scope" below gives for the 2.0.0-dev channel. Its advisory's `id` is not a GHSA id, and its `url` leads to this section.
+
+**A withdrawn build does not stop everywhere at once.** A client without a network knows only the revocations it has stored (`--offline`, below), and a program that is already running keeps the library it has opened.
 
 **The listing.** Every check reads one referrers listing of the build's platform manifest, the lookup its signature uses (§4): the referrers API, unfiltered (a binding filters by `artifactType` itself), on the configured bases in order; then, when no answer of the API names a signature referrer, the `sha256-<hex>` fallback tag on the bases in order. In both steps a base whose listing names no signature referrer is passed over for the next, as one that answers `404` is (§4, "A signature lookup"). The first listing that names a signature referrer is the one read. Its referrers of the signature `artifactType` are the trust candidates, and its referrers of the revocation `artifactType` are the revocation candidates, at most `limits.max_referrers` of each. A listing that names no signature referrer is not a real listing of that manifest (a mirror that dropped its referrers, or a tree with no discovery at all), so it cannot show a revocation either.
 
