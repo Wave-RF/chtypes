@@ -2176,6 +2176,9 @@ elif cmd == "fetch":
         open(os.path.join(layout, "index.json"), "w").write('{"schemaVersion": 2, "manifests": []}')
         if plant == "refusal-writes:" + binding:
             open(os.path.join(layout, "blob"), "w").write("a part of a build")
+        if plant == "refusal-other:" + binding:
+            print("chtypes: no answer [CHTYPES_SOURCE_UNREACHABLE]", file=sys.stderr)
+            sys.exit(3)
         print("chtypes: index offers no %s manifest [CHTYPES_ARTIFACT_UNPUBLISHED]" % platform, file=sys.stderr)
         sys.exit(4)
     final = os.path.join(base, line["digest"].split(":")[1])
@@ -2419,7 +2422,9 @@ def selftest_v2() -> None:
     ran = [ln.split(" | ")[0].strip() for ln in log_text.splitlines() if " | " in ln]
     assert ran == ["read-only commands \\ reader", "read-only commands: absent root", "read-only commands: empty root", "read-only commands: empty subroot",
                    "a line without a build \\ reader", "refused online: 26.9", "refused online: 26.8"], ran
-    for plant, must in (("installs-unoffered:ts", "refused online: 26.9 / ts"), ("refusal-writes:go", "refused online: 26.8 / go"), ("ro-creates:rust", "read-only commands: absent root / rust")):
+    columns = [ln.split(" | ")[1:] for ln in log_text.splitlines() if " \\ reader" in ln and " | " in ln]
+    assert [[c.strip() for c in cols] for cols in columns] == [list(BINDINGS)] * 2, f"every binding has a column in both tables: {columns}"
+    for plant, must in (("installs-unoffered:ts", "refused online: 26.9 / ts"), ("refusal-writes:go", "refused online: 26.8 / go"), ("refusal-other:python", "refused online: 26.8 / python"), ("ro-creates:rust", "read-only commands: absent root / rust")):
         rc, failed, log_text = run(list(BINDINGS), plant, platform="darwin-arm64", registry=linux_only, listed=linux)
         assert rc != 0 and must in failed, f"planted {plant}, left out: {must!r} must fail, got {rc}, {sorted(failed)}"
         assert all(row.endswith(" / " + plant.split(":")[1]) for row in failed), f"planted {plant}: only that binding fails: {sorted(failed)}"
@@ -2435,7 +2440,20 @@ def selftest_v2() -> None:
         def offers(self, line: str) -> dict[str, str]:
             return super().offers(line) | ({"darwin-arm64": self.served[line]["digest"]} if self.listings > 1 else {})
 
+    class LinuxMoves(FakeRegistry):
+        """Loses a Linux build from the second time it is asked: the answer for macOS stays the same."""
+
+        listings = 0
+
+        def lines(self) -> list[str]:
+            self.listings += 1
+            return super().lines()
+
+        def offers(self, line: str) -> dict[str, str]:
+            return {p: d for p, d in super().offers(line).items() if self.listings < 2 or p != "linux-arm64"}
+
     for what, platform, registry, listed_now, needle in (
+        ("a Linux build gone during the run", "darwin-arm64", LinuxMoves(served, linux), linux, "the registry moved during the run"),
         ("listed, not offered", "darwin-arm64", linux_only, every, "can't be fetched for it"),
         ("offered, not listed", "darwin-arm64", FakeRegistry(served), linux, "but the registry offers it"),
         ("a Linux platform that isn't listed", "linux-arm64", linux_only, ("linux-amd64", "darwin-arm64"), "never left out"),
