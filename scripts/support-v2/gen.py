@@ -2072,6 +2072,8 @@ def _selftest() -> int:
         row_re.findall(page) == rows and row_re.findall(prod_page) == rows,
         "the page's table of lines: three supported, two not yet",
     )
+    head = "\n| ClickHouse line | Status from 2.0.0 "
+    check(page.count(head) == prod_page.count(head) == 1, "the heading of the table of lines")
     said = (
         "\n\nOne library per ClickHouse line, each carrying that release's own C++. **A line is "
         "supported while upstream's "
@@ -2082,9 +2084,20 @@ def _selftest() -> int:
         "does not name is support unknown.\n\n"
     )
     check(page.count(said) == prod_page.count(said) == 1, "the page's rule for a line, and the lines 2.0 ships")
+    linux_first = (
+        "\n\n**2.0 is Linux only at first.** 2.0.0 has builds for `linux-amd64` and `linux-arm64`, and none for "
+        "macOS. On a Mac, a fetch fails with `CHTYPES_ARTIFACT_UNPUBLISHED` and names the platforms there are. "
+        "Until there are macOS builds, run your program in a Linux container: [`install.md`](install.md#on-a-mac) "
+        "has the command for each language.\n\n"
+    )
+    check(page.count(linux_first) == prod_page.count(linux_first) == 1, "the page says that 2.0 is Linux only at first")
     prose = row_re.sub("", page + prod_page).replace(said, "")
+    # A binding's own row states its toolchain: `22.21` there is Node's. So an old
+    # line, or `26.x`, is looked for everywhere but in those rows.
+    no_toolchains = re.sub(r"^\| (?:Go|Python|TypeScript|Rust) .*$", "", prose, flags=re.M)
     check(
         not re.search(r"\b2[5-9]\.[0-9]{1,2}\b", prose)
+        and not re.search(r"\b2[0-9]\.(?:[0-9]{1,2}|x)\b", no_toolchains)
         and not BUILD_RE.search(prose)
         and not re.search(r"\b[0-9]{8}\.[0-9]{6}\b|[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+", page + prod_page),
         "outside that table the page states no line, and nowhere a version or build id",
