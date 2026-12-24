@@ -621,8 +621,8 @@ export async function readBack(dir: string): Promise<VerifiedRecord | undefined>
 /**
  * The test seams of `commitStaging`, where a test puts another installer's
  * entry in between: `beforeMoveAside` is awaited just before an entry is moved
- * aside, `beforePutBack` just before one is put back, and `afterCommit` when the step is over, before its caller reads the
- * entry back. Only tests set them.
+ * aside, `beforePutBack` just before one is put back, and `afterCommit` when
+ * the step is over, before its caller reads the entry back. Only tests set them.
  */
 export const commitSeam: {
   beforeMoveAside: ((finalDir: string) => Promise<void>) | undefined;

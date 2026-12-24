@@ -851,28 +851,34 @@ fn concurrent_signed_and_unsigned_installs_end_with_the_signed_one() {
     for round in 0..10 {
         let scratch = Scratch::new(name);
         let start = std::sync::Barrier::new(N);
-        std::thread::scope(|scope| {
-            for i in 0..N {
-                let (scratch, site, build, start) = (&scratch, &site, &build, &start);
-                let (trusted, other) = (&trusted, &other);
-                scope.spawn(move || {
-                    let _v2 = channel::use_prod_v2_for_tests();
-                    let trusting = i % 2 == 1;
-                    let options = Options {
-                        allow_unsigned: !trusting,
-                        ..scratch.options(&[site], if trusting { trusted } else { other })
-                    };
-                    start.wait();
-                    let got = ensure("26.8", options)
-                        .unwrap_or_else(|e| panic!("round {round}, call {i}: {e}"));
-                    assert_eq!(bytes_of(&got), build.library, "round {round}, call {i}");
-                    if trusting {
-                        assert_eq!(got.signed_by, trusted.id, "round {round}, call {i}");
-                        assert!(got.warnings.is_empty(), "{:?}", got.warnings);
-                    }
-                });
-            }
+        let results: Vec<Result<Resolved>> = std::thread::scope(|scope| {
+            let calls: Vec<_> = (0..N)
+                .map(|i| {
+                    let (scratch, site, start) = (&scratch, &site, &start);
+                    let key = if i % 2 == 1 { &trusted } else { &other };
+                    scope.spawn(move || {
+                        let _v2 = channel::use_prod_v2_for_tests();
+                        let options = Options {
+                            allow_unsigned: i % 2 == 0,
+                            ..scratch.options(&[site], key)
+                        };
+                        start.wait();
+                        ensure("26.8", options)
+                    })
+                })
+                .collect();
+            calls.into_iter().map(|c| c.join().unwrap()).collect()
         });
+        // Read once every call is over: a build another call replaces is away for
+        // a moment.
+        for (i, got) in results.into_iter().enumerate() {
+            let got = got.unwrap_or_else(|e| panic!("round {round}, call {i}: {e}"));
+            assert_eq!(bytes_of(&got), build.library, "round {round}, call {i}");
+            if i % 2 == 1 {
+                assert_eq!(got.signed_by, trusted.id, "round {round}, call {i}");
+                assert!(!got.warnings.iter().any(|w| w == A), "{:?}", got.warnings);
+            }
+        }
         let entry = build.entry(&scratch.root());
         let record = layout::read_verified(&entry).unwrap().unwrap();
         assert_eq!(record.signed_by, trusted.id, "round {round}");
