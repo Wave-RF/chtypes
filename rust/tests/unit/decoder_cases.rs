@@ -143,7 +143,6 @@ fn a_memory_limit_is_written_digit_for_digit() {
         let doc = InsertMembers {
             insertable_columns: None,
             column_defaults: None,
-            verdict_basis: None,
             defer_defaults: None,
             memory_limit_bytes: Some(digits.as_str().unwrap().parse().unwrap()),
             cancel: None,

@@ -25,7 +25,6 @@ __all__ = [
     "ParamEncoding",
     "ServerProfile",
     "Settings",
-    "VerdictBasis",
 ]
 
 BytesIn = bytes | str
@@ -128,24 +127,6 @@ def _string_map(mapping: Settings, what: str) -> dict[str, str | dict[str, str]]
     return out
 
 
-def _text_map(mapping: Mapping[str, str], what: str) -> dict[str, str]:
-    """A map whose values have no object form (a server's macros): a key or a
-    value that is not valid UTF-8 is refused."""
-    out: dict[str, str] = {}
-    for key, value in mapping.items():
-        if not isinstance(key, str) or not isinstance(value, str):
-            raise TypeError(
-                f"{what} maps strings to strings only; got {type(key).__name__} -> "
-                f"{type(value).__name__} for {key!r} (a value is never rewritten)"
-            )
-        if not _is_utf8(key):
-            raise _refuse_non_utf8(what, "key", key)
-        if not _is_utf8(value):
-            raise _refuse_non_utf8(what, "value", key)
-        out[key] = value
-    return out
-
-
 def _dump(obj: object) -> bytes:
     return json.dumps(obj, separators=(",", ":")).encode("ascii")
 
@@ -214,13 +195,6 @@ def columns_json(columns: Sequence[BytesIn] | None) -> bytes | None:
 # CHS_INVALID_ARGUMENT, naming it.
 
 
-class VerdictBasis(StrEnum):
-    """`insert_options.verdict_basis`: what row a filter verdict answers for."""
-
-    INPUT = "input"  # the default: the input row
-    EXPORT = "export"  # the row the export would store; a build without it declines
-
-
 class DeferDefaults(StrEnum):
     """`insert_options.defer_defaults`."""
 
@@ -232,7 +206,9 @@ class ParamEncoding(StrEnum):
     """`filter_options.param_encoding`: how a query parameter's value is read."""
 
     ESCAPED = "escaped"  # the default: ClickHouse's escaped-text reader
-    RAW = "raw"  # the bytes are the value; a build without it declines
+    # The type's whole text form, with no escaping. A value that reads as NULL is
+    # declined, and so is the option by a build without it.
+    RAW = "raw"
 
 
 @dataclass(frozen=True, slots=True)
@@ -331,7 +307,6 @@ def insert_options_json(
     *,
     insertable_columns: Sequence[BytesIn] | None = None,
     column_defaults: Sequence[ColumnDefault] | None = None,
-    verdict_basis: VerdictBasis | str | None = None,
     defer_defaults: DeferDefaults | str | None = None,
     memory_limit_bytes: int | str | None = None,
     insert_options_extra: Mapping[str, str] | None = None,
@@ -348,8 +323,6 @@ def insert_options_json(
         members["insertable_columns"] = _name_objects(insertable_columns)
     if column_defaults is not None:
         members["column_defaults"] = _column_default_objects(column_defaults)
-    if verdict_basis is not None:
-        members["verdict_basis"] = _enum_text(verdict_basis, "verdict_basis")
     if defer_defaults is not None:
         members["defer_defaults"] = _enum_text(defer_defaults, "defer_defaults")
     if memory_limit_bytes is not None:
@@ -386,27 +359,21 @@ def schema_options_json(
 class ServerProfile:
     """One ClickHouse server, as the library's `input:server_profile` describes
     it. Every field is optional and passed through as given: the library
-    validates the zone with DateLUT, each setting with the server's own SET
-    check, and the macros with ClickHouse's own reader. The binding validates
-    nothing in it.
+    validates the zone with DateLUT, and each setting with the server's own SET
+    check. The binding validates nothing in it.
 
     `timezone` is the server's zone, the one its `timezone()` returns; None or
     "" leaves it undescribed (omitted) and the image zone applies. `settings` is
     what the server's profile applies to every query, layered under a schema's
-    and a call's own; None omits it, and `{}` is sent as `{}`. `macros` is the
-    server's `<macros>`: None omits it, and the server's macros are UNKNOWN (a
-    schema whose engine reads one is declined); a mapping, even an empty one, is
-    sent (`{}` when empty) and is the server's COMPLETE set."""
+    and a call's own; None omits it, and `{}` is sent as `{}`."""
 
     timezone: str | None = None
     settings: Settings | None = None
-    macros: Mapping[str, str] | None = None
 
 
 def server_profile_json(profile: ServerProfile) -> bytes:
     """The profile document: an empty or absent zone and an absent map are
-    omitted; a present map is sent as given, `{}` when empty. Absent `macros` is
-    not empty `macros`."""
+    omitted; a present map is sent as given, `{}` when empty."""
     if not isinstance(profile, ServerProfile):
         raise TypeError(f"profile must be a ServerProfile, not {type(profile).__name__}")
     doc: dict[str, object] = {}
@@ -419,6 +386,4 @@ def server_profile_json(profile: ServerProfile) -> bytes:
             doc["timezone"] = profile.timezone
     if profile.settings is not None:
         doc["settings"] = _string_map(profile.settings, "server profile settings")
-    if profile.macros is not None:
-        doc["macros"] = _text_map(profile.macros, "server profile macros")
     return _dump(doc)

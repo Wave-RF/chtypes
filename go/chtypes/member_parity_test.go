@@ -297,7 +297,6 @@ func TestMemberParityOptions(t *testing.T) {
 			}
 			return WithColumnDefaults(list)
 		},
-		"verdict_basis":  func(v any) InsertCallOption { return WithVerdictBasis(VerdictBasis(text(v))) },
 		"defer_defaults": func(v any) InsertCallOption { return WithDeferDefaults(DeferDefaults(text(v))) },
 		"memory_limit_bytes": func(v any) InsertCallOption {
 			n, err := strconv.ParseUint(text(v), 10, 64)
@@ -345,7 +344,7 @@ func TestMemberParityOptions(t *testing.T) {
 		}
 		return out
 	}
-	doc, err = serverProfileJSON(ServerProfile{Timezone: text(profile["timezone"]), Settings: stringMap("settings"), Macros: stringMap("macros")})
+	doc, err = serverProfileJSON(ServerProfile{Timezone: text(profile["timezone"]), Settings: stringMap("settings")})
 	check("server_profile", doc, err)
 	if n := reflect.TypeFor[ServerProfile]().NumField(); n != len(profile) {
 		t.Errorf("ServerProfile has %d fields, the profile %d members", n, len(profile))
@@ -355,18 +354,52 @@ func TestMemberParityOptions(t *testing.T) {
 	}
 }
 
+// describedMembers lists, as "document.member", every member of every document
+// spec/abi-v2/abi.json marks as an options document.
+func describedMembers(t *testing.T) []string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "spec", "abi-v2", "abi.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d struct {
+		Inputs map[string]struct {
+			Options bool `json:"options"`
+			Schema  struct {
+				Properties map[string]json.RawMessage `json:"properties"`
+			} `json:"schema"`
+		} `json:"inputs"`
+	}
+	if err := json.Unmarshal(raw, &d); err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for name, in := range d.Inputs {
+		if !in.Options {
+			continue
+		}
+		for key := range in.Schema.Properties {
+			out = append(out, name+"."+key)
+		}
+	}
+	if len(out) == 0 {
+		t.Fatal("spec/abi-v2/abi.json lists no options member")
+	}
+	return out
+}
+
 // An option the binding has no name for never replaces one the call sets itself:
 // over every member of every options document, in both orders, the clash is a
 // *UsageError, and the same key alone still goes through.
 func TestExtraMemberNeverReplacesTheCallsOwn(t *testing.T) {
 	f := loadMemberFixture(t)
-	members := 0
+	tried := map[string]bool{}
 	for name, want := range f.Inputs {
 		if name == "server_profile" {
 			continue // a struct: it takes no other member
 		}
 		for key := range want {
-			members++
+			tried[name+"."+key] = true
 			raw := rawMember(`"mine"`)
 			for order, sets := range map[string][2]any{"named first": {"x", raw}, "extra first": {raw, "x"}} {
 				var doc optionDoc
@@ -385,8 +418,14 @@ func TestExtraMemberNeverReplacesTheCallsOwn(t *testing.T) {
 			}
 		}
 	}
-	if members < 9 {
-		t.Errorf("only %d members were read", members)
+	for _, member := range describedMembers(t) {
+		if !tried[member] {
+			t.Errorf("%s is in spec/abi-v2/abi.json and was not tried", member)
+		}
+		delete(tried, member)
+	}
+	for member := range tried {
+		t.Errorf("%s was tried and is not in spec/abi-v2/abi.json", member)
 	}
 	// An empty name is a name like another: the library judges it.
 	one := []byte("1")
@@ -402,7 +441,7 @@ func TestExtraMemberNeverReplacesTheCallsOwn(t *testing.T) {
 	}
 	// The public options reach that rule.
 	for name, doc := range map[string]optionDoc{
-		"insert": insertConfig([]InsertCallOption{WithInsertOption("verdict_basis", []byte(`"input"`)), WithVerdictBasis(VerdictBasisExport)}).insertOpts,
+		"insert": insertConfig([]InsertCallOption{WithInsertOption("defer_defaults", []byte(`"none"`)), WithDeferDefaults(DeferDefaultsServer)}).insertOpts,
 		"schema": compileConfig([]CompileOption{WithPosture(PostureLoad), WithSchemaOption("posture", []byte(`"load"`))}).schemaOpts,
 		"filter": filterConfig([]FilterOption{WithParamEncoding(ParamEncodingRaw), WithFilterOption("param_encoding", []byte(`"raw"`))}).filterOpts,
 	} {

@@ -43,6 +43,12 @@ So an accepted preview says nothing about whether those views and their target t
 
 If you need to know whether the whole insert would succeed, views included, insert through the server.
 
+## A result describes what the INSERT writes, not what a later merge does
+
+A batch result describes the part the `INSERT` writes. A later merge can merge that part with others under the engine's rules, and can delete rows or reset columns by the table's TTL, in the background or by `OPTIMIZE TABLE ... FINAL`, and the library does not report that: no member names the rows or the columns such a merge would change. A row whose TTL has already expired comes back exactly as the server's `INSERT` writes it, or with a named decline, never missing.
+
+**Workaround:** ask the server after the merge. This is not planned for 2.x. <!-- no-way-round: only the server knows its later merges -->
+
 ## A server's own resource limits are not modeled
 
 A verdict assumes that the server has the resources to run the INSERT. ClickHouse's limits on memory, disk space, time and concurrent queries are not modeled: a call or a server profile may carry the settings for them, and no answer says that a limit was reached. So a server can refuse an INSERT that chtypes accepts. An INSERT that goes over `max_memory_usage`, for example, gets error **241** (`MEMORY_LIMIT_EXCEEDED`), one that finds less free disk space than `min_free_disk_bytes_to_perform_insert` or `min_free_disk_ratio_to_perform_insert` asks for gets **243** (`NOT_ENOUGH_SPACE`), and one that takes longer than `max_execution_time` gets **159** (`TIMEOUT_EXCEEDED`). <!-- cases: resource-limits -->
@@ -50,6 +56,8 @@ A verdict assumes that the server has the resources to run the INSERT. ClickHous
 Such a limit is not exact. A server does not count small allocations right away (`max_untracked_memory`), so a small INSERT can succeed under a `max_memory_usage` that is far too low for it; to see the refusal with a single row, set `max_untracked_memory` to 0 as well. With `timeout_overflow_mode = 'break'`, a server that runs out of time reports no error and can store fewer rows than you sent, or none. <!-- cases: resource-limits -->
 
 If you depend on such a limit, handle the server's refusal in your program: a preview cannot tell you about it. With `timeout_overflow_mode = 'break'` there is no refusal to handle, so compare the number of stored rows with the number you sent. The memory limit of a chtypes call (`WithMemoryLimit` in Go, `memory_limit_bytes` in Python and Rust, `memoryLimitBytes` in TypeScript) limits the library's own memory only.
+
+<!-- TODO(2.0.0): check on a published build, then add here: "The library uses the cryptography that ClickHouse compiles in and reads no OpenSSL configuration. A server whose own OpenSSL configuration restricts algorithms (FIPS, for example) can refuse with 454 what the library accepts." -->
 
 ## Declined by design
 
@@ -101,7 +109,7 @@ Each of these is `unsupported` — an `UnsupportedError`, `Error::Unsupported`, 
 
 ClickHouse's `best_effort` date parser accepts a date with no year, such as `28 Dec 10:00:00`. It then takes the year from the clock of the machine it runs on: this year if that date is today or earlier, else last year. "Today" is the date in the column's time zone, or in the session's if the column names none. A time with no date, such as `10:00:00`, is read as 1 January of this year. chtypes runs the same parser, so **its answer depends on the day you ask, and on the clock of the machine the library runs on.** On 24 December 2026, `20 Dec 10:00:00` is read as 2026 and `28 Dec 10:00:00` as 2025. Ask again on 28 December, and the second one is read as 2026.
 
-- **In a body.** A preview and the real INSERT can store different years when the date changes between them, or when the two machines disagree about the date. `date_time_input_format` is `best_effort` by default on `26.8` and `26.10`. On `26.3` the default refuses such a value (error 27 or 41, depending on the text), and `best_effort` has to be asked for.
+- **In a body.** A preview and the real INSERT can store different years when the date changes between them, or when the two machines disagree about the date. `date_time_input_format` is `best_effort` by default on `26.8` and `26.10`. On `26.3` the default refuses such a value (error 27 or 41, depending on the text), and `best_effort` has to be asked for. From 2.0.0 the result marks such a value: its source is `input_substituted`, and a filter that reads it gives `d`, with the reason `drawn-value`.
 - **In an expression.** The same holds for `parseDateTimeBestEffort('28 Dec')` in a `DEFAULT` or in a filter, and on `26.8` and `26.10` for `toDateTime('28 Dec 10:00:00')` and a `CAST` to `DateTime` too. It holds as well when the function reads the text from a column. A filter that calls `now()` or `today()` is declined. A filter that converts a date with no year in one of these ways is **not** declined, so its verdict can change from one day to the next.
 - **A pinned clock does not help.** `chtypes_now_epoch_nanos` pins `now()` and the other clock functions. It does not change the year chosen here.
 
@@ -495,7 +503,7 @@ Until a row is fixed, don't take an accepted preview of a body that spans many p
 
 ### Under a filter, `engine_rows` and `partition_count` include rows the filter cut
 
-**Wrong counts and wrong stored rows in the result, in build `20261109.134249` and in the current code, when a call has a filter attached.** In the cases below the verdicts and the exported rows are right. But `engine_rows` (from `chs_preview_batch`) and `partition_count` (from `chs_preview_batch` and `chs_preview_insert`) are computed over every accepted row, and not only over the rows the filter keeps.
+**Wrong counts and wrong stored rows in the result, in build `20261109.134249` and in the current code, when a call has a filter attached.** In the cases below the verdicts and the exported rows are right. But `engine_rows` (from `chs_preview_batch`) and `partition_count` (from `chs_preview_batch` and `chs_preview_insert`) are computed over every accepted row, and not only over the rows the filter keeps. A merge in `engine_rows` can then have used a cut row. The interface of 2.0 says that both speak of the kept rows only.
 
 With `(g UInt32, v UInt32) … PARTITION BY g ORDER BY g`, the rows `(1, 5)`, `(1, 70)` and `(2, 80)`, and the filter `v < 60`:
 
@@ -591,7 +599,7 @@ A `String` value nested inside `Array(String)`, `Map` or `Tuple` carries no raw 
 
 **Fixed for values in 2.0; still present in 1.0.** In 1.0 the values of `settings` and `query_params` must be UTF-8. **Workaround on 1.0:** inline the value as `unhex('<hex>')`, built from hex digits only. In 2.0 a value can be any bytes. <!-- way-round: binary-parameter -->
 
-A name must be UTF-8, and so must a macro's name and value: 2.0 refuses another before the call. **Workaround:** give a query parameter an ASCII name. ClickHouse's own setting names are ASCII. <!-- no-way-round: a choice of name, with nothing to run -->
+A name must be UTF-8: 2.0 refuses another before the call. **Workaround:** give a query parameter an ASCII name. ClickHouse's own setting names are ASCII. <!-- no-way-round: a choice of name, with nothing to run -->
 
 ### Zone names outside ClickHouse's embedded table follow the host
 

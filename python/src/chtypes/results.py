@@ -20,7 +20,6 @@ from ._abi2._vocab import (
     DefaultKind,
     DefaultSupport,
     FilterOutcome,
-    MergeReason,
     Outcome,
     Posture,
     RefusalSite,
@@ -28,7 +27,6 @@ from ._abi2._vocab import (
 )
 
 __all__ = [
-    "AtMergeEntry",
     "BatchResult",
     "BuildInfo",
     "Capabilities",
@@ -105,7 +103,8 @@ class Value:
 class Transform:
     """One change the library made to a value. `reason` is a `transform_reason`
     spelling (`Reason` lists them); `lossy` is the description's fact for it;
-    `row` is the row's index in the body, 0 in a single-row result."""
+    `row` is the row's index in the body, in a `BatchResult`'s own list; 0 in a
+    `RowResult`'s, which is that row's."""
 
     column: bytes
     input: bytes
@@ -139,31 +138,6 @@ class EngineCell:
 
 
 @dataclass(frozen=True, slots=True)
-class AtMergeEntry:
-    """One thing an `OPTIMIZE TABLE ... FINAL` of the part the INSERT writes would do
-    to one of its rows, at the call's clock instant: an entry of the batch's
-    `at_merge` list (ABI v2). `engine_rows` stays exactly what the INSERT writer
-    produces, so the two never contradict each other.
-
-    `part_row` indexes `engine_rows`: the part's row, not the input body's. `reason` is
-    a `MergeReason`; one the description does not list is its unknown(n) member
-    (rule r3). `column` is the column a `ttl_column_reset` resets (from `column`
-    or `column_b64`), None when the entry names none. `stored` is the column's
-    value after the reset (from `stored` or `stored_b64`), None when the document
-    carries none, which it omits when the column's DEFAULT reads the clock or a
-    generator and the value is decided at the merge. `input_rows` is the input
-    rows, each by its index in the body, that formed the part's row, None when
-    the document carries none.
-    """
-
-    part_row: int
-    reason: MergeReason
-    column: bytes | None = None
-    stored: bytes | None = None
-    input_rows: tuple[int, ...] | None = None
-
-
-@dataclass(frozen=True, slots=True)
 class RowResult:
     """The `row` document. `columns` is every `cols` entry in document order;
     `values` is the subset whose `is_stored` is true, in order.
@@ -176,7 +150,8 @@ class RowResult:
     `refused_row`: the batch's own say where), None for an accepted or skipped
     row. `refused_row` is the row index of a `RefusalSite.ROW` refusal, else None.
     `verdict_reason` is the catalog id of a declined verdict (`verdict_code` is
-    -2), else None."""
+    -2), else None. `partition_id` is None when the document carries none, as on a
+    row an attached filter cuts or does not decide."""
 
     outcome: Outcome
     err_code: int
@@ -229,6 +204,10 @@ class BatchResult:
     a body with any skipped row or any `unconsumed` range
     (docs/guides/batches.md).
 
+    `partition_count` is the number of partitions the kept rows span: None when they
+    were not counted, which never means one partition or none. `engine_rows` is None
+    on an accepted batch with an undecided row.
+
     `reason`, `refused_at` and `refused_row` are the row's (see `RowResult`) for the
     batch: the catalog id of a declined batch, and where a refusal or decline
     sits, None when the document carries none. `spans` is `row_spans`: one entry
@@ -242,10 +221,7 @@ class BatchResult:
     export ran or none was asked for); `export_declined` stays the cause text.
 
     `unsupported_settings` is the call's own settings the library declined, from
-    the batch's top-level list (ABI v2). `at_merge` is what an `OPTIMIZE TABLE ...
-    FINAL` of the part would do to its rows, at least: a later background merge
-    can remove more as more rows expire, and a row both removed and reset lists
-    only `ttl_delete`. Each is empty when the document carries none.
+    the batch's top-level list (ABI v2). It is empty when it names none.
     """
 
     outcome: Outcome
@@ -271,7 +247,6 @@ class BatchResult:
     unconsumed: tuple[Span, ...]
     framing: Framing | None
     unsupported_settings: tuple[bytes, ...] = ()
-    at_merge: tuple[AtMergeEntry, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -289,22 +264,32 @@ class InsertResult:
     `rows_passed`, `rows_cut` and `rows_undecided` are present with a filter
     attached and None without one: `rows_passed` the `t` rows (the output's rows),
     `rows_cut` the `f` and `d` rows, and `rows_undecided` the `d` rows (counted
-    inside `rows_cut`). An `e` row fails the call: it is in no count, and the
-    outcome is `rejected` with that row's code and message. There is no per-row
-    document and no `refused_row`: a reader refusal's row is inside `err_msg`.
+    inside `rows_cut`). `rows_undecided_reasons` counts those `d` rows by the
+    catalog id of each row's reason (a read-only mapping, each count at least 1,
+    summing to `rows_undecided`; empty when none, and None without a filter), so
+    a caller of this call alone can tell why rows were withheld. An `e` row fails
+    the call: it is in no count, and the outcome is `rejected` with that row's code
+    and message, `refused_at` `RefusalSite.WHERE` (the call's filter threw), a site
+    no other result carries: the code alone cannot tell it from a parse error. There
+    is no per-row document. `refused_row` is the row's place in the body, counted from
+    0, the skipped rows included, at `RefusalSite.ROW` and None at every other site.
     `export_columns` is the output's one column list (None unless the call is
-    accepted and an output was asked for)."""
+    accepted and an output was asked for). `partition_count` is 0 on a rejected
+    call whose batch document carries one, and otherwise the batch's: None when
+    nothing was counted."""
 
     outcome: Outcome
     err_code: int
     err_msg: bytes
     reason: str | None
     refused_at: RefusalSite | None
+    refused_row: int | None
     rows_read: int
     rows_skipped: int
     rows_passed: int | None
     rows_cut: int | None
     rows_undecided: int | None
+    rows_undecided_reasons: Mapping[str, int] | None
     partition_count: int | None
     unsupported_settings: tuple[bytes, ...]
     framing: Framing | None
@@ -350,10 +335,12 @@ class Column:
     differ between ClickHouse lines, so a cross-line hash is taken over the
     caller's own statement, never over `columns`.
 
-    `default_support` is what this build does with the column's DEFAULT and
-    `default_support_reason` the catalog id behind a `DECLINED` one; `reads` is
-    the columns the column's expression reads. All three are reserved: None when
-    the build reports none."""
+    `default_support` is what this build does with the column's expression: None on
+    a column without one, and from a library that reports none. It describes the
+    column, not every body: a `COMPUTED` column can still make a row fail or be
+    declined. `default_support_reason` is the catalog id of why the expression is
+    not evaluated, beside `DEFERRED` and `DECLINED`, else None; a declined body may
+    carry a different id."""
 
     name: bytes
     type: bytes
@@ -361,7 +348,6 @@ class Column:
     default_expr: bytes
     default_support: DefaultSupport | None = None
     default_support_reason: str | None = None
-    reads: tuple[bytes, ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -385,14 +371,11 @@ class SchemaServer:
     are the caller's own profile values given back, so they are plain text, not
     data-derived. `timezone` is the zone the schema's types bind: the profile's,
     or else the image zone. `settings` is the profile's settings (`{}` when it
-    gave none). `macros` is None exactly when the profile carried no macros
-    (unknown), and a mapping, even an empty one, when it did (the complete set). A
-    setting value that was not UTF-8 comes back as its bytes decoded with
+    gave none). A setting value that was not UTF-8 comes back as its bytes decoded with
     `surrogateescape`, the spelling that goes back in unchanged."""
 
     timezone: str
     settings: Mapping[str, str]
-    macros: Mapping[str, str] | None
 
 
 @dataclass(frozen=True, slots=True)

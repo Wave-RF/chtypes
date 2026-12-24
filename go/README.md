@@ -66,7 +66,7 @@ A DEFAULT that calls a random or UUID generator is drawn by the library and repo
 
 ## A server profile
 
-A table can be compiled on one ClickHouse server, described by a `ServerProfile`: its `Timezone`, the `Settings` its profile applies to every query, and its `Macros`. The schema then binds the server's zone, as the same table on that server does:
+A table can be compiled on one ClickHouse server, described by a `ServerProfile`: its `Timezone` and the `Settings` its profile applies to every query. The schema then binds the server's zone, as the same table on that server does:
 
 ```go
 srv, err := lib.NewServer(chtypes.ServerProfile{Timezone: "Asia/Tokyo"})
@@ -91,8 +91,7 @@ if err != nil {
 fmt.Println(row.Values[1].Text) // Asia/Tokyo    the server's timezone(), not the image zone
 ```
 
-- **Every field is optional and passed through as given.** `""` and a nil map are left out of the profile. The library judges the zone (`DateLUT`), each setting (the server's own `SET` check) and the macros (ClickHouse's own reader); a refusal is its own error, and the binding validates nothing first.
-- **`Macros` nil is not `Macros` empty.** nil means the server's macros are unknown; a non-nil map, even an empty one, is the server's complete set, so a Replicated engine naming a macro it lacks is the server's own refusal.
+- **Every field is optional and passed through as given.** `""` and a nil map are left out of the profile. The library judges the zone (`DateLUT`) and each setting (the server's own `SET` check); a refusal is its own error, and the binding validates nothing first.
 - **A `Server` is immutable** and safe for concurrent use. A schema holds its own reference to its server, so `srv.Close()` and `schema.Close()` run in any order; a closed server passed to `OnServer` is a `*UsageError`.
 - **`Schema.Describe` reports the server.** `SchemaDescription.Server` is nil exactly when the schema was compiled without one, and `SchemaDescription.Replicated` carries a Replicated engine's resolved ZooKeeper path and replica name.
 

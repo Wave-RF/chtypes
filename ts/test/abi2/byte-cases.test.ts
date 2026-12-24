@@ -192,14 +192,14 @@ describe.skipIf(!present || !stubsAvailable)('the shared byte cases over the stu
       ]) {
         expect(Object.keys(JSON.parse(arrived(call).toString('utf8'))), c.id).toEqual([key]);
       }
-      expect(Object.keys(JSON.parse(encodeServerProfile({ macros: one }).toString('utf8')).macros), c.id).toEqual([key]);
+      expect(Object.keys(JSON.parse(encodeServerProfile({ settings: one }).toString('utf8')).settings), c.id).toEqual([key]);
     }
     for (const units of data.lone_surrogates) {
       const one = Object.fromEntries([[String.fromCharCode(...units), '1']]);
       expect(() => schema.compileFilter('!A:settings', { settings: one })).toThrow(UsageError);
       expect(() => schema.compileFilter('!A:query_params', { params: one })).toThrow(UsageError);
       expect(() => schema.compileFilter('!A:options', { filterOptionsExtra: one })).toThrow(UsageError);
-      expect(() => encodeServerProfile({ macros: one })).toThrow(UsageError);
+      expect(() => encodeServerProfile({ settings: one })).toThrow(UsageError);
     }
   });
 });

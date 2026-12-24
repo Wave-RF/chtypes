@@ -13,7 +13,7 @@
 //! back for a refusal, read the raw document and the raw bytes. Both documents
 //! of every case go through this crate's real decoders (`decode::batch` and
 //! `decode::insert_result`), so a case proves the decoders as well as the
-//! rule. Each case carries its expected result; the fixture's 26 planted reds
+//! rule. Each case carries its expected result; the fixture's 43 planted reds
 //! and its exception keep the gate honest: a rule that cannot fire fails here.
 //!
 //! This is a unit test of the crate (src/lib.rs declares it with `#[path]`)
@@ -44,6 +44,11 @@ enum Projection {
 /// A batch carries a filter's counts exactly where a filter was attached.
 fn batch_filtered(batch: &BatchResult) -> bool {
     batch.rows.iter().any(|r| r.verdict.is_some()) || batch.rows_passed != 0 || batch.rows_cut != 0
+}
+
+/// A present, empty map (the document's `{}`), never `None`.
+fn is_empty_map(m: &Option<std::collections::BTreeMap<String, u64>>) -> bool {
+    m.as_ref().is_some_and(|m| m.is_empty())
 }
 
 /// `: (at row N)` and a line feed: ClickHouse's own suffix, nothing else.
@@ -83,7 +88,8 @@ fn line_count(bytes: &[u8]) -> usize {
 }
 
 /// The projection rule, in `check-insert-projection.py`'s order. `format` is
-/// the output format (`None` for NONE).
+/// the output format (`None` for NONE), `facts` the case's one thing about the
+/// server that neither document says.
 fn evaluate(
     batch: &BatchResult,
     ins: &InsertResult,
@@ -91,31 +97,66 @@ fn evaluate(
     raw_ins: &Json,
     out: Option<&[u8]>,
     format: Option<Format>,
+    facts: &Json,
 ) -> Projection {
     let verdicts: Vec<Option<&Verdict>> = batch.rows.iter().map(|r| r.verdict.as_ref()).collect();
     let exp = batch.payload.as_deref();
     let filtered = batch_filtered(batch);
 
-    // e_row_rejects
-    if batch.outcome == Outcome::Accepted && verdicts.contains(&Some(&Verdict::Error)) {
-        let first = batch
-            .rows
-            .iter()
-            .find(|r| r.verdict == Some(Verdict::Error))
-            .expect("an e verdict was just seen");
-        let ok = ins.outcome == Outcome::Rejected
-            && ins.err_code == first.verdict_code
-            && ins.err_msg == first.verdict_err
-            && ins.refused_at == Some(RefusalSite::Row)
+    // partition_count is 0 on a rejected insert when the batch carries it.
+    let rejected = ins.outcome == Outcome::Rejected;
+    let partitions_ok =
+        ins.partition_count == batch.partition_count.map(|n| if rejected { 0 } else { n });
+
+    // e_row_rejects, where_block_throw: the call is
+    // rejected with the throw's own code and err, and carries no row's result.
+    let accepted = batch.outcome == Outcome::Accepted;
+    let first = batch
+        .rows
+        .iter()
+        .find(|r| r.verdict == Some(Verdict::Error))
+        .filter(|_| accepted);
+    let throw = match (facts.get("block_throw"), first) {
+        (Some(b), _) => Some((
+            "where_block_throw",
+            b["code"].as_i64().expect("block_throw.code"),
+            b["err"].as_str().expect("block_throw.err").as_bytes(),
+        )),
+        (None, Some(row)) => Some((
+            "e_row_rejects",
+            i64::from(row.verdict_code),
+            row.verdict_err.as_ref(),
+        )),
+        (None, None) => None,
+    };
+    if let Some((rule, code, err)) = throw {
+        let site = match facts["site_without_filter"].as_str() {
+            Some("row") => RefusalSite::Row,
+            Some("body_step") => RefusalSite::BodyStep,
+            _ => RefusalSite::Where,
+        };
+        let ok = rejected
+            && i64::from(ins.err_code) == code
+            && AsRef::<[u8]>::as_ref(&ins.err_msg) == err
+            && ins.refused_row
+                == batch
+                    .rows
+                    .iter()
+                    .position(|r| r.verdict == Some(Verdict::Error))
+                    .filter(|_| site == RefusalSite::Row)
+                    .map(|n| n as u64)
+            && ins.refused_at == Some(site)
             && ins.rows_passed == Some(0)
             && ins.rows_cut == Some(0)
             && ins.rows_undecided == Some(0)
-            && ins.rows_read == batch.rows_read
+            && is_empty_map(&ins.rows_undecided_reasons)
+            && (rule != "e_row_rejects" || ins.rows_read == batch.rows_read)
+            && partitions_ok
             && out.is_none();
         return if ok {
             Projection::Equal
         } else {
-            Projection::Violates("e_row_rejects")
+            Projection::Violates(rule)
         };
     }
 
@@ -134,7 +175,8 @@ fn evaluate(
             && (!filtered
                 || (ins.rows_passed == Some(0)
                     && ins.rows_cut == Some(0)
-                    && ins.rows_undecided == Some(0)));
+                    && ins.rows_undecided == Some(0)
+                    && is_empty_map(&ins.rows_undecided_reasons)));
         if !ok {
             return Projection::Violates("export_decline_is_call_decline");
         }
@@ -157,11 +199,12 @@ fn evaluate(
         && replaced(batch.err_code == ins.err_code)
         && replaced(batch.reason == ins.reason)
         && replaced(batch.refused_at == ins.refused_at)
+        && replaced(batch.refused_row == ins.refused_row)
         && batch.rows_read == ins.rows_read
         && batch.rows_skipped == ins.rows_skipped
         && batch.unsupported_settings == ins.unsupported_settings
         && batch.framing == ins.framing
-        && batch.partition_count == ins.partition_count
+        && partitions_ok
         && replaced(batch.export_columns == ins.export_columns)
         && replaced(filtered.then_some(batch.rows_passed) == ins.rows_passed)
         && replaced(filtered.then_some(batch.rows_cut) == ins.rows_cut);
@@ -171,10 +214,18 @@ fn evaluate(
 
     // counts
     let count = |v: Verdict| verdicts.iter().filter(|x| **x == Some(&v)).count() as u64;
+    // The d rows are the accepted rows whose verdict is d, counted by
+    // verdict_reason (a record skipped under the error allowance is in
+    // rows_skipped only).
+    let d_rows: Vec<_> = batch
+        .rows
+        .iter()
+        .filter(|r| r.verdict == Some(Verdict::Decline) && r.outcome == Outcome::Accepted)
+        .collect();
     let (t, f, d) = (
         count(Verdict::True),
         count(Verdict::False),
-        count(Verdict::Decline),
+        d_rows.len() as u64,
     );
     if filtered {
         let good = if batch.outcome == Outcome::Accepted {
@@ -187,10 +238,25 @@ fn evaluate(
         } else {
             (Some(0), Some(0), Some(0))
         };
-        if !(good && (ins.rows_passed, ins.rows_cut, ins.rows_undecided) == want) {
+        let mut want_reasons = std::collections::BTreeMap::<String, u64>::new();
+        if ins.outcome == Outcome::Accepted {
+            for r in &d_rows {
+                *want_reasons
+                    .entry(r.verdict_reason.clone().unwrap_or_default())
+                    .or_insert(0) += 1;
+            }
+        }
+        let reasons_ok = ins.rows_undecided_reasons.as_ref().is_some_and(|got| {
+            *got == want_reasons && Some(got.values().sum::<u64>()) == ins.rows_undecided
+        });
+        if !(good && (ins.rows_passed, ins.rows_cut, ins.rows_undecided) == want && reasons_ok) {
             return Projection::Violates("counts");
         }
-    } else if ins.rows_passed.is_some() || ins.rows_cut.is_some() || ins.rows_undecided.is_some() {
+    } else if ins.rows_passed.is_some()
+        || ins.rows_cut.is_some()
+        || ins.rows_undecided.is_some()
+        || ins.rows_undecided_reasons.is_some()
+    {
         return Projection::Violates("counts");
     }
 
@@ -356,7 +422,27 @@ fn every_case_of_the_shared_fixture_gives_its_expected_projection_result() {
             &case["insert"],
             b64(case, "insert_rows_b64").as_deref(),
             format_of(case["output_format"].as_str().unwrap()),
+            &case["facts"],
         );
+        // The cross-binding check: this binding's decoder reads the map the
+        // fixture writes, exactly, an absent member as `None` and `{}` as an
+        // empty map, so all four bindings read the same document the same way.
+        match case["insert"].get("rows_undecided_reasons") {
+            None => assert!(
+                ins.rows_undecided_reasons.is_none(),
+                "{id}: an absent rows_undecided_reasons decoded as {:?}",
+                ins.rows_undecided_reasons
+            ),
+            Some(raw) => {
+                let want: std::collections::BTreeMap<String, u64> = raw
+                    .as_object()
+                    .expect("an object")
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.as_u64().expect("a count")))
+                    .collect();
+                assert_eq!(ins.rows_undecided_reasons, Some(want), "{id}");
+            }
+        }
         let want = expected(case);
         eprintln!("projection case {id}: {got:?} (expected {want:?})");
         if got != want {

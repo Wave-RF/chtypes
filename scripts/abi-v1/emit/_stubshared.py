@@ -104,16 +104,22 @@ DOC_FUNCTIONS = {
     "chs_preview_row": ("body", "row"),
     "chs_discover_columns": ("rows", "discovery"),
 }
-# Generation 2's row document: `code` is required, beside `outcome`, and the call's declined settings are the batch
+# Generation 2's row document carries every member that is always there, and the call's declined settings are the batch
 # document's only (no row-level `unsupported_settings`). Generation 1's template above is
 # unchanged, so its fixtures are too.
 DOC_TEMPLATES_V2 = {
     **DOC_TEMPLATES,
     "row": [
-        ("raw", '{"outcome":"accepted","code":0,"input_span":{"off":0,"len":'),
+        ("raw", '{"outcome":"accepted","code":0,"err":"","input_span":{"off":0,"len":'),
         ("len",),
         ("raw", '},"unknown_fields":[],"cols":[{'),
-        *DOC_TEMPLATES["row"][3:],
+        ("member", "name", _COL),
+        ("raw", ","),
+        ("member", "type", ("lit", b"String")),
+        ("raw", ',"base":"String","ref_type":"","ref":"","src":"input","is_stored":true,"nullable":false,'),
+        ("raw", '"poison":false,"null_input":false,"dup_dropped":false,'),
+        ("member", "input", ("payload", b"")),
+        *DOC_TEMPLATES["row"][8:],
     ],
 }
 
@@ -161,11 +167,10 @@ _R2_ROW = {
             "x_future_obj": {"k": [1]},
         }
     ],
-    "computed": [{"name": "m", "kind": "materialized", "stored": "5", **_UNK}],
-    "transformed": [{"column": "s", "input": "1", "stored": "2", "reason": "value_changed", "lossy": True, "row": 0, **_UNK}],
+    "computed": [{"name": "m", "kind": "MATERIALIZED", "stored": "5", **_UNK}],
+    "transformed": [{"column": "s", "input": "1", "stored": "2", "reason": "value_changed", "lossy": True, **_UNK}],
     "unknown_fields": [{"name": "u", **_UNK}],
     "partition_id": "all",
-    "verdict_code": 0,
     **_UNK_TOP,
 }
 R2_DOCS = {
@@ -176,13 +181,9 @@ R2_DOCS = {
         "err": "",
         "rows_read": 1,
         "rows_skipped": 0,
-        "rows": [_R2_ROW],
+        "rows": [{**_R2_ROW, "verdict_code": 0}],
         "transformed": [{"column": "s", "input": "1", "stored": "2", "reason": "value_changed", "row": 0, **_UNK}],
-        "storage_transforms": [{"row": 0, "column": "s", "stored": "2", "reason": "date_clamp", **_UNK}],
         "unsupported_settings": [{"name": "st", **_UNK}],
-        "at_merge": [
-            {"part_row": 0, "reason": "ttl_column_reset", "column": "s", "stored": "", "input_rows": [0], **_UNK}
-        ],
         "engine_rows": [[{"name": "s", "stored": "abc", "null": False, "value_b64": "YWJj", **_UNK}]],
         "row_spans": [{"off": 0, "len": 3, **_UNK}],
         "export_declined": "",
@@ -256,9 +257,9 @@ def _strip_unknown(v):
 # and the document's outcome is accepted_poisoned with code 691 (the poison
 # cells below). The stub is not ClickHouse:
 # these are DECODE cells, proving every binding exposes the member the library
-# sets, under the name bindings-v1.md section 5 gives it. Two control entries
-# per document hold `null_input` false and `null_input` absent, which every
-# binding must read as false. A runner keys each entry's expected value on its
+# sets, under the name bindings-v1.md section 5 gives it. One control entry
+# per document holds `null_input` false; the member is always there, so no
+# document leaves it out. A runner keys each entry's expected value on its
 # name: NULL_INPUT_CONTROL_PREFIX names a control, and every other entry is a
 # cell, NULL_INPUT_CELL_COUNT of them in the row document and as many across
 # the batch's rows, so a document that lost its cells fails rather than
@@ -286,7 +287,10 @@ def _null_input_cell(fmt: str, literal: str, t: tuple) -> dict:
         "type": typ,
         "base": base,
         "src": "input",
+        "is_stored": True,
         "input": literal,
+        "ref_type": "",
+        "ref": "",
         "stored": stored,
         "nullable": False,
         "poison": name == NULL_INPUT_POISON_TYPE,
@@ -300,11 +304,22 @@ def _null_input_cell(fmt: str, literal: str, t: tuple) -> dict:
 
 
 def _null_input_controls() -> list[dict]:
-    base = {"type": "Int32", "base": "Int32", "src": "input", "input": "1", "stored": "1", "null": False}
-    return [
-        {"name": NULL_INPUT_CONTROL_PREFIX + "false", **base, "null_input": False},
-        {"name": NULL_INPUT_CONTROL_PREFIX + "absent", **base},
-    ]
+    base = {
+        "type": "Int32",
+        "base": "Int32",
+        "src": "input",
+        "is_stored": True,
+        "input": "1",
+        "ref_type": "",
+        "ref": "",
+        "stored": "1",
+        "nullable": False,
+        "poison": False,
+        "null_input": False,
+        "dup_dropped": False,
+        "null": False,
+    }
+    return [{"name": NULL_INPUT_CONTROL_PREFIX + "false", **base}]
 
 
 def _null_input_row(formats) -> dict:
@@ -376,7 +391,7 @@ NULL_INPUT_DOCS = {
 # A runner keys each entry's expected pair on its name: a "poison." name
 # expects poison true and dup_dropped false, a "dup." name the reverse (so a
 # binding that swaps the two members fails), and a VALUE_FLAGS_CONTROL_PREFIX
-# name expects both false. The controls hold each member false and absent.
+# name expects both false. The control holds both members false.
 # VALUE_FLAGS_POISON_CELLS and VALUE_FLAGS_DUP_CELLS count the cells in the row
 # document and, as many, across the batch's rows, so a document that lost its
 # cells fails rather than passing on its controls alone.
@@ -398,7 +413,10 @@ def _value_flags_cols(fmt: str) -> list[dict]:
             "type": "Enum8('a' = 1, 'b' = 2)",
             "base": "Enum8('a' = 1, 'b' = 2)",
             "src": "input",
+            "is_stored": True,
             "input": VALUE_FLAGS_NULL_LITERAL[fmt],
+            "ref_type": "",
+            "ref": "",
             "stored": '""',
             "nullable": False,
             "poison": True,
@@ -414,7 +432,10 @@ def _value_flags_cols(fmt: str) -> list[dict]:
                 "type": "Int32",
                 "base": "Int32",
                 "src": "input",
+                "is_stored": True,
                 "input": '{"a":1,"a":2}',
+                "ref_type": "",
+                "ref": "",
                 "stored": "1",
                 "nullable": False,
                 "poison": False,
@@ -427,14 +448,22 @@ def _value_flags_cols(fmt: str) -> list[dict]:
 
 
 def _value_flags_controls() -> list[dict]:
-    base = {"type": "Int32", "base": "Int32", "src": "input", "input": "1", "stored": "1", "null": False}
-    p = VALUE_FLAGS_CONTROL_PREFIX
-    return [
-        {"name": p + "false", **base, "poison": False, "dup_dropped": False},
-        {"name": p + "poison_absent", **base, "dup_dropped": False},
-        {"name": p + "dup_absent", **base, "poison": False},
-        {"name": p + "absent", **base},
-    ]
+    base = {
+        "type": "Int32",
+        "base": "Int32",
+        "src": "input",
+        "is_stored": True,
+        "input": "1",
+        "ref_type": "",
+        "ref": "",
+        "stored": "1",
+        "nullable": False,
+        "poison": False,
+        "null_input": False,
+        "dup_dropped": False,
+        "null": False,
+    }
+    return [{"name": VALUE_FLAGS_CONTROL_PREFIX + "false", **base}]
 
 
 def _value_flags_row(formats) -> dict:
@@ -654,13 +683,11 @@ R3_MUTATIONS = {
     "row.outcome": ("row", ("outcome",), "x_future_outcome"),
     "row.cols.src": ("row", ("cols", 0, "src"), "x_future_src"),
     "row.transformed.reason": ("row", ("transformed", 0, "reason"), "x_future_reason"),
-    "row.verdict": ("row", ("verdict",), "x"),
     "batch.outcome": ("batch", ("outcome",), "x_future_outcome"),
     "batch.rows.outcome": ("batch", ("rows", 0, "outcome"), "x_future_outcome"),
     "batch.rows.cols.src": ("batch", ("rows", 0, "cols", 0, "src"), "x_future_src"),
+    "batch.rows.verdict": ("batch", ("rows", 0, "verdict"), "x"),
     "batch.transformed.reason": ("batch", ("transformed", 0, "reason"), "x_future_reason"),
-    "batch.storage_transforms.reason": ("batch", ("storage_transforms", 0, "reason"), "x_future_reason"),
-    "batch.at_merge.reason": ("batch", ("at_merge", 0, "reason"), "x_future_reason"),
     "batch.framing.container": ("batch", ("framing", "container"), "x_future_container"),
     "filter.outcome": ("filter_result", ("outcome",), "x_future_outcome"),
     "filter.verdicts": ("filter_result", ("verdicts",), "tx"),
@@ -716,29 +743,40 @@ def _unknown_decline(decline_id: str) -> dict:
     }
 
 
-def _unknown_decline_row(decline_id: str) -> dict:
-    return {
-        **_unknown_decline(decline_id),
-        "input_span": {"off": 0, "len": 3},
-        "cols": [],
-        "computed": [],
-        "transformed": [],
-        "unknown_fields": [],
-        "verdict": "d",
-        "verdict_code": -2,
-        "verdict_err": unknown_decline_message(f"{decline_id}-verdict"),
-        "verdict_reason": f"{decline_id}-verdict",
-    }
+def _unknown_decline_call(decline_id: str) -> dict:
+    # A document says where its call was refused; a batch's row doesn't.
+    return {**_unknown_decline(decline_id), "refused_at": "call"}
+
+
+_UNKNOWN_DECLINE_ROW = {
+    "input_span": {"off": 0, "len": 3},
+    "cols": [],
+    "computed": [],
+    "transformed": [],
+    "unknown_fields": [],
+}
 
 
 _UNKNOWN_DECLINE_FRAMING = {"bom_skipped": False, "container": "stream", "header": None}
 UNKNOWN_DECLINE_DOCS = {
-    "row": _unknown_decline_row("x-future-row"),
+    # A single row takes no filter, so only a batch's row has a verdict.
+    "row": {**_unknown_decline_call("x-future-row"), **_UNKNOWN_DECLINE_ROW},
     "batch": {
-        **_unknown_decline("x-future-batch"),
+        **_unknown_decline_call("x-future-batch"),
         "rows_read": 1,
         "rows_skipped": 0,
-        "rows": [_unknown_decline_row("x-future-batch-row")],
+        "rows_passed": 0,
+        "rows_cut": 0,
+        "rows": [
+            {
+                **_unknown_decline("x-future-batch-row"),
+                **_UNKNOWN_DECLINE_ROW,
+                "verdict": "d",
+                "verdict_code": -2,
+                "verdict_err": unknown_decline_message("x-future-batch-row-verdict"),
+                "verdict_reason": "x-future-batch-row-verdict",
+            }
+        ],
         "transformed": [],
         "unsupported_settings": [],
         "unconsumed": [],
@@ -747,14 +785,14 @@ UNKNOWN_DECLINE_DOCS = {
         "export_declined_reason": "x-future-export",
     },
     "insert_result": {
-        **_unknown_decline("x-future-insert"),
+        **_unknown_decline_call("x-future-insert"),
         "rows_read": 1,
         "rows_skipped": 0,
         "unsupported_settings": [],
         "framing": _UNKNOWN_DECLINE_FRAMING,
     },
     "filter_result": {
-        **_unknown_decline("x-future-filter"),
+        **_unknown_decline_call("x-future-filter"),
         "rows_read": 1,
         "verdicts": "d",
         "errors": [
@@ -775,6 +813,7 @@ UNKNOWN_DECLINE_DOCS = {
                 "type": "Int32",
                 "default_kind": "DEFAULT",
                 "default_expression": "f()",
+                "default_is_literal": False,
                 "default_support": "declined",
                 "default_support_reason": "x-future-default-support",
             }

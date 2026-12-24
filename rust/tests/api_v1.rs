@@ -265,10 +265,23 @@ fn the_public_api_over_the_stub() {
             .new_server(&ServerProfile {
                 timezone: Some("Asia/Tokyo".into()),
                 settings: Some(vec![("max_threads".into(), "8".into())]),
-                macros: Some(BTreeMap::new()),
             })
             .expect("a profile with every member");
         drop(every);
+
+        // A profile that ended an earlier process of the same build is a
+        // decline with its reason, and leaves no handle.
+        match lib.new_server(&ServerProfile {
+            timezone: Some("!crash-previously".into()),
+            ..Default::default()
+        }) {
+            Err(Error::Unsupported(e)) => {
+                assert_eq!(e.reason, "vendored-crash-previously");
+                assert_eq!(e.ch_code, 0);
+            }
+            other => panic!("want a decline, got {other:?}"),
+        }
+        assert_eq!(live_servers(&lib), 0);
 
         // new_server, then drop: a clone shares the one handle.
         let srv = lib

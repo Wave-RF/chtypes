@@ -25,26 +25,6 @@ use crate::abi2::vocab_gen::Posture;
 use crate::error::{Error, Result};
 use crate::raw::RawText;
 
-/// `insert_options`' `verdict_basis`: what row a filter verdict answers for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum VerdictBasis {
-    /// The default: the verdict answers for the input row.
-    Input,
-    /// The verdict answers for the row the export would store. A build that
-    /// does not implement it declines it.
-    Export,
-}
-
-impl VerdictBasis {
-    /// The wire spelling.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            VerdictBasis::Input => "input",
-            VerdictBasis::Export => "export",
-        }
-    }
-}
-
 /// `insert_options`' `defer_defaults`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DeferDefaults {
@@ -70,8 +50,9 @@ impl DeferDefaults {
 pub enum ParamEncoding {
     /// The default: ClickHouse's escaped-text reader.
     Escaped,
-    /// The bytes are the value. A build that does not implement it declines
-    /// it.
+    /// The type's whole text form, with no escaping. A value that reads as
+    /// NULL is declined, and so is the option by a build that does not
+    /// implement it.
     Raw,
 }
 
@@ -203,7 +184,6 @@ impl Doc {
 pub(crate) struct InsertMembers<'a> {
     pub(crate) insertable_columns: Option<&'a [Vec<u8>]>,
     pub(crate) column_defaults: Option<&'a [ColumnDefault]>,
-    pub(crate) verdict_basis: Option<VerdictBasis>,
     pub(crate) defer_defaults: Option<DeferDefaults>,
     pub(crate) memory_limit_bytes: Option<u64>,
     /// The id of the call's own C cancel token, when the caller gave a
@@ -231,9 +211,6 @@ impl InsertMembers<'_> {
                 })
                 .collect();
             d.set("column_defaults", &list)?;
-        }
-        if let Some(b) = self.verdict_basis {
-            d.set("verdict_basis", &b.as_str())?;
         }
         if let Some(b) = self.defer_defaults {
             d.set("defer_defaults", &b.as_str())?;
@@ -288,7 +265,6 @@ mod tests {
         InsertMembers {
             insertable_columns: None,
             column_defaults: None,
-            verdict_basis: None,
             defer_defaults: None,
             memory_limit_bytes: None,
             cancel: None,
@@ -323,7 +299,6 @@ mod tests {
         let doc = InsertMembers {
             insertable_columns: Some(&names),
             column_defaults: Some(&defaults),
-            verdict_basis: Some(VerdictBasis::Export),
             defer_defaults: Some(DeferDefaults::Server),
             memory_limit_bytes: Some(1048576),
             cancel: None,
@@ -337,8 +312,7 @@ mod tests {
                 r#"{"column_defaults":[{"name":"c","value":"1"},{"name_b64":"/w==","value_b64":"/g=="}],"#,
                 r#""defer_defaults":"server","#,
                 r#""insertable_columns":[{"name":"a"},{"name_b64":"AP8="}],"#,
-                r#""memory_limit_bytes":"1048576","#,
-                r#""verdict_basis":"export"}"#
+                r#""memory_limit_bytes":"1048576"}"#
             )
         );
     }
@@ -448,14 +422,14 @@ mod tests {
             ("x_future".to_string(), "7".to_string()),
         ];
         let doc = InsertMembers {
-            verdict_basis: Some(VerdictBasis::Input),
+            defer_defaults: Some(DeferDefaults::None),
             extra: &extra,
             ..members()
         }
         .document()
         .unwrap();
         // The repeated extra keeps its last value; no value is re-encoded.
-        assert_eq!(text(doc), r#"{"verdict_basis":"input","x_future":7}"#);
+        assert_eq!(text(doc), r#"{"defer_defaults":"none","x_future":7}"#);
         let doc = filter_options(
             Some(ParamEncoding::Raw),
             &[("y".to_string(), r#"{"a": [1, 2.50, 1e3]}"#.to_string())],

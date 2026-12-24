@@ -204,9 +204,7 @@ func WithFilterParams(params map[string]string) FilterOption {
 
 // OnServer compiles the table on a server made by Library.NewServer
 // (chs_schema_create's server): the schema's home zone is the server's
-// timezone, the server's settings layer under the schema's own, and a
-// Replicated engine's ZooKeeper path and replica name expand the server's
-// macros. A closed server is a *UsageError, raised before any call; a server
+// timezone, and the server's settings layer under the schema's own. A closed server is a *UsageError, raised before any call; a server
 // from another Library is that library's own refusal, also a *UsageError.
 // OnServer(nil) is no server, the same as leaving the option out: the
 // schema is on the image's own server.
@@ -294,18 +292,6 @@ func evalConfig(opts []EvalOption) *callConfig {
 // member: the library refuses a key it does not know, or a value that is not one
 // of the member's, with CHS_INVALID_ARGUMENT, naming it.
 
-// VerdictBasis is insert_options' verdict_basis: what row a filter verdict answers
-// for.
-type VerdictBasis string
-
-const (
-	// VerdictBasisInput is the default: the verdict answers for the input row.
-	VerdictBasisInput VerdictBasis = "input"
-	// VerdictBasisExport answers for the row the export would store. A build
-	// that does not implement it declines it.
-	VerdictBasisExport VerdictBasis = "export"
-)
-
 // DeferDefaults is insert_options' defer_defaults.
 type DeferDefaults string
 
@@ -324,8 +310,9 @@ type ParamEncoding string
 const (
 	// ParamEncodingEscaped is the default: ClickHouse's escaped-text reader.
 	ParamEncodingEscaped ParamEncoding = "escaped"
-	// ParamEncodingRaw takes the bytes as the value. A build that does not
-	// implement it declines it.
+	// ParamEncodingRaw reads the value as the type's whole text form, with no
+	// escaping. A value that reads as NULL is declined, and so is the option by
+	// a build that does not implement it.
 	ParamEncodingRaw ParamEncoding = "raw"
 )
 
@@ -419,11 +406,6 @@ func WithColumnDefaults(defaults []ColumnDefault) InsertOption {
 		return insertMember{}
 	}
 	return columnDefaultsOpt(defaults)
-}
-
-// WithVerdictBasis sets insert_options' verdict_basis.
-func WithVerdictBasis(b VerdictBasis) InsertOption {
-	return insertMember{"verdict_basis", string(b)}
 }
 
 // WithDeferDefaults sets insert_options' defer_defaults.

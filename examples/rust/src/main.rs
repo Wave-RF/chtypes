@@ -808,9 +808,9 @@ fn section7(lib: &Arc<Library>) {
 // WHAT: the engine, its settings, the partition key and the TTL are part of the
 // one CREATE TABLE statement now; this section feeds three statements.
 // WHY: SummingMergeTree merges at insert time, a MergeTree SETTINGS list is
-// validated by the server, and a TTL can make a row stored nowhere.
+// validated by the server, and what a later merge does under a TTL is not reported.
 // LOOK FOR: engine_rows (the stored rows after the engine's insert-time merge),
-// the refusal for an unknown MergeTree setting, and the TTL transform.
+// the refusal for an unknown MergeTree setting, and the row past its TTL.
 // The v0 SetEngine, SetTTL, SetPartitionBy and WithMergeTreeSettings are
 // deleted (bindings-v1.md section 7).
 // ---------------------------------------------------------------------------
@@ -897,7 +897,7 @@ fn section8(lib: &Arc<Library>) {
         },
         Err(err) => kv("  compile", &err.to_string()),
     }
-    note("a row can PARSE fine and still be stored nowhere: the TTL expired it");
+    note("a row past its TTL is accepted: a later merge can delete it, unreported");
 }
 
 // ---------------------------------------------------------------------------
@@ -1484,8 +1484,8 @@ fn section17(lib: &Arc<Library>) {
 // ---------------------------------------------------------------------------
 // SECTION 18: The server profile
 //
-// WHAT: describe one ClickHouse server (its timezone; its settings and macros
-// can be given too) with `lib.new_server`, then compile a table ON it with
+// WHAT: describe one ClickHouse server (its timezone; its settings can be
+// given too) with `lib.new_server`, then compile a table ON it with
 // `CompileOptions::server`. The schema's home zone is the server's, as on the
 // server.
 // WHY: the same table on a Tokyo server and a UTC server fills a timezone()
@@ -1500,8 +1500,8 @@ fn section18(lib: &Arc<Library>) {
     section(18, "The server profile");
 
     // Every profile field is optional and passed through as given: the library
-    // validates the zone with DateLUT, the settings with the server's own SET
-    // check and the macros with ClickHouse's own reader.
+    // validates the zone with DateLUT and the settings with the server's own SET
+    // check.
     let srv = match lib.new_server(&ServerProfile {
         timezone: Some("Asia/Tokyo".to_string()),
         ..ServerProfile::default()
@@ -1575,7 +1575,9 @@ fn section18(lib: &Arc<Library>) {
 // ---------------------------------------------------------------------------
 // SECTIONS 19-21: The INSERT call (ABI v2)
 //
-// WHAT: `schema.insert` models one whole synchronous INSERT and returns the
+// WHAT: `schema.insert` models one whole INSERT, synchronous or, from 2.0's
+// library on, through the async insert queue, as the call's `async_insert`
+// says, and returns the
 // output rows in a format of your choice. Three checks, each against the
 // batch call as the reference: the insert's output is exactly the batch
 // export's passing rows (19); a Native output read back as a Native body

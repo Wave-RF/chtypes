@@ -53,6 +53,12 @@ Go's names for the operations in [`bindings-v1.md` §2](bindings-v1.md#2-the-ope
 | `Filter.{Rows, Eval, Close}`, `Block.Close`                                       | evaluate over a body or a block; release                                                                                                                                                            |
 | `Verdict.Answered()`                                                              | true for `VerdictTrue` and `VerdictFalse` only: **fail closed on the other two**, and on every verdict unless the outcome is `ok` (a filter) or `accepted` (a batch)                                |
 
+The setup's `Defaults` also set the evaluation budgets for the whole process: `chtypes_default_eval_memory_bytes` and `chtypes_default_eval_cpu_nanos`. Past one, a schema or a filter isn't created: the compile fails as unsupported ([settings](../guides/settings.md)).
+
+`Schema.Rows` answers for a synchronous INSERT, also when the settings name `async_insert = 1`. `Schema.Insert(format, body, outFormat, opts...)` (`chs_preview_insert`) models one INSERT of a whole body, synchronous or, from 2.0's library on, through the async insert queue, as the call's `async_insert` says, and outputs the rows to insert. With `async_insert = 1` the two can then differ: if your server queues the INSERT, ask `Schema.Insert` ([batches](../guides/batches.md)).
+
+`(*Filter).Eval` over a parsed block: each row's evaluation has its own time and memory limit, the call has no limit on its total time and can't be canceled, so a caller that needs a bound passes fewer rows per block.
+
 A string or byte-string input is a Go `string`, and a body is `[]byte`. A `Value`'s optional raw bytes (`Value.Value`, and the same field on `Computed` and `EngineCell`) are a `*string`, nil where the document carries none, so an absent value differs from an empty one; an export payload is `[]byte`. Settings and query parameters are `map[string]string`, serialized verbatim.
 
 `Row` is sugar for a call site that semantically expects one row. On a multi-row body it returns the first and ignores the rest, so it is the wrong call for anything wire-facing; see [batches](../guides/batches.md).

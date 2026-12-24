@@ -608,14 +608,13 @@ def section7(lib: chtypes.Library) -> None:
 # SECTION 8 - Engines, MergeTree settings, TTL and partitions
 #
 # WHAT: declare the table's engine, TTL and partition key IN the statement,
-# then watch the STORAGE layer change what a batch stores, including storing
-# nothing at all.
-# WHY: a row can be accepted per row and absent per batch. SummingMergeTree
-# folds rows at insert; a TTL already in the past deletes them at merge, with
-# no error at any point. A gateway reading only per-row verdicts previews rows
-# the table will never hold.
+# then watch the STORAGE layer change what a batch stores.
+# WHY: a row can be accepted per row and absent per batch: SummingMergeTree
+# folds rows at insert, with no error at any point. A gateway reading only
+# per-row verdicts previews rows the table will never hold. What a later merge
+# does under a TTL is not reported.
 # LOOK FOR: engine_rows (the stored truth) being SHORTER than the input; the
-# TTL batch whose row is accepted and whose engine_rows is empty; the
+# TTL batch whose row is accepted; the
 # refusal-versus-decline pair on a MergeTree SETTINGS clause; the partition id.
 # C API: chs_schema_create, chs_preview_batch.
 # ---------------------------------------------------------------------------
@@ -661,8 +660,8 @@ def section8(lib: chtypes.Library) -> None:
                 "  batch transform",
                 f"row={t.row} column={show(t.column)} reason={t.reason} lossy={t.lossy}",
             )
-        note("accepted per ROW, stored nowhere per BATCH: on a real server this is a")
-        note("silent merge-time delete, and the ttl_expired transform is the only warning")
+        note("the row parsed and the INSERT accepts it, although it is past its TTL: a later")
+        note("merge can delete it, and the library does not report that")
     blank()
 
     kv(
@@ -1259,8 +1258,8 @@ def section17(lib: chtypes.Library) -> None:
 # ---------------------------------------------------------------------------
 # SECTION 18 - The server profile
 #
-# WHAT: describe one ClickHouse server (its timezone; its settings and macros
-# can be given too) with lib.new_server, then compile a table ON it with
+# WHAT: describe one ClickHouse server (its timezone; its settings can be
+# given too) with lib.new_server, then compile a table ON it with
 # compile_table(server=). The schema's home zone is the server's, as on the
 # server.
 # WHY: the same table on a Tokyo server and a UTC server fills a timezone()
@@ -1275,8 +1274,8 @@ def section18(lib: chtypes.Library) -> None:
     section(18, "The server profile")
 
     # Every profile field is optional and passed through as given: the library
-    # validates the zone with DateLUT, the settings with the server's own SET
-    # check and the macros with ClickHouse's own reader.
+    # validates the zone with DateLUT and the settings with the server's own SET
+    # check.
     try:
         server = lib.new_server(chtypes.ServerProfile(timezone="Asia/Tokyo"))
     except chtypes.UnsupportedError as e:
@@ -1310,9 +1309,10 @@ def section18(lib: chtypes.Library) -> None:
 # ---------------------------------------------------------------------------
 # SECTIONS 19-21 - The insert call
 #
-# WHAT: schema.insert streams a whole body block by block, as a server's INSERT
-# does, and returns the insert_result document plus the output rows in the
-# format you name. A WHERE filter attached to the call keeps only its `t` rows.
+# WHAT: schema.insert takes a whole body as one INSERT, a synchronous one block
+# by block as a server streams it, and returns the insert_result document plus
+# the output rows in the format you name. A WHERE filter attached to the call
+# keeps only its `t` rows.
 # WHY: an ingest gateway that forwards what it accepted wants the bytes to send
 # on, not a verdict to re-assemble. Three claims make that safe: the call agrees
 # with the batch call, Native output reads back to the same values, and a

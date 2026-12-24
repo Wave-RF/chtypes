@@ -32,8 +32,8 @@
 // # A server
 //
 // A table can be compiled on one ClickHouse server, which a profile
-// describes: its timezone, the settings its profile applies to every query,
-// and its macros. The schema then binds the server's zone, as a table on that
+// describes: its timezone and the settings its profile applies to every
+// query. The schema then binds the server's zone, as a table on that
 // server does:
 //
 //	srv, err := lib.NewServer(chtypes.ServerProfile{Timezone: "Asia/Tokyo"})
@@ -44,9 +44,7 @@
 //	res, err := schema.Row(chtypes.JSONEachRow, []byte(`{"k":1}`)) // tz is Asia/Tokyo
 //
 // Every profile field is optional and passed through as given; the library
-// judges the zone, the settings and the macros. A nil Macros means the
-// server's macros are unknown, and a non-nil one, even empty, is its complete
-// set. A Server is immutable, so it is safe for concurrent use, and a schema
+// judges the zone and the settings. A Server is immutable, so it is safe for concurrent use, and a schema
 // holds its own reference to its server inside the library, so the two close
 // in any order. Schema.Describe reports the server a schema was compiled on.
 //

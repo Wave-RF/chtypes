@@ -277,14 +277,12 @@ impl Library {
     /// library validates the whole profile here, once, and the server never
     /// changes after it. A zone `DateLUT` cannot load, or a setting the
     /// server's `SET` check refuses, is the library's own refusal
-    /// ([`Error::Schema`] carrying ClickHouse's code); a malformed macro set is
+    /// ([`Error::Schema`] carrying ClickHouse's code); a malformed profile is
     /// [`Error::Usage`]; a build that will not describe the profile declines it
-    /// ([`Error::Unsupported`]). The binding checks none of it first. No server
-    /// option is defined yet, so the options document is empty.
+    /// ([`Error::Unsupported`]). The binding checks none of it first.
     pub fn new_server(&self, profile: &ServerProfile) -> Result<Server> {
         let doc = server_profile_json(profile)?;
-        self.call(|api| api.server_create(&doc, &[]))
-            .map(Server::new)
+        self.call(|api| api.server_create(&doc)).map(Server::new)
     }
 
     /// Compile exactly one `CREATE TABLE` statement (`chs_schema_create`).

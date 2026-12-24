@@ -72,6 +72,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -79,6 +80,7 @@ ROOT = HERE.parent.parent
 sys.path.insert(0, str(HERE))
 
 import emit  # noqa: E402
+import conditions as conds  # noqa: E402
 import jcs  # noqa: E402
 import majors as bmajors  # noqa: E402
 import model as abimodel  # noqa: E402
@@ -256,13 +258,23 @@ def first_difference(want: str, have: str) -> str:
 
 def check(root: Path, major: int = 1) -> list[str]:
     try:
-        _, outs = build(root, major)
+        model, outs = build(root, major)
         want = expected_files(root, outs, major)
     except abimodel.ModelError as e:
         return e.problems
     except ProseError as e:
         return [str(e)]
     problems = []
+    # A build-time file is never committed, so nothing else would notice that it
+    # no longer renders: a stub's canned document without a member that is now
+    # required, for one.
+    for mod in discover(root, major):
+        fn = getattr(mod, "render_files", None)
+        if callable(fn):
+            try:
+                fn(model)
+            except ValueError as e:
+                problems.append(f"emit/{mod.__name__.rsplit('.', 1)[-1]}.py renders no build-time file: {e}")
     for path, text in sorted(want.items()):
         try:
             have = (root / path).read_text(encoding="utf-8")
@@ -284,7 +296,54 @@ def check(root: Path, major: int = 1) -> list[str]:
         problems += needle_problems(root, want)
     except abimodel.ModelError as e:
         problems += e.problems
-    return problems
+    return problems + unread_prose(root, model)
+
+
+def prose_sentences(model: abimodel.Model) -> dict[str, tuple[str, str, dict]]:
+    """Every sentence of docs.md that says something about a document's member."""
+    schemas = {n: d.schema for n, d in model.documents.items() if d.schema is not None}
+    prose = {"Preamble": model.docs.preamble, "Rules": model.docs.rules, **model.docs.sections}
+    inputs = {n: d.schema for n, d in model.inputs.items()}
+    return conds.sentences(schemas, inputs, model.conditions, prose)
+
+
+def _start(section: str, sentence: str) -> str:
+    return f"{section}: {textwrap.shorten(sentence, 80, placeholder='')}"
+
+
+def unread_prose(root: Path, model: abimodel.Model) -> list[str]:
+    """The sentences nobody has compared with the tables (conditions.py)."""
+    if model.conditions is None:
+        return []
+    path = model.spec.presence_read_json
+    try:
+        read = json.loads((root / path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        return [f"{path}: unreadable ({e})"]
+    now = prose_sentences(model)
+    out = [
+        f"{path}: a sentence about {', '.join(f'`{m}`' for m in about) or 'presence'} is new, or it or the tables "
+        f"changed; compare it with them (gen.py --major {model.major} --read-prose): {_start(section, sentence)}"
+        for digest, (section, sentence, about) in now.items()
+        if read.get(digest) != _start(section, sentence)
+    ]
+    return out + [f"{path}: {d} is no sentence of {model.spec.docs_md} any more: {read[d]}" for d in read if d not in now]
+
+
+def read_prose(root: Path, major: int) -> None:
+    """Print each unread sentence with what the tables say, and record it."""
+    model = abimodel.load(root, major)
+    path = root / model.spec.presence_read_json
+    read = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    now = prose_sentences(model)
+    for digest, (section, sentence, about) in now.items():
+        if digest not in read:
+            print(f"[{section}] {sentence}")
+            for member, says in about.items():
+                for fact, places in says.items():
+                    print(f"    `{member}` {fact} ({', '.join(places)})")
+    text = json.dumps({d: _start(sec, sen) for d, (sec, sen, _) in now.items()}, indent=2, ensure_ascii=False)
+    path.write_text(text + "\n", encoding="utf-8")
 
 
 def write(root: Path, major: int = 1) -> list[str]:
@@ -986,7 +1045,7 @@ def _selftest_v2() -> list[str]:
         plant("a rule dropped", lambda w: _edit(w / docs, "(r4)", "(rX)", count=99), "does not state (r4)")
 
         # (r1) a growable function takes exactly one options document, a
-        # function not marked growable takes none, and every input document is
+        # function not marked growable takes no options document, and every input document is
         # a JSON object that closes every object and is taken by a function.
         def drop_param(fn_name: str, param: str):
             def mutate(d: dict) -> None:
@@ -1004,21 +1063,26 @@ def _selftest_v2() -> list[str]:
         )
         plant(
             "(r1) a growable function with two options documents",
-            lambda w: _json_edit(w / abi, lambda d: d["inputs"]["server_profile"].update(options=True)),
-            "function chs_server_create: is marked `growable`, so (r1) it takes exactly one options document "
+            lambda w: _json_edit(
+                w / abi,
+                lambda d: _fn_entry(d, "chs_schema_create")["params"].append(
+                    {"name": "more", "kind": "bytes_in", "content": "input:filter_options"}
+                ),
+            ),
+            "function chs_schema_create: is marked `growable`, so (r1) it takes exactly one options document "
             "(a bytes_in parameter whose content is input:<name>, naming an `inputs` entry with `options` true); "
-            "it takes 2: profile (input:server_profile), options (input:server_options)",
+            "it takes 2: options (input:schema_options), more (input:filter_options)",
         )
         plant(
-            "(r1) a function not marked growable that takes an input document",
+            "(r1) a function not marked growable that takes an options document",
             lambda w: _json_edit(w / abi, lambda d: _fn_entry(d, "chs_schema_create").pop("growable")),
-            "function chs_schema_create: takes the input document 'schema_options' (parameter 'options') but is "
+            "function chs_schema_create: takes the options document 'schema_options' (parameter 'options') but is "
             "not marked `growable`",
         )
         plant(
             "(r1) an options document that does not close its object",
-            lambda w: _json_edit(w / abi, lambda d: d["inputs"]["server_options"]["schema"].pop("additionalProperties")),
-            "inputs.server_options.schema does not close its object",
+            lambda w: _json_edit(w / abi, lambda d: d["inputs"]["filter_options"]["schema"].pop("additionalProperties")),
+            "inputs.filter_options.schema does not close its object",
         )
         plant(
             "(r1) an open object nested in an input document",
@@ -1038,8 +1102,36 @@ def _selftest_v2() -> list[str]:
         )
         plant(
             "(r1) an input document that is not a JSON object",
-            lambda w: _json_edit(w / abi, lambda d: d["inputs"]["server_options"].update(schema={"type": "string"})),
-            "inputs.server_options.schema is not an object schema; (r1) an input document is a JSON object",
+            lambda w: _json_edit(w / abi, lambda d: d["inputs"]["filter_options"].update(schema={"type": "string"})),
+            "inputs.filter_options.schema is not an object schema; (r1) an input document is a JSON object",
+        )
+
+        plant(
+            "a stub's canned document that leaves out a required member",
+            lambda w: _edit(
+                w / "scripts" / "abi-v1" / "emit" / "_stubshared.py",
+                '        "null_input": True,\n        "dup_dropped": False,\n        "null": False,\n',
+                '        "null_input": True,\n        "null": False,\n',
+            ),
+            "NULL_INPUT_DOCS['row'] fails documents.row.schema: [\"$.cols[0]: missing required 'dup_dropped'\"",
+        )
+
+        def fixed_purpose(w: Path) -> None:
+            def mutate(d: dict) -> None:
+                drop_param("chs_schema_create", "options")(d)
+                f = _fn_entry(d, "chs_schema_create")
+                f.pop("growable")
+                f["params"].insert(1, {"name": "profile", "kind": "bytes_in", "content": "input:server_profile"})
+                del d["inputs"]["schema_options"]
+
+            _json_edit(w / abi, mutate)
+            _drop_section(w / docs, "input:schema_options")
+
+        plant(
+            "(r1) the positive control: a function not marked growable takes a document of fixed purpose",
+            fixed_purpose,
+            None,
+            (("--major", "2", "--read-prose"), ("--major", "2", "--write"), ("--major", "2", "--check")),
         )
 
         def orphan(w: Path) -> None:
@@ -1079,7 +1171,7 @@ def _selftest_v2() -> list[str]:
             "checks, beside a growable one that takes exactly one",
             not_growable_takes_none,
             None,
-            (("--major", "2", "--write"), ("--major", "2", "--check")),
+            (("--major", "2", "--read-prose"), ("--major", "2", "--write"), ("--major", "2", "--check")),
         )
 
         # (r2) no result schema closes an object.
@@ -1214,6 +1306,150 @@ def _selftest_v2() -> list[str]:
             lambda w: _json_edit(w / abi, lambda d: d["documents"]["batch"]["schema"]["required"].append("rows_lost")),
             "requires 'rows_lost', which no property describes",
         )
+
+        # When a member is there: abi.json's required members, conditions.json
+        # and docs.md cannot disagree, and nothing is left without an answer.
+        cond = v2.conditions_json
+
+        def batch_row(d: dict) -> dict:
+            return d["documents"]["batch"]["schema"]["$defs"]["row"]
+
+        def in_abi(fn):
+            return lambda w: _json_edit(w / abi, fn)
+
+        def in_cond(fn):
+            return lambda w: _json_edit(w / cond, fn)
+
+        def of_row(d: dict) -> dict:
+            return d["objects"]["batch"]["rows[]"]["presence"]
+
+        def loosen_err(d: dict) -> None:
+            rule = next(r for r in batch_row(d)["allOf"] if {"required": ["err"]} in r["oneOf"])
+            rule["oneOf"] = abimodel.byte_rule("err", "_b64", False)["oneOf"]
+
+        for what, mutate, expect in (
+            ("a member required and conditional", in_abi(lambda d: batch_row(d)["required"].append("reason")), "gives it a condition"),
+            ("a required member made optional", in_abi(lambda d: batch_row(d)["required"].remove("input_span")), "does not say when it is there"),
+            ("a byte string's two forms made optional", in_abi(loosen_err), "`err` is not required"),
+            ("a member with no condition", in_cond(lambda d: of_row(d).pop("reason")), "does not say when it is there"),
+            ("a condition for no member", in_cond(lambda d: of_row(d).update(rows_lost="declined")), "which the schema does not have"),
+            ("a member naming no condition", in_cond(lambda d: of_row(d).update(reason="nope")), "`conditions` does not have"),
+            ("a condition nothing uses", in_cond(lambda d: d["conditions"].update(z={"call": "x", "text": "y"})), "nothing uses it"),
+            ("an object that is not there", in_cond(lambda d: d["objects"]["batch"].update({"rowz[]": {}})), "no object is at"),
+            (
+                "a condition on a value the member never holds",
+                in_cond(lambda d: d["conditions"]["refused"]["iff"][0].update({"in": ["refused"]})),
+                "never holds",
+            ),
+            (
+                "a null with no condition",
+                in_cond(lambda d: d["objects"]["batch"]["framing"]["null_when"].pop("container")),
+                "`container` may be null",
+            ),
+            (
+                "a condition for a null the type refuses",
+                in_cond(lambda d: d["objects"]["batch"][""]["null_when"].update(rows="not_observable")),
+                "whose type admits no null",
+            ),
+            ("no conditions.json", lambda w: (w / cond).unlink(), "conditions.json"),
+            (
+                "a claim of presence in the prose",
+                lambda w: _edit(w / docs, "`outcome` is a `row_outcome` value", "`outcome` is always present, a `row_outcome` value"),
+                "say here only what it means",
+            ),
+            *(
+                (
+                    f"a sentence on presence that nobody read: {claim!r} in {section or 'the Preamble'}",
+                    lambda w, claim=claim, section=section: _edit(
+                        w / docs, f"### {section}\n\n" if section else "## Preamble\n\n",
+                        (f"### {section}\n\n" if section else "## Preamble\n\n") + claim + " ",
+                    ),
+                    "compare it with them",
+                )
+                for section, claim in (
+                    ("document:batch", "`rows_cut` is there on every batch."),
+                    ("document:batch", "Every batch has `rows_cut`."),
+                    ("document:batch", "`rows_cut` is always written."),
+                    ("document:batch", "`rows_cut` is required."),
+                    ("document:batch", "`rows_cut` is in every document."),
+                    ("document:batch", "A batch without a filter has no `rows_cut`."),
+                    ("document:batch", "`rows_cut` is missing only without a filter."),
+                    ("document:batch", "A reader can count on `rows_cut`."),
+                    ("chs_preview_batch", "The batch document's `rows_cut` is always present."),
+                    ("refusal_site", "`refused_row` is always present."),
+                    ("input:insert_options", "`cancel` is always present."),
+                    ("input:insert_options", "Every options document has `cancel`."),
+                    ("", "`rows_cut` is always present in a batch."),
+                )
+            ),
+            (
+                "a condition changed under a sentence that names its member",
+                in_cond(
+                    lambda d: d["conditions"]["partitions_counted"].update(text="the library counted the partitions")
+                ),
+                "a sentence about `partition_count`",
+            ),
+            (
+                "a read sentence that is gone",
+                lambda w: _json_edit(w / v2.presence_read_json, lambda d: d.update({"0" * 16: "document:batch: gone"})),
+                "is no sentence of",
+            ),
+            ("no presence-read.json", lambda w: (w / v2.presence_read_json).unlink(), "presence-read.json: unreadable"),
+            (
+                "a changed condition whose tables were not regenerated",
+                in_cond(lambda d: d["conditions"]["wire"].update(text="the format is a text one")),
+                "docs/reference/abi-v2.md: differs",
+            ),
+            (
+                "an `iff`'s value list narrowed, its text kept",
+                in_cond(lambda d: d["conditions"]["refused"]["iff"][0].update({"in": ["rejected"]})),
+                "conditions.refused: the text is",
+            ),
+            (
+                "an `only_if`'s value list narrowed, its text kept",
+                in_cond(lambda d: d["conditions"]["engine"]["only_if"][0].update({"in": ["accepted"]})),
+                "conditions.engine: the text is",
+            ),
+            (
+                "a condition's text changed, its test kept",
+                in_cond(lambda d: d["conditions"]["declined"].update(text="`code` is negative")),
+                "conditions.declined: the text is",
+            ),
+            (
+                "an `iff`'s text that adds a second condition",
+                in_cond(lambda d: d["conditions"]["stored"].update(text="`is_stored` is true and the call asks for it")),
+                "conditions.stored: the text is",
+            ),
+            (
+                "a string test on an integer member",
+                in_cond(lambda d: d["conditions"]["declined"].update(iff=[{"member": "code", "in": ["rejected"]}], text="`code` is `rejected`")),
+                "`code` never holds ['rejected']",
+            ),
+            (
+                "a condition that cites a rule nothing lists",
+                in_cond(lambda d: d["conditions"]["refused"].update(rule="doc.no_such_rule")),
+                "rules: 'doc.no_such_rule' is cited and not listed",
+            ),
+            (
+                "a rule cited in the prose that nothing lists",
+                lambda w: _edit(w / docs, "[`insert.where_block_throw`]", "[`insert.where_block_thrown`]"),
+                "rules: 'insert.where_block_thrown' is cited and not listed",
+            ),
+            ("a listed rule nothing cites", in_cond(lambda d: d["rules"].append("zz.unused")), "nothing cites 'zz.unused'"),
+        ):
+            plant(f"(members) {what}", mutate, expect)
+
+        def reword(w: Path) -> None:
+            in_cond(lambda d: d["conditions"]["wire"].update(text="the format is a text one"))(w)
+
+        before = jcs.fingerprint((pristine / abi).read_bytes())
+        work = Path(tmp) / "reworded"
+        shutil.copytree(pristine, work)
+        reword(work)
+        _run(work, "--major", "2", "--read-prose")
+        rc, log = _run(work, "--major", "2", "--write")
+        if rc or before not in log or "the format is a text one" not in (work / "docs/reference/abi-v2.md").read_text(encoding="utf-8"):
+            fails.append(f"a reworded condition did not reach the tables, or moved the fingerprint:\n{log}")
 
         # (r4) generation 1's published codes keep their names and numbers.
         def renumber(d: dict) -> None:
@@ -1374,6 +1610,7 @@ def _selftest_v2_export_members(model: abimodel.Model) -> list[str]:
         "rows": [],
         "rows_read": 0,
         "rows_skipped": 0,
+        "transformed": [],
         "unsupported_settings": [],
         "unconsumed": [],
         "framing": {"bom_skipped": None, "container": None, "header": None},
@@ -1409,6 +1646,62 @@ def _selftest_v2_export_members(model: abimodel.Model) -> list[str]:
     return fails
 
 
+def _selftest_v2_conditions(model: abimodel.Model) -> list[str]:
+    """conditions.py's reading of a document: every `iff` condition broken in
+    both directions is found, an `only_if` or `call` one never is, and a value a
+    later library adds suspends the test."""
+    schema, facts = model.documents["batch"].schema, model.conditions
+    fails = []
+
+    def doc() -> dict:
+        row = {"outcome": "accepted", "code": 0, "err": "", "input_span": {"off": 0, "len": 1}}
+        row |= {"verdict": "t", "verdict_code": 0, "verdict_err": "", "partition_id": "1"}
+        row |= {"cols": [], "transformed": []}
+        return {
+            "outcome": "accepted",
+            "code": 0,
+            "err": "",
+            "rows": [row],
+            "rows_read": 1,
+            "rows_skipped": 0,
+            "rows_passed": 1,
+            "rows_cut": 0,
+            "unsupported_settings": [],
+            "unconsumed": [],
+            "transformed": [],
+            "framing": {"bom_skipped": None, "container": None, "header": None},
+        }
+
+    def broken(fn) -> list[str]:
+        d = doc()
+        fn(d, d["rows"][0])
+        return conds.violations(d, "batch", schema, facts)
+
+    if abimodel.validate(doc(), schema):
+        fails.append(f"conditions: the sample document is refused: {abimodel.validate(doc(), schema)}")
+    cases = [
+        ("the sample", lambda d, r: None, None),
+        ("a reason on an accepted row", lambda d, r: r.update(reason="x"), "rows[0].reason: there"),
+        ("a decline without its reason", lambda d, r: r.update(code=-2), "rows[0].reason: absent"),
+        ("a filter and a row without its verdict", lambda d, r: r.pop("verdict"), "rows[0].verdict: absent"),
+        ("a verdict and no filter", lambda d, r: (d.pop("rows_passed"), d.pop("rows_cut")), "rows[0].verdict: there"),
+        ("a refusal without its site", lambda d, r: d.update(outcome="rejected", code=1), "$.refused_at: absent"),
+        ("a site without a refusal", lambda d, r: d.update(refused_at="call"), "$.refused_at: there"),
+        ("a row number without a row", lambda d, r: d.update(refused_row=0), "$.refused_row: there"),
+        ("an export without its columns", lambda d, r: d.update(row_spans=[None]), "$.export_columns: absent"),
+        ("a declined export without its id", lambda d, r: d.update(export_declined_b64="eA=="), "$.export_declined_reason: absent"),
+        ("a `d` with ClickHouse's code and no id", lambda d, r: r.update(verdict="d", verdict_code=27), None),
+        ("a `partition_id` on a row the filter cuts", lambda d, r: r.update(verdict="f"), None),
+        ("a missing `partition_count`", lambda d, r: None, None),
+        ("an outcome a later library adds", lambda d, r: d.update(outcome="later", refused_at="call"), None),
+    ]
+    for what, fn, want in cases:
+        got = broken(fn)
+        if bool(got) != bool(want) or (want and not any(want in g for g in got)):
+            fails.append(f"conditions: {what}: expected {want!r}, found {got}")
+    return fails
+
+
 def selftest() -> int:
     fails = _selftest_jcs() + _selftest_validator()
     if not fails:
@@ -1424,7 +1717,8 @@ def selftest() -> int:
         fails += _selftest_v2()
     if not fails:
         try:
-            fails += _selftest_v2_export_members(abimodel.load(ROOT, 2))
+            m2 = abimodel.load(ROOT, 2)
+            fails += _selftest_v2_export_members(m2) + _selftest_v2_conditions(m2)
         except abimodel.ModelError as e:
             fails += [f"the tree's ABI v2 description does not load: {p}" for p in e.problems]
     for f in fails:
@@ -1453,6 +1747,11 @@ def main(argv: list[str]) -> int:
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--write", action="store_true", help="regenerate every output")
     mode.add_argument("--check", action="store_true", help="fail on any drift (CI)")
+    mode.add_argument(
+        "--read-prose",
+        action="store_true",
+        help="print each sentence about a document's member that is new or whose tables changed, with what the tables say, and record it as read",
+    )
     mode.add_argument("--fingerprint", action="store_true", help="print CHS_ABI_FINGERPRINT")
     mode.add_argument(
         "--extract-v0",
@@ -1494,6 +1793,16 @@ def main(argv: list[str]) -> int:
         return 0
     if args.extract_v0:
         extract_v0(ROOT, major)
+        return 0
+    if args.read_prose:
+        if major == 1:
+            ap.error("--read-prose needs --major 2: generation 1 has no tables of presence")
+        try:
+            read_prose(ROOT, major)
+        except abimodel.ModelError as e:
+            for p in e.problems:
+                print(f"gen.py --read-prose: {p}", file=sys.stderr)
+            return 1
         return 0
     if args.fingerprint:
         try:

@@ -35,8 +35,8 @@ use crate::decode;
 use crate::error::{Error, Result};
 use crate::library::Library;
 use crate::options::{
-    ColumnDefault, DeferDefaults, InsertMembers, ParamEncoding, VerdictBasis, byte_values,
-    filter_options, name_object,
+    ColumnDefault, DeferDefaults, InsertMembers, ParamEncoding, byte_values, filter_options,
+    name_object,
 };
 use crate::raw::RawText;
 use crate::result::{BatchResult, FilterResult, InsertResult, RowResult, SchemaDescription};
@@ -99,9 +99,8 @@ pub struct CompileOptions {
     /// The `session_timezone` key, written into the settings verbatim.
     pub session_timezone: Option<String>,
     /// The server to compile on (`chs_schema_create`'s `server`, ABI v2): the
-    /// schema's home zone is the server's `timezone`, the server's `settings`
-    /// layer under the schema's own, and a Replicated engine's ZooKeeper path
-    /// and replica name expand its `macros`. `None` compiles on the image's own
+    /// schema's home zone is the server's `timezone`, and the server's
+    /// `settings` layer under the schema's own. `None` compiles on the image's own
     /// server, exactly as before the server profile existed. A server from
     /// another library is that library's own refusal ([`Error::Usage`]).
     pub server: Option<crate::server::Server>,
@@ -133,7 +132,6 @@ macro_rules! insert_options_document {
                 InsertMembers {
                     insertable_columns: self.insertable_columns.as_deref(),
                     column_defaults: self.column_defaults.as_deref(),
-                    verdict_basis: self.verdict_basis,
                     defer_defaults: self.defer_defaults,
                     memory_limit_bytes: self.memory_limit_bytes,
                     cancel,
@@ -213,8 +211,6 @@ pub struct RowOptions {
     /// overrides. `None` leaves the member out; `Some` of an empty list is sent
     /// as `[]`.
     pub column_defaults: Option<Vec<ColumnDefault>>,
-    /// `insert_options`' `verdict_basis` (ABI v2).
-    pub verdict_basis: Option<VerdictBasis>,
     /// `insert_options`' `defer_defaults` (ABI v2).
     pub defer_defaults: Option<DeferDefaults>,
     /// `insert_options`' `memory_limit_bytes` (ABI v2): a bound, in bytes, on
@@ -255,8 +251,6 @@ pub struct RowsOptions {
     /// overrides. `None` leaves the member out; `Some` of an empty list is sent
     /// as `[]`.
     pub column_defaults: Option<Vec<ColumnDefault>>,
-    /// `insert_options`' `verdict_basis` (ABI v2).
-    pub verdict_basis: Option<VerdictBasis>,
     /// `insert_options`' `defer_defaults` (ABI v2).
     pub defer_defaults: Option<DeferDefaults>,
     /// `insert_options`' `memory_limit_bytes` (ABI v2): a bound, in bytes, on
@@ -324,8 +318,6 @@ pub struct EvalOptions {
     /// overrides. `None` leaves the member out; `Some` of an empty list is sent
     /// as `[]`.
     pub column_defaults: Option<Vec<ColumnDefault>>,
-    /// `insert_options`' `verdict_basis` (ABI v2).
-    pub verdict_basis: Option<VerdictBasis>,
     /// `insert_options`' `defer_defaults` (ABI v2).
     pub defer_defaults: Option<DeferDefaults>,
     /// `insert_options`' `memory_limit_bytes` (ABI v2): a bound, in bytes, on
@@ -369,8 +361,6 @@ pub struct InsertOptions {
     /// overrides. `None` leaves the member out; `Some` of an empty list is sent
     /// as `[]`.
     pub column_defaults: Option<Vec<ColumnDefault>>,
-    /// `insert_options`' `verdict_basis` (ABI v2).
-    pub verdict_basis: Option<VerdictBasis>,
     /// `insert_options`' `defer_defaults` (ABI v2).
     pub defer_defaults: Option<DeferDefaults>,
     /// `insert_options`' `memory_limit_bytes` (ABI v2): a bound, in bytes, on
@@ -506,7 +496,9 @@ impl Schema {
     }
 
     /// Preview a whole body (`chs_preview_batch`), with an attached filter, an
-    /// export and the document groups as the options say.
+    /// export and the document groups as the options say. The verdict is a
+    /// synchronous INSERT's, also when the settings name `async_insert = 1`;
+    /// for a queued INSERT, ask [`Schema::insert`].
     pub fn rows(&self, format: Format, body: &[u8], options: &RowsOptions) -> Result<BatchResult> {
         let settings = settings_object(&options.settings, options.session_timezone.as_deref())?;
         let columns = columns_array(&options.columns)?;
@@ -535,7 +527,9 @@ impl Schema {
         decode::batch(&doc, payload)
     }
 
-    /// Model one synchronous INSERT of a whole body (`chs_preview_insert`) and
+    /// Model one INSERT of a whole body (`chs_preview_insert`), synchronous or,
+    /// from 2.0's library on, through the async insert queue, as the call's
+    /// `async_insert` says, and
     /// return the [`InsertResult`]: the body's outcome and counts, and the
     /// output rows in `out_format` (`None` validates only and outputs
     /// nothing). With a filter in the options, only the rows it passes are
@@ -545,7 +539,7 @@ impl Schema {
     /// internal errors are an [`Error`], as with [`Schema::rows`]. The output
     /// exists only if the whole call succeeds, and an `e` row (one the WHERE
     /// throws on) rejects the whole call with ClickHouse's own code and
-    /// message. The call is synchronous; with [`InsertOptions::cancel`] it can
+    /// message. The call blocks its thread; with [`InsertOptions::cancel`] it can
     /// be canceled from another thread ([`Error::Canceled`], no output).
     pub fn insert(
         &self,
@@ -759,7 +753,6 @@ mod tests {
                         name: b"b".to_vec(),
                         value: b"7".to_vec(),
                     }]),
-                    verdict_basis: Some(VerdictBasis::Export),
                     defer_defaults: Some(DeferDefaults::Server),
                     memory_limit_bytes: Some(4096),
                     insert_options_extra: vec![("x_future".to_string(), "{\"k\":[1]}".to_string())],
@@ -777,7 +770,7 @@ mod tests {
             concat!(
                 r#"{"column_defaults":[{"name":"b","value":"7"}],"defer_defaults":"server","#,
                 r#""insertable_columns":[{"name":"a"}],"memory_limit_bytes":"4096","#,
-                r#""verdict_basis":"export","x_future":{"k":[1]}}"#
+                r#""x_future":{"k":[1]}}"#
             )
         );
         assert_eq!(rows.insert_options_document(None).unwrap(), want);

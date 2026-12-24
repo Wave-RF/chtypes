@@ -143,25 +143,17 @@ export function validateDefaults(defaults: Settings): Readonly<Record<string, Wi
 /**
  * One ClickHouse server, as `chs_server_create` takes it (`input:server_profile`).
  * Every member is optional, and every value is passed through as given: the
- * library validates the zone with DateLUT, each setting with the server's own
- * SET check, and the macros with ClickHouse's own reader.
+ * library validates the zone with DateLUT, and each setting with the server's own
+ * SET check.
  */
 export interface ServerProfile {
   /** The server's zone, the one its `timezone()` returns. Absent or `''` omits it: the server does not describe it, and the image zone applies. */
   readonly timezone?: string | undefined;
   /** What the server's profile applies to every query. Absent omits it (no server settings layer); `{}` is sent as `{}`. A value that is not valid UTF-8 is a `Uint8Array`, sent in the `{"b64": ...}` form. */
   readonly settings?: Settings | undefined;
-  /**
-   * The server's `<macros>`, which a Replicated engine's ZooKeeper path and
-   * replica name expand. ABSENT is not `{}`: absent means the server's macros
-   * are UNKNOWN, and a schema whose engine reads one is declined; present, even
-   * `{}`, is the server's COMPLETE set. A macro's name and value are text: they
-   * have no byte form.
-   */
-  readonly macros?: Readonly<Record<string, string>> | undefined;
 }
 
-/** The profile document: an empty or absent zone, absent settings and absent macros are omitted; a present map is sent as given, `{}` when empty. */
+/** The profile document: an empty or absent zone and absent settings are omitted; present settings are sent as given, `{}` when empty. */
 export function encodeServerProfile(profile: ServerProfile): Buffer {
   const out: Record<string, unknown> = {};
   if (profile.timezone !== undefined && profile.timezone !== '') {
@@ -172,14 +164,6 @@ export function encodeServerProfile(profile: ServerProfile): Buffer {
   if (profile.settings !== undefined) {
     out.settings = wireMap('settings', profile.settings);
   }
-  if (profile.macros !== undefined) {
-    for (const [k, v] of Object.entries(profile.macros)) {
-      if (typeof v !== 'string') throw new TypeError(`chtypes: macros[${JSON.stringify(k)}] must be a string, got ${typeof v}`);
-      if (hasLoneSurrogate(k)) throw usageError(`macros: ${keyName(k)} is not valid UTF-8, and ${NON_UTF8_HINT}`);
-      if (hasLoneSurrogate(v)) throw usageError(`macros: the value for key ${JSON.stringify(k)} is not valid UTF-8, and ${NON_UTF8_HINT}`);
-    }
-    out.macros = { ...profile.macros };
-  }
   return Buffer.from(JSON.stringify(out), 'utf8');
 }
 
@@ -189,15 +173,6 @@ export function encodeServerProfile(profile: ServerProfile): Buffer {
 // when none was set, and validates no member: the library refuses a key it does not
 // know, or a value that is not one of the member's, with CHS_INVALID_ARGUMENT,
 // naming it.
-
-/** `insert_options.verdict_basis`: what row a filter verdict answers for. */
-export const VerdictBasis = {
-  /** The default: the verdict answers for the input row. */
-  Input: 'input',
-  /** The row the export would store. A build that does not implement it declines it. */
-  Export: 'export',
-} as const;
-export type VerdictBasis = (typeof VerdictBasis)[keyof typeof VerdictBasis];
 
 /** `insert_options.defer_defaults`. */
 export const DeferDefaults = {
@@ -212,7 +187,7 @@ export type DeferDefaults = (typeof DeferDefaults)[keyof typeof DeferDefaults];
 export const ParamEncoding = {
   /** The default: ClickHouse's escaped-text reader. */
   Escaped: 'escaped',
-  /** The bytes as the value. A build that does not implement it declines it. */
+  /** The type's whole text form, with no escaping. A value that reads as NULL is declined, and so is the option by a build that does not implement it. */
   Raw: 'raw',
 } as const;
 export type ParamEncoding = (typeof ParamEncoding)[keyof typeof ParamEncoding];
@@ -229,7 +204,6 @@ export interface InsertOptions {
   readonly insertableColumns?: readonly BytesIn[] | undefined;
   /** Per-call DEFAULT overrides. Absent leaves the member out; `[]` is sent as `[]`. */
   readonly columnDefaults?: readonly ColumnDefault[] | undefined;
-  readonly verdictBasis?: VerdictBasis | undefined;
   readonly deferDefaults?: DeferDefaults | undefined;
   /**
    * `insert_options.memory_limit_bytes` (ABI v2): a per-call memory limit in bytes, honored by every call that takes
@@ -332,7 +306,6 @@ export function encodeInsertOptions(o: InsertOptions, cancelId?: string): Buffer
       o.columnDefaults.map((d) => ({ ...nameObject('insert options', d.name), ...byteMember('insert options', 'value', d.value) })),
     );
   }
-  if (o.verdictBasis !== undefined) doc.set('verdict_basis', o.verdictBasis);
   if (o.deferDefaults !== undefined) doc.set('defer_defaults', o.deferDefaults);
   if (o.memoryLimitBytes !== undefined) doc.set('memory_limit_bytes', memoryLimitText(o.memoryLimitBytes));
   if (cancelId !== undefined) doc.set('cancel', cancelId);

@@ -115,7 +115,7 @@ A value whose bytes are not valid UTF-8 is sent in the object form `{"b64": "<st
 | TypeScript | a `Uint8Array` (a `string` holding a lone surrogate has no bytes and is refused, as a key is) |
 | Rust       | bytes: `FilterOptions::default().param("p", vec![0xff])`                                      |
 
-A key that is not valid UTF-8 cannot be carried in any binding (a JSON object has no byte form for a key), and neither can a macro's name or value. Each is refused before any call. See [`limitations.md`](../limitations.md#setting-and-parameter-names-must-be-utf-8).
+A key that is not valid UTF-8 cannot be carried in any binding (a JSON object has no byte form for a key). It is refused before any call. See [`limitations.md`](../limitations.md#setting-and-parameter-names-must-be-utf-8).
 
 ## An unknown name refuses the whole call
 
@@ -152,7 +152,9 @@ Three are **per-process**, settable only through the `defaults` of `setup`:
 | `chtypes_default_eval_cpu_nanos`    | DEFAULT-expression admission time budget, the evaluating thread's CPU time | 1 s     |
 | `chtypes_custom_settings_prefixes`  | mirror the server's own                                                    | `SQL_`  |
 
-On ABI v2 the time budget is CPU time, `chtypes_default_eval_cpu_nanos`. The 1.x name, `chtypes_default_eval_wall_nanos`, counted wall-clock time in the same nanoseconds. On v2 it is refused with `CHS_INVALID_ARGUMENT`, and the message names the new one. `0` disables either budget. A budget is detected, not interrupted: an evaluation that exceeds one is declined, each budget with its own reason id.
+On ABI v2 the time budget is CPU time, `chtypes_default_eval_cpu_nanos`. The 1.x name, `chtypes_default_eval_wall_nanos`, counted wall-clock time in the same nanoseconds. On v2 it is refused with `CHS_INVALID_ARGUMENT`, and the message names the new one. `0` disables either budget. A budget is detected, not interrupted: an evaluation that exceeds one is declined, each budget with its own reason id. Both budgets also bound what compiling a schema or a filter evaluates, a `CHECK` or a filter's constant expressions for example: past one, the compile fails as unsupported. They limit neither how long a compile takes nor how many run at once.
+
+<!-- TODO(2.0.0): confirm this section against the published 2.0.0 build. -->
 
 The functions a DEFAULT expression cannot use at all are listed, with the reason for each, in [`declined-functions.md`](../reference/declined-functions.md).
 

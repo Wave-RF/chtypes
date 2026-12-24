@@ -234,11 +234,10 @@ func TestStubByteCases(t *testing.T) {
 		}
 		one := map[string]string{string(c.Bytes): "1"}
 		_, serverErr := serverProfileJSON(ServerProfile{Settings: one})
-		_, macroErr := serverProfileJSON(ServerProfile{Macros: one})
 		_, settingsErr := schema.CompileFilter("!A:settings", WithSettings(one))
 		_, paramsErr := schema.CompileFilter("!A:query_params", WithFilterParams(one))
 		_, optionErr := schema.CompileFilter("!A:options", WithFilterOption(string(c.Bytes), []byte("1")))
-		for what, err := range map[string]error{"server": serverErr, "macros": macroErr, "settings": settingsErr, "params": paramsErr, "extra": optionErr} {
+		for what, err := range map[string]error{"server": serverErr, "settings": settingsErr, "params": paramsErr, "extra": optionErr} {
 			var misuse *UsageError
 			if !c.UTF8 {
 				if !errors.As(err, &misuse) {
@@ -246,7 +245,7 @@ func TestStubByteCases(t *testing.T) {
 				}
 				continue
 			}
-			if what == "server" || what == "macros" {
+			if what == "server" {
 				if err != nil {
 					t.Errorf("%s: the key %s: %v", what, c.ID, err)
 				}

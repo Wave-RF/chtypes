@@ -29,8 +29,8 @@ use std::path::{Path, PathBuf};
 
 use chtypes::{
     CompileOptions, DefaultKind, Error, EvalOptions, FilterOptions, FilterOutcome, Format,
-    InsertOptions, Library, MergeReason, Outcome, RawText, Reason, RowOptions, RowsOptions,
-    ServerProfile, Source, Status, Verdict,
+    InsertOptions, Library, Outcome, RawText, Reason, RowOptions, RowsOptions, ServerProfile,
+    Source, Status, Verdict,
 };
 use serde_json::Value;
 
@@ -185,27 +185,13 @@ fn r2_unknown_members_are_ignored(dir: &Path, variants: &serde_json::Map<String,
         .expect("framing with a header");
     assert_eq!(header.names.len(), 1, "{b:?}");
     assert_eq!(b.payload.as_deref(), Some(&b"{\"s\":\"abc\"}\n"[..]));
-    // ABI v2's batch members (public issue #544): an unknown member inside either is ignored.
+    // The batch's own settings (public issue #544): an unknown member inside is ignored.
     let settings: Vec<&[u8]> = b
         .unsupported_settings
         .iter()
         .map(|n| n.as_bytes())
         .collect();
     assert_eq!(settings, vec![&b"st"[..]], "{b:?}");
-    assert_eq!(b.at_merge.len(), 1, "{b:?}");
-    let entry = &b.at_merge[0];
-    assert_eq!(entry.reason, MergeReason::TtlColumnReset, "{b:?}");
-    assert_eq!(
-        entry.column.as_ref().map(|c| c.as_bytes()),
-        Some(&b"s"[..]),
-        "{b:?}"
-    );
-    assert_eq!(
-        entry.stored.as_ref().map(|c| c.as_bytes()),
-        Some(&b""[..]),
-        "{b:?}"
-    );
-    assert_eq!(entry.input_rows, Some(vec![0]), "{b:?}");
 
     let filter = schema
         .compile_filter("x > 1", &FilterOptions::default())
@@ -308,7 +294,8 @@ fn r3_unknown_values_are_kept(dir: &Path, variants: &serde_json::Map<String, Val
         "the fallback's lossy fact"
     );
 
-    let r = row("row.verdict");
+    let b = batch("batch.rows.verdict");
+    let r = &b.rows[0];
     assert_eq!(r.verdict, Some(Verdict::Unknown("x".into())), "{r:?}");
     let v = r.verdict.as_ref().expect("a verdict");
     assert!(
@@ -352,31 +339,6 @@ fn r3_unknown_values_are_kept(dir: &Path, variants: &serde_json::Map<String, Val
         b.transformed[0].reason,
         Reason::Unknown("x_future_reason".into()),
         "{b:?}"
-    );
-
-    let b = batch("batch.storage_transforms.reason");
-    assert_eq!(
-        (b.outcome.clone(), b.rows.len()),
-        (Outcome::Accepted, 1),
-        "an unlisted reason in a member this binding does not read must not fail the batch: {b:?}"
-    );
-
-    let b = batch("batch.at_merge.reason");
-    assert_eq!(
-        (b.at_merge.len(), b.outcome.clone(), b.rows.len()),
-        (1, Outcome::Accepted, 1),
-        "{b:?}"
-    );
-    assert_eq!(
-        b.at_merge[0].reason,
-        MergeReason::Unknown("x_future_reason".into()),
-        "{b:?}"
-    );
-    assert!(!b.at_merge[0].reason.is_known(), "{b:?}");
-    assert_eq!(
-        b.at_merge[0].column.as_ref().map(|c| c.as_bytes()),
-        Some(&b"s"[..]),
-        "the entry decodes on: {b:?}"
     );
 
     let b = batch("batch.framing.container");
@@ -554,12 +516,6 @@ fn unknown_decline_ids_reach_the_caller(dir: &Path, variants: &serde_json::Map<S
         .expect("a declined row is a result");
     assert_eq!(r.outcome, Outcome::Unsupported);
     declined("x-future-row", &r.reason, r.err_code, &r.err_msg);
-    declined(
-        "x-future-row-verdict",
-        &r.verdict_reason,
-        r.verdict_code,
-        &r.verdict_err,
-    );
 
     let b = schema
         .rows(

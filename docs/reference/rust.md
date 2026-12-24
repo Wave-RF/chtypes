@@ -33,6 +33,12 @@ Unix only: the loader is `dlopen`. Minimum supported Rust version 1.87. `cargo d
 | use a schema                    | `schema.describe()`, `row`, `rows`, `compile_filter`, `parse_block`                                                                                     |
 | use a filter                    | `filter.rows(format, body, &EvalOptions)`, `filter.eval(&block)`                                                                                        |
 
+The setup's `defaults` also set the evaluation budgets for the whole process: `chtypes_default_eval_memory_bytes` and `chtypes_default_eval_cpu_nanos`. Past one, a schema or a filter isn't created: the compile fails as unsupported ([settings](../guides/settings.md)).
+
+`schema.rows` answers for a synchronous INSERT, also when the settings name `async_insert = 1`. `schema.insert(format, body, out_format, &InsertOptions)` (`chs_preview_insert`) models one INSERT of a whole body, synchronous or, from 2.0's library on, through the async insert queue, as the call's `async_insert` says, and outputs the rows to insert. With `async_insert = 1` the two can then differ: if your server queues the INSERT, ask `schema.insert` ([batches](../guides/batches.md)).
+
+`filter.eval` over a parsed block: each row's evaluation has its own time and memory limit, the call has no limit on its total time and can't be canceled, so a caller that needs a bound passes fewer rows per block.
+
 ## The fetch options
 
 `RegistryOptions::fetch` is a `FetchOptions` carrying everything [`fetch-v1.md`](../guides/fetch-v1.md) configures, each field defaulting to the fetch layer's own default (the environment, then the built-in value): `bases`, `cache_dir`, `system_dirs`, `offline`, `frozen`, `lock_path`, `lock_write`, `update`, `allow_unsigned`, `trusted_keys` and `token`. No field names a platform: a registry opens libraries for this host, and `chtypes fetch --platform` names another.

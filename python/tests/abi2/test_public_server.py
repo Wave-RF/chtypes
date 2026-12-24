@@ -21,6 +21,7 @@ from chtypes import (
     SchemaServer,
     ServerProfile,
     Status,
+    UnsupportedError,
     UsageError,
 )
 from chtypes import _decode as decode
@@ -43,38 +44,25 @@ def _servers(lib) -> int:
         (ServerProfile(timezone="Asia/Tokyo"), b'{"timezone":"Asia/Tokyo"}'),
         (ServerProfile(timezone="UTC", settings=None), b'{"timezone":"UTC"}'),
         (ServerProfile(settings={}), b'{"settings":{}}'),
-        (ServerProfile(macros=None), b"{}"),
-        (ServerProfile(macros={}), b'{"macros":{}}'),
         (
             ServerProfile(
                 timezone="Europe/Berlin",
                 settings={"max_threads": "8"},
-                macros={"shard": "01", "replica": "r1"},
             ),
-            b'{"timezone":"Europe/Berlin","settings":{"max_threads":"8"},'
-            b'"macros":{"shard":"01","replica":"r1"}}',
+            b'{"timezone":"Europe/Berlin","settings":{"max_threads":"8"}}',
         ),
-        # Passed through as given: the library judges the zone, the setting, the macro.
+        # Passed through as given: the library judges the zone and the setting.
         (
             ServerProfile(
                 timezone="Not/AZone",
-                settings={"no_such_setting": "eight"},
-                macros={"": "x", "a.b": "<&>"},
+                settings={"no_such_setting": "<&>"},
             ),
-            b'{"timezone":"Not/AZone","settings":{"no_such_setting":"eight"},'
-            b'"macros":{"":"x","a.b":"<&>"}}',
+            b'{"timezone":"Not/AZone","settings":{"no_such_setting":"<&>"}}',
         ),
     ],
 )
 def test_the_profile_document_byte_for_byte(profile, want) -> None:
     assert server_profile_json(profile) == want
-
-
-def test_absent_macros_is_not_empty_macros() -> None:
-    absent = server_profile_json(ServerProfile(timezone="UTC"))
-    empty = server_profile_json(ServerProfile(timezone="UTC", macros={}))
-    assert absent != empty
-    assert b"macros" not in absent and b'"macros":{}' in empty
 
 
 def test_a_profile_is_a_server_profile_and_maps_strings_to_strings() -> None:
@@ -87,8 +75,15 @@ def test_a_profile_is_a_server_profile_and_maps_strings_to_strings() -> None:
 def test_every_profile_member_is_the_descriptions_document(lib) -> None:
     # The stub's closed-document check, generated from input:server_profile,
     # refuses a key the description does not list.
-    with lib.new_server(ServerProfile(timezone="Asia/Tokyo", settings={"a": "b"}, macros={})):
+    with lib.new_server(ServerProfile(timezone="Asia/Tokyo", settings={"a": "b"})):
         pass
+
+
+def test_a_profile_that_ended_a_process_is_a_decline_with_its_reason(lib) -> None:
+    with pytest.raises(UnsupportedError) as e:
+        lib.new_server(ServerProfile(timezone="!crash-previously"))
+    assert (e.value.reason, e.value.ch_code) == ("vendored-crash-previously", 0)
+    assert _servers(lib) == 0
 
 
 def test_new_server_and_close_twice(lib) -> None:
@@ -110,9 +105,9 @@ def test_options_documents_are_empty(lib, monkeypatch) -> None:
     seen: list[tuple] = []
     real_create, real_schema = lib._api.server_create, lib._api.schema_create
 
-    def spy_server(profile, options):
-        seen.append(("server", profile, options))
-        return real_create(profile, options)
+    def spy_server(profile):
+        seen.append(("server", profile))
+        return real_create(profile)
 
     def spy_schema(server, create_table, settings, options):
         seen.append(("schema", server is not None, options))
@@ -122,7 +117,7 @@ def test_options_documents_are_empty(lib, monkeypatch) -> None:
     monkeypatch.setattr(lib._api, "schema_create", spy_schema)
     with lib.new_server(ServerProfile(timezone="UTC")) as srv:
         lib.compile_table(CREATE, server=srv).close()
-    assert seen == [("server", b'{"timezone":"UTC"}', None), ("schema", True, None)]
+    assert seen == [("server", b'{"timezone":"UTC"}'), ("schema", True, None)]
 
 
 def test_compile_on_a_server_passes_a_non_null_server_to_the_library(lib) -> None:
@@ -239,17 +234,16 @@ def test_the_stubs_own_description_carries_no_server(lib) -> None:
     assert d.server is None and d.replicated is None
 
 
-def test_the_server_member_decodes_with_macros_absent_or_present() -> None:
+def test_the_server_member_decodes() -> None:
     d = _describe(server={"timezone": "UTC", "settings": {}})
-    assert d.server == SchemaServer(timezone="UTC", settings={}, macros=None)
-    d = _describe(server={"timezone": "Asia/Tokyo", "settings": {"max_threads": "8"}, "macros": {}})
-    assert d.server == SchemaServer("Asia/Tokyo", {"max_threads": "8"}, {})
-    assert d.server.macros is not None and len(d.server.macros) == 0  # {} is not absent
+    assert d.server == SchemaServer(timezone="UTC", settings={})
+    d = _describe(server={"timezone": "Asia/Tokyo", "settings": {"max_threads": "8"}})
+    assert d.server == SchemaServer("Asia/Tokyo", {"max_threads": "8"})
 
 
-def test_macros_a_replicated_path_and_unknown_members() -> None:
+def test_a_replicated_path_and_unknown_members() -> None:
     d = _describe(
-        server={"timezone": "UTC", "settings": {}, "macros": {"shard": "01"}, "x_future": 1},
+        server={"timezone": "UTC", "settings": {"a": "b"}, "x_future": 1},
         replicated={
             "zookeeper_path": "/clickhouse/tables/01/db/t",
             "replica_name_b64": "/3Ix",
@@ -257,7 +251,7 @@ def test_macros_a_replicated_path_and_unknown_members() -> None:
         },
         x_future_top=[1],
     )
-    assert d.server.macros == {"shard": "01"}
+    assert d.server.settings == {"a": "b"}
     assert d.replicated == SchemaReplicated(b"/clickhouse/tables/01/db/t", b"\xffr1")
 
 
@@ -266,7 +260,6 @@ def test_macros_a_replicated_path_and_unknown_members() -> None:
     [
         {"server": "UTC"},
         {"server": {"timezone": "UTC", "settings": {"max_threads": 8}}},
-        {"server": {"timezone": "UTC", "settings": {}, "macros": []}},
         {"server": {"timezone": 1, "settings": {}}},
         {"replicated": {"zookeeper_path": "/a", "zookeeper_path_b64": "L2E=", "replica_name": "r"}},
         {"replicated": {"zookeeper_path": "/a", "replica_name_b64": "*"}},
@@ -351,9 +344,7 @@ def test_filter_declined_settings_without_a_server_and_the_removed_server_list()
             "filter_declined_settings": [{"name": "final", "tier": "result-content"}],
         },
     )
-    assert d.filter_declined_settings == () and d.server == SchemaServer(
-        "UTC", {"final": "1"}, None
-    )
+    assert d.filter_declined_settings == () and d.server == SchemaServer("UTC", {"final": "1"})
 
 
 @pytest.mark.parametrize(

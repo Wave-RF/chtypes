@@ -23,6 +23,7 @@ import type { BatchResult, InsertResult } from '../../src/documents.js';
 
 export const RULES = [
   'e_row_rejects',
+  'where_block_throw',
   'export_decline_is_call_decline',
   'shared_members',
   'counts',
@@ -35,6 +36,12 @@ export const RULES = [
 ] as const;
 export const EXCEPTIONS = ['generator_draw'] as const;
 
+/** A case's `facts`: one thing about the server that neither document says. */
+export interface ProjectionFacts {
+  readonly site_without_filter?: string;
+  readonly block_throw?: { readonly code: number; readonly err: string };
+}
+
 export type ProjectionVerdict =
   | { readonly kind: 'equal' }
   | { readonly kind: 'exception'; readonly name: (typeof EXCEPTIONS)[number] }
@@ -46,6 +53,11 @@ const violates = (rule: (typeof RULES)[number]): ProjectionVerdict => ({ kind: '
 // ClickHouse's own row-reader suffix: a colon, a space, `(at row N)` and a line feed. Matched on latin1
 // text with no trimming, and `$` without the m flag matches only at the very end in JavaScript.
 const SUFFIX = /^: \(at row [0-9]+\)\n$/;
+
+/** A present, empty map (the document's `{}`), never `undefined`. */
+function isEmptyMap(m: ReadonlyMap<string, number> | undefined): boolean {
+  return m !== undefined && m.size === 0;
+}
 
 function buffersEqual(a: readonly Buffer[], b: readonly Buffer[]): boolean {
   return a.length === b.length && a.every((x, i) => x.equals(b[i] as Buffer));
@@ -76,31 +88,41 @@ export function projectionVerdict(
   exp: Buffer | undefined,
   outputFormat: string,
   rawInsert: Record<string, unknown>,
+  facts: ProjectionFacts = {},
 ): ProjectionVerdict {
   const rows = batch.rows;
   const verdicts = rows.map((r) => r.verdict);
   const filtered = rows.length > 0 && verdicts.every((v) => v !== undefined);
 
-  // e_row_rejects
-  if (batch.outcome === 'accepted' && verdicts.includes('e')) {
-    const first = rows[verdicts.indexOf('e')];
-    if (
-      !(
-        first !== undefined &&
-        ins.outcome === 'rejected' &&
-        ins.errCode === first.verdictCode &&
-        ins.errMsg.equals(first.verdictErr) &&
-        ins.refusedAt === 'row' &&
-        ins.rowsPassed === 0 &&
-        ins.rowsCut === 0 &&
-        ins.rowsUndecided === 0 &&
-        ins.rowsRead === batch.rowsRead &&
-        out === undefined
-      )
-    ) {
-      return violates('e_row_rejects');
-    }
-    return EQUAL;
+  // partition_count is 0 on a rejected insert when the batch carries it.
+  const wantPartitions = batch.partitionCount !== undefined && ins.outcome === 'rejected' ? 0 : batch.partitionCount;
+  const partitionsOk = ins.partitionCount === wantPartitions;
+
+  // e_row_rejects, where_block_throw: the call is rejected with the throw's own
+  // code and err, and carries no row's result.
+  const accepted = batch.outcome === 'accepted';
+  const first = accepted ? rows[verdicts.indexOf('e')] : undefined;
+  const thrown =
+    facts.block_throw !== undefined
+      ? { rule: 'where_block_throw' as const, code: facts.block_throw.code, err: Buffer.from(facts.block_throw.err) }
+      : first !== undefined
+        ? { rule: 'e_row_rejects' as const, code: first.verdictCode, err: first.verdictErr }
+        : undefined;
+  if (thrown !== undefined) {
+    const ok =
+      ins.outcome === 'rejected' &&
+      ins.errCode === thrown.code &&
+      ins.errMsg.equals(thrown.err ?? Buffer.alloc(0)) &&
+      ins.refusedAt === (facts.site_without_filter ?? 'where') &&
+      ins.refusedRow === (ins.refusedAt === 'row' ? verdicts.indexOf('e') : undefined) &&
+      ins.rowsPassed === 0 &&
+      ins.rowsCut === 0 &&
+      ins.rowsUndecided === 0 &&
+      isEmptyMap(ins.rowsUndecidedReasons) &&
+      (thrown.rule !== 'e_row_rejects' || ins.rowsRead === batch.rowsRead) &&
+      partitionsOk &&
+      out === undefined;
+    return ok ? EQUAL : violates(thrown.rule);
   }
 
   // export_decline_is_call_decline: a declined export of an accepted batch is the insert's whole-call decline.
@@ -115,7 +137,7 @@ export function projectionVerdict(
         ins.exportColumns === undefined &&
         out === undefined &&
         ins.errMsg.equals(batch.exportDeclined) &&
-        (!filtered || (ins.rowsPassed === 0 && ins.rowsCut === 0 && ins.rowsUndecided === 0))
+        (!filtered || (ins.rowsPassed === 0 && ins.rowsCut === 0 && ins.rowsUndecided === 0 && isEmptyMap(ins.rowsUndecidedReasons)))
       )
     ) {
       return violates('export_decline_is_call_decline');
@@ -130,12 +152,12 @@ export function projectionVerdict(
   const batchCut = filtered ? batch.rowsCut : undefined;
   if (
     !(
-      (declined || (batch.outcome === ins.outcome && batch.errCode === ins.errCode && batch.reason === ins.reason && batch.refusedAt === ins.refusedAt)) &&
+      (declined || (batch.outcome === ins.outcome && batch.errCode === ins.errCode && batch.reason === ins.reason && batch.refusedAt === ins.refusedAt && batch.refusedRow === ins.refusedRow)) &&
       batch.rowsRead === ins.rowsRead &&
       batch.rowsSkipped === ins.rowsSkipped &&
       buffersEqual(batch.unsupportedSettings, ins.unsupportedSettings) &&
       isDeepStrictEqual(batch.framing, ins.framing) &&
-      batch.partitionCount === ins.partitionCount &&
+      partitionsOk &&
       (declined || optBuffersEqual(batch.exportColumns, ins.exportColumns)) &&
       (declined || (batchPassed === ins.rowsPassed && batchCut === ins.rowsCut))
     )
@@ -146,12 +168,37 @@ export function projectionVerdict(
   // counts
   const t = verdicts.filter((v) => v === 't').length;
   const f = verdicts.filter((v) => v === 'f').length;
-  const d = verdicts.filter((v) => v === 'd').length;
+  // The d rows are the accepted rows whose verdict is d, counted by verdict_reason (a record skipped under
+  // the error allowance is in rows_skipped only).
+  const dRows = rows.filter((r) => r.verdict === 'd' && r.outcome === 'accepted');
+  const d = dRows.length;
   if (filtered) {
     const good = batch.outcome === 'accepted' ? batch.rowsPassed === t && batch.rowsCut === f + d : batch.rowsPassed === 0 && batch.rowsCut === 0;
     const want = ins.outcome === 'accepted' ? [t, f + d, d] : [0, 0, 0];
-    if (!(good && ins.rowsPassed === want[0] && ins.rowsCut === want[1] && ins.rowsUndecided === want[2])) return violates('counts');
-  } else if (ins.rowsPassed !== undefined || ins.rowsCut !== undefined || ins.rowsUndecided !== undefined) {
+    const wantReasons = new Map<string, number>();
+    if (ins.outcome === 'accepted') {
+      for (const r of dRows) {
+        const k = r.verdictReason ?? '';
+        wantReasons.set(k, (wantReasons.get(k) ?? 0) + 1);
+      }
+    }
+    const got = ins.rowsUndecidedReasons;
+    const sum = got === undefined ? 0 : [...got.values()].reduce((a, b) => a + b, 0);
+    if (
+      !(
+        good &&
+        ins.rowsPassed === want[0] &&
+        ins.rowsCut === want[1] &&
+        ins.rowsUndecided === want[2] &&
+        got !== undefined &&
+        got.size === wantReasons.size &&
+        [...wantReasons].every(([k, n]) => got.get(k) === n) &&
+        sum === ins.rowsUndecided
+      )
+    ) {
+      return violates('counts');
+    }
+  } else if (ins.rowsPassed !== undefined || ins.rowsCut !== undefined || ins.rowsUndecided !== undefined || ins.rowsUndecidedReasons !== undefined) {
     return violates('counts');
   }
 

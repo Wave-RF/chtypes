@@ -421,7 +421,9 @@ class Sampler:
         if kind == "integer":
             return 100 + self.n, 100 + self.n
         if kind == "object":
-            text = {f"k{self.n}": f"{name}-{self.n}"}
+            of = schema.get("additionalProperties")
+            count = isinstance(of, dict) and of.get("type") == "integer"
+            text = {f"k{self.n}": 100 + self.n if count else f"{name}-{self.n}"}
             return text, text
         text = f"{name}-{self.n}"
         if name.endswith(B64):  # the caller encodes it
@@ -458,6 +460,15 @@ class Sampler:
             if name:
                 want[name] = canon
         self.facts(owner, obj, doc, want)
+        if doc.get("is_stored") is False and owner == "Value":
+            # An entry that is not stored shows no value and no NULL. A library
+            # built before that rule still writes them, so both shapes are here.
+            for field in NO_VALUE:
+                want.pop(field, None)
+            if spin >= len(obj["properties"]["src"]["enum"]):
+                for key in ("stored", "stored_b64", "value_b64"):
+                    doc.pop(key, None)
+                doc["null"] = False
         return doc, want
 
     def member(self, key, sub, defs, child, raw, only_bool, spin):
@@ -500,19 +511,17 @@ class Sampler:
         return w, c
 
     def other_facts(self, shape: dict, n: int) -> list[int]:
-        """For each boolean fact of a vocabulary the entries carry, the `spin` of
-        a value whose fact is not the one the first `n` entries all have."""
+        """The `spin` of every further value of a vocabulary the entries carry
+        that has a boolean fact, twice: each binding keeps its own table of the
+        facts, so each value is sampled, and in both shapes (`entry`)."""
         out = []
         for sub in members(shape).values():
             vocab = self.abi["enums"].get(sub.get("vocabulary", ""), {})
             for fact, kind in vocab.get("fields", {}).items():
                 if kind != "boolean":
                     continue
-                by_value = {v["value"]: v[fact] for v in vocab["values"]}
-                each = [by_value[x] for x in sub["enum"] if x not in ("", None)]
-                sampled = {each[i % len(each)] for i in range(n)}
-                out += [each.index(b) for b in (False, True) if b in each and b not in sampled]
-        return out
+                out += range(n, 2 * sum(x not in ("", None) for x in sub["enum"]))
+        return sorted(set(out))
 
     def facts(self, owner, obj, doc, want) -> None:
         """A derived field's value: the vocabulary's fact, from the description."""
@@ -525,6 +534,9 @@ class Sampler:
                     if f in members(obj):
                         doc[f] = row[f]
 
+
+# The fields of a Value that an entry which is not stored leaves empty.
+NO_VALUE = ("text", "null", "value")
 
 # Members the description keeps apart in its words and not in its schema
 # (docs.md, "The export"): the columns come with the row map, the reason with the
@@ -680,8 +692,6 @@ def selftest() -> int:
         for name in names:
             if name is None and not members(d["schema"]):
                 continue
-            if name == "storage_transform":  # listed whole by the member that holds it
-                continue
 
             def edit(a, doc=doc, name=name):
                 s = (a["build_info"] if doc == "build_info" else a["documents"][doc])["schema"]
@@ -698,9 +708,9 @@ def selftest() -> int:
     # A member removed from the description that the page still reads.
     expect("a removed function", "function chs_back_quote: the page names it",
            planted(lambda a: a["functions"].remove(next(f for f in a["functions"] if f["name"] == "chs_back_quote"))))
-    expect("a removed option", "option insert_options.verdict_basis: §2 names it",
-           planted(lambda a: a["inputs"]["insert_options"]["schema"]["properties"].pop("verdict_basis")))
-    expect("a removed vocabulary", "vocabulary merge_reason: §3 names it", planted(lambda a: a["enums"].pop("merge_reason")))
+    expect("a removed option", "option insert_options.defer_defaults: §2 names it",
+           planted(lambda a: a["inputs"]["insert_options"]["schema"]["properties"].pop("defer_defaults")))
+    expect("a removed vocabulary", "vocabulary transform_reason: §3 names it", planted(lambda a: a["enums"].pop("transform_reason")))
 
     def drop(a, doc, name, key):
         for d in a["documents"].values():
@@ -742,6 +752,14 @@ def selftest() -> int:
             failures.append(f"{t}.{f} sampled as true only was not reported")
         else:
             fired += 1
+    cols = [(d, w) for doc in fixture["documents"] if doc["document"] == "row" for d, w in zip(doc["doc"]["cols"], doc["want"]["columns"], strict=True)]
+    for v in abi["enums"]["value_src"]["values"]:
+        if not any(d["src"] == v["value"] and d["is_stored"] is v["is_stored"] for d, _ in cols):
+            failures.append(f"no sample of value_src {v['value']}")
+        if not v["is_stored"] and {"stored" in d for d, _ in cols if d["src"] == v["value"]} != {True, False}:
+            failures.append(f"value_src {v['value']} is not sampled in both shapes")
+    if any(not d["is_stored"] and set(NO_VALUE) & set(w) for d, w in cols):
+        failures.append("an entry that is not stored wants a value")
     if render(fixture) == render(build_fixture(planted(lambda a: a["documents"]["filter_result"]["schema"]["properties"]
                                                        .update(rows_read={"type": "integer", "const": 7})), read_page(text))):
         failures.append("a changed description left the fixture unchanged")

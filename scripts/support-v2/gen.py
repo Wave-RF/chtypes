@@ -1004,6 +1004,11 @@ def render(ctx: Context) -> str:
         "platforms there are. Until there are macOS builds, run your program in a Linux container: "
         "[`install.md`](install.md#on-a-mac) has the command for each language.",
         "",
+    ]
+    if not ctx.production:
+        # Goes when macOS is back in PLATFORMS (scripts/release-channel.sh).
+        out += ["macOS has no 2.0 development build for now.", ""]
+    out += [
         "A host on any other platform gets `CHTYPES_ARTIFACT_UNPUBLISHED` from a fetch, naming "
         "what the registry does offer. On Linux the library needs a glibc at or above the "
         "floor its own build records, carried in its signed statement and checked by the "
@@ -2091,6 +2096,11 @@ def _selftest() -> int:
         "has the command for each language.\n\n"
     )
     check(page.count(linux_first) == prod_page.count(linux_first) == 1, "the page says that 2.0 is Linux only at first")
+    no_macos_dev = "\n\nmacOS has no 2.0 development build for now.\n\n"
+    check(
+        page.count(no_macos_dev) == 1 and "development build" not in prod_page,
+        "the dev channel's page says that macOS has no development build, and production's says nothing of one",
+    )
     prose = row_re.sub("", page + prod_page).replace(said, "")
     # A binding's own row states its toolchain: `22.21` there is Node's. So an old
     # line, or `26.x`, is looked for everywhere but in those rows.

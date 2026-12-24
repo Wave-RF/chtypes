@@ -19,7 +19,7 @@ The four are **peers** under the abstract `CallError`: a decline never satisfies
 
 ## Setup, registry and library
 
-- `setup({ timezone?, defaults? })` records the image zone and the default settings once, before the first open. A second call with the same values is a no-op; a different one is a `UsageError`. It is per isolate: every worker thread calls it identically.
+- `setup({ timezone?, defaults? })` records the image zone and the default settings once, before the first open. A second call with the same values is a no-op; a different one is a `UsageError`. It is per isolate. The `defaults` also set the evaluation budgets for the whole process: `chtypes_default_eval_memory_bytes` and `chtypes_default_eval_cpu_nanos`. Past one, a schema or a filter isn't created: the compile fails as unsupported ([settings](../guides/settings.md)).
 - `await Registry.open({ fetch?, autofetch?, preload? })` constructs a registry. It opens nothing except each `preload` request. `autofetch` defaults to `CHTYPES_AUTOFETCH`. There is no `close`: a registry owns nothing.
 - `await registry.for(request)` returns the `Library` for a request (two, three or four parts, no `v` prefix and no channel suffix). It resolves against the installed set without the network, and fetches only with `autofetch` on. The same request returns the same `Library` for the registry's life.
 - `await registry.fetch(request)` installs the build a request names without opening it, as `chtypes fetch` does, and returns its `Resolved`: no image is loaded and no `setup` is needed, and a concurrent `registry.for` of the request shares the one fetch (#492).
@@ -32,9 +32,11 @@ The four are **peers** under the abstract `CallError`: a decline never satisfies
 ## Schema, Filter and Block
 
 - `schema.describe()` returns the compiled columns. `schema.row(format, body, options?)` answers one row and `schema.rows(format, body, options?)` a whole body, with `RowOptions { settings?, sessionTimezone?, columns? }` and `RowsOptions` adding `rowFilter?`, `exportFormat?` and `docFlags?`.
-- `schema.compileFilter(expr, { params?, settings?, sessionTimezone? })` returns a `Filter`; `filter.rows(format, body, options?)` evaluates over a body and `filter.eval(block)` over a parsed one. `schema.parseBlock(format, body, options?)` returns a `Block`.
+- `schema.compileFilter(expr, { params?, settings?, sessionTimezone? })` returns a `Filter`; `filter.rows(format, body, options?)` evaluates over a body and `filter.eval(block)` over a parsed one. `schema.parseBlock(format, body, options?)` returns a `Block`. In `filter.eval`, each row's evaluation has its own time and memory limit, the call has no limit on its total time and can't be canceled, so a caller that needs a bound passes fewer rows per block.
 - `close()` on a `Schema`, `Filter` or `Block` is idempotent and any order is safe. `Symbol.dispose` is also defined, but **`using` is a syntax error on Node 22**, so portable code calls `close()`. An abandoned handle is freed by its finalizer.
 - Using a closed object is a `UsageError`. The per-call zone is the `session_timezone` key of `settings` and nothing more; passing both spellings is a `UsageError`.
+
+`schema.rows` answers for a synchronous INSERT, also when the settings name `async_insert = 1`. `schema.insert(format, body, outFormat, options?)` (`chs_preview_insert`) models one INSERT of a whole body, synchronous or, from 2.0's library on, through the async insert queue, as the call's `async_insert` says, and outputs the rows to insert. With `async_insert = 1` the two can then differ: if your server queues the INSERT, ask `schema.insert` ([batches](../guides/batches.md)). `insertAsync` is the same call off the event loop, not the queue.
 
 ## Cancellation
 

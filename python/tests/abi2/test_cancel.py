@@ -248,7 +248,7 @@ def test_an_extra_member_named_cancel_is_refused_on_a_cancelable_call(lib, handl
         handles[name](BLOCK, cancel=tok, **{extra: {"cancel": '"c0000000000000000"'}})
     assert _live_cancel(lib) == 0
     # The same call with another extra member is made, and is canceled.
-    other = {"posture": '"load"'} if name == "compile_table" else {"verdict_basis": '"export"'}
+    other = {"posture": '"load"'} if name == "compile_table" else {"defer_defaults": '"server"'}
     worker = _Worker(lambda: handles[name](BLOCK, cancel=tok, **{extra: other}))
     worker.start()
     _wait_inflight(lib, 1)
@@ -264,12 +264,12 @@ def test_the_cancel_id_joins_the_other_options(lib, monkeypatch) -> None:
         schema.row(
             Format.CSV,
             b"1",
-            verdict_basis="export",
-            insert_options_extra={"defer_defaults": '"server"'},
+            defer_defaults="server",
+            insert_options_extra={"insertable_columns": '["a"]'},
             cancel=CancelToken(),
         )
     opts = json.loads(rows[0][-1])
-    assert opts["verdict_basis"] == "export" and opts["defer_defaults"] == "server"
+    assert opts["defer_defaults"] == "server" and opts["insertable_columns"] == ["a"]
     assert re.fullmatch("c[0-9a-f]{16}", opts["cancel"])
     sopts = json.loads(schemas[0][-1])
     assert sopts["posture"] == "load" and re.fullmatch("c[0-9a-f]{16}", sopts["cancel"])

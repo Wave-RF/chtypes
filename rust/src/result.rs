@@ -20,8 +20,8 @@
 use std::collections::BTreeMap;
 
 use crate::abi2::vocab_gen::{
-    DeclinedLayer, DeclinedTier, DefaultKind, DefaultSupport, FilterOutcome, MergeReason, Outcome,
-    Posture, Reason, RefusalSite, Source, Verdict,
+    DeclinedLayer, DeclinedTier, DefaultKind, DefaultSupport, FilterOutcome, Outcome, Posture,
+    Reason, RefusalSite, Source, Verdict,
 };
 use crate::raw::RawText;
 
@@ -93,7 +93,8 @@ pub struct Transform {
     /// The description's `lossy` fact for [`Transform::reason`]; an unknown
     /// reason reports its fallback's, lossy.
     pub lossy: bool,
-    /// The row's index in the body; 0 in a single-row result.
+    /// The row's index in the body, in a [`BatchResult`]'s own list; 0 in a
+    /// [`RowResult`]'s, which is that row's.
     pub row: u64,
 }
 
@@ -125,32 +126,6 @@ pub struct EngineCell {
     /// The raw bytes of a scalar `String` or `FixedString` value (from
     /// `value_b64`); `None` otherwise.
     pub value: Option<RawText>,
-}
-
-/// One thing an `OPTIMIZE TABLE ... FINAL` of the part the `INSERT` writes would
-/// do to one of its rows, at the call's clock instant: an entry of the batch's
-/// `at_merge` list (ABI v2). [`BatchResult::engine_rows`] stays exactly what the
-/// `INSERT` writer produces, so the two never contradict each other.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct AtMergeEntry {
-    /// Indexes [`BatchResult::engine_rows`]: the part's row, not the input
-    /// body's (`part_row`).
-    pub part_row: u64,
-    /// A `merge_reason` value. One the description does not list is
-    /// [`MergeReason::Unknown`] (rule r3).
-    pub reason: MergeReason,
-    /// The column a `ttl_column_reset` resets (from `column` or `column_b64`);
-    /// `None` when the entry names none.
-    pub column: Option<RawText>,
-    /// The column's value after the reset (from `stored` or `stored_b64`);
-    /// `None` when the document carries none, which it omits when the column's
-    /// DEFAULT reads the clock or a generator and the value is decided at the
-    /// merge.
-    pub stored: Option<RawText>,
-    /// The input rows, each by its index in the body, that formed the part's
-    /// row; `None` when the document carries none.
-    pub input_rows: Option<Vec<u64>>,
 }
 
 /// A row document, from `chs_preview_row`, and each entry of a batch's `rows`.
@@ -193,7 +168,8 @@ pub struct RowResult {
     pub verdict_reason: Option<String>,
     /// The filter's message for this row.
     pub verdict_err: RawText,
-    /// The row's partition id, when the schema has a partition key.
+    /// The row's partition id, when the schema has a partition key; `None` on a
+    /// row an attached filter cuts or does not decide.
     pub partition_id: Option<RawText>,
     /// The bytes of the input the reader consumed for this record.
     pub input_span: Option<Span>,
@@ -251,20 +227,16 @@ pub struct BatchResult {
     pub rows_read: u64,
     /// Rows the reader skipped under error recovery.
     pub rows_skipped: u64,
-    /// Every transformation in the batch with its `row`, storage transforms
-    /// (TTL) included, as the library lists them.
+    /// Every transformation in the batch with its `row`, as the library
+    /// lists them.
     pub transformed: Vec<Transform>,
     /// The call's own settings the library declined, from the batch's
     /// top-level `unsupported_settings` (name objects), as bytes (ABI v2).
     /// Empty when it names none.
     pub unsupported_settings: Vec<RawText>,
     /// Each stored row after the engine's insert-time merge: a list of cells.
+    /// `None` on an accepted batch with an undecided row.
     pub engine_rows: Option<Vec<Vec<EngineCell>>>,
-    /// What an `OPTIMIZE TABLE ... FINAL` of the part would do to its rows, at
-    /// least: a later background merge can remove more as more rows expire, and
-    /// a row both removed and reset lists only `ttl_delete` (ABI v2). Empty
-    /// when the document carries none.
-    pub at_merge: Vec<AtMergeEntry>,
     /// The export bytes: present only for an export that ran (possibly empty);
     /// `None` when none was asked for or it was declined ([`BatchResult::export_declined`]).
     pub payload: Option<Vec<u8>>,
@@ -289,7 +261,8 @@ pub struct BatchResult {
     pub rows_passed: u64,
     /// Rows an attached filter cut.
     pub rows_cut: u64,
-    /// How many distinct partitions the batch touched.
+    /// How many distinct partitions the kept rows span; `None` when they were
+    /// not counted, which never means one partition or none.
     pub partition_count: Option<u64>,
     /// The byte ranges the reader's error recovery skipped. It does not account
     /// for every record: a skipped row's `input_span` can cover more than one
@@ -322,8 +295,14 @@ pub struct InsertResult {
     /// [`InsertResult::err_code`] is `CHS_CODE_DECLINED` (-2). ASCII.
     pub reason: Option<String>,
     /// Where a refusal or decline sits (`refused_at`), present whenever the
-    /// outcome is not accepted. The document has no `refused_row`.
+    /// outcome is not accepted. An `e` row,
+    /// one the filter threw on, fails the call at
+    /// [`RefusalSite::Where`], a site no other result carries: the code alone
+    /// cannot tell it from a parse error.
     pub refused_at: Option<RefusalSite>,
+    /// The refused row's place in the body (`refused_row`), counted from 0, the
+    /// skipped rows included; `None` at every site but [`RefusalSite::Row`].
+    pub refused_row: Option<u64>,
     /// Rows the reader read.
     pub rows_read: u64,
     /// Rows the reader skipped under error recovery.
@@ -335,15 +314,25 @@ pub struct InsertResult {
     /// attached.
     pub rows_cut: Option<u64>,
     /// The `d` rows, those the library declined to evaluate the WHERE for
-    /// (counted inside [`InsertResult::rows_cut`]); `None` with no filter
+    /// (counted inside [`InsertResult::rows_cut`], and by reason in
+    /// [`InsertResult::rows_undecided_reasons`]); `None` with no filter
     /// attached.
     pub rows_undecided: Option<u64>,
+    /// The [`InsertResult::rows_undecided`] rows counted by the catalog id of
+    /// each row's reason (the id the batch writes as the row's
+    /// `verdict_reason`): each count at least 1, the counts summing to
+    /// `rows_undecided`. `None` with no filter attached; `Some` of an empty map
+    /// when a filter is attached and no row is undecided, and for every outcome
+    /// but accepted. It lets a caller of this call alone tell why rows were
+    /// withheld.
+    pub rows_undecided_reasons: Option<BTreeMap<String, u64>>,
     /// The call's own settings the library declined (name objects), as bytes.
     /// Empty when it names none.
     pub unsupported_settings: Vec<RawText>,
     /// What the reader decided about the body's framing.
     pub framing: Option<Framing>,
-    /// How many distinct partitions the body touched.
+    /// 0 on a rejected call whose batch document carries one, and otherwise the
+    /// batch's: `None` when nothing was counted.
     pub partition_count: Option<u64>,
     /// The output's one column list (`export_columns`, name objects); `None`
     /// when the document carries none.
@@ -415,15 +404,15 @@ pub struct Column {
     pub default_kind: DefaultKind,
     /// The DEFAULT expression; empty when there is none.
     pub default_expr: RawText,
-    /// What a build does with the column's DEFAULT (`default_support`).
-    /// Reserved: `None` while the library does not write it.
+    /// What this build does with the column's expression (`default_support`):
+    /// `None` on a column without one, and from a library that reports none. It
+    /// describes the column, not every body: a `Computed` column can still make
+    /// a row fail or be declined.
     pub default_support: Option<DefaultSupport>,
-    /// The catalog id behind [`Column::default_support`]
-    /// (`default_support_reason`). ASCII. Reserved.
+    /// The catalog id of why the expression is not evaluated
+    /// (`default_support_reason`), beside `Deferred` and `Declined`; `None`
+    /// otherwise. A declined body may carry a different id. ASCII.
     pub default_support_reason: Option<String>,
-    /// The columns the DEFAULT expression reads (`reads`, name objects).
-    /// Reserved: `None` while the library does not write it.
-    pub reads: Option<Vec<RawText>>,
 }
 
 /// A schema's columns, from `chs_schema_describe`.
@@ -466,10 +455,6 @@ pub struct SchemaServer {
     /// A value is bytes: one that is not valid UTF-8 comes back from its
     /// `{"b64": ...}` form as exactly those bytes.
     pub settings: BTreeMap<String, RawText>,
-    /// The server's macro set: `None` exactly when the profile carried no
-    /// macros (unknown), and `Some`, even of an empty map, when it did (the
-    /// complete set).
-    pub macros: Option<BTreeMap<String, String>>,
 }
 
 /// One setting the schema compiles under that this build's filters do not

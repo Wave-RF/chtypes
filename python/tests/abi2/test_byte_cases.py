@@ -184,7 +184,6 @@ def test_a_key_that_is_not_utf8_is_a_usage_error(lib, name: str, raw: bytes, utf
     }
     encoded: dict[str, Callable[[], object]] = {
         "server": lambda: encode.server_profile_json(ServerProfile(settings={key: "1"})),
-        "macros": lambda: encode.server_profile_json(ServerProfile(macros={key: "1"})),
         "defaults": lambda: encode.string_map_json({key: "1"}, "defaults"),
     }
     if not utf8:

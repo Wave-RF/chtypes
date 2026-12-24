@@ -12,7 +12,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { DeclinedLayer, declinedLayerKnown, DeclinedTier, declinedTierKnown, InternalError, Status, UsageError } from '../../src/abi2/index.js';
+import { DeclinedLayer, declinedLayerKnown, DeclinedTier, declinedTierKnown, InternalError, Status, UnsupportedError, UsageError } from '../../src/abi2/index.js';
 import { type LoadedImage, openAbi2, type Predicate } from '../../src/abi2/loader.js';
 import { decodeSchemaDescription } from '../../src/documents.js';
 import { type Library, libraryOf } from '../../src/library.js';
@@ -45,19 +45,17 @@ describe('the profile document, byte for byte (no library)', () => {
     ['an empty timezone is omitted', { timezone: '' }, '{}'],
     ['absent settings omitted', { timezone: 'UTC', settings: undefined }, '{"timezone":"UTC"}'],
     ['empty settings sent', { settings: {} }, '{"settings":{}}'],
-    ['absent macros omitted (unknown)', { macros: undefined }, '{}'],
-    ['empty macros sent (the complete set is empty)', { macros: {} }, '{"macros":{}}'],
     [
       'every member',
-      { timezone: 'Europe/Berlin', settings: { date_time_input_format: 'best_effort', max_threads: '8' }, macros: { replica: 'r1', shard: '01' } },
-      '{"timezone":"Europe/Berlin","settings":{"date_time_input_format":"best_effort","max_threads":"8"},"macros":{"replica":"r1","shard":"01"}}',
+      { timezone: 'Europe/Berlin', settings: { date_time_input_format: 'best_effort', max_threads: '8' } },
+      '{"timezone":"Europe/Berlin","settings":{"date_time_input_format":"best_effort","max_threads":"8"}}',
     ],
     // Passed through as given: the library refuses a zone it cannot load, a setting no
-    // server knows, a value no server parses and a macro name no reader keeps.
+    // server knows and a value no server parses.
     [
       'never validated',
-      { timezone: 'Not/AZone', settings: { no_such_setting: 'eight' }, macros: { '': 'x', 'a.b': '<&>' } },
-      '{"timezone":"Not/AZone","settings":{"no_such_setting":"eight"},"macros":{"":"x","a.b":"<&>"}}',
+      { timezone: 'Not/AZone', settings: { no_such_setting: '<&>' } },
+      '{"timezone":"Not/AZone","settings":{"no_such_setting":"<&>"}}',
     ],
   ];
   for (const [name, profile, want] of cases) {
@@ -66,17 +64,8 @@ describe('the profile document, byte for byte (no library)', () => {
     });
   }
 
-  it('absent macros is not empty macros: fails if the two serialize alike', () => {
-    const absent = encodeServerProfile({ timezone: 'UTC' }).toString();
-    const empty = encodeServerProfile({ timezone: 'UTC', macros: {} }).toString();
-    expect(absent).not.toBe(empty);
-    expect(absent).not.toContain('macros');
-    expect(empty).toContain('"macros":{}');
-  });
-
   it('a value that is not a string is the language type error, not a rewritten value', () => {
     expect(() => encodeServerProfile({ settings: { max_threads: 8 as unknown as string } })).toThrow(TypeError);
-    expect(() => encodeServerProfile({ macros: { shard: 1 as unknown as string } })).toThrow(TypeError);
   });
 });
 
@@ -91,27 +80,18 @@ describe('the description decoder: server and replicated (no library)', () => {
     expect(d.columns).toHaveLength(1);
   });
 
-  it('a server described by {}: the image zone, settings {}, macros absent (unknown)', () => {
+  it('a server described by {}: the image zone, settings {}', () => {
     const d = decode(`{${cols},"server":{"timezone":"UTC","settings":{}}}`);
     expect(d.server?.timezone).toBe('UTC');
     expect(d.server?.settings).toEqual({});
-    expect(d.server?.macros).toBeUndefined();
   });
 
-  it('macros present but empty is the complete (empty) set, never read as absent', () => {
-    const d = decode(`{${cols},"server":{"timezone":"Asia/Tokyo","settings":{"max_threads":"8"},"macros":{}}}`);
-    expect(d.server?.timezone).toBe('Asia/Tokyo');
-    expect(d.server?.settings).toEqual({ max_threads: '8' });
-    expect(d.server?.macros).toEqual({});
-    expect(d.server?.macros).not.toBeUndefined();
-  });
-
-  it('macros, a Replicated engine\'s resolved path, a _b64 name and unknown members (rule r2)', () => {
+  it('a Replicated engine\'s resolved path, a _b64 name and unknown members (rule r2)', () => {
     const d = decode(
-      `{${cols},"server":{"timezone":"UTC","settings":{},"macros":{"shard":"01","replica":"r1"},"x_future":1},` +
+      `{${cols},"server":{"timezone":"UTC","settings":{"max_threads":"8"},"x_future":1},` +
         '"replicated":{"zookeeper_path":"/clickhouse/tables/01/db/t","replica_name_b64":"/3Ix","x_future":{"a":[1]}},"x_future_top":[1]}',
     );
-    expect(d.server?.macros).toEqual({ shard: '01', replica: 'r1' });
+    expect(d.server?.settings).toEqual({ max_threads: '8' });
     expect(d.replicated?.zookeeperPath.toString()).toBe('/clickhouse/tables/01/db/t');
     expect([...(d.replicated?.replicaName ?? [])]).toEqual([0xff, 0x72, 0x31]);
   });
@@ -120,7 +100,6 @@ describe('the description decoder: server and replicated (no library)', () => {
     for (const doc of [
       `{${cols},"server":"UTC"}`,
       `{${cols},"server":{"timezone":"UTC","settings":{"max_threads":8}}}`,
-      `{${cols},"server":{"timezone":"UTC","settings":{},"macros":[]}}`,
       `{${cols},"server":{"timezone":1,"settings":{}}}`,
       `{${cols},"replicated":{"zookeeper_path":"/a","zookeeper_path_b64":"L2E=","replica_name":"r"}}`,
       `{${cols},"replicated":{"zookeeper_path":"/a","replica_name_b64":"*"}}`,
@@ -208,20 +187,34 @@ describe('the description decoder: the top-level filter_declined_settings (no li
 describe.skipIf(!stubsAvailable)('the server handle over the stub library', () => {
   it('accepts a profile with every member (the stub checks the closed document of input:server_profile)', () => {
     const { library } = openStub('ok');
-    const srv = library.newServer({ timezone: 'Asia/Tokyo', settings: { max_threads: '8' }, macros: {} });
+    const srv = library.newServer({ timezone: 'Asia/Tokyo', settings: { max_threads: '8' } });
     srv.close();
   });
 
-  it('sends the serialized profile and an empty options document to the one ABI call', () => {
+  it('sends the serialized profile alone to the one ABI call', () => {
     const { image, library } = openStub('ok');
     const spy = vi.spyOn(image.calls, 'serverCreate');
-    library.newServer({ timezone: 'UTC', macros: {} }).close();
+    library.newServer({ timezone: 'UTC', settings: {} }).close();
     library.newServer({}).close();
     const first = spy.mock.calls[0] as unknown as Buffer[];
-    expect(first[0]?.toString()).toBe('{"timezone":"UTC","macros":{}}');
-    expect(first[1]?.length).toBe(0);
+    expect(first[0]?.toString()).toBe('{"timezone":"UTC","settings":{}}');
+    expect(first.length).toBe(1);
     expect((spy.mock.calls[1] as unknown as Buffer[])[0]?.toString()).toBe('{}');
     spy.mockRestore();
+  });
+
+  it('declines a profile that ended an earlier process, with its reason and no handle', () => {
+    const { library } = openStub('ok');
+    const before = liveServers(library);
+    let caught: unknown;
+    try {
+      library.newServer({ timezone: '!crash-previously' });
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(UnsupportedError);
+    expect(caught).toMatchObject({ reason: 'vendored-crash-previously', chCode: 0 });
+    expect(liveServers(library)).toBe(before);
   });
 
   it('new_server, then close twice', () => {

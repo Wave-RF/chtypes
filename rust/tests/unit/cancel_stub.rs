@@ -492,7 +492,7 @@ fn an_extra_member_named_cancel_is_refused_on_a_call_with_a_token() {
     }
     assert_eq!(live_cancels(&f.lib), 0);
     std::thread::scope(|s| {
-        let call = s.spawn(|| row("verdict_basis").map(|r| format!("{r:?}")));
+        let call = s.spawn(|| row("defer_defaults").map(|r| format!("{r:?}")));
         wait_inflight(&f.lib, 1);
         token.cancel();
         assert_canceled("row with another option", call.join().unwrap());

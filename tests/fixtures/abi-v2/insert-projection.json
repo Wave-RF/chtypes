@@ -13,26 +13,35 @@
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 0,
        "len": 15
-      }
+      },
+      "cols": [],
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 15,
        "len": 15
-      }
+      },
+      "cols": [],
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 30,
        "len": 17
-      }
+      },
+      "cols": [],
+      "transformed": []
      }
     ],
     "rows_read": 3,
@@ -65,7 +74,8 @@
      {
       "name": "s"
      }
-    ]
+    ],
+    "transformed": []
    },
    "batch_export_b64": "WzEsImFscGhhIl0KWzIsImJyYXZvIl0KWzMsImNoYXJsaWUiXQo=",
    "insert": {
@@ -103,44 +113,59 @@
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 0,
        "len": 15
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 15,
        "len": 15
       },
+      "cols": [],
       "verdict": "f",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 30,
        "len": 17
       },
+      "cols": [],
       "verdict": "d",
       "verdict_code": -2,
       "verdict_reason": "filter-clock-read",
-      "verdict_err": "declined"
+      "verdict_err": "declined",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 47,
        "len": 15
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      }
     ],
     "rows_read": 4,
@@ -173,7 +198,8 @@
      }
     ],
     "rows_passed": 2,
-    "rows_cut": 2
+    "rows_cut": 2,
+    "transformed": []
    },
    "batch_export_b64": "WzEsImFscGhhIl0KWzQsImRlbHRhIl0K",
    "insert": {
@@ -198,7 +224,10 @@
     ],
     "rows_passed": 2,
     "rows_cut": 2,
-    "rows_undecided": 1
+    "rows_undecided": 1,
+    "rows_undecided_reasons": {
+     "filter-clock-read": 1
+    }
    },
    "insert_rows_b64": "WzEsImFscGhhIl0KWzQsImRlbHRhIl0K",
    "expect": "equal"
@@ -214,44 +243,59 @@
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 0,
        "len": 13
       },
+      "cols": [],
       "verdict": "f",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 13,
        "len": 13
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 26,
        "len": 15
       },
+      "cols": [],
       "verdict": "d",
       "verdict_code": -2,
       "verdict_reason": "filter-clock-read",
-      "verdict_err": "declined"
+      "verdict_err": "declined",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 41,
        "len": 13
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      }
     ],
     "rows_read": 4,
@@ -284,7 +328,8 @@
      }
     ],
     "rows_passed": 2,
-    "rows_cut": 2
+    "rows_cut": 2,
+    "transformed": []
    },
    "batch_export_b64": "MiwiYnJhdm8iCjQsImRlbHRhIgo=",
    "insert": {
@@ -309,7 +354,10 @@
     ],
     "rows_passed": 2,
     "rows_cut": 2,
-    "rows_undecided": 1
+    "rows_undecided": 1,
+    "rows_undecided_reasons": {
+     "filter-clock-read": 1
+    }
    },
    "insert_rows_b64": "MiwiYnJhdm8iCjQsImRlbHRhIgo=",
    "expect": "equal"
@@ -325,18 +373,24 @@
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 0,
        "len": 13
-      }
+      },
+      "cols": [],
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 13,
        "len": 13
-      }
+      },
+      "cols": [],
+      "transformed": []
      }
     ],
     "rows_read": 2,
@@ -365,7 +419,8 @@
      {
       "name": "s"
      }
-    ]
+    ],
+    "transformed": []
    },
    "batch_export_b64": "MSwiYWxwaGEiCjIsImJyYXZvIgo=",
    "insert": {
@@ -403,18 +458,24 @@
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 0,
        "len": 10
-      }
+      },
+      "cols": [],
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 10,
        "len": 10
-      }
+      },
+      "cols": [],
+      "transformed": []
      },
      {
       "outcome": "rejected",
@@ -423,7 +484,9 @@
        "off": 20,
        "len": 6
       },
-      "err": "Cannot parse input: expected ',' before: ']'"
+      "err": "Cannot parse input: expected ',' before: ']'",
+      "cols": [],
+      "transformed": []
      }
     ],
     "rows_read": 3,
@@ -438,7 +501,8 @@
     "refused_at": "row",
     "refused_row": 2,
     "export_declined": "batch outcome is 'rejected'",
-    "export_declined_reason": "export-batch-not-accepted"
+    "export_declined_reason": "export-batch-not-accepted",
+    "transformed": []
    },
    "batch_export_b64": null,
    "insert": {
@@ -453,7 +517,8 @@
      "container": null,
      "header": null
     },
-    "refused_at": "row"
+    "refused_at": "row",
+    "refused_row": 2
    },
    "insert_rows_b64": null,
    "expect": "equal"
@@ -473,7 +538,9 @@
        "off": 0,
        "len": 14
       },
-      "err": "Cannot parse input: expected '\"' before: 'x}': (while reading the value of key pt)"
+      "err": "Cannot parse input: expected '\"' before: 'x}': (while reading the value of key pt)",
+      "cols": [],
+      "transformed": []
      }
     ],
     "rows_read": 1,
@@ -488,7 +555,8 @@
     "refused_at": "row",
     "refused_row": 0,
     "export_declined": "batch outcome is 'rejected'",
-    "export_declined_reason": "export-batch-not-accepted"
+    "export_declined_reason": "export-batch-not-accepted",
+    "transformed": []
    },
    "batch_export_b64": null,
    "insert": {
@@ -503,7 +571,8 @@
      "container": null,
      "header": null
     },
-    "refused_at": "row"
+    "refused_at": "row",
+    "refused_row": 0
    },
    "insert_rows_b64": null,
    "expect": "equal"
@@ -523,7 +592,9 @@
        "off": 0,
        "len": 14
       },
-      "err": "Cannot parse input: expected '\"' before: 'x}': (while reading the value of key pt)"
+      "err": "Cannot parse input: expected '\"' before: 'x}': (while reading the value of key pt)",
+      "cols": [],
+      "transformed": []
      }
     ],
     "rows_read": 1,
@@ -538,7 +609,8 @@
     "refused_at": "row",
     "refused_row": 0,
     "export_declined": "batch outcome is 'rejected'",
-    "export_declined_reason": "export-batch-not-accepted"
+    "export_declined_reason": "export-batch-not-accepted",
+    "transformed": []
    },
    "batch_export_b64": null,
    "insert": {
@@ -553,7 +625,8 @@
      "container": null,
      "header": null
     },
-    "refused_at": "row"
+    "refused_at": "row",
+    "refused_row": 0
    },
    "insert_rows_b64": null,
    "expect": {
@@ -571,18 +644,24 @@
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 0,
        "len": 10
-      }
+      },
+      "cols": [],
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 10,
        "len": 10
-      }
+      },
+      "cols": [],
+      "transformed": []
      },
      {
       "outcome": "rejected",
@@ -591,7 +670,9 @@
        "off": 20,
        "len": 6
       },
-      "err": "Cannot parse input: expected ',' before: ']': (Already have 2 errors out of 3 rows, which is 0.6666666666666666 of all rows)"
+      "err": "Cannot parse input: expected ',' before: ']': (Already have 2 errors out of 3 rows, which is 0.6666666666666666 of all rows)",
+      "cols": [],
+      "transformed": []
      }
     ],
     "rows_read": 3,
@@ -606,7 +687,8 @@
     "refused_at": "row",
     "refused_row": 2,
     "export_declined": "batch outcome is 'rejected'",
-    "export_declined_reason": "export-batch-not-accepted"
+    "export_declined_reason": "export-batch-not-accepted",
+    "transformed": []
    },
    "batch_export_b64": null,
    "insert": {
@@ -621,7 +703,8 @@
      "container": null,
      "header": null
     },
-    "refused_at": "row"
+    "refused_at": "row",
+    "refused_row": 2
    },
    "insert_rows_b64": null,
    "expect": "equal"
@@ -650,7 +733,8 @@
     "refused_at": "call",
     "reason": "call-setting-session-timezone",
     "export_declined": "batch outcome is 'unsupported'",
-    "export_declined_reason": "export-batch-not-accepted"
+    "export_declined_reason": "export-batch-not-accepted",
+    "transformed": []
    },
    "batch_export_b64": null,
    "insert": {
@@ -686,34 +770,45 @@
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 0,
        "len": 15
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 15,
        "len": 15
       },
+      "cols": [],
       "verdict": "f",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 30,
        "len": 17
       },
+      "cols": [],
       "verdict": "d",
       "verdict_code": -2,
       "verdict_reason": "filter-clock-read",
-      "verdict_err": "declined"
+      "verdict_err": "declined",
+      "transformed": []
      }
     ],
     "rows_read": 3,
@@ -726,7 +821,8 @@
      "header": null
     },
     "rows_passed": 1,
-    "rows_cut": 2
+    "rows_cut": 2,
+    "transformed": []
    },
    "batch_export_b64": null,
    "insert": {
@@ -743,7 +839,10 @@
     },
     "rows_passed": 1,
     "rows_cut": 2,
-    "rows_undecided": 1
+    "rows_undecided": 1,
+    "rows_undecided_reasons": {
+     "filter-clock-read": 1
+    }
    },
    "insert_rows_b64": null,
    "expect": "equal"
@@ -759,26 +858,35 @@
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 0,
        "len": 4
-      }
+      },
+      "cols": [],
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 4,
        "len": 4
-      }
+      },
+      "cols": [],
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 8,
        "len": 4
-      }
+      },
+      "cols": [],
+      "transformed": []
      }
     ],
     "rows_read": 3,
@@ -802,7 +910,8 @@
      {
       "name": "s"
      }
-    ]
+    ],
+    "transformed": []
    },
    "batch_export_b64": "AgMBbgVVSW50OAECAwFzBlN0cmluZwVhbHBoYQVicmF2bwdjaGFybGll",
    "insert": {
@@ -840,44 +949,59 @@
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 0,
        "len": 4
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 4,
        "len": 4
       },
+      "cols": [],
       "verdict": "f",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 8,
        "len": 4
       },
+      "cols": [],
       "verdict": "d",
       "verdict_code": -2,
       "verdict_reason": "filter-clock-read",
-      "verdict_err": "declined"
+      "verdict_err": "declined",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 12,
        "len": 4
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      }
     ],
     "rows_read": 4,
@@ -904,7 +1028,8 @@
      }
     ],
     "rows_passed": 2,
-    "rows_cut": 2
+    "rows_cut": 2,
+    "transformed": []
    },
    "batch_export_b64": "AgIBbgVVSW50OAEEAXMGU3RyaW5nBWFscGhhBWRlbHRh",
    "insert": {
@@ -929,7 +1054,10 @@
     ],
     "rows_passed": 2,
     "rows_cut": 2,
-    "rows_undecided": 1
+    "rows_undecided": 1,
+    "rows_undecided_reasons": {
+     "filter-clock-read": 1
+    }
    },
    "insert_rows_b64": "AgIBbgVVSW50OAEEAXMGU3RyaW5nBWFscGhhBWRlbHRh",
    "expect": "equal"
@@ -945,33 +1073,44 @@
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 0,
        "len": 15
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 15,
        "len": 15
       },
+      "cols": [],
       "verdict": "e",
       "verdict_code": 395,
-      "verdict_err": "Value passed to 'throwIf' function is non-zero"
+      "verdict_err": "Value passed to 'throwIf' function is non-zero",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 30,
        "len": 17
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      }
     ],
     "rows_read": 3,
@@ -1003,7 +1142,8 @@
      }
     ],
     "rows_passed": 2,
-    "rows_cut": 0
+    "rows_cut": 0,
+    "transformed": []
    },
    "batch_export_b64": "WzEsImFscGhhIl0KWzMsImNoYXJsaWUiXQo=",
    "insert": {
@@ -1018,10 +1158,11 @@
      "container": null,
      "header": null
     },
-    "refused_at": "row",
+    "refused_at": "where",
     "rows_passed": 0,
     "rows_cut": 0,
-    "rows_undecided": 0
+    "rows_undecided": 0,
+    "rows_undecided_reasons": {}
    },
    "insert_rows_b64": null,
    "expect": "equal"
@@ -1037,44 +1178,58 @@
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 0,
        "len": 15
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 15,
        "len": 15
       },
+      "cols": [],
       "verdict": "e",
       "verdict_code": 395,
-      "verdict_err": "Value passed to 'throwIf' function is non-zero"
+      "verdict_err": "Value passed to 'throwIf' function is non-zero",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 30,
        "len": 17
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 47,
        "len": 15
       },
+      "cols": [],
       "verdict": "e",
       "verdict_code": 396,
-      "verdict_err": "Later e row"
+      "verdict_err": "Later e row",
+      "transformed": []
      }
     ],
     "rows_read": 4,
@@ -1107,7 +1262,8 @@
      }
     ],
     "rows_passed": 2,
-    "rows_cut": 0
+    "rows_cut": 0,
+    "transformed": []
    },
    "batch_export_b64": "WzEsImFscGhhIl0KWzMsImNoYXJsaWUiXQo=",
    "insert": {
@@ -1122,10 +1278,11 @@
      "container": null,
      "header": null
     },
-    "refused_at": "row",
+    "refused_at": "where",
     "rows_passed": 0,
     "rows_cut": 0,
-    "rows_undecided": 0
+    "rows_undecided": 0,
+    "rows_undecided_reasons": {}
    },
    "insert_rows_b64": null,
    "expect": "equal"
@@ -1141,26 +1298,35 @@
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 0,
        "len": 15
-      }
+      },
+      "cols": [],
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 15,
        "len": 15
-      }
+      },
+      "cols": [],
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 30,
        "len": 17
-      }
+      },
+      "cols": [],
+      "transformed": []
      }
     ],
     "rows_read": 3,
@@ -1173,7 +1339,8 @@
      "header": null
     },
     "export_declined": "a column's value is computed and not carried",
-    "export_declined_reason": "export-computed-value-not-carried"
+    "export_declined_reason": "export-computed-value-not-carried",
+    "transformed": []
    },
    "batch_export_b64": null,
    "insert": {
@@ -1205,44 +1372,59 @@
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 0,
        "len": 13
       },
+      "cols": [],
       "verdict": "f",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 13,
        "len": 13
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 26,
        "len": 15
       },
+      "cols": [],
       "verdict": "d",
       "verdict_code": -2,
       "verdict_reason": "filter-clock-read",
-      "verdict_err": "declined"
+      "verdict_err": "declined",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 41,
        "len": 13
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      }
     ],
     "rows_read": 4,
@@ -1257,7 +1439,8 @@
     "rows_passed": 2,
     "rows_cut": 2,
     "export_declined": "a column's value is computed and not carried",
-    "export_declined_reason": "export-computed-value-not-carried"
+    "export_declined_reason": "export-computed-value-not-carried",
+    "transformed": []
    },
    "batch_export_b64": null,
    "insert": {
@@ -1275,6 +1458,7 @@
     "rows_passed": 0,
     "rows_cut": 0,
     "rows_undecided": 0,
+    "rows_undecided_reasons": {},
     "refused_at": "body_step",
     "reason": "export-computed-value-not-carried"
    },
@@ -1292,24 +1476,32 @@
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 0,
        "len": 10
       },
+      "cols": [],
       "verdict": "d",
-      "verdict_code": 0,
-      "verdict_err": "declined"
+      "verdict_code": -2,
+      "verdict_reason": "batch-not-accepted",
+      "verdict_err": "declined",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 10,
        "len": 10
       },
+      "cols": [],
       "verdict": "d",
-      "verdict_code": 0,
-      "verdict_err": "declined"
+      "verdict_code": -2,
+      "verdict_reason": "batch-not-accepted",
+      "verdict_err": "declined",
+      "transformed": []
      },
      {
       "outcome": "rejected",
@@ -1319,9 +1511,11 @@
        "len": 6
       },
       "err": "Cannot parse input: expected ',' before: ']'",
+      "cols": [],
       "verdict": "d",
-      "verdict_code": 0,
-      "verdict_err": "declined"
+      "verdict_code": 27,
+      "verdict_err": "Cannot parse input: expected ',' before: ']'",
+      "transformed": []
      }
     ],
     "rows_read": 3,
@@ -1338,7 +1532,8 @@
     "export_declined": "batch outcome is 'rejected'",
     "export_declined_reason": "export-batch-not-accepted",
     "rows_passed": 0,
-    "rows_cut": 0
+    "rows_cut": 0,
+    "transformed": []
    },
    "batch_export_b64": null,
    "insert": {
@@ -1354,9 +1549,11 @@
      "header": null
     },
     "refused_at": "row",
+    "refused_row": 2,
     "rows_passed": 0,
     "rows_cut": 0,
-    "rows_undecided": 0
+    "rows_undecided": 0,
+    "rows_undecided_reasons": {}
    },
    "insert_rows_b64": null,
    "expect": "equal"
@@ -1372,33 +1569,44 @@
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 0,
        "len": 15
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 15,
        "len": 15
       },
+      "cols": [],
       "verdict": "e",
       "verdict_code": 395,
-      "verdict_err": "Value passed to 'throwIf' function is non-zero"
+      "verdict_err": "Value passed to 'throwIf' function is non-zero",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 30,
        "len": 17
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      }
     ],
     "rows_read": 3,
@@ -1413,7 +1621,8 @@
     "rows_passed": 2,
     "rows_cut": 0,
     "export_declined": "a column's value is computed and not carried",
-    "export_declined_reason": "export-computed-value-not-carried"
+    "export_declined_reason": "export-computed-value-not-carried",
+    "transformed": []
    },
    "batch_export_b64": null,
    "insert": {
@@ -1428,10 +1637,11 @@
      "container": null,
      "header": null
     },
-    "refused_at": "row",
+    "refused_at": "where",
     "rows_passed": 0,
     "rows_cut": 0,
-    "rows_undecided": 0
+    "rows_undecided": 0,
+    "rows_undecided_reasons": {}
    },
    "insert_rows_b64": null,
    "expect": "equal"
@@ -1447,6 +1657,7 @@
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 0,
        "len": 13
@@ -1455,13 +1666,25 @@
        {
         "name": "u",
         "null": false,
-        "src": "default_generated"
+        "src": "default_generated",
+        "is_stored": true,
+        "nullable": false,
+        "poison": false,
+        "null_input": false,
+        "dup_dropped": false,
+        "type": "UUID",
+        "base": "UUID",
+        "ref_type": "",
+        "input": "",
+        "ref": ""
        }
-      ]
+      ],
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 13,
        "len": 13
@@ -1470,9 +1693,20 @@
        {
         "name": "u",
         "null": false,
-        "src": "default_generated"
+        "src": "default_generated",
+        "is_stored": true,
+        "nullable": false,
+        "poison": false,
+        "null_input": false,
+        "dup_dropped": false,
+        "type": "UUID",
+        "base": "UUID",
+        "ref_type": "",
+        "input": "",
+        "ref": ""
        }
-      ]
+      ],
+      "transformed": []
      }
     ],
     "rows_read": 2,
@@ -1501,7 +1735,8 @@
      {
       "name": "s"
      }
-    ]
+    ],
+    "transformed": []
    },
    "batch_export_b64": "WzEsInUtMSJdClsyLCJ1LTIiXQo=",
    "insert": {
@@ -1541,26 +1776,35 @@
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 0,
        "len": 15
-      }
+      },
+      "cols": [],
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 15,
        "len": 15
-      }
+      },
+      "cols": [],
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 30,
        "len": 17
-      }
+      },
+      "cols": [],
+      "transformed": []
      }
     ],
     "rows_read": 3,
@@ -1593,7 +1837,8 @@
      {
       "name": "s"
      }
-    ]
+    ],
+    "transformed": []
    },
    "batch_export_b64": "WzEsImFscGhhIl0KWzIsImJyYXZvIl0KWzMsImNoYXJsaWUiXQo=",
    "insert": {
@@ -1633,44 +1878,59 @@
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 0,
        "len": 15
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 15,
        "len": 15
       },
+      "cols": [],
       "verdict": "f",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 30,
        "len": 17
       },
+      "cols": [],
       "verdict": "d",
       "verdict_code": -2,
       "verdict_reason": "filter-clock-read",
-      "verdict_err": "declined"
+      "verdict_err": "declined",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 47,
        "len": 15
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      }
     ],
     "rows_read": 4,
@@ -1703,7 +1963,8 @@
      }
     ],
     "rows_passed": 2,
-    "rows_cut": 2
+    "rows_cut": 2,
+    "transformed": []
    },
    "batch_export_b64": "WzEsImFscGhhIl0KWzQsImRlbHRhIl0K",
    "insert": {
@@ -1720,7 +1981,10 @@
     },
     "rows_passed": 2,
     "rows_cut": 2,
-    "rows_undecided": 1
+    "rows_undecided": 1,
+    "rows_undecided_reasons": {
+     "filter-clock-read": 1
+    }
    },
    "insert_rows_b64": "WzEsImFscGhhIl0KWzQsImRlbHRhIl0K",
    "expect": {
@@ -1738,44 +2002,59 @@
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 0,
        "len": 15
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 15,
        "len": 15
       },
+      "cols": [],
       "verdict": "f",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 30,
        "len": 17
       },
+      "cols": [],
       "verdict": "d",
       "verdict_code": -2,
       "verdict_reason": "filter-clock-read",
-      "verdict_err": "declined"
+      "verdict_err": "declined",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 47,
        "len": 15
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      }
     ],
     "rows_read": 4,
@@ -1808,7 +2087,8 @@
      }
     ],
     "rows_passed": 2,
-    "rows_cut": 2
+    "rows_cut": 2,
+    "transformed": []
    },
    "batch_export_b64": "WzEsImFscGhhIl0KWzQsImRlbHRhIl0K",
    "insert": {
@@ -1833,7 +2113,10 @@
     ],
     "rows_passed": 2,
     "rows_cut": 2,
-    "rows_undecided": 2
+    "rows_undecided": 2,
+    "rows_undecided_reasons": {
+     "filter-clock-read": 1
+    }
    },
    "insert_rows_b64": "WzEsImFscGhhIl0KWzQsImRlbHRhIl0K",
    "expect": {
@@ -1851,44 +2134,59 @@
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 0,
        "len": 15
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 15,
        "len": 15
       },
+      "cols": [],
       "verdict": "f",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 30,
        "len": 17
       },
+      "cols": [],
       "verdict": "d",
       "verdict_code": -2,
       "verdict_reason": "filter-clock-read",
-      "verdict_err": "declined"
+      "verdict_err": "declined",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 47,
        "len": 15
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      }
     ],
     "rows_read": 4,
@@ -1921,7 +2219,8 @@
      }
     ],
     "rows_passed": 2,
-    "rows_cut": 1
+    "rows_cut": 1,
+    "transformed": []
    },
    "batch_export_b64": "WzEsImFscGhhIl0KWzQsImRlbHRhIl0K",
    "insert": {
@@ -1946,7 +2245,10 @@
     ],
     "rows_passed": 2,
     "rows_cut": 1,
-    "rows_undecided": 1
+    "rows_undecided": 1,
+    "rows_undecided_reasons": {
+     "filter-clock-read": 1
+    }
    },
    "insert_rows_b64": "WzEsImFscGhhIl0KWzQsImRlbHRhIl0K",
    "expect": {
@@ -1964,18 +2266,24 @@
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 0,
        "len": 10
-      }
+      },
+      "cols": [],
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 10,
        "len": 10
-      }
+      },
+      "cols": [],
+      "transformed": []
      },
      {
       "outcome": "rejected",
@@ -1984,7 +2292,9 @@
        "off": 20,
        "len": 6
       },
-      "err": "Cannot parse input: expected ',' before: ']'"
+      "err": "Cannot parse input: expected ',' before: ']'",
+      "cols": [],
+      "transformed": []
      }
     ],
     "rows_read": 3,
@@ -1999,7 +2309,8 @@
     "refused_at": "row",
     "refused_row": 2,
     "export_declined": "batch outcome is 'rejected'",
-    "export_declined_reason": "export-batch-not-accepted"
+    "export_declined_reason": "export-batch-not-accepted",
+    "transformed": []
    },
    "batch_export_b64": null,
    "insert": {
@@ -2014,7 +2325,8 @@
      "container": null,
      "header": null
     },
-    "refused_at": "row"
+    "refused_at": "row",
+    "refused_row": 2
    },
    "insert_rows_b64": null,
    "expect": {
@@ -2032,18 +2344,24 @@
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 0,
        "len": 10
-      }
+      },
+      "cols": [],
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 10,
        "len": 10
-      }
+      },
+      "cols": [],
+      "transformed": []
      },
      {
       "outcome": "rejected",
@@ -2052,7 +2370,9 @@
        "off": 20,
        "len": 6
       },
-      "err": "Cannot parse input: expected ',' before: ']'"
+      "err": "Cannot parse input: expected ',' before: ']'",
+      "cols": [],
+      "transformed": []
      }
     ],
     "rows_read": 3,
@@ -2067,7 +2387,8 @@
     "refused_at": "row",
     "refused_row": 2,
     "export_declined": "batch outcome is 'rejected'",
-    "export_declined_reason": "export-batch-not-accepted"
+    "export_declined_reason": "export-batch-not-accepted",
+    "transformed": []
    },
    "batch_export_b64": null,
    "insert": {
@@ -2082,7 +2403,8 @@
      "container": null,
      "header": null
     },
-    "refused_at": "row"
+    "refused_at": "row",
+    "refused_row": 2
    },
    "insert_rows_b64": null,
    "expect": {
@@ -2100,44 +2422,59 @@
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 0,
        "len": 15
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 15,
        "len": 15
       },
+      "cols": [],
       "verdict": "f",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 30,
        "len": 17
       },
+      "cols": [],
       "verdict": "d",
       "verdict_code": -2,
       "verdict_reason": "filter-clock-read",
-      "verdict_err": "declined"
+      "verdict_err": "declined",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 47,
        "len": 15
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      }
     ],
     "rows_read": 4,
@@ -2170,7 +2507,8 @@
      }
     ],
     "rows_passed": 2,
-    "rows_cut": 2
+    "rows_cut": 2,
+    "transformed": []
    },
    "batch_export_b64": "WzEsImFscGhhIl0KWzQsImRlbHRhIl0K",
    "insert": {
@@ -2195,7 +2533,10 @@
     ],
     "rows_passed": 2,
     "rows_cut": 2,
-    "rows_undecided": 1
+    "rows_undecided": 1,
+    "rows_undecided_reasons": {
+     "filter-clock-read": 1
+    }
    },
    "insert_rows_b64": "WzEtImFscGhhIl0KWzQsImRlbHRhIl0K",
    "expect": {
@@ -2213,44 +2554,59 @@
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 0,
        "len": 15
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 15,
        "len": 15
       },
+      "cols": [],
       "verdict": "f",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 30,
        "len": 17
       },
+      "cols": [],
       "verdict": "d",
       "verdict_code": -2,
       "verdict_reason": "filter-clock-read",
-      "verdict_err": "declined"
+      "verdict_err": "declined",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 47,
        "len": 15
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      }
     ],
     "rows_read": 4,
@@ -2283,7 +2639,8 @@
      }
     ],
     "rows_passed": 2,
-    "rows_cut": 2
+    "rows_cut": 2,
+    "transformed": []
    },
    "batch_export_b64": "WzEsImFscGhhIl0KWzQsImRlbHRhIl0K",
    "insert": {
@@ -2308,7 +2665,10 @@
     ],
     "rows_passed": 2,
     "rows_cut": 2,
-    "rows_undecided": 1
+    "rows_undecided": 1,
+    "rows_undecided_reasons": {
+     "filter-clock-read": 1
+    }
    },
    "insert_rows_b64": "WzEsImFscGhhIl0KWzQsImRlbHRhIl0KWzIsImJyYXZvIl0K",
    "expect": {
@@ -2326,44 +2686,59 @@
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 0,
        "len": 15
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 15,
        "len": 15
       },
+      "cols": [],
       "verdict": "f",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 30,
        "len": 17
       },
+      "cols": [],
       "verdict": "d",
       "verdict_code": -2,
       "verdict_reason": "filter-clock-read",
-      "verdict_err": "declined"
+      "verdict_err": "declined",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 47,
        "len": 15
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      }
     ],
     "rows_read": 4,
@@ -2396,7 +2771,8 @@
      }
     ],
     "rows_passed": 2,
-    "rows_cut": 2
+    "rows_cut": 2,
+    "transformed": []
    },
    "batch_export_b64": "WzEsImFscGhhIl0KWzQsImRlbHRhIl0K",
    "insert": {
@@ -2421,7 +2797,10 @@
     ],
     "rows_passed": 2,
     "rows_cut": 2,
-    "rows_undecided": 1
+    "rows_undecided": 1,
+    "rows_undecided_reasons": {
+     "filter-clock-read": 1
+    }
    },
    "insert_rows_b64": "WzEsImFscGhhIl0KWzQsImRlbHRhIl0KWzMsImNoYXJsaWUiXQo=",
    "expect": {
@@ -2439,44 +2818,59 @@
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 0,
        "len": 13
       },
+      "cols": [],
       "verdict": "f",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 13,
        "len": 13
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 26,
        "len": 15
       },
+      "cols": [],
       "verdict": "d",
       "verdict_code": -2,
       "verdict_reason": "filter-clock-read",
-      "verdict_err": "declined"
+      "verdict_err": "declined",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 41,
        "len": 13
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      }
     ],
     "rows_read": 4,
@@ -2509,7 +2903,8 @@
      }
     ],
     "rows_passed": 2,
-    "rows_cut": 2
+    "rows_cut": 2,
+    "transformed": []
    },
    "batch_export_b64": "MiwiYnJhdm8iCjQsImRlbHRhIgo=",
    "insert": {
@@ -2534,7 +2929,10 @@
     ],
     "rows_passed": 2,
     "rows_cut": 2,
-    "rows_undecided": 1
+    "rows_undecided": 1,
+    "rows_undecided_reasons": {
+     "filter-clock-read": 1
+    }
    },
    "insert_rows_b64": "MiwiYnJhdm8iCg==",
    "expect": {
@@ -2552,44 +2950,59 @@
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 0,
        "len": 4
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 4,
        "len": 4
       },
+      "cols": [],
       "verdict": "f",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 8,
        "len": 4
       },
+      "cols": [],
       "verdict": "d",
       "verdict_code": -2,
       "verdict_reason": "filter-clock-read",
-      "verdict_err": "declined"
+      "verdict_err": "declined",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 12,
        "len": 4
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      }
     ],
     "rows_read": 4,
@@ -2616,7 +3029,8 @@
      }
     ],
     "rows_passed": 2,
-    "rows_cut": 2
+    "rows_cut": 2,
+    "transformed": []
    },
    "batch_export_b64": "AgIBbgVVSW50OAEEAXMGU3RyaW5nBWFscGhhBWRlbHRh",
    "insert": {
@@ -2641,7 +3055,10 @@
     ],
     "rows_passed": 2,
     "rows_cut": 2,
-    "rows_undecided": 1
+    "rows_undecided": 1,
+    "rows_undecided_reasons": {
+     "filter-clock-read": 1
+    }
    },
    "insert_rows_b64": "AgIBbgVVSW50OAEEAXMGU3RyaW5nBWFscGhhBWRlbHRg",
    "expect": {
@@ -2659,34 +3076,45 @@
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 0,
        "len": 15
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 15,
        "len": 15
       },
+      "cols": [],
       "verdict": "f",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 30,
        "len": 17
       },
+      "cols": [],
       "verdict": "d",
       "verdict_code": -2,
       "verdict_reason": "filter-clock-read",
-      "verdict_err": "declined"
+      "verdict_err": "declined",
+      "transformed": []
      }
     ],
     "rows_read": 3,
@@ -2699,7 +3127,8 @@
      "header": null
     },
     "rows_passed": 1,
-    "rows_cut": 2
+    "rows_cut": 2,
+    "transformed": []
    },
    "batch_export_b64": null,
    "insert": {
@@ -2716,7 +3145,10 @@
     },
     "rows_passed": 1,
     "rows_cut": 2,
-    "rows_undecided": 1
+    "rows_undecided": 1,
+    "rows_undecided_reasons": {
+     "filter-clock-read": 1
+    }
    },
    "insert_rows_b64": "",
    "expect": {
@@ -2734,26 +3166,35 @@
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 0,
        "len": 15
-      }
+      },
+      "cols": [],
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 15,
        "len": 15
-      }
+      },
+      "cols": [],
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 30,
        "len": 17
-      }
+      },
+      "cols": [],
+      "transformed": []
      }
     ],
     "rows_read": 3,
@@ -2786,7 +3227,8 @@
      {
       "name": "s"
      }
-    ]
+    ],
+    "transformed": []
    },
    "batch_export_b64": "WzEsImFscGhhIl0KWzIsImJyYXZvIl0KWzMsImNoYXJsaWUiXQo=",
    "insert": {
@@ -2826,33 +3268,44 @@
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 0,
        "len": 15
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 15,
        "len": 15
       },
+      "cols": [],
       "verdict": "e",
       "verdict_code": 395,
-      "verdict_err": "Value passed to 'throwIf' function is non-zero"
+      "verdict_err": "Value passed to 'throwIf' function is non-zero",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 30,
        "len": 17
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      }
     ],
     "rows_read": 3,
@@ -2884,7 +3337,8 @@
      }
     ],
     "rows_passed": 2,
-    "rows_cut": 0
+    "rows_cut": 0,
+    "transformed": []
    },
    "batch_export_b64": "WzEsImFscGhhIl0KWzMsImNoYXJsaWUiXQo=",
    "insert": {
@@ -2899,10 +3353,11 @@
      "container": null,
      "header": null
     },
-    "refused_at": "row",
+    "refused_at": "where",
     "rows_passed": 0,
     "rows_cut": 0,
-    "rows_undecided": 0
+    "rows_undecided": 0,
+    "rows_undecided_reasons": {}
    },
    "insert_rows_b64": null,
    "expect": {
@@ -2920,33 +3375,44 @@
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 0,
        "len": 15
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 15,
        "len": 15
       },
+      "cols": [],
       "verdict": "e",
       "verdict_code": 395,
-      "verdict_err": "Value passed to 'throwIf' function is non-zero"
+      "verdict_err": "Value passed to 'throwIf' function is non-zero",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 30,
        "len": 17
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      }
     ],
     "rows_read": 3,
@@ -2978,7 +3444,8 @@
      }
     ],
     "rows_passed": 2,
-    "rows_cut": 0
+    "rows_cut": 0,
+    "transformed": []
    },
    "batch_export_b64": "WzEsImFscGhhIl0KWzMsImNoYXJsaWUiXQo=",
    "insert": {
@@ -2993,10 +3460,11 @@
      "container": null,
      "header": null
     },
-    "refused_at": "row",
+    "refused_at": "where",
     "rows_passed": 0,
     "rows_cut": 0,
-    "rows_undecided": 0
+    "rows_undecided": 0,
+    "rows_undecided_reasons": {}
    },
    "insert_rows_b64": null,
    "expect": {
@@ -3014,44 +3482,58 @@
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 0,
        "len": 15
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 15,
        "len": 15
       },
+      "cols": [],
       "verdict": "e",
       "verdict_code": 395,
-      "verdict_err": "Value passed to 'throwIf' function is non-zero"
+      "verdict_err": "Value passed to 'throwIf' function is non-zero",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 30,
        "len": 17
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 47,
        "len": 15
       },
+      "cols": [],
       "verdict": "e",
       "verdict_code": 396,
-      "verdict_err": "Later e row"
+      "verdict_err": "Later e row",
+      "transformed": []
      }
     ],
     "rows_read": 4,
@@ -3084,7 +3566,8 @@
      }
     ],
     "rows_passed": 2,
-    "rows_cut": 0
+    "rows_cut": 0,
+    "transformed": []
    },
    "batch_export_b64": "WzEsImFscGhhIl0KWzMsImNoYXJsaWUiXQo=",
    "insert": {
@@ -3099,10 +3582,11 @@
      "container": null,
      "header": null
     },
-    "refused_at": "row",
+    "refused_at": "where",
     "rows_passed": 0,
     "rows_cut": 0,
-    "rows_undecided": 0
+    "rows_undecided": 0,
+    "rows_undecided_reasons": {}
    },
    "insert_rows_b64": null,
    "expect": {
@@ -3120,33 +3604,44 @@
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 0,
        "len": 15
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 15,
        "len": 15
       },
+      "cols": [],
       "verdict": "e",
       "verdict_code": 395,
-      "verdict_err": "Value passed to 'throwIf' function is non-zero"
+      "verdict_err": "Value passed to 'throwIf' function is non-zero",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 30,
        "len": 17
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      }
     ],
     "rows_read": 3,
@@ -3178,7 +3673,8 @@
      }
     ],
     "rows_passed": 2,
-    "rows_cut": 0
+    "rows_cut": 0,
+    "transformed": []
    },
    "batch_export_b64": "WzEsImFscGhhIl0KWzMsImNoYXJsaWUiXQo=",
    "insert": {
@@ -3193,10 +3689,11 @@
      "container": null,
      "header": null
     },
-    "refused_at": "row",
+    "refused_at": "where",
     "rows_passed": 2,
     "rows_cut": 0,
-    "rows_undecided": 0
+    "rows_undecided": 0,
+    "rows_undecided_reasons": {}
    },
    "insert_rows_b64": null,
    "expect": {
@@ -3214,33 +3711,44 @@
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 0,
        "len": 15
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 15,
        "len": 15
       },
+      "cols": [],
       "verdict": "e",
       "verdict_code": 395,
-      "verdict_err": "Value passed to 'throwIf' function is non-zero"
+      "verdict_err": "Value passed to 'throwIf' function is non-zero",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 30,
        "len": 17
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      }
     ],
     "rows_read": 3,
@@ -3272,7 +3780,8 @@
      }
     ],
     "rows_passed": 2,
-    "rows_cut": 0
+    "rows_cut": 0,
+    "transformed": []
    },
    "batch_export_b64": "WzEsImFscGhhIl0KWzMsImNoYXJsaWUiXQo=",
    "insert": {
@@ -3287,10 +3796,11 @@
      "container": null,
      "header": null
     },
-    "refused_at": "row",
+    "refused_at": "where",
     "rows_passed": 0,
     "rows_cut": 0,
-    "rows_undecided": 1
+    "rows_undecided": 1,
+    "rows_undecided_reasons": {}
    },
    "insert_rows_b64": null,
    "expect": {
@@ -3308,33 +3818,44 @@
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 0,
        "len": 15
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 15,
        "len": 15
       },
+      "cols": [],
       "verdict": "e",
       "verdict_code": 395,
-      "verdict_err": "Value passed to 'throwIf' function is non-zero"
+      "verdict_err": "Value passed to 'throwIf' function is non-zero",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 30,
        "len": 17
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      }
     ],
     "rows_read": 3,
@@ -3366,7 +3887,8 @@
      }
     ],
     "rows_passed": 2,
-    "rows_cut": 0
+    "rows_cut": 0,
+    "transformed": []
    },
    "batch_export_b64": "WzEsImFscGhhIl0KWzMsImNoYXJsaWUiXQo=",
    "insert": {
@@ -3381,10 +3903,11 @@
      "container": null,
      "header": null
     },
-    "refused_at": "row",
+    "refused_at": "where",
     "rows_passed": 0,
     "rows_cut": 0,
-    "rows_undecided": 0
+    "rows_undecided": 0,
+    "rows_undecided_reasons": {}
    },
    "insert_rows_b64": "WzEsImFscGhhIl0KWzMsImNoYXJsaWUiXQo=",
    "expect": {
@@ -3392,7 +3915,7 @@
    }
   },
   {
-   "id": "red-e-row-refused-at-not-row",
+   "id": "red-e-row-refused-at-body-step",
    "output_format": "JSONCompactEachRow",
    "batch": {
     "outcome": "accepted",
@@ -3402,33 +3925,44 @@
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 0,
        "len": 15
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 15,
        "len": 15
       },
+      "cols": [],
       "verdict": "e",
       "verdict_code": 395,
-      "verdict_err": "Value passed to 'throwIf' function is non-zero"
+      "verdict_err": "Value passed to 'throwIf' function is non-zero",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 30,
        "len": 17
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      }
     ],
     "rows_read": 3,
@@ -3460,7 +3994,8 @@
      }
     ],
     "rows_passed": 2,
-    "rows_cut": 0
+    "rows_cut": 0,
+    "transformed": []
    },
    "batch_export_b64": "WzEsImFscGhhIl0KWzMsImNoYXJsaWUiXQo=",
    "insert": {
@@ -3478,7 +4013,8 @@
     "refused_at": "body_step",
     "rows_passed": 0,
     "rows_cut": 0,
-    "rows_undecided": 0
+    "rows_undecided": 0,
+    "rows_undecided_reasons": {}
    },
    "insert_rows_b64": null,
    "expect": {
@@ -3486,7 +4022,7 @@
    }
   },
   {
-   "id": "red-e-row-rows-read-differs",
+   "id": "red-e-row-refused-at-row",
    "output_format": "JSONCompactEachRow",
    "batch": {
     "outcome": "accepted",
@@ -3496,33 +4032,44 @@
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 0,
        "len": 15
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 15,
        "len": 15
       },
+      "cols": [],
       "verdict": "e",
       "verdict_code": 395,
-      "verdict_err": "Value passed to 'throwIf' function is non-zero"
+      "verdict_err": "Value passed to 'throwIf' function is non-zero",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 30,
        "len": 17
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      }
     ],
     "rows_read": 3,
@@ -3554,7 +4101,116 @@
      }
     ],
     "rows_passed": 2,
-    "rows_cut": 0
+    "rows_cut": 0,
+    "transformed": []
+   },
+   "batch_export_b64": "WzEsImFscGhhIl0KWzMsImNoYXJsaWUiXQo=",
+   "insert": {
+    "outcome": "rejected",
+    "code": 395,
+    "err": "Value passed to 'throwIf' function is non-zero",
+    "rows_read": 3,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "refused_at": "row",
+    "refused_row": 1,
+    "rows_passed": 0,
+    "rows_cut": 0,
+    "rows_undecided": 0,
+    "rows_undecided_reasons": {}
+   },
+   "insert_rows_b64": null,
+   "expect": {
+    "violates": "e_row_rejects"
+   }
+  },
+  {
+   "id": "red-e-row-rows-read-differs",
+   "output_format": "JSONCompactEachRow",
+   "batch": {
+    "outcome": "accepted",
+    "code": 0,
+    "err": "",
+    "rows": [
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 0,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "t",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 15,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "e",
+      "verdict_code": 395,
+      "verdict_err": "Value passed to 'throwIf' function is non-zero",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 30,
+       "len": 17
+      },
+      "cols": [],
+      "verdict": "t",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
+     }
+    ],
+    "rows_read": 3,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "unconsumed": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "row_spans": [
+     {
+      "off": 0,
+      "len": 12
+     },
+     null,
+     {
+      "off": 12,
+      "len": 14
+     }
+    ],
+    "export_columns": [
+     {
+      "name": "n"
+     },
+     {
+      "name": "s"
+     }
+    ],
+    "rows_passed": 2,
+    "rows_cut": 0,
+    "transformed": []
    },
    "batch_export_b64": "WzEsImFscGhhIl0KWzMsImNoYXJsaWUiXQo=",
    "insert": {
@@ -3569,10 +4225,11 @@
      "container": null,
      "header": null
     },
-    "refused_at": "row",
+    "refused_at": "where",
     "rows_passed": 0,
     "rows_cut": 0,
-    "rows_undecided": 0
+    "rows_undecided": 0,
+    "rows_undecided_reasons": {}
    },
    "insert_rows_b64": null,
    "expect": {
@@ -3590,26 +4247,35 @@
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 0,
        "len": 15
-      }
+      },
+      "cols": [],
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 15,
        "len": 15
-      }
+      },
+      "cols": [],
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 30,
        "len": 17
-      }
+      },
+      "cols": [],
+      "transformed": []
      }
     ],
     "rows_read": 3,
@@ -3622,7 +4288,8 @@
      "header": null
     },
     "export_declined": "a column's value is computed and not carried",
-    "export_declined_reason": "export-computed-value-not-carried"
+    "export_declined_reason": "export-computed-value-not-carried",
+    "transformed": []
    },
    "batch_export_b64": null,
    "insert": {
@@ -3654,26 +4321,35 @@
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 0,
        "len": 15
-      }
+      },
+      "cols": [],
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 15,
        "len": 15
-      }
+      },
+      "cols": [],
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 30,
        "len": 17
-      }
+      },
+      "cols": [],
+      "transformed": []
      }
     ],
     "rows_read": 3,
@@ -3686,7 +4362,8 @@
      "header": null
     },
     "export_declined": "a column's value is computed and not carried",
-    "export_declined_reason": "export-computed-value-not-carried"
+    "export_declined_reason": "export-computed-value-not-carried",
+    "transformed": []
    },
    "batch_export_b64": null,
    "insert": {
@@ -3720,44 +4397,59 @@
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 0,
        "len": 13
       },
+      "cols": [],
       "verdict": "f",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 13,
        "len": 13
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 26,
        "len": 15
       },
+      "cols": [],
       "verdict": "d",
       "verdict_code": -2,
       "verdict_reason": "filter-clock-read",
-      "verdict_err": "declined"
+      "verdict_err": "declined",
+      "transformed": []
      },
      {
       "outcome": "accepted",
       "code": 0,
+      "err": "",
       "input_span": {
        "off": 41,
        "len": 13
       },
+      "cols": [],
       "verdict": "t",
-      "verdict_code": 0
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
      }
     ],
     "rows_read": 4,
@@ -3772,7 +4464,8 @@
     "rows_passed": 2,
     "rows_cut": 2,
     "export_declined": "a column's value is computed and not carried",
-    "export_declined_reason": "export-computed-value-not-carried"
+    "export_declined_reason": "export-computed-value-not-carried",
+    "transformed": []
    },
    "batch_export_b64": null,
    "insert": {
@@ -3790,6 +4483,7 @@
     "rows_passed": 2,
     "rows_cut": 2,
     "rows_undecided": 1,
+    "rows_undecided_reasons": {},
     "refused_at": "body_step",
     "reason": "export-computed-value-not-carried"
    },
@@ -3822,7 +4516,8 @@
     "refused_at": "call",
     "reason": "call-setting-session-timezone",
     "export_declined": "batch outcome is 'unsupported'",
-    "export_declined_reason": "export-batch-not-accepted"
+    "export_declined_reason": "export-batch-not-accepted",
+    "transformed": []
    },
    "batch_export_b64": null,
    "insert": {
@@ -3849,6 +4544,3116 @@
    "insert_rows_b64": null,
    "expect": {
     "violates": "shared_members"
+   }
+  },
+  {
+   "id": "equal-undecided-reasons-two-reasons-in-key-order",
+   "output_format": "JSONCompactEachRow",
+   "batch": {
+    "outcome": "accepted",
+    "code": 0,
+    "err": "",
+    "rows": [
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 0,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "t",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 15,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "f",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 30,
+       "len": 17
+      },
+      "cols": [],
+      "verdict": "d",
+      "verdict_code": -2,
+      "verdict_reason": "drawn-value",
+      "verdict_err": "declined",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 47,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "d",
+      "verdict_code": -2,
+      "verdict_reason": "admission-memory-budget",
+      "verdict_err": "declined",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 62,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "d",
+      "verdict_code": -2,
+      "verdict_reason": "drawn-value",
+      "verdict_err": "declined",
+      "transformed": []
+     }
+    ],
+    "rows_read": 5,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "unconsumed": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "row_spans": [
+     {
+      "off": 0,
+      "len": 12
+     },
+     null,
+     null,
+     null,
+     null
+    ],
+    "export_columns": [
+     {
+      "name": "n"
+     },
+     {
+      "name": "s"
+     }
+    ],
+    "rows_passed": 1,
+    "rows_cut": 4,
+    "transformed": []
+   },
+   "batch_export_b64": "WzEsImFscGhhIl0K",
+   "insert": {
+    "outcome": "accepted",
+    "code": 0,
+    "err": "",
+    "rows_read": 5,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "export_columns": [
+     {
+      "name": "n"
+     },
+     {
+      "name": "s"
+     }
+    ],
+    "rows_passed": 1,
+    "rows_cut": 4,
+    "rows_undecided": 3,
+    "rows_undecided_reasons": {
+     "admission-memory-budget": 1,
+     "drawn-value": 2
+    }
+   },
+   "insert_rows_b64": "WzEsImFscGhhIl0K",
+   "expect": "equal"
+  },
+  {
+   "id": "equal-undecided-reasons-single-reason",
+   "output_format": "JSONCompactEachRow",
+   "batch": {
+    "outcome": "accepted",
+    "code": 0,
+    "err": "",
+    "rows": [
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 0,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "t",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 15,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "d",
+      "verdict_code": -2,
+      "verdict_reason": "drawn-value",
+      "verdict_err": "declined",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 30,
+       "len": 17
+      },
+      "cols": [],
+      "verdict": "t",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
+     }
+    ],
+    "rows_read": 3,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "unconsumed": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "row_spans": [
+     {
+      "off": 0,
+      "len": 12
+     },
+     null,
+     {
+      "off": 12,
+      "len": 12
+     }
+    ],
+    "export_columns": [
+     {
+      "name": "n"
+     },
+     {
+      "name": "s"
+     }
+    ],
+    "rows_passed": 2,
+    "rows_cut": 1,
+    "transformed": []
+   },
+   "batch_export_b64": "WzEsImFscGhhIl0KWzMsImFscGhhIl0K",
+   "insert": {
+    "outcome": "accepted",
+    "code": 0,
+    "err": "",
+    "rows_read": 3,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "export_columns": [
+     {
+      "name": "n"
+     },
+     {
+      "name": "s"
+     }
+    ],
+    "rows_passed": 2,
+    "rows_cut": 1,
+    "rows_undecided": 1,
+    "rows_undecided_reasons": {
+     "drawn-value": 1
+    }
+   },
+   "insert_rows_b64": "WzEsImFscGhhIl0KWzMsImFscGhhIl0K",
+   "expect": "equal"
+  },
+  {
+   "id": "equal-undecided-reasons-filter-none-undecided-is-empty",
+   "output_format": "JSONCompactEachRow",
+   "batch": {
+    "outcome": "accepted",
+    "code": 0,
+    "err": "",
+    "rows": [
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 0,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "t",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 15,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "f",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 30,
+       "len": 17
+      },
+      "cols": [],
+      "verdict": "t",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
+     }
+    ],
+    "rows_read": 3,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "unconsumed": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "row_spans": [
+     {
+      "off": 0,
+      "len": 12
+     },
+     null,
+     {
+      "off": 12,
+      "len": 12
+     }
+    ],
+    "export_columns": [
+     {
+      "name": "n"
+     },
+     {
+      "name": "s"
+     }
+    ],
+    "rows_passed": 2,
+    "rows_cut": 1,
+    "transformed": []
+   },
+   "batch_export_b64": "WzEsImFscGhhIl0KWzMsImFscGhhIl0K",
+   "insert": {
+    "outcome": "accepted",
+    "code": 0,
+    "err": "",
+    "rows_read": 3,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "export_columns": [
+     {
+      "name": "n"
+     },
+     {
+      "name": "s"
+     }
+    ],
+    "rows_passed": 2,
+    "rows_cut": 1,
+    "rows_undecided": 0,
+    "rows_undecided_reasons": {}
+   },
+   "insert_rows_b64": "WzEsImFscGhhIl0KWzMsImFscGhhIl0K",
+   "expect": "equal"
+  },
+  {
+   "id": "equal-undecided-reasons-no-filter-member-absent",
+   "output_format": "JSONCompactEachRow",
+   "batch": {
+    "outcome": "accepted",
+    "code": 0,
+    "err": "",
+    "rows": [
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 0,
+       "len": 15
+      },
+      "cols": [],
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 15,
+       "len": 15
+      },
+      "cols": [],
+      "transformed": []
+     }
+    ],
+    "rows_read": 2,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "unconsumed": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "row_spans": [
+     {
+      "off": 0,
+      "len": 12
+     },
+     {
+      "off": 12,
+      "len": 12
+     }
+    ],
+    "export_columns": [
+     {
+      "name": "n"
+     },
+     {
+      "name": "s"
+     }
+    ],
+    "transformed": []
+   },
+   "batch_export_b64": "WzEsImFscGhhIl0KWzIsImFscGhhIl0K",
+   "insert": {
+    "outcome": "accepted",
+    "code": 0,
+    "err": "",
+    "rows_read": 2,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "export_columns": [
+     {
+      "name": "n"
+     },
+     {
+      "name": "s"
+     }
+    ]
+   },
+   "insert_rows_b64": "WzEsImFscGhhIl0KWzIsImFscGhhIl0K",
+   "expect": "equal"
+  },
+  {
+   "id": "red-undecided-reasons-wrong-count",
+   "output_format": "JSONCompactEachRow",
+   "batch": {
+    "outcome": "accepted",
+    "code": 0,
+    "err": "",
+    "rows": [
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 0,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "t",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 15,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "f",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 30,
+       "len": 17
+      },
+      "cols": [],
+      "verdict": "d",
+      "verdict_code": -2,
+      "verdict_reason": "drawn-value",
+      "verdict_err": "declined",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 47,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "d",
+      "verdict_code": -2,
+      "verdict_reason": "admission-memory-budget",
+      "verdict_err": "declined",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 62,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "d",
+      "verdict_code": -2,
+      "verdict_reason": "drawn-value",
+      "verdict_err": "declined",
+      "transformed": []
+     }
+    ],
+    "rows_read": 5,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "unconsumed": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "row_spans": [
+     {
+      "off": 0,
+      "len": 12
+     },
+     null,
+     null,
+     null,
+     null
+    ],
+    "export_columns": [
+     {
+      "name": "n"
+     },
+     {
+      "name": "s"
+     }
+    ],
+    "rows_passed": 1,
+    "rows_cut": 4,
+    "transformed": []
+   },
+   "batch_export_b64": "WzEsImFscGhhIl0K",
+   "insert": {
+    "outcome": "accepted",
+    "code": 0,
+    "err": "",
+    "rows_read": 5,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "export_columns": [
+     {
+      "name": "n"
+     },
+     {
+      "name": "s"
+     }
+    ],
+    "rows_passed": 1,
+    "rows_cut": 4,
+    "rows_undecided": 3,
+    "rows_undecided_reasons": {
+     "admission-memory-budget": 2,
+     "drawn-value": 1
+    }
+   },
+   "insert_rows_b64": "WzEsImFscGhhIl0K",
+   "expect": {
+    "violates": "counts"
+   }
+  },
+  {
+   "id": "red-undecided-reasons-missing-key",
+   "output_format": "JSONCompactEachRow",
+   "batch": {
+    "outcome": "accepted",
+    "code": 0,
+    "err": "",
+    "rows": [
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 0,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "t",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 15,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "f",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 30,
+       "len": 17
+      },
+      "cols": [],
+      "verdict": "d",
+      "verdict_code": -2,
+      "verdict_reason": "drawn-value",
+      "verdict_err": "declined",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 47,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "d",
+      "verdict_code": -2,
+      "verdict_reason": "admission-memory-budget",
+      "verdict_err": "declined",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 62,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "d",
+      "verdict_code": -2,
+      "verdict_reason": "drawn-value",
+      "verdict_err": "declined",
+      "transformed": []
+     }
+    ],
+    "rows_read": 5,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "unconsumed": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "row_spans": [
+     {
+      "off": 0,
+      "len": 12
+     },
+     null,
+     null,
+     null,
+     null
+    ],
+    "export_columns": [
+     {
+      "name": "n"
+     },
+     {
+      "name": "s"
+     }
+    ],
+    "rows_passed": 1,
+    "rows_cut": 4,
+    "transformed": []
+   },
+   "batch_export_b64": "WzEsImFscGhhIl0K",
+   "insert": {
+    "outcome": "accepted",
+    "code": 0,
+    "err": "",
+    "rows_read": 5,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "export_columns": [
+     {
+      "name": "n"
+     },
+     {
+      "name": "s"
+     }
+    ],
+    "rows_passed": 1,
+    "rows_cut": 4,
+    "rows_undecided": 3,
+    "rows_undecided_reasons": {
+     "drawn-value": 2
+    }
+   },
+   "insert_rows_b64": "WzEsImFscGhhIl0K",
+   "expect": {
+    "violates": "counts"
+   }
+  },
+  {
+   "id": "red-undecided-reasons-extra-key",
+   "output_format": "JSONCompactEachRow",
+   "batch": {
+    "outcome": "accepted",
+    "code": 0,
+    "err": "",
+    "rows": [
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 0,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "t",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 15,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "f",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 30,
+       "len": 17
+      },
+      "cols": [],
+      "verdict": "d",
+      "verdict_code": -2,
+      "verdict_reason": "drawn-value",
+      "verdict_err": "declined",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 47,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "d",
+      "verdict_code": -2,
+      "verdict_reason": "admission-memory-budget",
+      "verdict_err": "declined",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 62,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "d",
+      "verdict_code": -2,
+      "verdict_reason": "drawn-value",
+      "verdict_err": "declined",
+      "transformed": []
+     }
+    ],
+    "rows_read": 5,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "unconsumed": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "row_spans": [
+     {
+      "off": 0,
+      "len": 12
+     },
+     null,
+     null,
+     null,
+     null
+    ],
+    "export_columns": [
+     {
+      "name": "n"
+     },
+     {
+      "name": "s"
+     }
+    ],
+    "rows_passed": 1,
+    "rows_cut": 4,
+    "transformed": []
+   },
+   "batch_export_b64": "WzEsImFscGhhIl0K",
+   "insert": {
+    "outcome": "accepted",
+    "code": 0,
+    "err": "",
+    "rows_read": 5,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "export_columns": [
+     {
+      "name": "n"
+     },
+     {
+      "name": "s"
+     }
+    ],
+    "rows_passed": 1,
+    "rows_cut": 4,
+    "rows_undecided": 3,
+    "rows_undecided_reasons": {
+     "admission-memory-budget": 1,
+     "call-memory-budget": 1,
+     "drawn-value": 2
+    }
+   },
+   "insert_rows_b64": "WzEsImFscGhhIl0K",
+   "expect": {
+    "violates": "counts"
+   }
+  },
+  {
+   "id": "red-undecided-reasons-absent-with-a-filter",
+   "output_format": "JSONCompactEachRow",
+   "batch": {
+    "outcome": "accepted",
+    "code": 0,
+    "err": "",
+    "rows": [
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 0,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "t",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 15,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "d",
+      "verdict_code": -2,
+      "verdict_reason": "drawn-value",
+      "verdict_err": "declined",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 30,
+       "len": 17
+      },
+      "cols": [],
+      "verdict": "t",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
+     }
+    ],
+    "rows_read": 3,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "unconsumed": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "row_spans": [
+     {
+      "off": 0,
+      "len": 12
+     },
+     null,
+     {
+      "off": 12,
+      "len": 12
+     }
+    ],
+    "export_columns": [
+     {
+      "name": "n"
+     },
+     {
+      "name": "s"
+     }
+    ],
+    "rows_passed": 2,
+    "rows_cut": 1,
+    "transformed": []
+   },
+   "batch_export_b64": "WzEsImFscGhhIl0KWzMsImFscGhhIl0K",
+   "insert": {
+    "outcome": "accepted",
+    "code": 0,
+    "err": "",
+    "rows_read": 3,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "export_columns": [
+     {
+      "name": "n"
+     },
+     {
+      "name": "s"
+     }
+    ],
+    "rows_passed": 2,
+    "rows_cut": 1,
+    "rows_undecided": 1
+   },
+   "insert_rows_b64": "WzEsImFscGhhIl0KWzMsImFscGhhIl0K",
+   "expect": {
+    "violates": "counts"
+   }
+  },
+  {
+   "id": "red-undecided-reasons-present-with-no-filter",
+   "output_format": "JSONCompactEachRow",
+   "batch": {
+    "outcome": "accepted",
+    "code": 0,
+    "err": "",
+    "rows": [
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 0,
+       "len": 15
+      },
+      "cols": [],
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 15,
+       "len": 15
+      },
+      "cols": [],
+      "transformed": []
+     }
+    ],
+    "rows_read": 2,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "unconsumed": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "row_spans": [
+     {
+      "off": 0,
+      "len": 12
+     },
+     {
+      "off": 12,
+      "len": 12
+     }
+    ],
+    "export_columns": [
+     {
+      "name": "n"
+     },
+     {
+      "name": "s"
+     }
+    ],
+    "transformed": []
+   },
+   "batch_export_b64": "WzEsImFscGhhIl0KWzIsImFscGhhIl0K",
+   "insert": {
+    "outcome": "accepted",
+    "code": 0,
+    "err": "",
+    "rows_read": 2,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "export_columns": [
+     {
+      "name": "n"
+     },
+     {
+      "name": "s"
+     }
+    ],
+    "rows_undecided_reasons": {}
+   },
+   "insert_rows_b64": "WzEsImFscGhhIl0KWzIsImFscGhhIl0K",
+   "expect": {
+    "violates": "counts"
+   }
+  },
+  {
+   "id": "red-undecided-reasons-not-empty-on-a-not-accepted-outcome",
+   "output_format": "JSONCompactEachRow",
+   "batch": {
+    "outcome": "rejected",
+    "code": 27,
+    "err": "Cannot parse input: expected ',' before: ']'",
+    "rows": [
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 0,
+       "len": 10
+      },
+      "cols": [],
+      "verdict": "d",
+      "verdict_code": -2,
+      "verdict_reason": "batch-not-accepted",
+      "verdict_err": "declined",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 10,
+       "len": 10
+      },
+      "cols": [],
+      "verdict": "d",
+      "verdict_code": -2,
+      "verdict_reason": "batch-not-accepted",
+      "verdict_err": "declined",
+      "transformed": []
+     },
+     {
+      "outcome": "rejected",
+      "code": 27,
+      "input_span": {
+       "off": 20,
+       "len": 6
+      },
+      "err": "Cannot parse input: expected ',' before: ']'",
+      "cols": [],
+      "verdict": "d",
+      "verdict_code": 27,
+      "verdict_err": "Cannot parse input: expected ',' before: ']'",
+      "transformed": []
+     }
+    ],
+    "rows_read": 3,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "unconsumed": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "refused_at": "row",
+    "refused_row": 2,
+    "export_declined": "batch outcome is 'rejected'",
+    "export_declined_reason": "export-batch-not-accepted",
+    "rows_passed": 0,
+    "rows_cut": 0,
+    "transformed": []
+   },
+   "batch_export_b64": null,
+   "insert": {
+    "outcome": "rejected",
+    "code": 27,
+    "err": "Cannot parse input: expected ',' before: ']': (at row 3)\n",
+    "rows_read": 3,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "refused_at": "row",
+    "refused_row": 2,
+    "rows_passed": 0,
+    "rows_cut": 0,
+    "rows_undecided": 0,
+    "rows_undecided_reasons": {
+     "drawn-value": 1
+    }
+   },
+   "insert_rows_b64": null,
+   "expect": {
+    "violates": "counts"
+   }
+  },
+  {
+   "id": "red-e-row-undecided-reasons-not-empty",
+   "output_format": "JSONCompactEachRow",
+   "batch": {
+    "outcome": "accepted",
+    "code": 0,
+    "err": "",
+    "rows": [
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 0,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "t",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 15,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "e",
+      "verdict_code": 395,
+      "verdict_err": "Value passed to 'throwIf' function is non-zero",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 30,
+       "len": 17
+      },
+      "cols": [],
+      "verdict": "t",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
+     }
+    ],
+    "rows_read": 3,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "unconsumed": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "row_spans": [
+     {
+      "off": 0,
+      "len": 12
+     },
+     null,
+     {
+      "off": 12,
+      "len": 14
+     }
+    ],
+    "export_columns": [
+     {
+      "name": "n"
+     },
+     {
+      "name": "s"
+     }
+    ],
+    "rows_passed": 2,
+    "rows_cut": 0,
+    "transformed": []
+   },
+   "batch_export_b64": "WzEsImFscGhhIl0KWzMsImNoYXJsaWUiXQo=",
+   "insert": {
+    "outcome": "rejected",
+    "code": 395,
+    "err": "Value passed to 'throwIf' function is non-zero",
+    "rows_read": 3,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "refused_at": "where",
+    "rows_passed": 0,
+    "rows_cut": 0,
+    "rows_undecided": 0,
+    "rows_undecided_reasons": {
+     "drawn-value": 1
+    }
+   },
+   "insert_rows_b64": null,
+   "expect": {
+    "violates": "e_row_rejects"
+   }
+  },
+  {
+   "id": "red-declined-output-undecided-reasons-not-empty",
+   "output_format": "JSONCompactEachRow",
+   "batch": {
+    "outcome": "accepted",
+    "code": 0,
+    "err": "",
+    "rows": [
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 0,
+       "len": 13
+      },
+      "cols": [],
+      "verdict": "f",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 13,
+       "len": 13
+      },
+      "cols": [],
+      "verdict": "t",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 26,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "d",
+      "verdict_code": -2,
+      "verdict_reason": "filter-clock-read",
+      "verdict_err": "declined",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 41,
+       "len": 13
+      },
+      "cols": [],
+      "verdict": "t",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
+     }
+    ],
+    "rows_read": 4,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "unconsumed": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "rows_passed": 2,
+    "rows_cut": 2,
+    "export_declined": "a column's value is computed and not carried",
+    "export_declined_reason": "export-computed-value-not-carried",
+    "transformed": []
+   },
+   "batch_export_b64": null,
+   "insert": {
+    "outcome": "unsupported",
+    "code": -2,
+    "err": "a column's value is computed and not carried",
+    "rows_read": 4,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "rows_passed": 0,
+    "rows_cut": 0,
+    "rows_undecided": 0,
+    "rows_undecided_reasons": {
+     "drawn-value": 1
+    },
+    "refused_at": "body_step",
+    "reason": "export-computed-value-not-carried"
+   },
+   "insert_rows_b64": null,
+   "expect": {
+    "violates": "export_decline_is_call_decline"
+   }
+  },
+  {
+   "id": "equal-e-row-not-the-wheres-own-keeps-the-site",
+   "output_format": "JSONCompactEachRow",
+   "batch": {
+    "outcome": "accepted",
+    "code": 0,
+    "err": "",
+    "rows": [
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 0,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "t",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 15,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "e",
+      "verdict_code": 395,
+      "verdict_err": "Value passed to 'throwIf' function is non-zero",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 30,
+       "len": 17
+      },
+      "cols": [],
+      "verdict": "t",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
+     }
+    ],
+    "rows_read": 3,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "unconsumed": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "row_spans": [
+     {
+      "off": 0,
+      "len": 12
+     },
+     null,
+     {
+      "off": 12,
+      "len": 14
+     }
+    ],
+    "export_columns": [
+     {
+      "name": "n"
+     },
+     {
+      "name": "s"
+     }
+    ],
+    "rows_passed": 2,
+    "rows_cut": 0,
+    "transformed": []
+   },
+   "batch_export_b64": "WzEsImFscGhhIl0KWzMsImNoYXJsaWUiXQo=",
+   "insert": {
+    "outcome": "rejected",
+    "code": 395,
+    "err": "Value passed to 'throwIf' function is non-zero",
+    "rows_read": 3,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "refused_at": "row",
+    "refused_row": 1,
+    "rows_passed": 0,
+    "rows_cut": 0,
+    "rows_undecided": 0,
+    "rows_undecided_reasons": {}
+   },
+   "insert_rows_b64": null,
+   "expect": "equal",
+   "facts": {
+    "site_without_filter": "row"
+   }
+  },
+  {
+   "id": "red-e-row-not-the-wheres-own-says-where",
+   "output_format": "JSONCompactEachRow",
+   "batch": {
+    "outcome": "accepted",
+    "code": 0,
+    "err": "",
+    "rows": [
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 0,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "t",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 15,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "e",
+      "verdict_code": 395,
+      "verdict_err": "Value passed to 'throwIf' function is non-zero",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 30,
+       "len": 17
+      },
+      "cols": [],
+      "verdict": "t",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
+     }
+    ],
+    "rows_read": 3,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "unconsumed": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "row_spans": [
+     {
+      "off": 0,
+      "len": 12
+     },
+     null,
+     {
+      "off": 12,
+      "len": 14
+     }
+    ],
+    "export_columns": [
+     {
+      "name": "n"
+     },
+     {
+      "name": "s"
+     }
+    ],
+    "rows_passed": 2,
+    "rows_cut": 0,
+    "transformed": []
+   },
+   "batch_export_b64": "WzEsImFscGhhIl0KWzMsImNoYXJsaWUiXQo=",
+   "insert": {
+    "outcome": "rejected",
+    "code": 395,
+    "err": "Value passed to 'throwIf' function is non-zero",
+    "rows_read": 3,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "refused_at": "where",
+    "rows_passed": 0,
+    "rows_cut": 0,
+    "rows_undecided": 0,
+    "rows_undecided_reasons": {}
+   },
+   "insert_rows_b64": null,
+   "expect": {
+    "violates": "e_row_rejects"
+   },
+   "facts": {
+    "site_without_filter": "row"
+   }
+  },
+  {
+   "id": "equal-e-row-partition-count-is-zero",
+   "output_format": "JSONCompactEachRow",
+   "batch": {
+    "outcome": "accepted",
+    "code": 0,
+    "err": "",
+    "rows": [
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 0,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "t",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "partition_id": "all",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 15,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "e",
+      "verdict_code": 395,
+      "verdict_err": "Value passed to 'throwIf' function is non-zero",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 30,
+       "len": 17
+      },
+      "cols": [],
+      "verdict": "t",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "partition_id": "all",
+      "transformed": []
+     }
+    ],
+    "rows_read": 3,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "unconsumed": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "row_spans": [
+     {
+      "off": 0,
+      "len": 12
+     },
+     null,
+     {
+      "off": 12,
+      "len": 14
+     }
+    ],
+    "export_columns": [
+     {
+      "name": "n"
+     },
+     {
+      "name": "s"
+     }
+    ],
+    "rows_passed": 2,
+    "rows_cut": 0,
+    "partition_count": 1,
+    "transformed": []
+   },
+   "batch_export_b64": "WzEsImFscGhhIl0KWzMsImNoYXJsaWUiXQo=",
+   "insert": {
+    "outcome": "rejected",
+    "code": 395,
+    "err": "Value passed to 'throwIf' function is non-zero",
+    "rows_read": 3,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "refused_at": "where",
+    "rows_passed": 0,
+    "rows_cut": 0,
+    "rows_undecided": 0,
+    "rows_undecided_reasons": {},
+    "partition_count": 0
+   },
+   "insert_rows_b64": null,
+   "expect": "equal"
+  },
+  {
+   "id": "red-e-row-partition-count-is-the-batchs",
+   "output_format": "JSONCompactEachRow",
+   "batch": {
+    "outcome": "accepted",
+    "code": 0,
+    "err": "",
+    "rows": [
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 0,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "t",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "partition_id": "all",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 15,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "e",
+      "verdict_code": 395,
+      "verdict_err": "Value passed to 'throwIf' function is non-zero",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 30,
+       "len": 17
+      },
+      "cols": [],
+      "verdict": "t",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "partition_id": "all",
+      "transformed": []
+     }
+    ],
+    "rows_read": 3,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "unconsumed": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "row_spans": [
+     {
+      "off": 0,
+      "len": 12
+     },
+     null,
+     {
+      "off": 12,
+      "len": 14
+     }
+    ],
+    "export_columns": [
+     {
+      "name": "n"
+     },
+     {
+      "name": "s"
+     }
+    ],
+    "rows_passed": 2,
+    "rows_cut": 0,
+    "partition_count": 1,
+    "transformed": []
+   },
+   "batch_export_b64": "WzEsImFscGhhIl0KWzMsImNoYXJsaWUiXQo=",
+   "insert": {
+    "outcome": "rejected",
+    "code": 395,
+    "err": "Value passed to 'throwIf' function is non-zero",
+    "rows_read": 3,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "refused_at": "where",
+    "rows_passed": 0,
+    "rows_cut": 0,
+    "rows_undecided": 0,
+    "rows_undecided_reasons": {},
+    "partition_count": 1
+   },
+   "insert_rows_b64": null,
+   "expect": {
+    "violates": "e_row_rejects"
+   }
+  },
+  {
+   "id": "equal-where-block-throw-batch-declines",
+   "output_format": "JSONCompactEachRow",
+   "batch": {
+    "outcome": "unsupported",
+    "code": -2,
+    "err": "the WHERE threw for the block and for no single row of it",
+    "rows": [
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 0,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "t",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 15,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "f",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 30,
+       "len": 17
+      },
+      "cols": [],
+      "verdict": "t",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
+     }
+    ],
+    "rows_read": 3,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "unconsumed": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "rows_passed": 0,
+    "rows_cut": 0,
+    "reason": "block-dependent-throw",
+    "refused_at": "body_step",
+    "export_declined": "batch outcome is 'unsupported'",
+    "export_declined_reason": "export-batch-not-accepted",
+    "transformed": []
+   },
+   "batch_export_b64": null,
+   "insert": {
+    "outcome": "rejected",
+    "code": 395,
+    "err": "Value passed to 'throwIf' function is non-zero",
+    "rows_read": 3,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "refused_at": "where",
+    "rows_passed": 0,
+    "rows_cut": 0,
+    "rows_undecided": 0,
+    "rows_undecided_reasons": {}
+   },
+   "insert_rows_b64": null,
+   "expect": "equal",
+   "facts": {
+    "block_throw": {
+     "code": 395,
+     "err": "Value passed to 'throwIf' function is non-zero"
+    }
+   }
+  },
+  {
+   "id": "equal-where-block-throw-batch-accepted",
+   "output_format": "JSONCompactEachRow",
+   "batch": {
+    "outcome": "accepted",
+    "code": 0,
+    "err": "",
+    "rows": [
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 0,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "t",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 15,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "f",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 30,
+       "len": 17
+      },
+      "cols": [],
+      "verdict": "t",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
+     }
+    ],
+    "rows_read": 3,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "unconsumed": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "row_spans": [
+     {
+      "off": 0,
+      "len": 12
+     },
+     null,
+     {
+      "off": 12,
+      "len": 14
+     }
+    ],
+    "export_columns": [
+     {
+      "name": "n"
+     },
+     {
+      "name": "s"
+     }
+    ],
+    "rows_passed": 2,
+    "rows_cut": 1,
+    "transformed": []
+   },
+   "batch_export_b64": "WzEsImFscGhhIl0KWzMsImNoYXJsaWUiXQo=",
+   "insert": {
+    "outcome": "rejected",
+    "code": 395,
+    "err": "Value passed to 'throwIf' function is non-zero",
+    "rows_read": 3,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "refused_at": "where",
+    "rows_passed": 0,
+    "rows_cut": 0,
+    "rows_undecided": 0,
+    "rows_undecided_reasons": {}
+   },
+   "insert_rows_b64": null,
+   "expect": "equal",
+   "facts": {
+    "block_throw": {
+     "code": 395,
+     "err": "Value passed to 'throwIf' function is non-zero"
+    }
+   }
+  },
+  {
+   "id": "red-where-block-throw-is-the-batchs-decline",
+   "output_format": "JSONCompactEachRow",
+   "batch": {
+    "outcome": "unsupported",
+    "code": -2,
+    "err": "the WHERE threw for the block and for no single row of it",
+    "rows": [
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 0,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "t",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 15,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "f",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 30,
+       "len": 17
+      },
+      "cols": [],
+      "verdict": "t",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
+     }
+    ],
+    "rows_read": 3,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "unconsumed": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "rows_passed": 0,
+    "rows_cut": 0,
+    "reason": "block-dependent-throw",
+    "refused_at": "body_step",
+    "export_declined": "batch outcome is 'unsupported'",
+    "export_declined_reason": "export-batch-not-accepted",
+    "transformed": []
+   },
+   "batch_export_b64": null,
+   "insert": {
+    "outcome": "unsupported",
+    "code": -2,
+    "err": "the WHERE threw for the block and for no single row of it",
+    "rows_read": 3,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "refused_at": "body_step",
+    "rows_passed": 0,
+    "rows_cut": 0,
+    "rows_undecided": 0,
+    "rows_undecided_reasons": {},
+    "reason": "block-dependent-throw"
+   },
+   "insert_rows_b64": null,
+   "expect": {
+    "violates": "where_block_throw"
+   },
+   "facts": {
+    "block_throw": {
+     "code": 395,
+     "err": "Value passed to 'throwIf' function is non-zero"
+    }
+   }
+  },
+  {
+   "id": "equal-rejected-partition-count-is-zero",
+   "output_format": "JSONCompactEachRow",
+   "batch": {
+    "outcome": "rejected",
+    "code": 252,
+    "err": "Too many partitions for single INSERT block (more than 1)",
+    "rows": [
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 0,
+       "len": 10
+      },
+      "cols": [],
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 10,
+       "len": 10
+      },
+      "cols": [],
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 20,
+       "len": 6
+      },
+      "cols": [],
+      "transformed": []
+     }
+    ],
+    "rows_read": 3,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "unconsumed": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "refused_at": "body_step",
+    "export_declined": "batch outcome is 'rejected'",
+    "export_declined_reason": "export-batch-not-accepted",
+    "partition_count": 3,
+    "transformed": []
+   },
+   "batch_export_b64": null,
+   "insert": {
+    "outcome": "rejected",
+    "code": 252,
+    "err": "Too many partitions for single INSERT block (more than 1)",
+    "rows_read": 3,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "refused_at": "body_step",
+    "partition_count": 0
+   },
+   "insert_rows_b64": null,
+   "expect": "equal"
+  },
+  {
+   "id": "red-rejected-partition-count-is-the-batchs",
+   "output_format": "JSONCompactEachRow",
+   "batch": {
+    "outcome": "rejected",
+    "code": 252,
+    "err": "Too many partitions for single INSERT block (more than 1)",
+    "rows": [
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 0,
+       "len": 10
+      },
+      "cols": [],
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 10,
+       "len": 10
+      },
+      "cols": [],
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 20,
+       "len": 6
+      },
+      "cols": [],
+      "transformed": []
+     }
+    ],
+    "rows_read": 3,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "unconsumed": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "refused_at": "body_step",
+    "export_declined": "batch outcome is 'rejected'",
+    "export_declined_reason": "export-batch-not-accepted",
+    "partition_count": 3,
+    "transformed": []
+   },
+   "batch_export_b64": null,
+   "insert": {
+    "outcome": "rejected",
+    "code": 252,
+    "err": "Too many partitions for single INSERT block (more than 1)",
+    "rows_read": 3,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "refused_at": "body_step",
+    "partition_count": 3
+   },
+   "insert_rows_b64": null,
+   "expect": {
+    "violates": "shared_members"
+   }
+  },
+  {
+   "id": "equal-declined-partition-count-is-the-batchs",
+   "output_format": "JSONCompactEachRow",
+   "batch": {
+    "outcome": "unsupported",
+    "code": -2,
+    "err": "a stored row has no stored block",
+    "rows": [
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 0,
+       "len": 10
+      },
+      "cols": [],
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 10,
+       "len": 10
+      },
+      "cols": [],
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 20,
+       "len": 6
+      },
+      "cols": [],
+      "transformed": []
+     }
+    ],
+    "rows_read": 3,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "unconsumed": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "refused_at": "body_step",
+    "export_declined": "batch outcome is 'unsupported'",
+    "export_declined_reason": "export-batch-not-accepted",
+    "partition_count": 3,
+    "reason": "partitions-block-grouping",
+    "transformed": []
+   },
+   "batch_export_b64": null,
+   "insert": {
+    "outcome": "unsupported",
+    "code": -2,
+    "err": "a stored row has no stored block",
+    "rows_read": 3,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "refused_at": "body_step",
+    "partition_count": 3,
+    "reason": "partitions-block-grouping"
+   },
+   "insert_rows_b64": null,
+   "expect": "equal"
+  },
+  {
+   "id": "equal-undecided-row-no-partition-count",
+   "output_format": "JSONCompactEachRow",
+   "batch": {
+    "outcome": "accepted",
+    "code": 0,
+    "err": "",
+    "rows": [
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 0,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "t",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "partition_id": "all",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 15,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "f",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 30,
+       "len": 17
+      },
+      "cols": [],
+      "verdict": "d",
+      "verdict_code": -2,
+      "verdict_reason": "filter-clock-read",
+      "verdict_err": "declined",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 47,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "t",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "partition_id": "all",
+      "transformed": []
+     }
+    ],
+    "rows_read": 4,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "unconsumed": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "row_spans": [
+     {
+      "off": 0,
+      "len": 12
+     },
+     null,
+     null,
+     {
+      "off": 12,
+      "len": 12
+     }
+    ],
+    "export_columns": [
+     {
+      "name": "n"
+     },
+     {
+      "name": "s"
+     }
+    ],
+    "rows_passed": 2,
+    "rows_cut": 2,
+    "transformed": []
+   },
+   "batch_export_b64": "WzEsImFscGhhIl0KWzQsImRlbHRhIl0K",
+   "insert": {
+    "outcome": "accepted",
+    "code": 0,
+    "err": "",
+    "rows_read": 4,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "export_columns": [
+     {
+      "name": "n"
+     },
+     {
+      "name": "s"
+     }
+    ],
+    "rows_passed": 2,
+    "rows_cut": 2,
+    "rows_undecided": 1,
+    "rows_undecided_reasons": {
+     "filter-clock-read": 1
+    }
+   },
+   "insert_rows_b64": "WzEsImFscGhhIl0KWzQsImRlbHRhIl0K",
+   "expect": "equal"
+  },
+  {
+   "id": "red-undecided-row-partition-count-is-zero",
+   "output_format": "JSONCompactEachRow",
+   "batch": {
+    "outcome": "accepted",
+    "code": 0,
+    "err": "",
+    "rows": [
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 0,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "t",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "partition_id": "all",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 15,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "f",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 30,
+       "len": 17
+      },
+      "cols": [],
+      "verdict": "d",
+      "verdict_code": -2,
+      "verdict_reason": "filter-clock-read",
+      "verdict_err": "declined",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 47,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "t",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "partition_id": "all",
+      "transformed": []
+     }
+    ],
+    "rows_read": 4,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "unconsumed": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "row_spans": [
+     {
+      "off": 0,
+      "len": 12
+     },
+     null,
+     null,
+     {
+      "off": 12,
+      "len": 12
+     }
+    ],
+    "export_columns": [
+     {
+      "name": "n"
+     },
+     {
+      "name": "s"
+     }
+    ],
+    "rows_passed": 2,
+    "rows_cut": 2,
+    "transformed": []
+   },
+   "batch_export_b64": "WzEsImFscGhhIl0KWzQsImRlbHRhIl0K",
+   "insert": {
+    "outcome": "accepted",
+    "code": 0,
+    "err": "",
+    "rows_read": 4,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "export_columns": [
+     {
+      "name": "n"
+     },
+     {
+      "name": "s"
+     }
+    ],
+    "rows_passed": 2,
+    "rows_cut": 2,
+    "rows_undecided": 1,
+    "rows_undecided_reasons": {
+     "filter-clock-read": 1
+    },
+    "partition_count": 0
+   },
+   "insert_rows_b64": "WzEsImFscGhhIl0KWzQsImRlbHRhIl0K",
+   "expect": {
+    "violates": "shared_members"
+   }
+  },
+  {
+   "id": "equal-skipped-row-keeps-the-partition-count",
+   "output_format": "JSONCompactEachRow",
+   "batch": {
+    "outcome": "accepted",
+    "code": 0,
+    "err": "",
+    "rows": [
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 0,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "t",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "partition_id": "all",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 15,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "f",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
+     },
+     {
+      "outcome": "skipped",
+      "code": 27,
+      "input_span": {
+       "off": 30,
+       "len": 17
+      },
+      "cols": [],
+      "verdict": "d",
+      "verdict_code": 27,
+      "verdict_err": "Cannot parse input",
+      "err": "Cannot parse input",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 47,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "t",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "partition_id": "all",
+      "transformed": []
+     }
+    ],
+    "rows_read": 4,
+    "rows_skipped": 1,
+    "unsupported_settings": [],
+    "unconsumed": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "row_spans": [
+     {
+      "off": 0,
+      "len": 12
+     },
+     null,
+     null,
+     {
+      "off": 12,
+      "len": 12
+     }
+    ],
+    "export_columns": [
+     {
+      "name": "n"
+     },
+     {
+      "name": "s"
+     }
+    ],
+    "rows_passed": 2,
+    "rows_cut": 1,
+    "partition_count": 1,
+    "transformed": []
+   },
+   "batch_export_b64": "WzEsImFscGhhIl0KWzQsImRlbHRhIl0K",
+   "insert": {
+    "outcome": "accepted",
+    "code": 0,
+    "err": "",
+    "rows_read": 4,
+    "rows_skipped": 1,
+    "unsupported_settings": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "export_columns": [
+     {
+      "name": "n"
+     },
+     {
+      "name": "s"
+     }
+    ],
+    "rows_passed": 2,
+    "rows_cut": 1,
+    "rows_undecided": 0,
+    "rows_undecided_reasons": {},
+    "partition_count": 1
+   },
+   "insert_rows_b64": "WzEsImFscGhhIl0KWzQsImRlbHRhIl0K",
+   "expect": "equal"
+  },
+  {
+   "id": "red-skipped-row-drops-the-partition-count",
+   "output_format": "JSONCompactEachRow",
+   "batch": {
+    "outcome": "accepted",
+    "code": 0,
+    "err": "",
+    "rows": [
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 0,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "t",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "partition_id": "all",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 15,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "f",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
+     },
+     {
+      "outcome": "skipped",
+      "code": 27,
+      "input_span": {
+       "off": 30,
+       "len": 17
+      },
+      "cols": [],
+      "verdict": "d",
+      "verdict_code": 27,
+      "verdict_err": "Cannot parse input",
+      "err": "Cannot parse input",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 47,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "t",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "partition_id": "all",
+      "transformed": []
+     }
+    ],
+    "rows_read": 4,
+    "rows_skipped": 1,
+    "unsupported_settings": [],
+    "unconsumed": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "row_spans": [
+     {
+      "off": 0,
+      "len": 12
+     },
+     null,
+     null,
+     {
+      "off": 12,
+      "len": 12
+     }
+    ],
+    "export_columns": [
+     {
+      "name": "n"
+     },
+     {
+      "name": "s"
+     }
+    ],
+    "rows_passed": 2,
+    "rows_cut": 1,
+    "partition_count": 1,
+    "transformed": []
+   },
+   "batch_export_b64": "WzEsImFscGhhIl0KWzQsImRlbHRhIl0K",
+   "insert": {
+    "outcome": "accepted",
+    "code": 0,
+    "err": "",
+    "rows_read": 4,
+    "rows_skipped": 1,
+    "unsupported_settings": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "export_columns": [
+     {
+      "name": "n"
+     },
+     {
+      "name": "s"
+     }
+    ],
+    "rows_passed": 2,
+    "rows_cut": 1,
+    "rows_undecided": 0,
+    "rows_undecided_reasons": {}
+   },
+   "insert_rows_b64": "WzEsImFscGhhIl0KWzQsImRlbHRhIl0K",
+   "expect": {
+    "violates": "shared_members"
+   }
+  },
+  {
+   "id": "red-refused-row-not-the-batchs",
+   "output_format": "JSONCompactEachRow",
+   "batch": {
+    "outcome": "rejected",
+    "code": 27,
+    "err": "Cannot parse input: expected ',' before: ']'",
+    "rows": [
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 0,
+       "len": 10
+      },
+      "cols": [],
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 10,
+       "len": 10
+      },
+      "cols": [],
+      "transformed": []
+     },
+     {
+      "outcome": "rejected",
+      "code": 27,
+      "input_span": {
+       "off": 20,
+       "len": 6
+      },
+      "err": "Cannot parse input: expected ',' before: ']'",
+      "cols": [],
+      "transformed": []
+     }
+    ],
+    "rows_read": 3,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "unconsumed": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "refused_at": "row",
+    "refused_row": 2,
+    "export_declined": "batch outcome is 'rejected'",
+    "export_declined_reason": "export-batch-not-accepted",
+    "transformed": []
+   },
+   "batch_export_b64": null,
+   "insert": {
+    "outcome": "rejected",
+    "code": 27,
+    "err": "Cannot parse input: expected ',' before: ']': (at row 3)\n",
+    "rows_read": 3,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "refused_at": "row",
+    "refused_row": 1
+   },
+   "insert_rows_b64": null,
+   "expect": {
+    "violates": "shared_members"
+   }
+  },
+  {
+   "id": "red-e-row-refused-row-not-its-own",
+   "output_format": "JSONCompactEachRow",
+   "batch": {
+    "outcome": "accepted",
+    "code": 0,
+    "err": "",
+    "rows": [
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 0,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "t",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 15,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "e",
+      "verdict_code": 395,
+      "verdict_err": "Value passed to 'throwIf' function is non-zero",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 30,
+       "len": 17
+      },
+      "cols": [],
+      "verdict": "t",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
+     }
+    ],
+    "rows_read": 3,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "unconsumed": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "row_spans": [
+     {
+      "off": 0,
+      "len": 12
+     },
+     null,
+     {
+      "off": 12,
+      "len": 14
+     }
+    ],
+    "export_columns": [
+     {
+      "name": "n"
+     },
+     {
+      "name": "s"
+     }
+    ],
+    "rows_passed": 2,
+    "rows_cut": 0,
+    "transformed": []
+   },
+   "batch_export_b64": "WzEsImFscGhhIl0KWzMsImNoYXJsaWUiXQo=",
+   "insert": {
+    "outcome": "rejected",
+    "code": 395,
+    "err": "Value passed to 'throwIf' function is non-zero",
+    "rows_read": 3,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "refused_at": "row",
+    "refused_row": 0,
+    "rows_passed": 0,
+    "rows_cut": 0,
+    "rows_undecided": 0,
+    "rows_undecided_reasons": {}
+   },
+   "insert_rows_b64": null,
+   "expect": {
+    "violates": "e_row_rejects"
+   },
+   "facts": {
+    "site_without_filter": "row"
    }
   }
  ]

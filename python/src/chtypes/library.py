@@ -30,7 +30,6 @@ from ._input import (
     ParamEncoding,
     ServerProfile,
     Settings,
-    VerdictBasis,
     body_bytes,
     columns_json,
     filter_options_json,
@@ -222,7 +221,6 @@ class Filter(_Handle):
         columns: Sequence[BytesIn] | None = None,
         insertable_columns: Sequence[BytesIn] | None = None,
         column_defaults: Sequence[ColumnDefault] | None = None,
-        verdict_basis: VerdictBasis | str | None = None,
         defer_defaults: DeferDefaults | str | None = None,
         memory_limit_bytes: int | str | None = None,
         insert_options_extra: Mapping[str, str] | None = None,
@@ -240,7 +238,6 @@ class Filter(_Handle):
             insert_options_json,
             insertable_columns=insertable_columns,
             column_defaults=column_defaults,
-            verdict_basis=verdict_basis,
             defer_defaults=defer_defaults,
             memory_limit_bytes=memory_limit_bytes,
             insert_options_extra=insert_options_extra,
@@ -298,7 +295,6 @@ class Schema(_Handle):
         columns: Sequence[BytesIn] | None = None,
         insertable_columns: Sequence[BytesIn] | None = None,
         column_defaults: Sequence[ColumnDefault] | None = None,
-        verdict_basis: VerdictBasis | str | None = None,
         defer_defaults: DeferDefaults | str | None = None,
         memory_limit_bytes: int | str | None = None,
         insert_options_extra: Mapping[str, str] | None = None,
@@ -306,7 +302,7 @@ class Schema(_Handle):
     ) -> RowResult:
         """One row, as a server's INSERT would validate and coerce it. The keywords
         after `columns` are the `insert_options` members (rule r1), passed through
-        unvalidated: `insertable_columns`, `column_defaults`, `verdict_basis`,
+        unvalidated: `insertable_columns`, `column_defaults`,
         `defer_defaults`, and `insert_options_extra` (JSON text by key) for a
         member this binding has no name for."""
         payload = body_bytes(body)
@@ -316,7 +312,6 @@ class Schema(_Handle):
             insert_options_json,
             insertable_columns=insertable_columns,
             column_defaults=column_defaults,
-            verdict_basis=verdict_basis,
             defer_defaults=defer_defaults,
             memory_limit_bytes=memory_limit_bytes,
             insert_options_extra=insert_options_extra,
@@ -345,7 +340,6 @@ class Schema(_Handle):
         columns: Sequence[BytesIn] | None = None,
         insertable_columns: Sequence[BytesIn] | None = None,
         column_defaults: Sequence[ColumnDefault] | None = None,
-        verdict_basis: VerdictBasis | str | None = None,
         defer_defaults: DeferDefaults | str | None = None,
         memory_limit_bytes: int | str | None = None,
         insert_options_extra: Mapping[str, str] | None = None,
@@ -354,9 +348,12 @@ class Schema(_Handle):
         export: Format | int | None = None,
         doc_flags: DocFlags = _LEAN_DOC_FLAGS,
     ) -> BatchResult:
-        """A whole body. `export` asks for the accepted rows serialized in that
-        format (`payload`, and `spans`); to insert a body whose rows carry a
-        `default_generated` column, insert `payload`, never the original input.
+        """A whole body. The verdict is a synchronous INSERT's, also when the settings
+        name `async_insert = 1`; for a queued INSERT, ask `insert`.
+
+        `export` asks for the accepted rows serialized in that format (`payload`,
+        and `spans`); to insert a body whose rows carry a `default_generated`
+        column, insert `payload`, never the original input.
 
         `doc_flags` chooses the document groups; absent means 0, the lean result
         (no per-value documents). Pass `DocFlags.ALL` for every group."""
@@ -367,7 +364,6 @@ class Schema(_Handle):
             insert_options_json,
             insertable_columns=insertable_columns,
             column_defaults=column_defaults,
-            verdict_basis=verdict_basis,
             defer_defaults=defer_defaults,
             memory_limit_bytes=memory_limit_bytes,
             insert_options_extra=insert_options_extra,
@@ -403,16 +399,17 @@ class Schema(_Handle):
         columns: Sequence[BytesIn] | None = None,
         insertable_columns: Sequence[BytesIn] | None = None,
         column_defaults: Sequence[ColumnDefault] | None = None,
-        verdict_basis: VerdictBasis | str | None = None,
         defer_defaults: DeferDefaults | str | None = None,
         memory_limit_bytes: int | str | None = None,
         insert_options_extra: Mapping[str, str] | None = None,
         row_filter: Filter | None = None,
         cancel: CancelToken | None = None,
     ) -> InsertResult:
-        """One INSERT of a whole body, streamed block by block as a server's INSERT
-        streams it (`chs_preview_insert`): the `insert_result` document and, when
-        `out_format` names a format, the output rows in it.
+        """One INSERT of a whole body, synchronous or, from 2.0's library on, through
+        the async insert queue, as the call's `async_insert` says
+        (`chs_preview_insert`): the `insert_result` document and, when `out_format`
+        names a format, the output rows in it. A synchronous one is streamed block by
+        block as a server streams it.
 
         `row_filter` judges each row as the INSERT computes it, with its `DEFAULT`
         and `MATERIALIZED` values: only its `t` rows are output, in body order;
@@ -429,7 +426,6 @@ class Schema(_Handle):
             insert_options_json,
             insertable_columns=insertable_columns,
             column_defaults=column_defaults,
-            verdict_basis=verdict_basis,
             defer_defaults=defer_defaults,
             memory_limit_bytes=memory_limit_bytes,
             insert_options_extra=insert_options_extra,
@@ -491,7 +487,6 @@ class Schema(_Handle):
         columns: Sequence[BytesIn] | None = None,
         insertable_columns: Sequence[BytesIn] | None = None,
         column_defaults: Sequence[ColumnDefault] | None = None,
-        verdict_basis: VerdictBasis | str | None = None,
         defer_defaults: DeferDefaults | str | None = None,
         memory_limit_bytes: int | str | None = None,
         insert_options_extra: Mapping[str, str] | None = None,
@@ -506,7 +501,6 @@ class Schema(_Handle):
             insert_options_json,
             insertable_columns=insertable_columns,
             column_defaults=column_defaults,
-            verdict_basis=verdict_basis,
             defer_defaults=defer_defaults,
             memory_limit_bytes=memory_limit_bytes,
             insert_options_extra=insert_options_extra,
@@ -609,12 +603,12 @@ class Library:
         """Describe one ClickHouse server from a profile (`chs_server_create`). The
         library validates the whole profile here, once: a zone DateLUT cannot
         load, or a setting the server's SET check refuses, is the library's own
-        refusal (`SchemaError`); a malformed macro set is a `UsageError`; a build
+        refusal (`SchemaError`); a malformed profile is a `UsageError`; a build
         that will not describe the profile declines it (`UnsupportedError`). The
-        binding checks none of it first. No server option is defined yet, so the
-        options document is empty."""
+        binding checks none of it first. The call takes the profile alone: it
+        has no options document."""
         document = server_profile_json(profile)
-        return Server(self, self._api.server_create(document, None))
+        return Server(self, self._api.server_create(document))
 
     def compile_table(
         self,
@@ -631,9 +625,8 @@ class Library:
         a compiled type always takes the image zone, never the profile's.
 
         `server` (from `new_server`) compiles the table on that server: the
-        schema's home zone is the server's timezone, the server's settings layer
-        under the schema's own, and a Replicated engine's ZooKeeper path and
-        replica name expand the server's macros. A closed server is a
+        schema's home zone is the server's timezone, and the server's settings
+        layer under the schema's own. A closed server is a
         `UsageError`, raised before any call; a server from another library is
         that library's own refusal, also a `UsageError`. `None` is no server: the
         schema is on the image's own server.

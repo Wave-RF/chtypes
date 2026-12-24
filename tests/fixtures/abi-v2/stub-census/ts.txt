@@ -243,8 +243,6 @@ conformance.test.ts :: abi v2 conformance (ts) status input_document.chs_preview
 conformance.test.ts :: abi v2 conformance (ts) status input_document.chs_preview_row.options.unknown_key_refused
 conformance.test.ts :: abi v2 conformance (ts) status input_document.chs_schema_create.options.not_an_object_refused
 conformance.test.ts :: abi v2 conformance (ts) status input_document.chs_schema_create.options.unknown_key_refused
-conformance.test.ts :: abi v2 conformance (ts) status input_document.chs_server_create.options.not_an_object_refused
-conformance.test.ts :: abi v2 conformance (ts) status input_document.chs_server_create.options.unknown_key_refused
 conformance.test.ts :: abi v2 conformance (ts) status input_document.chs_server_create.profile.not_an_object_refused
 conformance.test.ts :: abi v2 conformance (ts) status input_document.chs_server_create.profile.unknown_key_refused
 conformance.test.ts :: abi v2 conformance (ts) status one_create.second_statement_refused
@@ -269,9 +267,12 @@ insert-projection.test.ts :: the insert projection gate over the shared fixture 
 insert-projection.test.ts :: the insert projection gate over the shared fixture equal-csv-no-filter-all-accepted: "equal"
 insert-projection.test.ts :: the insert projection gate over the shared fixture equal-declined-output-is-the-call-decline: "equal"
 insert-projection.test.ts :: the insert projection gate over the shared fixture equal-declined-output-under-a-filter-counts-zero: "equal"
+insert-projection.test.ts :: the insert projection gate over the shared fixture equal-declined-partition-count-is-the-batchs: "equal"
 insert-projection.test.ts :: the insert projection gate over the shared fixture equal-declined: "equal"
 insert-projection.test.ts :: the insert projection gate over the shared fixture equal-e-row-decides-where-the-export-was-declined: "equal"
 insert-projection.test.ts :: the insert projection gate over the shared fixture equal-e-row-first-of-two-e-rows: "equal"
+insert-projection.test.ts :: the insert projection gate over the shared fixture equal-e-row-not-the-wheres-own-keeps-the-site: "equal"
+insert-projection.test.ts :: the insert projection gate over the shared fixture equal-e-row-partition-count-is-zero: "equal"
 insert-projection.test.ts :: the insert projection gate over the shared fixture equal-e-row-rejects-the-insert: "equal"
 insert-projection.test.ts :: the insert projection gate over the shared fixture equal-err-suffix-under-an-error-budget: "equal"
 insert-projection.test.ts :: the insert projection gate over the shared fixture equal-err-suffix-while-reading-the-value-of-key: "equal"
@@ -282,6 +283,16 @@ insert-projection.test.ts :: the insert projection gate over the shared fixture 
 insert-projection.test.ts :: the insert projection gate over the shared fixture equal-native-no-filter: "equal"
 insert-projection.test.ts :: the insert projection gate over the shared fixture equal-not-accepted-batch-with-d-rows-counts-zero: "equal"
 insert-projection.test.ts :: the insert projection gate over the shared fixture equal-refused-err-suffix: "equal"
+insert-projection.test.ts :: the insert projection gate over the shared fixture equal-rejected-partition-count-is-zero: "equal"
+insert-projection.test.ts :: the insert projection gate over the shared fixture equal-skipped-row-keeps-the-partition-count: "equal"
+insert-projection.test.ts :: the insert projection gate over the shared fixture equal-undecided-reasons-filter-none-undecided-is-empty: "equal"
+insert-projection.test.ts :: the insert projection gate over the shared fixture equal-undecided-reasons-no-filter-member-absent: "equal"
+insert-projection.test.ts :: the insert projection gate over the shared fixture equal-undecided-reasons-single-reason: "equal"
+insert-projection.test.ts :: the insert projection gate over the shared fixture equal-undecided-reasons-two-reasons-in-key-order: "equal"
+insert-projection.test.ts :: the insert projection gate over the shared fixture equal-undecided-row-no-partition-count: "equal"
+insert-projection.test.ts :: the insert projection gate over the shared fixture equal-where-block-throw-batch-accepted: "equal"
+insert-projection.test.ts :: the insert projection gate over the shared fixture equal-where-block-throw-batch-declines: "equal"
+insert-projection.test.ts :: the insert projection gate over the shared fixture every case decodes the fixture's rows_undecided_reasons map exactly (the cross-binding check)
 insert-projection.test.ts :: the insert projection gate over the shared fixture exception-generator-draw-bytes-differ: {"exception":"generator_draw"}
 insert-projection.test.ts :: the insert projection gate over the shared fixture output is absent unless accepted
 insert-projection.test.ts :: the insert projection gate over the shared fixture plants a red for every rule and a case for every exception
@@ -292,14 +303,20 @@ insert-projection.test.ts :: the insert projection gate over the shared fixture 
 insert-projection.test.ts :: the insert projection gate over the shared fixture red-declined-output-counts-carried-from-the-batch: {"violates":"export_decline_is_call_decline"}
 insert-projection.test.ts :: the insert projection gate over the shared fixture red-declined-output-insert-stays-accepted: {"violates":"export_decline_is_call_decline"}
 insert-projection.test.ts :: the insert projection gate over the shared fixture red-declined-output-reason-differs: {"violates":"export_decline_is_call_decline"}
+insert-projection.test.ts :: the insert projection gate over the shared fixture red-declined-output-undecided-reasons-not-empty: {"violates":"export_decline_is_call_decline"}
 insert-projection.test.ts :: the insert projection gate over the shared fixture red-e-row-code-from-a-later-e-row: {"violates":"e_row_rejects"}
 insert-projection.test.ts :: the insert projection gate over the shared fixture red-e-row-counts-not-zero: {"violates":"e_row_rejects"}
 insert-projection.test.ts :: the insert projection gate over the shared fixture red-e-row-insert-accepted: {"violates":"e_row_rejects"}
 insert-projection.test.ts :: the insert projection gate over the shared fixture red-e-row-message-altered: {"violates":"e_row_rejects"}
+insert-projection.test.ts :: the insert projection gate over the shared fixture red-e-row-not-the-wheres-own-says-where: {"violates":"e_row_rejects"}
 insert-projection.test.ts :: the insert projection gate over the shared fixture red-e-row-output-present: {"violates":"e_row_rejects"}
-insert-projection.test.ts :: the insert projection gate over the shared fixture red-e-row-refused-at-not-row: {"violates":"e_row_rejects"}
+insert-projection.test.ts :: the insert projection gate over the shared fixture red-e-row-partition-count-is-the-batchs: {"violates":"e_row_rejects"}
+insert-projection.test.ts :: the insert projection gate over the shared fixture red-e-row-refused-at-body-step: {"violates":"e_row_rejects"}
+insert-projection.test.ts :: the insert projection gate over the shared fixture red-e-row-refused-at-row: {"violates":"e_row_rejects"}
+insert-projection.test.ts :: the insert projection gate over the shared fixture red-e-row-refused-row-not-its-own: {"violates":"e_row_rejects"}
 insert-projection.test.ts :: the insert projection gate over the shared fixture red-e-row-rows-read-differs: {"violates":"e_row_rejects"}
 insert-projection.test.ts :: the insert projection gate over the shared fixture red-e-row-undecided-not-zero: {"violates":"e_row_rejects"}
+insert-projection.test.ts :: the insert projection gate over the shared fixture red-e-row-undecided-reasons-not-empty: {"violates":"e_row_rejects"}
 insert-projection.test.ts :: the insert projection gate over the shared fixture red-err-not-a-prefix: {"violates":"err_prefix"}
 insert-projection.test.ts :: the insert projection gate over the shared fixture red-err-suffix-doubled-line-feed: {"violates":"err_suffix"}
 insert-projection.test.ts :: the insert projection gate over the shared fixture red-err-suffix-not-clickhouses: {"violates":"err_suffix"}
@@ -310,8 +327,19 @@ insert-projection.test.ts :: the insert projection gate over the shared fixture 
 insert-projection.test.ts :: the insert projection gate over the shared fixture red-native-off-by-one-byte: {"violates":"native_output"}
 insert-projection.test.ts :: the insert projection gate over the shared fixture red-output-given-for-validate-only: {"violates":"output_presence"}
 insert-projection.test.ts :: the insert projection gate over the shared fixture red-output-missing-for-accepted: {"violates":"output_presence"}
+insert-projection.test.ts :: the insert projection gate over the shared fixture red-refused-row-not-the-batchs: {"violates":"shared_members"}
+insert-projection.test.ts :: the insert projection gate over the shared fixture red-rejected-partition-count-is-the-batchs: {"violates":"shared_members"}
 insert-projection.test.ts :: the insert projection gate over the shared fixture red-shared-member-missing-export-columns: {"violates":"shared_members"}
 insert-projection.test.ts :: the insert projection gate over the shared fixture red-shared-member-rows-read: {"violates":"shared_members"}
+insert-projection.test.ts :: the insert projection gate over the shared fixture red-skipped-row-drops-the-partition-count: {"violates":"shared_members"}
+insert-projection.test.ts :: the insert projection gate over the shared fixture red-undecided-reasons-absent-with-a-filter: {"violates":"counts"}
+insert-projection.test.ts :: the insert projection gate over the shared fixture red-undecided-reasons-extra-key: {"violates":"counts"}
+insert-projection.test.ts :: the insert projection gate over the shared fixture red-undecided-reasons-missing-key: {"violates":"counts"}
+insert-projection.test.ts :: the insert projection gate over the shared fixture red-undecided-reasons-not-empty-on-a-not-accepted-outcome: {"violates":"counts"}
+insert-projection.test.ts :: the insert projection gate over the shared fixture red-undecided-reasons-present-with-no-filter: {"violates":"counts"}
+insert-projection.test.ts :: the insert projection gate over the shared fixture red-undecided-reasons-wrong-count: {"violates":"counts"}
+insert-projection.test.ts :: the insert projection gate over the shared fixture red-undecided-row-partition-count-is-zero: {"violates":"shared_members"}
+insert-projection.test.ts :: the insert projection gate over the shared fixture red-where-block-throw-is-the-batchs-decline: {"violates":"where_block_throw"}
 insert.test.ts :: Schema.insert over the stub library a filter reaches the ABI as a handle, settings, columns and memory_limit_bytes as documents
 insert.test.ts :: Schema.insert over the stub library hands the output to the result only for an accepted call, and EXPORT_NONE validates only
 insert.test.ts :: Schema.insert over the stub library memory_limit_bytes reaches every insert-options call: row, rows, parseBlock and the filter rows
@@ -323,8 +351,8 @@ loader-step7.test.ts :: loader step 7 and the re-check of an open image maps a z
 loader-step7.test.ts :: loader step 7 and the re-check of an open image opens once the setup is acceptable, with defaults seeded after the zone
 [linux] loader-step7.test.ts :: loader step 7 and the re-check of an open image re-checks the glibc floor on an open image too
 loader-step7.test.ts :: loader step 7 and the re-check of an open image refuses a new request whose signed statement disagrees with the open image, and leaves the image open for the requests it matches
-null-input.test.ts :: null_input: a NULL literal into a non-Nullable column (stub null-input) every row and batch entry exposes nullInput, false where the member is false or absent
-null-input.test.ts :: poison and dup_dropped: an Enum8 NULL read, a canned dup_dropped entry (stub value-flags) every row and batch entry exposes both members, each false where it is false or absent
+null-input.test.ts :: null_input: a NULL literal into a non-Nullable column (stub null-input) every row and batch entry exposes nullInput
+null-input.test.ts :: poison and dup_dropped: an Enum8 NULL read, a canned dup_dropped entry (stub value-flags) every row and batch entry exposes both members
 public-api.test.ts :: the public API over the stub library asks for the export it was given, attaches the filter, and returns the export payload only when one was asked for
 public-api.test.ts :: the public API over the stub library counts zero live handles after every handle is closed
 public-api.test.ts :: the public API over the stub library decodes the stub's discovery document with a non-UTF-8 name and joined declarations
@@ -343,10 +371,10 @@ reader-rules.test.ts :: a decline id no catalog lists (stub unknown-decline-ids)
 reader-rules.test.ts :: r2: unknown members are ignored at every level (stub r2-unknown-members) build_info, live_handles and error_code_table decode around their unknown members
 reader-rules.test.ts :: r2: unknown members are ignored at every level (stub r2-unknown-members) schema_description, row, batch, filter_result and discovery decode around their unknown members
 reader-rules.test.ts :: r3: an unlisted value is kept as its unknown(n), for that field alone (stub r3-unknown-values) a call status outside the closed set is unknown(n), and the call still fails as an internal error naming it
-reader-rules.test.ts :: r3: an unlisted value is kept as its unknown(n), for that field alone (stub r3-unknown-values) the batch: its outcome, a row outcome, a column source, a transform reason, a reason it does not read, an at_merge reason, and the framing container
+reader-rules.test.ts :: r3: an unlisted value is kept as its unknown(n), for that field alone (stub r3-unknown-values) the batch: its outcome, a row outcome, a row verdict, a column source, a transform reason, and the framing container
 reader-rules.test.ts :: r3: an unlisted value is kept as its unknown(n), for that field alone (stub r3-unknown-values) the controls: the clean documents decode with every value listed
 reader-rules.test.ts :: r3: an unlisted value is kept as its unknown(n), for that field alone (stub r3-unknown-values) the filter result: its outcome and a verdict character
-reader-rules.test.ts :: r3: an unlisted value is kept as its unknown(n), for that field alone (stub r3-unknown-values) the row: outcome, a column source, a transform reason and the verdict
+reader-rules.test.ts :: r3: an unlisted value is kept as its unknown(n), for that field alone (stub r3-unknown-values) the row: outcome, a column source and a transform reason
 reader-rules.test.ts :: r3: an unlisted value is kept as its unknown(n), for that field alone (stub r3-unknown-values) the schema description and discovery: a default kind
 reader-rules.test.ts :: r3: build_info capabilities keep values no vocabulary lists (stub r3-unknown-capabilities) keeps every unlisted value beside the listed ones
 reader-rules.test.ts :: r3: every enum the description defines has its unknown(n) member an unlisted value reads as that vocabulary's unknown(n), carrying the raw value, and every listed value is known
@@ -377,21 +405,17 @@ registry-trust.test.ts :: an open over installed entries its trust list does not
 registry-trust.test.ts :: an open over installed entries its trust list does not cover, on the stub prints what the lookup says of a directory it cannot read, once
 registry-trust.test.ts :: an open over installed entries its trust list does not cover, on the stub refuses an entry with a signer it does not trust when it may not fetch, and prints nothing
 registry-trust.test.ts :: an open over installed entries its trust list does not cover, on the stub refuses an entry with no signer when it may not fetch, and prints nothing
-server.test.ts :: the description decoder: server and replicated (no library) a server described by {}: the image zone, settings {}, macros absent (unknown)
+server.test.ts :: the description decoder: server and replicated (no library) a Replicated engine's resolved path, a _b64 name and unknown members (rule r2)
+server.test.ts :: the description decoder: server and replicated (no library) a server described by {}: the image zone, settings {}
 server.test.ts :: the description decoder: server and replicated (no library) absent: the document is the one from before servers existed
-server.test.ts :: the description decoder: server and replicated (no library) macros present but empty is the complete (empty) set, never read as absent
-server.test.ts :: the description decoder: server and replicated (no library) macros, a Replicated engine's resolved path, a _b64 name and unknown members (rule r2)
 server.test.ts :: the description decoder: server and replicated (no library) refusals are each an InternalError naming the document
 server.test.ts :: the description decoder: the top-level filter_declined_settings (no library) [] is present and empty; absent reads as empty too, never a failure
 server.test.ts :: the description decoder: the top-level filter_declined_settings (no library) a schema with no server lists its own layers; the removed server-level list is an unknown member (rule r2)
 server.test.ts :: the description decoder: the top-level filter_declined_settings (no library) entries in the document's own order, a name_b64 entry, an unlisted tier and layer (rule r3) and unknown members (rule r2)
 server.test.ts :: the description decoder: the top-level filter_declined_settings (no library) refusals are each an InternalError naming the document
 server.test.ts :: the profile document, byte for byte (no library) a value that is not a string is the language type error, not a rewritten value
-server.test.ts :: the profile document, byte for byte (no library) absent macros is not empty macros: fails if the two serialize alike
-server.test.ts :: the profile document, byte for byte (no library) absent macros omitted (unknown)
 server.test.ts :: the profile document, byte for byte (no library) absent settings omitted
 server.test.ts :: the profile document, byte for byte (no library) an empty timezone is omitted
-server.test.ts :: the profile document, byte for byte (no library) empty macros sent (the complete set is empty)
 server.test.ts :: the profile document, byte for byte (no library) empty settings sent
 server.test.ts :: the profile document, byte for byte (no library) empty: nothing described
 server.test.ts :: the profile document, byte for byte (no library) every member
@@ -403,9 +427,10 @@ server.test.ts :: the server handle over the stub library a server and its schem
 server.test.ts :: the server handle over the stub library a server from another library is that library's own CHS_INVALID_ARGUMENT, as a UsageError
 server.test.ts :: the server handle over the stub library accepts a profile with every member (the stub checks the closed document of input:server_profile)
 server.test.ts :: the server handle over the stub library compile with a server passes a non-NULL server to chs_schema_create, asserted from what the stub received
+server.test.ts :: the server handle over the stub library declines a profile that ended an earlier process, with its reason and no handle
 server.test.ts :: the server handle over the stub library frees a server the caller abandons
 server.test.ts :: the server handle over the stub library new_server, then close twice
-server.test.ts :: the server handle over the stub library sends the serialized profile and an empty options document to the one ABI call
+server.test.ts :: the server handle over the stub library sends the serialized profile alone to the one ABI call
 server.test.ts :: the server handle over the stub library the stub's description without a server decodes with server and replicated absent
 server.test.ts :: the server handle over the stub library without a server the stub receives NULL and holds nothing
 setup-cases.test.ts :: the setup cases file is not empty: a suite that ran nothing must not pass

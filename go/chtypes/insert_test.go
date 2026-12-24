@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -253,5 +254,72 @@ func TestDecodeInsertResultEveryMember(t *testing.T) {
 	// A duplicate key is an internal error, as in every document.
 	if _, err := decodeInsertResult([]byte(`{"outcome":"accepted","outcome":"accepted"}`), nil); err == nil {
 		t.Errorf("a duplicate key decoded")
+	}
+}
+
+func TestDecodeInsertResultRowsUndecidedReasons(t *testing.T) {
+	doc := func(extra string) string {
+		return `{"outcome":"accepted","code":0,"rows_read":3` + extra + `}`
+	}
+	// Two reasons, keys verbatim.
+	res, err := decodeInsertResult([]byte(doc(`,"rows_undecided":3,"rows_undecided_reasons":{"admission-memory-budget":1,"drawn-value":2}`)), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.RowsUndecidedReasons) != 2 || res.RowsUndecidedReasons["admission-memory-budget"] != 1 || res.RowsUndecidedReasons["drawn-value"] != 2 {
+		t.Errorf("two reasons = %v", res.RowsUndecidedReasons)
+	}
+	// {} is a non-nil empty map; absent is nil.
+	res, err = decodeInsertResult([]byte(doc(`,"rows_undecided":0,"rows_undecided_reasons":{}`)), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.RowsUndecidedReasons == nil || len(res.RowsUndecidedReasons) != 0 {
+		t.Errorf("{} = %#v, want a non-nil empty map", res.RowsUndecidedReasons)
+	}
+	res, err = decodeInsertResult([]byte(doc("")), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.RowsUndecidedReasons != nil {
+		t.Errorf("absent = %#v, want nil", res.RowsUndecidedReasons)
+	}
+	// A wrong type, a wrong value type and a count below 1 are decode errors.
+	for name, extra := range map[string]string{
+		"not an object": `,"rows_undecided_reasons":[1]`,
+		"string count":  `,"rows_undecided_reasons":{"drawn-value":"x"}`,
+		"float count":   `,"rows_undecided_reasons":{"drawn-value":1.5}`,
+		"zero":          `,"rows_undecided_reasons":{"drawn-value":0}`,
+		"negative":      `,"rows_undecided_reasons":{"drawn-value":-1}`,
+	} {
+		if _, err := decodeInsertResult([]byte(doc(extra)), nil); err == nil {
+			t.Errorf("%s: decoded", name)
+		}
+	}
+}
+
+// An e row, one the filter threw on, fails the call at refused_at
+// where: it decodes to RefusedAtWhere, a listed site, and a site nobody lists
+// yet still decodes as the vocabulary's unknown(n), kept verbatim.
+func TestDecodeInsertResultWhereSite(t *testing.T) {
+	const doc = `{"outcome":"rejected","code":72,"err":"Cannot parse number","refused_at":%q,
+	"rows_read":3,"rows_skipped":0,"rows_passed":0,"rows_cut":0,"rows_undecided":0,
+	"unsupported_settings":[],"framing":{"bom_skipped":false,"container":null,"header":null}}`
+	res, err := decodeInsertResult([]byte(fmt.Sprintf(doc, "where")), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.RefusedAt != RefusedAtWhere || !res.RefusedAt.Known() || res.RefusedAt == RefusedAtRow {
+		t.Errorf("refused_at where = %q (known %v), want RefusedAtWhere", res.RefusedAt, res.RefusedAt.Known())
+	}
+	if res.Outcome != Rejected || res.ErrCode != 72 || res.ErrMsg != "Cannot parse number" || res.Output != nil {
+		t.Errorf("a WHERE refusal = %+v", res)
+	}
+	res, err = decodeInsertResult([]byte(fmt.Sprintf(doc, "a_site_nobody_listed")), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.RefusedAt != "a_site_nobody_listed" || res.RefusedAt.Known() {
+		t.Errorf("an unlisted site = %q (known %v), want it kept as unknown(n)", res.RefusedAt, res.RefusedAt.Known())
 	}
 }

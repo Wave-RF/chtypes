@@ -27,6 +27,7 @@ import binascii
 import json
 import re
 from collections.abc import Callable, Mapping
+from types import MappingProxyType
 from typing import Any
 
 from ._abi2._vocab import (
@@ -35,7 +36,6 @@ from ._abi2._vocab import (
     DefaultKind,
     DefaultSupport,
     FilterOutcome,
-    MergeReason,
     Outcome,
     Posture,
     Reason,
@@ -46,7 +46,6 @@ from ._abi2._vocab import (
 from .errors import ArtifactCorruptError
 from .errors import _internal as internal
 from .results import (
-    AtMergeEntry,
     BatchResult,
     BuildInfo,
     Capabilities,
@@ -170,6 +169,25 @@ def _u64(obj: Mapping[str, Any], key: str, where: str) -> int:
 
 def _opt_u64(obj: Mapping[str, Any], key: str, where: str) -> int | None:
     return _u64(obj, key, where) if obj.get(key) is not None else None
+
+
+def _opt_reason_counts(obj: Mapping[str, Any], key: str, where: str) -> Mapping[str, int] | None:
+    """An object of counts keyed by decline catalog id, each an integer of at
+    least 1: None when absent, a read-only mapping (empty for `{}`) when present.
+    Keys are kept verbatim; as with every other id member they are not checked
+    against the catalog pattern here."""
+    value = obj.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise _wrong(where, key, "an object", value)
+    out: dict[str, int] = {}
+    for reason, count in value.items():
+        n = _u64(value, reason, f"{where}.{key}")
+        if n < 1:
+            raise _wrong(f"{where}.{key}", reason, "an integer of at least 1", count)
+        out[reason] = n
+    return MappingProxyType(out)
 
 
 def _bool(obj: Mapping[str, Any], key: str, where: str, default: bool = False) -> bool:
@@ -350,13 +368,20 @@ def _value(obj: dict[str, Any], where: str) -> Value:
         raise _wrong(where, "src", "a string", source)
     # Every entry carries null: an absent one is never "not NULL".
     _need(obj, where, "null")
+    text, null = _bytes(obj, "stored", where), _bool(obj, "null", where)
+    value = _opt_b64(obj, "value_b64", where)
+    is_stored = Source.is_stored(source)
+    if not is_stored and Source.known(source):
+        # A source listed as not stored has no value and is not NULL, whatever
+        # the document carries there: an earlier library writes "null".
+        text, null, value = b"", False, None
     return Value(
         column=_name(obj, "name", where),
-        text=_bytes(obj, "stored", where),
-        null=_bool(obj, "null", where),
+        text=text,
+        null=null,
         source=source,
-        is_stored=Source.is_stored(source),
-        value=_opt_b64(obj, "value_b64", where),
+        is_stored=is_stored,
+        value=value,
         null_input=_bool(obj, "null_input", where),
         poison=_bool(obj, "poison", where),
         dup_dropped=_bool(obj, "dup_dropped", where),
@@ -391,29 +416,6 @@ def _engine_cell(obj: dict[str, Any], where: str) -> EngineCell:
         text=_bytes(obj, "stored", where),
         null=_bool(obj, "null", where),
         value=_opt_b64(obj, "value_b64", where),
-    )
-
-
-def _int_list(obj: Mapping[str, Any], key: str, where: str) -> tuple[int, ...] | None:
-    """A list of non-negative integers: None when absent."""
-    if obj.get(key) is None:
-        return None
-    out = []
-    for item in _list(obj, key, where):
-        if isinstance(item, bool) or not isinstance(item, int) or item < 0:
-            raise _wrong(where, key, "an array of non-negative integers", item)
-        out.append(item)
-    return tuple(out)
-
-
-def _at_merge(obj: dict[str, Any], where: str) -> AtMergeEntry:
-    # An unlisted reason is its unknown(n): kept, never a failure (rule r3).
-    return AtMergeEntry(
-        part_row=_int(obj, "part_row", where),
-        reason=MergeReason.of(_text(obj, "reason", where)),
-        column=_bytes_or_none(obj, "column", where),
-        stored=_bytes_or_none(obj, "stored", where),
-        input_rows=_int_list(obj, "input_rows", where),
     )
 
 
@@ -526,7 +528,6 @@ def decode_batch(raw: bytes, export: bytes | None) -> BatchResult:
         if framing is None
         else _framing(_obj(framing, where, "framing"), f"{where}.framing"),
         unsupported_settings=_name_list(obj, "unsupported_settings", where),
-        at_merge=_objects(obj, "at_merge", where, _at_merge),
     )
 
 
@@ -548,11 +549,13 @@ def decode_insert_result(raw: bytes, output: bytes | None) -> InsertResult:
         err_msg=_bytes(obj, "err", where),
         reason=_opt_text(obj, "reason", where),
         refused_at=_refused_at(obj, where),
+        refused_row=_opt_u64(obj, "refused_row", where),
         rows_read=_u64(obj, "rows_read", where),
         rows_skipped=_u64(obj, "rows_skipped", where),
         rows_passed=_opt_u64(obj, "rows_passed", where),
         rows_cut=_opt_u64(obj, "rows_cut", where),
         rows_undecided=_opt_u64(obj, "rows_undecided", where),
+        rows_undecided_reasons=_opt_reason_counts(obj, "rows_undecided_reasons", where),
         partition_count=_opt_u64(obj, "partition_count", where),
         unsupported_settings=_name_list(obj, "unsupported_settings", where),
         framing=None
@@ -605,12 +608,11 @@ def _column(obj: dict[str, Any], where: str) -> Column:
         default_expr=_bytes(obj, "default_expression", where),
         default_support=None if support is None else DefaultSupport.of(support),
         default_support_reason=_opt_text(obj, "default_support_reason", where),
-        reads=None if obj.get("reads") is None else _name_list(obj, "reads", where),
     )
 
 
 def _string_map(obj: Mapping[str, Any], key: str, where: str) -> dict[str, str] | None:
-    """An object of plain JSON strings (a server's settings or macros, the
+    """An object of plain JSON strings (a server's settings, the
     caller's own values given back): None when absent, a dict, even an empty
     one, when present, so absent and `{}` stay apart."""
     value = obj.get(key)
@@ -646,7 +648,6 @@ def _server(obj: dict[str, Any], where: str) -> SchemaServer:
     return SchemaServer(
         timezone=_text(obj, "timezone", where),
         settings=_string_map(obj, "settings", where) or {},
-        macros=_string_map(obj, "macros", where),
     )
 
 

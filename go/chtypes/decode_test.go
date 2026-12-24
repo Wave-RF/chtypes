@@ -2,6 +2,7 @@ package chtypes
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -31,7 +32,7 @@ const rowDoc = `{
   ],
   "unknown_fields": [{"name": "u1"}, {"name_b64": "/v8="}],
   "unsupported_settings": [{"name": "s1"}],
-  "computed": [{"name": "m", "kind": "materialized", "stored": "5"}],
+  "computed": [{"name": "m", "kind": "MATERIALIZED", "stored": "5"}],
   "verdict": "t",
   "verdict_code": 0,
   "partition_id": "all"
@@ -176,7 +177,7 @@ func TestDecodeBatch(t *testing.T) {
 	  "outcome": "accepted_poisoned", "code": 0, "err": "",
 	  "rows_read": 2, "rows_skipped": 1,
 	  "rows": [{"outcome": "accepted", "input_span": {"off": 0, "len": 3}}, {"outcome": "skipped", "input_span": {"off": 3, "len": 4}, "err": "bad"}],
-	  "transformed": [{"column": "a", "input": "1", "stored": "2", "reason": "ttl_expired", "row": 1}],
+	  "transformed": [{"column": "a", "input": "1", "stored": "2", "reason": "date_clamp", "row": 1}],
 	  "engine_rows": [[{"name":"a","stored":"1","null":false},{"name_b64":"/w==","stored_b64":"/wA=","value_b64":"/wA=","null":false},{"name":"n","null":true}]],
 	  "row_spans": [{"off": 0, "len": 5}],
 	  "export_declined": "",
@@ -198,7 +199,7 @@ func TestDecodeBatch(t *testing.T) {
 	if string(b.Payload) != "payload" || len(b.Spans) != 1 || b.Spans[0].Len != 5 {
 		t.Errorf("payload/spans = %q %v", b.Payload, b.Spans)
 	}
-	if len(b.Transformed) != 1 || b.Transformed[0].Reason != ReasonTTLExpired || b.Transformed[0].Row != 1 {
+	if len(b.Transformed) != 1 || b.Transformed[0].Reason != ReasonDateClamp || b.Transformed[0].Row != 1 {
 		t.Errorf("Transformed = %+v: the library's flat list, not stamped here", b.Transformed)
 	}
 	if len(b.EngineRows) != 1 || len(b.EngineRows[0]) != 3 {
@@ -222,113 +223,38 @@ func TestDecodeBatch(t *testing.T) {
 	}
 }
 
-// atMergeBatchDoc is a batch carrying ABI v2's at_merge list in every shape
-// the spec gives an entry, and the batch's own unsupported_settings (public
-// issue #544). It has no unknown member, so the fast decoder answers it too
+// batchSettingsDoc is a batch naming its own unsupported_settings (public issue
+// #544). It has no unknown member, so the fast decoder answers it too
 // (decode_equivalence_test.go compares the two on it).
-const atMergeBatchDoc = `{
+const batchSettingsDoc = `{
   "outcome": "accepted",
-  "unsupported_settings": [{"name": "session_timezone"}, {"name_b64": "/w=="}],
-  "at_merge": [
-    {"part_row": 0, "reason": "ttl_delete"},
-    {"part_row": 1, "reason": "ttl_column_reset", "column": "c", "stored": "0"},
-    {"part_row": 2, "reason": "ttl_column_reset", "column": "t"},
-    {"part_row": 3, "reason": "ttl_column_reset", "column_b64": "/wA=", "stored_b64": "/w=="},
-    {"part_row": 4, "reason": "ttl_delete", "input_rows": [4, 7]},
-    {"part_row": 5, "reason": "a_reason_nobody_listed"},
-    {"part_row": 6, "reason": "ttl_column_reset", "column": "e", "stored": "", "input_rows": []}
-  ]
+  "unsupported_settings": [{"name": "session_timezone"}, {"name_b64": "/w=="}]
 }`
 
-// ABI v2's at_merge (public issue #544): each entry decodes one to one, an
-// absent column, stored or input_rows is nil (never an empty value), an
-// unlisted reason is its unknown(n) and never fails the batch (r3), and an
-// unknown member is ignored (r2).
-func TestDecodeBatchAtMerge(t *testing.T) {
-	b, err := decodeBatch([]byte(atMergeBatchDoc), nil)
+// ABI v2's batch unsupported_settings (public issue #544): the call's own
+// declined settings, as bytes; absent, null and empty name none.
+func TestDecodeBatchUnsupportedSettings(t *testing.T) {
+	b, err := decodeBatch([]byte(batchSettingsDoc), nil)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if len(b.AtMerge) != 7 {
-		t.Fatalf("AtMerge = %+v, want 7 entries", b.AtMerge)
-	}
-	str := func(p *string) string {
-		if p == nil {
-			return "<nil>"
-		}
-		return *p
-	}
-	for i, tc := range []struct {
-		reason        MergeReason
-		column        string
-		stored        string
-		inputRows     []int
-		inputRowsNil  bool
-		known         bool
-		columnPresent bool
-	}{
-		{MergeTTLDelete, "<nil>", "<nil>", nil, true, true, false},
-		{MergeTTLColumnReset, "c", "0", nil, true, true, true},
-		{MergeTTLColumnReset, "t", "<nil>", nil, true, true, true},       // stored absent: decided at the merge
-		{MergeTTLColumnReset, "\xff\x00", "\xff", nil, true, true, true}, // both by their _b64 form
-		{MergeTTLDelete, "<nil>", "<nil>", []int{4, 7}, false, true, false},
-		{"a_reason_nobody_listed", "<nil>", "<nil>", nil, true, false, false},
-		{MergeTTLColumnReset, "e", "", []int{}, false, true, true}, // an empty stored is not an absent one
-	} {
-		e := b.AtMerge[i]
-		if e.PartRow != i || e.Reason != tc.reason || e.Reason.Known() != tc.known || str(e.Column) != tc.column || str(e.Stored) != tc.stored {
-			t.Errorf("entry %d = {PartRow %d Reason %q Known %v Column %q Stored %q}, want {%d %q %v %q %q}",
-				i, e.PartRow, e.Reason, e.Reason.Known(), str(e.Column), str(e.Stored), i, tc.reason, tc.known, tc.column, tc.stored)
-		}
-		if (e.Column != nil) != tc.columnPresent {
-			t.Errorf("entry %d: Column present = %v, want %v", i, e.Column != nil, tc.columnPresent)
-		}
-		if (e.InputRows == nil) != tc.inputRowsNil || len(e.InputRows) != len(tc.inputRows) {
-			t.Errorf("entry %d: InputRows = %#v, want %#v", i, e.InputRows, tc.inputRows)
-		}
-		for j := range tc.inputRows {
-			if e.InputRows[j] != tc.inputRows[j] {
-				t.Errorf("entry %d: InputRows = %v, want %v", i, e.InputRows, tc.inputRows)
-			}
-		}
 	}
 	if len(b.UnsupportedSettings) != 2 || b.UnsupportedSettings[0] != "session_timezone" || b.UnsupportedSettings[1] != "\xff" {
 		t.Errorf("UnsupportedSettings = %q, want the call's own declined settings as bytes", b.UnsupportedSettings)
 	}
-
-	// An unknown member, in an entry and beside the list, is ignored (r2).
-	b, err = decodeBatch([]byte(`{"outcome":"accepted","at_merge":[{"part_row":0,"reason":"ttl_delete","x_future":{"a":[1]},"x_future_b64":"/w=="}],"x_future_list":[1]}`), nil)
-	if err != nil || len(b.AtMerge) != 1 || b.AtMerge[0].Reason != MergeTTLDelete || b.AtMerge[0].Column != nil {
-		t.Errorf("at_merge with unknown members = %+v, %v", b.AtMerge, err)
-	}
-
-	// Absent is empty: nothing would happen at a merge, and no call setting was declined.
-	for _, doc := range []string{`{"outcome":"accepted"}`, `{"outcome":"accepted","at_merge":null,"unsupported_settings":null}`} {
+	for _, doc := range []string{`{"outcome":"accepted"}`, `{"outcome":"accepted","unsupported_settings":null}`} {
 		b, err = decodeBatch([]byte(doc), nil)
-		if err != nil || b.AtMerge != nil || b.UnsupportedSettings != nil {
-			t.Errorf("%s: AtMerge = %#v, UnsupportedSettings = %#v, %v; want both nil", doc, b.AtMerge, b.UnsupportedSettings, err)
+		if err != nil || b.UnsupportedSettings != nil {
+			t.Errorf("%s: UnsupportedSettings = %#v, %v; want nil", doc, b.UnsupportedSettings, err)
 		}
 	}
-	b, err = decodeBatch([]byte(`{"outcome":"accepted","at_merge":[],"unsupported_settings":[]}`), nil)
-	if err != nil || len(b.AtMerge) != 0 || len(b.UnsupportedSettings) != 0 {
-		t.Errorf("empty lists = %+v, %v", b, err)
+	b, err = decodeBatch([]byte(`{"outcome":"accepted","unsupported_settings":[]}`), nil)
+	if err != nil || len(b.UnsupportedSettings) != 0 {
+		t.Errorf("empty list = %+v, %v", b, err)
 	}
-
-	// A document that breaks its schema is an InternalError naming the key.
-	for _, bad := range []string{
-		`{"at_merge":[{"part_row":0,"reason":"ttl_column_reset","column":"c","column_b64":"Yw=="}]}`,
-		`{"at_merge":[{"part_row":0,"reason":"ttl_column_reset","column":"c","stored_b64":"!!"}]}`,
-		`{"at_merge":[{"part_row":0,"reason":"ttl_delete","input_rows":["x"]}]}`,
-		`{"at_merge":[{"part_row":0,"reason":"ttl_delete","input_rows":[-1]}]}`,
-		`{"at_merge":[{"part_row":0,"reason":7}]}`,
-		`{"at_merge":{"row":0}}`,
-		`{"unsupported_settings":["session_timezone"]}`,
-	} {
-		_, err := decodeBatch([]byte(bad), nil)
-		var ie *InternalError
-		if !errors.As(err, &ie) {
-			t.Errorf("%s: err = %v, want an *InternalError", bad, err)
-		}
+	_, err = decodeBatch([]byte(`{"unsupported_settings":["session_timezone"]}`), nil)
+	var ie *InternalError
+	if !errors.As(err, &ie) {
+		t.Errorf("a bare string: err = %v, want an *InternalError", err)
 	}
 }
 
@@ -582,7 +508,7 @@ func TestDecodeFilterResultRefusalMembers(t *testing.T) {
 
 func TestDecodeSchemaDescriptionBatch2(t *testing.T) {
 	d, err := decodeSchemaDescription([]byte(`{"columns":[
-	  {"name":"a","type":"Int32","default_kind":"","default_support":"deferred","default_support_reason":"r-x","reads":[{"name":"b"},{"name_b64":"/w=="}]},
+	  {"name":"a","type":"Int32","default_kind":"MATERIALIZED","default_support":"deferred","default_support_reason":"r-x"},
 	  {"name":"b","type":"Int32","default_kind":"DEFAULT","default_support":"a_support_nobody_listed"}],
 	  "filter_declined_settings":[],"posture":"load",
 	  "server":{"timezone":"UTC","settings":{"s":"v","t":{"b64":"/w=="}}}}`))
@@ -592,18 +518,18 @@ func TestDecodeSchemaDescriptionBatch2(t *testing.T) {
 	if d.Posture != PostureLoad || len(d.Columns) != 2 {
 		t.Fatalf("description = %+v", d)
 	}
-	if c := d.Columns[0]; c.DefaultSupport != DefaultSupportDeferred || c.DefaultSupportReason != "r-x" || len(c.Reads) != 2 || c.Reads[1] != "\xff" {
+	if c := d.Columns[0]; c.DefaultSupport != DefaultSupportDeferred || c.DefaultSupportReason != "r-x" {
 		t.Errorf("column 0 = %+v", c)
 	}
-	if c := d.Columns[1]; c.DefaultSupport != "a_support_nobody_listed" || c.DefaultSupport.Known() || c.Reads != nil {
-		t.Errorf("column 1 = %+v: an unlisted support is its unknown(n), an absent reads is nil", c)
+	if c := d.Columns[1]; c.DefaultSupport != "a_support_nobody_listed" || c.DefaultSupport.Known() {
+		t.Errorf("column 1 = %+v: an unlisted support is its unknown(n)", c)
 	}
 	if d.Server == nil || d.Server.Settings["s"] != "v" || d.Server.Settings["t"] != "\xff" {
 		t.Errorf("server = %+v: a settings value in the b64 form is its bytes", d.Server)
 	}
 	// Absent members: a create-posture schema, and a build that reports no default_support.
 	d, err = decodeSchemaDescription([]byte(`{"columns":[{"name":"a","type":"Int32","default_kind":""}],"filter_declined_settings":[]}`))
-	if err != nil || d.Posture != "" || d.Columns[0].DefaultSupport != "" || d.Columns[0].Reads != nil {
+	if err != nil || d.Posture != "" || d.Columns[0].DefaultSupport != "" {
 		t.Errorf("absent members = %+v, %v", d, err)
 	}
 	// A b64 settings value that is not the one-member object form is an InternalError.
@@ -611,5 +537,82 @@ func TestDecodeSchemaDescriptionBatch2(t *testing.T) {
 	var ie *InternalError
 	if !errors.As(err, &ie) {
 		t.Errorf("a malformed b64 value = %v, want an *InternalError", err)
+	}
+}
+
+// TestAnEntryThatIsNotStoredShowsNoValue: both shapes a library writes for a
+// source that is not stored, through both readers, show no value, no NULL and
+// no Computed entry; and is_stored in the document is the fact of its src.
+func TestAnEntryThatIsNotStoredShowsNoValue(t *testing.T) {
+	facts := map[Source]bool{
+		SourceInput: true, SourceDefault: true, SourceDefaultSubstituted: true, SourceInputSubstituted: true, SourceDefaultGenerated: true,
+		SourceAbsent: true, SourceMaterializedInput: true, SourceDefaultOverride: true,
+		SourceSkipped: false, SourceEphemeralInput: false, SourceDefaultExprUnsupported: false,
+		SourceDefaultVolatileUnresolved: false, SourceDefaultPending: false, SourceDefaultDeferred: false,
+		SourceMaterializedDeferred: false,
+	}
+	shapes := map[string]string{
+		"no stored, null false":  `"null":false`,
+		"stored null, null true": `"stored":"null","value_b64":"bnVsbA==","null":true`,
+	}
+	for src, stored := range facts {
+		for shape, members := range shapes {
+			row := fmt.Sprintf(`{"outcome":"accepted","code":0,"computed":[],"cols":[{"name":"id","src":%q,"is_stored":%v,%s}]}`, src, stored, members)
+			single, err := decodeRow([]byte(row))
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc := []byte(`{"outcome":"accepted","code":0,"rows_read":1,"rows_skipped":0,"rows":[` + row + `]}`)
+			fast, ok := decodeBatchFast(doc, nil)
+			if !ok {
+				t.Fatalf("%s, %s: the fast reader declined the document", src, shape)
+			}
+			slow, err := decodeBatchGeneric(doc, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for reader, r := range map[string]RowResult{"row": single, "fast": fast.Rows[0], "generic": slow.Rows[0]} {
+				v := r.Columns[0]
+				if v.IsStored != stored || (len(r.Values) == 1) != stored {
+					t.Errorf("%s, %s, %s: IsStored = %v with %d Values, the document says %v", src, shape, reader, v.IsStored, len(r.Values), stored)
+				}
+				if !stored && (v.Text != "" || v.Value != nil || v.Null || len(r.Computed) != 0) {
+					t.Errorf("%s, %s, %s: %+v, want no value and no NULL", src, shape, reader, v)
+				}
+				if stored && v.Null != (shape == "stored null, null true") {
+					t.Errorf("%s, %s, %s: Null = %v", src, shape, reader, v.Null)
+				}
+			}
+		}
+	}
+}
+
+// TestAnAbsentCountStaysAbsent: a batch and an insert with an undecided row
+// carry no partition_count, no engine_rows and no partition_id, and each reads
+// as nil, never as 0 or empty; a count of 0 reads as 0.
+func TestAnAbsentCountStaysAbsent(t *testing.T) {
+	batch := []byte(`{"outcome":"accepted","code":0,"rows_read":1,"rows_skipped":0,"rows_passed":0,"rows_cut":1,
+	"rows":[{"outcome":"accepted","code":0,"verdict":"d","verdict_code":-2,"verdict_reason":"filter-clock-read"}]}`)
+	fast, ok := decodeBatchFast(batch, nil)
+	if !ok {
+		t.Fatal("the fast reader declined the document")
+	}
+	slow, err := decodeBatchGeneric(batch, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, b := range map[string]BatchResult{"fast": fast, "generic": slow} {
+		if b.PartitionCount != nil || b.EngineRows != nil || b.Rows[0].PartitionID != nil {
+			t.Errorf("%s: PartitionCount %v, EngineRows %v, PartitionID %v, want nil for each", name, b.PartitionCount, b.EngineRows, b.Rows[0].PartitionID)
+		}
+	}
+	const insert = `{"outcome":%q,"code":0,"rows_read":1,"rows_skipped":0,"rows_undecided":1%s}`
+	ins, err := decodeInsertResult([]byte(fmt.Sprintf(insert, "accepted", "")), nil)
+	if err != nil || ins.PartitionCount != nil {
+		t.Errorf("insert, absent: PartitionCount = %v, %v, want nil", ins.PartitionCount, err)
+	}
+	ins, err = decodeInsertResult([]byte(fmt.Sprintf(insert, "rejected", `,"partition_count":0`)), nil)
+	if err != nil || ins.PartitionCount == nil || *ins.PartitionCount != 0 {
+		t.Errorf("insert, 0: PartitionCount = %v, %v, want 0", ins.PartitionCount, err)
 	}
 }

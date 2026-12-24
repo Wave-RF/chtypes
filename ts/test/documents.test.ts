@@ -15,8 +15,6 @@ import {
   DefaultSupport,
   defaultSupportKnown,
   filterOutcomeKnown,
-  MergeReason,
-  mergeReasonKnown,
   Outcome,
   outcomeKnown,
   Posture,
@@ -36,6 +34,7 @@ import {
   decodeDiscovery,
   decodeErrorCodes,
   decodeFilterResult,
+  decodeInsert,
   decodeLiveHandles,
   decodeRow,
   decodeSchemaDescription,
@@ -57,7 +56,7 @@ describe('the row document', () => {
     ],
     transformed: [{ column: 'a', input: '300', stored: '44', reason: 'overflow_wrap', row: 0 }],
     unknown_fields: [{ name: 'zz' }],
-    computed: [{ name: 'm', kind: 'materialized', stored: '9', value_b64: b64([0x39]) }],
+    computed: [{ name: 'm', kind: 'MATERIALIZED', stored: '9', value_b64: b64([0x39]) }],
     verdict: 't',
     verdict_code: 0,
     partition_id: '202601',
@@ -71,7 +70,8 @@ describe('the row document', () => {
     expect(r.columns.map((c) => c.isStored)).toEqual([true, true, false, false]);
     expect(r.values.map((c) => c.column.toString())).toEqual(['a', 'b']);
     expect(r.columns[0]?.text.toString()).toBe('1');
-    expect(r.columns[3]?.null).toBe(true);
+    // A source that is not stored is not NULL, whatever the document carries.
+    expect(r.columns[3]?.null).toBe(false);
     expect(r.columns[1]?.source).toBe(Source.Default);
   });
 
@@ -278,74 +278,20 @@ describe('the batch document', () => {
   });
 });
 
-// ABI v2's at_merge, in every shape the spec gives an entry, and the batch's
-// own unsupported_settings (public issue #544).
-const AT_MERGE_BATCH = {
-  outcome: 'accepted',
-  unsupported_settings: [{ name: 'session_timezone' }, { name_b64: b64([0xff]) }],
-  at_merge: [
-    { part_row: 0, reason: 'ttl_delete' },
-    { part_row: 1, reason: 'ttl_column_reset', column: 'c', stored: '0' },
-    { part_row: 2, reason: 'ttl_column_reset', column: 't' },
-    { part_row: 3, reason: 'ttl_column_reset', column_b64: b64([0xff, 0x00]), stored_b64: b64([0xff]) },
-    { part_row: 4, reason: 'ttl_delete', input_rows: [4, 7] },
-    { part_row: 5, reason: 'a_reason_nobody_listed', x_future: { a: [1] }, x_future_b64: '/w==' },
-    { part_row: 6, reason: 'ttl_column_reset', column: 'e', stored: '', input_rows: [] },
-  ],
-};
-
-describe('the batch document: at_merge and the batch\'s own unsupported_settings (ABI v2)', () => {
-  const bytes = (b: Buffer | undefined): number[] | undefined => (b === undefined ? undefined : [...b]);
-
-  it('decodes each at_merge entry one to one', () => {
-    const got = decodeBatch(enc(AT_MERGE_BATCH), undefined).atMerge.map((e) => ({
-      row: e.partRow,
-      reason: e.reason,
-      known: mergeReasonKnown(e.reason),
-      column: bytes(e.column),
-      stored: bytes(e.stored),
-      inputRows: e.inputRows,
-    }));
-    expect(got).toEqual([
-      { row: 0, reason: MergeReason.TtlDelete, known: true, column: undefined, stored: undefined, inputRows: undefined },
-      { row: 1, reason: MergeReason.TtlColumnReset, known: true, column: [0x63], stored: [0x30], inputRows: undefined },
-      // stored absent: the column's DEFAULT is decided at the merge
-      { row: 2, reason: MergeReason.TtlColumnReset, known: true, column: [0x74], stored: undefined, inputRows: undefined },
-      // both by their _b64 form
-      { row: 3, reason: MergeReason.TtlColumnReset, known: true, column: [0xff, 0x00], stored: [0xff], inputRows: undefined },
-      { row: 4, reason: MergeReason.TtlDelete, known: true, column: undefined, stored: undefined, inputRows: [4, 7] },
-      // an unlisted reason is its unknown(n), kept verbatim, and the unknown members are ignored (r2, r3)
-      { row: 5, reason: 'a_reason_nobody_listed', known: false, column: undefined, stored: undefined, inputRows: undefined },
-      // an empty stored is not an absent one
-      { row: 6, reason: MergeReason.TtlColumnReset, known: true, column: [0x65], stored: [], inputRows: [] },
-    ]);
-  });
-
-  it("reads the batch's own unsupported_settings as name objects, as bytes", () => {
-    const b = decodeBatch(enc(AT_MERGE_BATCH), undefined);
+describe("the batch document: its own unsupported_settings (ABI v2, public issue #544)", () => {
+  it('reads name objects, as bytes', () => {
+    const b = decodeBatch(enc({ outcome: 'accepted', unsupported_settings: [{ name: 'session_timezone' }, { name_b64: b64([0xff]) }] }), undefined);
     expect(b.unsupportedSettings.map((n) => [...n])).toEqual([[...Buffer.from('session_timezone')], [0xff]]);
   });
 
-  it('reads an absent or empty at_merge and unsupported_settings as empty', () => {
-    for (const extra of [{}, { at_merge: [], unsupported_settings: [] }]) {
-      const b = decodeBatch(enc({ outcome: 'accepted', ...extra }), undefined);
-      expect(b.atMerge).toEqual([]);
-      expect(b.unsupportedSettings).toEqual([]);
+  it('reads an absent or empty list as empty', () => {
+    for (const extra of [{}, { unsupported_settings: [] }]) {
+      expect(decodeBatch(enc({ outcome: 'accepted', ...extra }), undefined).unsupportedSettings).toEqual([]);
     }
   });
 
-  it('refuses an at_merge that breaks its schema as an InternalError', () => {
-    for (const bad of [
-      { at_merge: [{ part_row: 0, reason: 'ttl_column_reset', column: 'c', column_b64: 'Yw==' }] },
-      { at_merge: [{ part_row: 0, reason: 'ttl_column_reset', column: 'c', stored_b64: '!!' }] },
-      { at_merge: [{ part_row: 0, reason: 'ttl_delete', input_rows: ['x'] }] },
-      { at_merge: [{ part_row: 0, reason: 'ttl_delete', input_rows: [-1] }] },
-      { at_merge: [{ part_row: 0, reason: 7 }] },
-      { at_merge: { row: 0 } },
-      { unsupported_settings: ['session_timezone'] },
-    ]) {
-      expect(() => decodeBatch(enc(bad), undefined), JSON.stringify(bad)).toThrow(InternalError);
-    }
+  it('refuses an entry that is not a name object as an InternalError', () => {
+    expect(() => decodeBatch(enc({ unsupported_settings: ['session_timezone'] }), undefined)).toThrow(InternalError);
   });
 });
 
@@ -545,6 +491,31 @@ describe('spec batch 2: the refusal members (reason, refused_at, refused_row)', 
     expect(decodeFilterResult(enc({ outcome: 'ok', errors: [{ row: 1, code: 70 }] })).errors[0]?.reason).toBeUndefined();
   });
 
+  it('reads an insert whose WHERE threw as refused at where, and keeps a site nobody lists as its unknown(n)', () => {
+    const doc = (site: string) =>
+      enc({
+        outcome: 'rejected',
+        code: 72,
+        err: 'Cannot parse number',
+        refused_at: site,
+        rows_read: 3,
+        rows_skipped: 0,
+        rows_passed: 0,
+        rows_cut: 0,
+        rows_undecided: 0,
+        unsupported_settings: [],
+        framing: { bom_skipped: false, container: null, header: null },
+      });
+    const ins = decodeInsert(doc('where'), undefined);
+    expect(ins.refusedAt).toBe(RefusalSite.Where);
+    expect(ins.refusedAt).not.toBe(RefusalSite.Row);
+    expect(refusalSiteKnown(ins.refusedAt ?? '')).toBe(true);
+    expect([ins.outcome, ins.errCode, ins.errMsg.toString('utf8'), ins.output]).toEqual(['rejected', 72, 'Cannot parse number', undefined]);
+    const future = decodeInsert(doc('a_site_nobody_listed'), undefined);
+    expect(future.refusedAt).toBe('a_site_nobody_listed');
+    expect(refusalSiteKnown(future.refusedAt ?? '')).toBe(false);
+  });
+
   it('a member of the wrong JSON type is an InternalError', () => {
     expect(() => decodeBatch(enc({ outcome: 'rejected', refused_row: 'x' }), undefined)).toThrow(InternalError);
     expect(() => decodeRow(enc({ outcome: 'rejected', reason: 7 }))).toThrow(InternalError);
@@ -584,7 +555,7 @@ describe('spec batch 2: the schema description members', () => {
   const described = decodeSchemaDescription(
     enc({
       columns: [
-        { name: 'a', type: 'Int32', default_kind: '', default_support: 'deferred', default_support_reason: 'r-x', reads: [{ name: 'b' }, { name_b64: b64([0xff]) }] },
+        { name: 'a', type: 'Int32', default_kind: 'MATERIALIZED', default_support: 'deferred', default_support_reason: 'r-x' },
         { name: 'b', type: 'Int32', default_kind: 'DEFAULT', default_support: 'a_support_nobody_listed' },
       ],
       filter_declined_settings: [],
@@ -593,18 +564,16 @@ describe('spec batch 2: the schema description members', () => {
     }),
   );
 
-  it('reads the posture, and each column\'s default support, its reason and the columns it reads', () => {
+  it('reads the posture, and each column\'s default support and its reason', () => {
     expect(described.posture).toBe(Posture.Load);
     expect(described.columns[0]?.defaultSupport).toBe(DefaultSupport.Deferred);
     expect(described.columns[0]?.defaultSupportReason).toBe('r-x');
-    expect(described.columns[0]?.reads?.map((n) => [...n])).toEqual([[0x62], [0xff]]);
   });
 
-  it('keeps an unlisted default support as its unknown(n); an absent reads is undefined', () => {
+  it('keeps an unlisted default support as its unknown(n)', () => {
     const c = described.columns[1];
     expect(c?.defaultSupport).toBe('a_support_nobody_listed');
     expect(defaultSupportKnown(c?.defaultSupport ?? '')).toBe(false);
-    expect(c?.reads).toBeUndefined();
     expect(c?.defaultSupportReason).toBeUndefined();
   });
 
@@ -616,14 +585,12 @@ describe('spec batch 2: the schema description members', () => {
   it('reads a server without settings as an empty map, never as undefined, in all four bindings', () => {
     const d = decodeSchemaDescription(Buffer.from('{"columns":[],"server":{"timezone":"UTC"}}'));
     expect(d.server?.settings).toEqual({});
-    expect(d.server?.macros).toBeUndefined();
   });
 
   it('a create-posture schema and a build that reports no default support carry none of the members', () => {
     const d = decodeSchemaDescription(enc({ columns: [{ name: 'a', type: 'Int32', default_kind: '' }], filter_declined_settings: [] }));
     expect(d.posture).toBeUndefined();
     expect(d.columns[0]?.defaultSupport).toBeUndefined();
-    expect(d.columns[0]?.reads).toBeUndefined();
   });
 
   it('a b64 value that is not the one-member object form is an InternalError', () => {
@@ -647,5 +614,81 @@ describe('spec batch 2: value_src gains default_deferred and default_override', 
     );
     expect(r.columns.map((c) => c.isStored)).toEqual([false, true]);
     expect(r.values.map((c) => c.column.toString())).toEqual(['b']);
+  });
+});
+
+describe('the insert_result document: rows_undecided_reasons', () => {
+  const body = (extra: Record<string, unknown>): Buffer => enc({ outcome: 'accepted', code: 0, rows_read: 3, ...extra });
+
+  it('reads a two-reason map one to one, keys verbatim, in the document order', () => {
+    const r = decodeInsert(body({ rows_undecided: 3, rows_undecided_reasons: { 'admission-memory-budget': 1, 'drawn-value': 2 } }), undefined);
+    expect(r.rowsUndecidedReasons).toBeInstanceOf(Map);
+    expect([...(r.rowsUndecidedReasons ?? [])]).toEqual([
+      ['admission-memory-budget', 1],
+      ['drawn-value', 2],
+    ]);
+  });
+
+  it('keeps {} (a filter, nothing undecided) apart from absent (no filter)', () => {
+    const empty = decodeInsert(body({ rows_undecided: 0, rows_undecided_reasons: {} }), undefined);
+    expect(empty.rowsUndecidedReasons).toBeInstanceOf(Map);
+    expect(empty.rowsUndecidedReasons?.size).toBe(0);
+    expect(decodeInsert(body({}), undefined).rowsUndecidedReasons).toBeUndefined();
+  });
+
+  it('a wrong type, a wrong value type and a count below 1 are an InternalError', () => {
+    for (const bad of [[1], 'x', { 'drawn-value': 'x' }, { 'drawn-value': 1.5 }, { 'drawn-value': 0 }, { 'drawn-value': -1 }, { 'drawn-value': null }]) {
+      expect(() => decodeInsert(body({ rows_undecided_reasons: bad }), undefined)).toThrow(InternalError);
+    }
+  });
+});
+
+describe('an entry whose source is not stored', () => {
+  const facts: Readonly<Record<string, boolean>> = {
+    input: true,
+    default: true,
+    default_substituted: true,
+    input_substituted: true,
+    default_generated: true,
+    absent: true,
+    materialized_input: true,
+    default_override: true,
+    skipped: false,
+    ephemeral_input: false,
+    default_expr_unsupported: false,
+    default_volatile_unresolved: false,
+    default_pending: false,
+    default_deferred: false,
+    materialized_deferred: false,
+  };
+
+  it('shows no value and no NULL in both shapes a library writes, and is_stored is the fact of its src', () => {
+    for (const [src, stored] of Object.entries(facts)) {
+      for (const isNull of [false, true]) {
+        const col = { name: 'id', src, is_stored: stored, null: isNull, ...(isNull ? { stored: 'null', value_b64: b64([0x6e, 0x75, 0x6c, 0x6c]) } : {}) };
+        const r = decodeRow(enc({ outcome: 'accepted', code: 0, computed: [], cols: [col] }));
+        const v = r.columns[0];
+        expect(v?.isStored, src).toBe(stored);
+        expect(r.values.length, src).toBe(stored ? 1 : 0);
+        expect(v?.null, src).toBe(stored && isNull);
+        if (stored) continue;
+        expect(v?.text.length, src).toBe(0);
+        expect(v?.value, src).toBeUndefined();
+        expect(r.computed.length, src).toBe(0);
+      }
+    }
+  });
+});
+
+describe('an absent count', () => {
+  it('stays absent with an undecided row, never 0 or empty, and 0 is 0', () => {
+    const row = { outcome: 'accepted', code: 0, verdict: 'd', verdict_code: -2 };
+    const b = decodeBatch(enc({ outcome: 'accepted', code: 0, rows_read: 1, rows_skipped: 0, rows: [row] }), undefined);
+    expect(b.partitionCount).toBeUndefined();
+    expect(b.engineRows).toBeUndefined();
+    expect(b.rows[0]?.partitionId).toBeUndefined();
+    const ins = { outcome: 'accepted', code: 0, rows_read: 1, rows_skipped: 0, rows_undecided: 1 };
+    expect(decodeInsert(enc(ins), undefined).partitionCount).toBeUndefined();
+    expect(decodeInsert(enc({ ...ins, outcome: 'rejected', partition_count: 0 }), undefined).partitionCount).toBe(0);
   });
 });

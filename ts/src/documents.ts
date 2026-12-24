@@ -44,8 +44,6 @@ import {
   defaultSupportOf,
   filterOutcomeOf,
   type FilterOutcome,
-  type MergeReason,
-  mergeReasonOf,
   type Outcome,
   outcomeOf,
   type Posture,
@@ -57,6 +55,7 @@ import {
   refusalSiteOf,
   type Source,
   sourceIsStored,
+  sourceKnown,
   sourceOf,
   type Verdict,
   verdictOf,
@@ -116,27 +115,6 @@ export interface EngineCell {
   readonly value: Buffer | undefined;
 }
 
-/**
- * One thing an `OPTIMIZE TABLE ... FINAL` of the part the INSERT writes would do to one of its rows, at the
- * call's clock instant: an entry of the batch's `at_merge` list (ABI v2). `engineRows` stays exactly what the
- * INSERT writer produces, so the two never contradict each other.
- */
-export interface AtMergeEntry {
-  /** Indexes `engineRows`: the part's row, not the input body's (the document's `part_row`). */
-  readonly partRow: number;
-  /** A `MergeReason` value; one the description does not list is its unknown(n), kept verbatim (rule r3). */
-  readonly reason: MergeReason;
-  /** The column a `ttl_column_reset` resets, as bytes (`column` or `column_b64`); `undefined` when the entry names none. */
-  readonly column: Buffer | undefined;
-  /**
-   * The column's value after the reset, as bytes (`stored` or `stored_b64`); `undefined` when the document carries
-   * none, which it omits when the column's DEFAULT reads the clock or a generator and the value is decided at the merge.
-   */
-  readonly stored: Buffer | undefined;
-  /** The input rows, each by its index in the body, that formed the part's row; `undefined` when the document carries none. */
-  readonly inputRows: readonly number[] | undefined;
-}
-
 /** A silent change: what the input said, what is stored, and why. */
 export interface Transform {
   readonly column: Buffer;
@@ -146,7 +124,7 @@ export interface Transform {
   readonly reason: string;
   /** Whether this reason loses information: the description's own fact for it. */
   readonly lossy: boolean;
-  /** The row's index in the body; 0 in a single-row result. */
+  /** The row's index in the body, in a `BatchResult`'s own list; 0 in a `RowResult`'s, which is that row's. */
   readonly row: number;
 }
 
@@ -177,12 +155,13 @@ export interface RowResult {
   readonly transformed: readonly Transform[];
   readonly unknownFields: readonly Buffer[];
   readonly computed: readonly Computed[];
-  /** Present only with an attached filter. */
+  /** Present only on a batch's rows, with an attached filter. */
   readonly verdict: Verdict | undefined;
   readonly verdictCode: number;
   /** The catalog id of a declined verdict (`verdictCode` is -2), from `verdict_reason`; `undefined` when the document carries none. */
   readonly verdictReason: string | undefined;
   readonly verdictErr: Buffer;
+  /** `undefined` when the document carries none, as on a row an attached filter cuts or does not decide. */
   readonly partitionId: Buffer | undefined;
   /** The bytes the reader consumed for this record. */
   readonly inputSpan: Span | undefined;
@@ -219,14 +198,8 @@ export interface BatchResult {
   readonly transformed: readonly Transform[];
   /** The call's own settings the library declined, from the batch's top-level list (ABI v2); empty when it names none. */
   readonly unsupportedSettings: readonly Buffer[];
-  /** Each stored row after the engine's insert-time merge, as a list of cells. */
+  /** Each stored row after the engine's insert-time merge, as a list of cells; `undefined` on an accepted batch with an undecided row. */
   readonly engineRows: readonly (readonly EngineCell[])[] | undefined;
-  /**
-   * What an `OPTIMIZE TABLE ... FINAL` of the part would do to its rows, at least: a later background merge can remove
-   * more as more rows expire, and a row both removed and reset lists only `ttl_delete` (ABI v2). Empty when the
-   * document carries none.
-   */
-  readonly atMerge: readonly AtMergeEntry[];
   /** The export buffer: present only for an export that ran (possibly empty); absent when none was asked for or it was declined (`exportDeclined`). */
   readonly payload: Buffer | undefined;
   /** Each row's place in `payload`, from `row_spans`: one entry per `rows` entry, index-aligned, `null` for a row not exported (a skipped row, or a row a filter cut). `undefined` when absent, and always `undefined` when the export was declined. */
@@ -241,6 +214,7 @@ export interface BatchResult {
   readonly exportDeclinedReason: string | undefined;
   readonly rowsPassed: number;
   readonly rowsCut: number;
+  /** The number of partitions the kept rows span: `undefined` when they were not counted, which never means one partition or none. */
   readonly partitionCount: number | undefined;
   /** The byte ranges the reader's error recovery skipped. */
   readonly unconsumed: readonly Span[];
@@ -257,23 +231,28 @@ export interface InsertResult {
   readonly outcome: Outcome;
   /** The document's `code`, as `BatchResult.errCode`. */
   readonly errCode: number;
-  /** ClickHouse's own message, verbatim: a reader refusal's `(at row N)` is inside it. The document has no `refusedRow`. */
+  /** ClickHouse's own message, verbatim: a reader refusal's `(at row N)` is inside it. */
   readonly errMsg: Buffer;
   /** The catalog id of a declined insert (`errCode` is -2), from `reason`; `undefined` when the document carries none. */
   readonly reason: string | undefined;
-  /** Where a refusal or decline sits, from `refused_at`; `undefined` for an accepted insert. */
+  /** Where a refusal or decline sits, from `refused_at`; `undefined` for an accepted insert. An `e` row, one the filter threw on, fails the call at `where`, a site no other result carries: the code alone cannot tell it from a parse error. */
   readonly refusedAt: RefusalSite | undefined;
+  /** The refused row's place in the body, counted from 0, the skipped rows included, from `refused_row`; `undefined` at every site but `row`. */
+  readonly refusedRow: number | undefined;
   readonly rowsRead: number;
   readonly rowsSkipped: number;
   /** The `t` rows, which are the output's rows, from `rows_passed`; `undefined` when the call carried no filter (the document carries it exactly with a filter). */
   readonly rowsPassed: number | undefined;
   /** The rows withheld, the `f` rows and the `d` rows, from `rows_cut`; `undefined` when the call carried no filter. */
   readonly rowsCut: number | undefined;
-  /** The `d` rows, those the library declined to evaluate the WHERE for, counted inside `rowsCut`, from `rows_undecided`; `undefined` when the call carried no filter. An `e` row is in no count: it fails the call. */
+  /** The `d` rows, those the library declined to evaluate the WHERE for, counted inside `rowsCut` and by reason in `rowsUndecidedReasons`, from `rows_undecided`; `undefined` when the call carried no filter. An `e` row is in no count: it fails the call. */
   readonly rowsUndecided: number | undefined;
+  /** The `rowsUndecided` rows counted by the catalog id of each row's reason (the id the batch writes as the row's `verdictReason`), from `rows_undecided_reasons`: a `Map` in the document's key order, each count at least 1, the counts summing to `rowsUndecided`, so a caller of this call alone can tell why rows were withheld. Empty when a filter is attached and none is undecided (and for every outcome but `accepted`); `undefined` when the call carried no filter. */
+  readonly rowsUndecidedReasons: ReadonlyMap<string, number> | undefined;
   /** The call's own settings the library declined, from the top-level list; empty when it names none. */
   readonly unsupportedSettings: readonly Buffer[];
   readonly framing: Framing | undefined;
+  /** 0 on a rejected call whose batch document carries one, and otherwise the batch's: `undefined` when nothing was counted. */
   readonly partitionCount: number | undefined;
   /** The output's one column list, from `export_columns`; present only when the outcome is `accepted` and an output format was asked for, `undefined` otherwise. */
   readonly exportColumns: readonly Buffer[] | undefined;
@@ -311,12 +290,10 @@ export interface Column {
   readonly type: Buffer;
   readonly defaultKind: DefaultKind;
   readonly defaultExpr: Buffer;
-  /** What this build does with the column's DEFAULT, from `default_support` (reserved: `undefined` when the build reports none). */
+  /** What this build does with the column's expression, from `default_support`: `undefined` on a column without one, and from a library that reports none. It describes the column, not every body: a `computed` column can still make a row fail or be declined. */
   readonly defaultSupport: DefaultSupport | undefined;
-  /** The catalog id behind a `declined` `defaultSupport`, from `default_support_reason`; `undefined` when absent. */
+  /** The catalog id of why the expression is not evaluated, from `default_support_reason`, beside `deferred` and `declined`; `undefined` otherwise. A declined body may carry a different id. */
   readonly defaultSupportReason: string | undefined;
-  /** The columns the column's expression reads, from `reads` (name objects; reserved: `undefined` when the build reports none). */
-  readonly reads: readonly Buffer[] | undefined;
 }
 
 /** One setting the schema compiles under that this build's filters do not honor in a WHERE: an entry of the schema description's `filter_declined_settings` (ABI v2). */
@@ -338,8 +315,6 @@ export interface SchemaServer {
   readonly timezone: string;
   /** The server's settings as the profile gave them; `{}` when it gave none. A value the document carries as `{"b64": ...}` (bytes that are not UTF-8) is a `Buffer` of those bytes; any other is its text. */
   readonly settings: Readonly<Record<string, string | Buffer>>;
-  /** The server's macro set: `undefined` exactly when the profile carried no macros (unknown); present, even `{}`, is the complete set. */
-  readonly macros: Readonly<Record<string, string>> | undefined;
 }
 
 /** What ClickHouse's own TableZnodeInfo resolved for a Replicated engine, fully expanded. Both expand DDL bytes, so both are bytes. */
@@ -508,6 +483,20 @@ function optInt(doc: string, o: Obj, key: string): number | undefined {
   return v === undefined || v === null ? undefined : intOf(doc, key, v);
 }
 
+/** An object of counts keyed by decline catalog id, each an integer of at least 1, as a `Map` in the document's key order: `undefined` when absent, an empty map for `{}`. Keys are kept verbatim; as with every other id member they are not checked against the catalog pattern here. */
+function optReasonCounts(doc: string, o: Obj, key: string): ReadonlyMap<string, number> | undefined {
+  const v = o[key];
+  if (v === undefined || v === null) return undefined;
+  const entries = asObject(doc, key, v);
+  const out = new Map<string, number>();
+  for (const [reason, count] of Object.entries(entries)) {
+    const n = intOf(doc, `${key}.${reason}`, count);
+    if (n < 1) bad(doc, `${key}.${reason}`, 'an integer of at least 1', count);
+    out.set(reason, n);
+  }
+  return out;
+}
+
 function decodeB64(doc: string, key: string, text: string): Buffer {
   if (!/^[A-Za-z0-9+/]*={0,2}$/.test(text) || text.length % 4 !== 0) bad(doc, key, 'standard base64', text);
   return Buffer.from(text, 'base64');
@@ -560,31 +549,10 @@ function refusalOf(doc: string, o: Obj): { reason: string | undefined; refusedAt
   return { reason: optStr(doc, o, 'reason'), refusedAt: refusedAtOf(doc, o), refusedRow: optInt(doc, o, 'refused_row') };
 }
 
-/** `refused_at`, shared by every document that carries it (an `insert_result` has no `refused_row`). */
+/** `refused_at`, shared by every document that carries it. */
 function refusedAtOf(doc: string, o: Obj): RefusalSite | undefined {
   const site = optStr(doc, o, 'refused_at');
   return site === undefined ? undefined : refusalSiteOf(site);
-}
-
-/** One entry of `at_merge`. An unlisted reason is its unknown(n): kept, never a failure (r3). */
-function atMergeOf(doc: string, v: unknown): AtMergeEntry {
-  const o = asObject(doc, 'at_merge[]', v);
-  const reason: MergeReason = mergeReasonOf(strOr(doc, o, 'reason', ''));
-  const rowsRaw = o.input_rows;
-  return {
-    partRow: intOr(doc, o, 'part_row', 0),
-    reason,
-    column: bytesField(doc, o, 'column'),
-    stored: bytesField(doc, o, 'stored'),
-    inputRows:
-      rowsRaw === undefined || rowsRaw === null
-        ? undefined
-        : asArray(doc, 'at_merge[].input_rows', rowsRaw).map((n) => {
-            const i = intOf(doc, 'at_merge[].input_rows[]', n);
-            if (i < 0) bad(doc, 'at_merge[].input_rows[]', 'a non-negative integer', n);
-            return i;
-          }),
-  };
 }
 
 function spanOf(doc: string, key: string, v: unknown): Span {
@@ -603,13 +571,18 @@ function decodeValue(doc: string, v: unknown): Value {
   const isStored = sourceIsStored(source);
   const nullFlag = o.null;
   if (typeof nullFlag !== 'boolean') bad(doc, 'cols[].null', 'a boolean', nullFlag);
+  const text = bytesOr(doc, o, 'stored');
+  const value = bytesField(doc, o, 'value');
+  // A source listed as not stored has no value and is not NULL, whatever the document carries there: an
+  // earlier library writes "null".
+  const none = !isStored && sourceKnown(source);
   return {
     column: nameOf(doc, o, 'name'),
-    text: bytesOr(doc, o, 'stored'),
-    null: nullFlag,
+    text: none ? Buffer.alloc(0) : text,
+    null: none ? false : nullFlag,
     source,
     isStored,
-    value: bytesField(doc, o, 'value'),
+    value: none ? undefined : value,
     nullInput: boolOr(doc, o, 'null_input', false),
     poison: boolOr(doc, o, 'poison', false),
     dupDropped: boolOr(doc, o, 'dup_dropped', false),
@@ -734,7 +707,6 @@ export function decodeBatch(bytes: Uint8Array, payload: Buffer | undefined): Bat
     partitionCount: optInt(doc, o, 'partition_count'),
     unconsumed: listOf(doc, o, 'unconsumed').map((s) => spanOf(doc, 'unconsumed[]', s)),
     framing: o.framing === undefined ? undefined : framingOf(doc, o.framing),
-    atMerge: listOf(doc, o, 'at_merge').map((a) => atMergeOf(doc, a)),
   };
 }
 
@@ -754,11 +726,13 @@ export function decodeInsert(bytes: Uint8Array, output: Buffer | undefined): Ins
     errMsg: bytesOr(doc, o, 'err'),
     reason: optStr(doc, o, 'reason'),
     refusedAt: refusedAtOf(doc, o),
+    refusedRow: optInt(doc, o, 'refused_row'),
     rowsRead: intOr(doc, o, 'rows_read', 0),
     rowsSkipped: intOr(doc, o, 'rows_skipped', 0),
     rowsPassed: optInt(doc, o, 'rows_passed'),
     rowsCut: optInt(doc, o, 'rows_cut'),
     rowsUndecided: optInt(doc, o, 'rows_undecided'),
+    rowsUndecidedReasons: optReasonCounts(doc, o, 'rows_undecided_reasons'),
     unsupportedSettings: bytesListOf(doc, o, 'unsupported_settings'),
     framing: o.framing === undefined ? undefined : framingOf(doc, o.framing),
     partitionCount: optInt(doc, o, 'partition_count'),
@@ -806,7 +780,6 @@ export function decodeSchemaDescription(bytes: Uint8Array): SchemaDescription {
     server = {
       timezone: strOr(doc, so, 'timezone', ''),
       settings: byteValueMapOf(doc, so, 'settings', '$.server') ?? {},
-      macros: stringMapOf(doc, so, 'macros', '$.server'),
     };
   }
   let replicated: SchemaReplicated | undefined;
@@ -825,7 +798,7 @@ export function decodeSchemaDescription(bytes: Uint8Array): SchemaDescription {
       const co = asObject(doc, 'columns[]', c);
       // An unlisted default_kind is its unknown(n): kept, never a failure (r3).
       const defaultKind = defaultKindOf(strOr(doc, co, 'default_kind', ''));
-      // default_support is reserved: absent is not reported, and an unlisted value is its unknown(n) (r3).
+      // An unlisted default_support is its unknown(n) (r3).
       const support = optStr(doc, co, 'default_support');
       return {
         name: nameOf(doc, co, 'name'),
@@ -834,7 +807,6 @@ export function decodeSchemaDescription(bytes: Uint8Array): SchemaDescription {
         defaultExpr: bytesOr(doc, co, 'default_expression'),
         defaultSupport: support === undefined ? undefined : defaultSupportOf(support),
         defaultSupportReason: optStr(doc, co, 'default_support_reason'),
-        reads: co.reads === undefined || co.reads === null ? undefined : bytesListOf(doc, co, 'reads'),
       };
     }),
   };
@@ -852,19 +824,6 @@ function declinedSettingsOf(doc: string, o: Obj): readonly DeclinedSetting[] {
       layer: declinedLayerOf(strOr(doc, eo, 'layer', '')),
     };
   });
-}
-
-/** An object whose values are plain JSON strings: `undefined` when absent, an object (even an empty one) when present, so absent and `{}` stay apart. */
-function stringMapOf(doc: string, o: Obj, key: string, path: string): Readonly<Record<string, string>> | undefined {
-  const v = o[key];
-  if (v === undefined || v === null) return undefined;
-  const m = asObject(doc, `${path}.${key}`, v);
-  const out: Record<string, string> = {};
-  for (const [k, e] of Object.entries(m)) {
-    if (typeof e !== 'string') bad(doc, `${path}.${key}.${k}`, 'a JSON string', e);
-    Object.defineProperty(out, k, { value: e, enumerable: true, writable: true, configurable: true });
-  }
-  return out;
 }
 
 /**

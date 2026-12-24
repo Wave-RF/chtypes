@@ -299,11 +299,11 @@ describe.skipIf(!stubsAvailable)('cancelable async calls over the stub library',
     await schema.rowAsync(Format.JSONEachRow, BODY, {
       signal: new AbortController().signal,
       memoryLimitBytes: 7,
-      insertOptionsExtra: { verdict_basis: '"export"' },
+      insertOptionsExtra: { defer_defaults: '"server"' },
     });
     const doc = JSON.parse(optionsDoc(seen[0]).toString('utf8')) as Record<string, string>;
     expect(doc.memory_limit_bytes).toBe('7');
-    expect(doc.verdict_basis).toBe('export');
+    expect(doc.defer_defaults).toBe('server');
     expect(doc.cancel).toMatch(CANCEL_ID);
     schema.close();
   });

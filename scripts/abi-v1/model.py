@@ -51,6 +51,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import conditions as conds
 import jcs
 
 # The ABI majors this generator knows. Each has its own description directory
@@ -93,6 +94,14 @@ class Spec:
     @property
     def docs_md(self) -> str:
         return f"{self.dir}/docs.md"
+
+    @property
+    def conditions_json(self) -> str:
+        return f"{self.dir}/conditions.json"
+
+    @property
+    def presence_read_json(self) -> str:
+        return f"{self.dir}/presence-read.json"
 
     @property
     def v0_json(self) -> str:
@@ -756,6 +765,7 @@ class Model:
     major: int = 1
     stability: str | None = None  # generation 2 on: "unstable" until the lock, then "locked"
     inputs: dict[str, InputDoc] = field(default_factory=dict)  # generation 2 on: the input documents (r1)
+    conditions: dict[str, Any] | None = None  # generation 2 on: conditions.json, outside the fingerprint
 
     @property
     def spec(self) -> Spec:
@@ -1001,7 +1011,8 @@ def r1_problems(sp: Spec, raw: dict[str, Any]) -> list[str]:
       * a function marked `growable` takes exactly one options document: one
         bytes_in parameter whose content names an `inputs` entry with
         `options` true;
-      * a function not marked `growable` takes no input document at all;
+      * a function not marked `growable` takes no options document; a document
+        of fixed purpose (`options` false), such as a server profile, it may;
       * every input document is a JSON object whose schema closes every
         object (`_open_objects`), so its schema refuses what the library does;
       * every input document is taken by some function.
@@ -1017,11 +1028,11 @@ def r1_problems(sp: Spec, raw: dict[str, Any]) -> list[str]:
         where = f"{sp.abi_json}: function {f['name']}"
         if not f.get("growable", False):
             for pn, n in docs:
-                problems.append(
-                    f"{where}: takes the input document {n!r} (parameter {pn!r}) but is not marked `growable`; "
-                    "(r1) a function takes an input document only as a growable function does, so mark it "
-                    "growable or take the input another way"
-                )
+                if inputs.get(n, {}).get("options") is True:
+                    problems.append(
+                        f"{where}: takes the options document {n!r} (parameter {pn!r}) but is not marked `growable`; "
+                        "(r1) only a growable function takes one, so mark it growable or drop the parameter"
+                    )
             continue
         options = [f"{pn} (input:{n})" for pn, n in docs if inputs.get(n, {}).get("options") is True]
         if len(options) != 1:
@@ -1329,6 +1340,21 @@ def load(root: Path, major: int = 1) -> Model:
             f == "name" or f.endswith(".name") or f.endswith("].name") for f in document.byte_fields
         ):
             problems.append(f"document {document.name}: carries names, but no byte field is a `name`")
+
+    # ---- when a member is there (generation 2 on; scripts/abi-v1/conditions.py)
+    conditions = None
+    if major >= 2:
+        conditions = _read_json(root, sp.conditions_json, problems)
+        if conditions is not None:
+            problems += [
+                f"{sp.conditions_json}: {p}"
+                for p in conds.problems(
+                    {n: d.schema for n, d in documents.items() if d.schema is not None},
+                    conditions,
+                    {n: d.doc for n, d in documents.items()},
+                    docs_text,
+                )
+            ]
 
     # ---- input documents (generation 2 on; the v1 schema admits none)
     inputs: dict[str, InputDoc] = {}
@@ -1789,4 +1815,5 @@ def load(root: Path, major: int = 1) -> Model:
         major=major,
         stability=raw.get("stability"),
         inputs=inputs,
+        conditions=conditions,
     )

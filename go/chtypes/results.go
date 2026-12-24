@@ -59,7 +59,8 @@ type Transform struct {
 	// lossy fact for it.
 	Reason Reason
 	Lossy  bool
-	// Row is the row's index in the body, 0 in a single-row result.
+	// Row is the row's index in the body, in a BatchResult's own Transformed
+	// list; 0 in a RowResult's, which is that row's.
 	Row int
 }
 
@@ -80,30 +81,6 @@ type EngineCell struct {
 	Null   bool
 	// Value is the raw bytes, as Value.Value.
 	Value *string
-}
-
-// AtMergeEntry is one thing an OPTIMIZE TABLE ... FINAL of the part the INSERT
-// writes would do to one of its rows, at the call's clock instant: an entry of
-// the batch's at_merge list. EngineRows stays exactly what the INSERT writer
-// produces, so the two never contradict each other.
-type AtMergeEntry struct {
-	// PartRow indexes EngineRows: the part's row, not the input body's (the
-	// document's part_row).
-	PartRow int
-	// Reason is a merge_reason value. One the description does not list is its
-	// unknown(n), kept as it came (rule r3).
-	Reason MergeReason
-	// Column is the column a MergeTTLColumnReset resets, from column or
-	// column_b64; nil when the entry names none.
-	Column *string
-	// Stored is the column's value after the reset, from stored or stored_b64:
-	// nil when the document carries none, which it omits when the column's
-	// DEFAULT reads the clock or a generator and the value is decided at the
-	// merge.
-	Stored *string
-	// InputRows is the input rows, each by its index in the body, that formed
-	// the part's row; nil when the document carries none.
-	InputRows []int
 }
 
 // RowResult is one row's verdict and, as the flags ask, its columns.
@@ -132,14 +109,15 @@ type RowResult struct {
 	Transformed   []Transform
 	UnknownFields []string
 	Computed      []Computed
-	// Verdict is present only with an attached filter.
+	// Verdict is present only on a batch's rows, with an attached filter.
 	Verdict     *Verdict
 	VerdictCode int32
 	// VerdictReason is the catalog id of a declined verdict (VerdictCode is
 	// CodeDeclined), from verdict_reason; "" when the document carries none.
 	VerdictReason string
 	VerdictErr    string
-	// PartitionID is nil when the document carries none; it is bytes.
+	// PartitionID is nil when the document carries none, as on a row an
+	// attached filter cuts or does not decide; it is bytes.
 	PartitionID *string
 	// InputSpan is the bytes the reader consumed for this record.
 	InputSpan *Span
@@ -186,13 +164,9 @@ type BatchResult struct {
 	// from the batch's top-level unsupported_settings; nil when it names none.
 	UnsupportedSettings []string
 	// EngineRows is each stored row after the engine's insert-time merge, a
-	// list of cells; nil when the document carries none.
+	// list of cells; nil when the document carries none, as on an accepted
+	// batch with an undecided row.
 	EngineRows [][]EngineCell
-	// AtMerge is what an OPTIMIZE TABLE ... FINAL of the part would do to its
-	// rows, at least: a later background merge can remove more as more rows
-	// expire. A row both removed and reset lists only MergeTTLDelete. nil when
-	// the document carries none (nothing would happen).
-	AtMerge []AtMergeEntry
 	// Payload is the export buffer: nil when no export was asked for or it was
 	// declined (decided from ExportDeclined, never from the buffer: the library
 	// returns a NULL out_export for a declined export, and builds up to
@@ -222,7 +196,9 @@ type BatchResult struct {
 	ExportDeclinedReason string
 	RowsPassed           uint64
 	RowsCut              uint64
-	PartitionCount       *uint64
+	// PartitionCount is the number of partitions the kept rows span: nil when
+	// they were not counted, which never means one partition or none.
+	PartitionCount *uint64
 	// Unconsumed is the byte ranges the reader's error recovery skipped. It
 	// does not account for every record: a skipped row's InputSpan can cover
 	// more than one input record, so verdicts can be fewer than records while
@@ -244,19 +220,33 @@ type InsertResult struct {
 	ErrCode int32
 	ErrMsg  string
 	// Reason is the catalog id of a decline; RefusedAt says where a refusal or
-	// decline sits. Both are "" when the document carries none.
-	Reason    string
-	RefusedAt RefusalSite
-	RowsRead  uint64
+	// decline sits. Both are "" when the document carries none. RefusedRow is
+	// the row's place in the body, counted from 0, the skipped rows included;
+	// nil at every site but RefusedAtRow. An e row, one
+	// the filter threw on, fails the call at RefusedAtWhere, a site no
+	// other result carries: the code alone cannot tell it from a parse error.
+	Reason     string
+	RefusedAt  RefusalSite
+	RefusedRow *uint64
+	RowsRead   uint64
 	// RowsSkipped is the rows the reader skipped.
 	RowsSkipped uint64
 	// RowsPassed (the t rows, which are the output's rows), RowsCut (the f
 	// rows and the d rows) and RowsUndecided (the d rows, counted inside
-	// RowsCut) are present exactly when a filter was attached; nil otherwise.
+	// RowsCut, and itemized by RowsUndecidedReasons) are present exactly when a filter
+	// was attached; nil otherwise.
 	RowsPassed, RowsCut, RowsUndecided *uint64
-	UnsupportedSettings                []string
-	Framing                            *Framing
-	// PartitionCount is present on a schema with a partition key; nil otherwise.
+	// RowsUndecidedReasons counts the RowsUndecided rows by the catalog id of
+	// each row's reason (the id the batch writes as the row's VerdictReason),
+	// each count at least 1 and the counts summing to RowsUndecided. It is
+	// present with a filter, empty (non-nil) when no row is undecided and for
+	// every outcome but accepted; nil with no filter. It lets a caller of this
+	// call alone tell why rows were withheld.
+	RowsUndecidedReasons map[string]uint64
+	UnsupportedSettings  []string
+	Framing              *Framing
+	// PartitionCount is 0 on a rejected call whose batch document carries one,
+	// and otherwise the batch's: nil when nothing was counted.
 	PartitionCount *uint64
 	// ExportColumns is the output's positional column list: present exactly
 	// when an output was asked for and the outcome is accepted.
@@ -308,14 +298,15 @@ type Column struct {
 	Type        string
 	DefaultKind DefaultKind
 	DefaultExpr string
-	// DefaultSupport is what this build does with the column's DEFAULT, from
-	// default_support (reserved: "" when the build reports none), and
-	// DefaultSupportReason the catalog id behind a DefaultSupportDeclined one.
-	DefaultSupport       DefaultSupport
+	// DefaultSupport is what this build does with the column's expression, from
+	// default_support: "" on a column without one, and from a library that
+	// reports none. It describes the column, not every body: a computed column
+	// can still make a row fail or be declined.
+	DefaultSupport DefaultSupport
+	// DefaultSupportReason is the catalog id of why the expression is not
+	// evaluated, beside DefaultSupportDeferred and DefaultSupportDeclined; ""
+	// otherwise. A declined body may carry a different id.
 	DefaultSupportReason string
-	// Reads is the columns the column's expression reads, from reads (reserved:
-	// nil when the build reports none).
-	Reads []string
 }
 
 // SchemaDescription is a schema's columns, in declared order, the settings
@@ -354,10 +345,6 @@ type SchemaServer struct {
 	// was not UTF-8 comes back as its bytes); the library reports {} (an empty
 	// map) when it gave none.
 	Settings map[string]string
-	// Macros is the server's macro set: nil exactly when the profile carried
-	// no macros (unknown), and non-nil, even empty, when it did (the complete
-	// set).
-	Macros map[string]string
 }
 
 // DeclinedSetting is one setting the schema compiles under that this build's

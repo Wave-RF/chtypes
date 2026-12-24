@@ -56,7 +56,6 @@ func TestNonUTF8InputIsRefused(t *testing.T) {
 		{"settings key beside a zone", func() ([]byte, error) { return callSettings(map[string]string{"k" + bad: "v"}, &z) }, []string{"settings", `the key "k\xff"`}},
 		{"query parameters key", func() ([]byte, error) { return stringMapJSON("query parameters", map[string]string{bad: "v"}) }, []string{"query parameters", `the key "\xff"`}},
 		{"default settings key", func() ([]byte, error) { return stringMapJSON("default settings", map[string]string{"d" + bad: "1"}) }, []string{"default settings", `"d\xff"`}},
-		{"server profile macro", func() ([]byte, error) { return serverProfileJSON(ServerProfile{Macros: map[string]string{"m": bad}}) }, []string{"server profile macros", `"m"`}},
 		{"server profile settings key", func() ([]byte, error) { return serverProfileJSON(ServerProfile{Settings: map[string]string{bad: "1"}}) }, []string{"server profile settings", "key"}},
 		{"server profile zone", func() ([]byte, error) { return serverProfileJSON(ServerProfile{Timezone: bad}) }, []string{"timezone"}},
 	}
@@ -329,12 +328,11 @@ func TestInsertOptionsDocument(t *testing.T) {
 	c := rowsConfig([]RowsOption{
 		WithInsertableColumns([]string{"a", "\xff"}),
 		WithColumnDefaults([]ColumnDefault{{Name: "n", Value: "v"}, {Name: "\xfe", Value: "\xff"}}),
-		WithVerdictBasis(VerdictBasisExport),
 		WithDeferDefaults(DeferDefaultsServer),
 		WithInsertOption("future_member", []byte(`{"x":[1,2]}`)),
 	})
 	b, err := c.insertOpts.json("insert options")
-	want := `{"column_defaults":[{"name":"n","value":"v"},{"name_b64":"/g==","value_b64":"/w=="}],"defer_defaults":"server","future_member":{"x":[1,2]},"insertable_columns":[{"name":"a"},{"name_b64":"/w=="}],"verdict_basis":"export"}`
+	want := `{"column_defaults":[{"name":"n","value":"v"},{"name_b64":"/g==","value_b64":"/w=="}],"defer_defaults":"server","future_member":{"x":[1,2]},"insertable_columns":[{"name":"a"},{"name_b64":"/w=="}]}`
 	if err != nil || string(b) != want {
 		t.Errorf("insert options = %s, %v, want %s", b, err, want)
 	}

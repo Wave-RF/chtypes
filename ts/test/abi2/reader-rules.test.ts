@@ -39,8 +39,6 @@ import {
   Format,
   formatKnown,
   InternalError,
-  MergeReason,
-  mergeReasonKnown,
   Outcome,
   outcomeKnown,
   Reason,
@@ -128,13 +126,8 @@ describe.skipIf(!stubsAvailable)('r2: unknown members are ignored at every level
     expect(b.unconsumed).toHaveLength(1);
     expect(b.framing?.header?.names.map((n) => n.toString())).toEqual(['s']);
     expect(b.payload?.toString()).toBe('{"s":"abc"}\n');
-    // ABI v2's batch members (public issue #544): an unknown member inside either is ignored.
+    // The batch's own unsupported_settings (public issue #544): an unknown member inside it is ignored.
     expect(b.unsupportedSettings.map((n) => n.toString())).toEqual(['st']);
-    expect(b.atMerge).toHaveLength(1);
-    expect(b.atMerge[0]?.reason).toBe(MergeReason.TtlColumnReset);
-    expect(b.atMerge[0]?.column?.toString()).toBe('s');
-    expect(b.atMerge[0]?.stored?.length).toBe(0);
-    expect(b.atMerge[0]?.inputRows).toEqual([0]);
 
     const filter = schema.compileFilter('x > 1');
     const f = filter.rows(Format.JSONEachRow, body('{"x":1}'));
@@ -165,7 +158,7 @@ describe.skipIf(!stubsAvailable)('r3: an unlisted value is kept as its unknown(n
     schema.close();
   });
 
-  it('the row: outcome, a column source, a transform reason and the verdict', () => {
+  it('the row: outcome, a column source and a transform reason', () => {
     const lib = openStub('r3-unknown-values');
     const schema = lib.compileTable('CREATE TABLE t (x Int32)');
 
@@ -186,15 +179,10 @@ describe.skipIf(!stubsAvailable)('r3: an unlisted value is kept as its unknown(n
     expect(reason.transformed[0]?.reason).toBe('x_future_reason');
     expect(reasonKnown(reason.transformed[0]?.reason ?? '')).toBe(false);
     expect(reason.transformed[0]?.lossy).toBe(reasonLossy(Reason.ValueChanged)); // the fallback's fact
-
-    const verdict = schema.row(Format.JSONEachRow, planted('row.verdict'));
-    expect(verdict.verdict).toBe('x');
-    expect(verdictKnown(verdict.verdict ?? '')).toBe(false);
-    expect(verdictAnswered(verdict.verdict ?? '')).toBe(false); // never an answer
     schema.close();
   });
 
-  it('the batch: its outcome, a row outcome, a column source, a transform reason, a reason it does not read, an at_merge reason, and the framing container', () => {
+  it('the batch: its outcome, a row outcome, a row verdict, a column source, a transform reason, and the framing container', () => {
     const lib = openStub('r3-unknown-values');
     const schema = lib.compileTable('CREATE TABLE t (x Int32)');
     const batch = (id: string) => schema.rows(Format.JSONEachRow, planted(id), { exportFormat: Format.JSONEachRow });
@@ -210,6 +198,11 @@ describe.skipIf(!stubsAvailable)('r3: an unlisted value is kept as its unknown(n
     expect(outcomeKnown(rowOutcome.rows[0]?.outcome ?? '')).toBe(false);
     expect(rowOutcome.outcome).toBe(BatchOutcome.Accepted); // the batch's own value untouched
 
+    const verdict = batch('batch.rows.verdict').rows[0];
+    expect(verdict?.verdict).toBe('x');
+    expect(verdictKnown(verdict?.verdict ?? '')).toBe(false);
+    expect(verdictAnswered(verdict?.verdict ?? '')).toBe(false); // never an answer
+
     const src = batch('batch.rows.cols.src');
     expect(src.rows).toHaveLength(1);
     expect(src.rows[0]?.columns[0]?.source).toBe('x_future_src');
@@ -218,18 +211,6 @@ describe.skipIf(!stubsAvailable)('r3: an unlisted value is kept as its unknown(n
     const reason = batch('batch.transformed.reason');
     expect(reason.transformed[0]?.reason).toBe('x_future_reason');
     expect(reasonKnown(reason.transformed[0]?.reason ?? '')).toBe(false);
-
-    // A member this binding does not read carries the unlisted value: the batch must not fail.
-    const storage = batch('batch.storage_transforms.reason');
-    expect(storage.outcome).toBe(BatchOutcome.Accepted);
-    expect(storage.rows).toHaveLength(1);
-
-    const atMerge = batch('batch.at_merge.reason');
-    expect(atMerge.atMerge[0]?.reason).toBe('x_future_reason');
-    expect(mergeReasonKnown(atMerge.atMerge[0]?.reason ?? '')).toBe(false);
-    expect(atMerge.atMerge[0]?.column?.toString()).toBe('s');
-    expect(atMerge.outcome).toBe(BatchOutcome.Accepted);
-    expect(atMerge.rows).toHaveLength(1);
 
     // The schema's enum constrains the writer, never the reader (r3).
     expect(batch('batch.framing.container').framing?.container).toBe('x_future_container');
@@ -405,7 +386,6 @@ describe.skipIf(!stubsAvailable)('a decline id no catalog lists (stub unknown-de
     const row = schema.row(Format.JSONEachRow, body('{}'));
     expect(row.outcome).toBe(Outcome.Unsupported);
     declined('x-future-row', row.reason, row.errCode, row.errMsg);
-    declined('x-future-row-verdict', row.verdictReason, row.verdictCode, row.verdictErr);
 
     const batch = schema.rows(Format.JSONEachRow, body('{}'), { exportFormat: Format.JSONEachRow });
     expect(batch.outcome).toBe(BatchOutcome.Unsupported);

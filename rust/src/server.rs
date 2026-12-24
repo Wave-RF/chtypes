@@ -3,11 +3,10 @@
 //! ClickHouse server, as a profile describes it, and the handle a table is
 //! compiled on ([`CompileOptions::server`](crate::CompileOptions::server)).
 //!
-//! The binding serializes the profile and validates nothing in it: the zone,
-//! every setting and every macro are the library's to judge, and a refusal is
-//! the library's own error, mapped by the generated table.
+//! The binding serializes the profile and validates nothing in it: the zone
+//! and every setting are the library's to judge, and a refusal is the library's
+//! own error, mapped by the generated table.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde::Serialize;
@@ -21,8 +20,8 @@ use crate::raw::RawText;
 /// One ClickHouse server, as `input:server_profile` describes it. Every field
 /// is optional, and an absent field is omitted from the document, so the
 /// server does not describe it. Every value is passed through as given: the
-/// library validates the zone with `DateLUT`, each setting with the server's
-/// own `SET` check, and the macros with ClickHouse's own reader.
+/// library validates the zone with `DateLUT`, and each setting with the
+/// server's own `SET` check.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ServerProfile {
     /// The server's zone, the one its `timezone()` returns. A schema compiled
@@ -39,13 +38,6 @@ pub struct ServerProfile {
     /// A name given twice is refused by [`Library::new_server`](crate::Library::new_server)
     /// with [`Error::Usage`], as it is in the settings of a call.
     pub settings: Option<Vec<(String, RawText)>>,
-    /// The server's `<macros>`, which a Replicated engine's ZooKeeper path and
-    /// replica name expand. `None` omits it, and the server's macros are
-    /// UNKNOWN: a schema whose engine reads one is declined. `Some`, even of an
-    /// empty map, is sent (`{}` when empty) and is the server's COMPLETE set
-    /// (its whole `system.macros`): a macro the set lacks is then the server's
-    /// own refusal. **`None` is not `Some` of an empty map.**
-    pub macros: Option<BTreeMap<String, String>>,
 }
 
 impl ServerProfile {
@@ -68,8 +60,6 @@ struct ProfileDoc<'a> {
     timezone: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     settings: Option<Map<String, Json>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    macros: Option<&'a BTreeMap<String, String>>,
 }
 
 /// The profile document: an empty or absent zone and an absent map are
@@ -82,7 +72,6 @@ pub(crate) fn server_profile_json(profile: &ServerProfile) -> Result<Vec<u8>> {
             .as_ref()
             .map(|s| byte_values(s, "server profile settings"))
             .transpose()?,
-        macros: profile.macros.as_ref(),
     })
     .map_err(|e| Error::internal(format!("the server profile does not encode: {e}")))
 }
@@ -165,7 +154,6 @@ mod tests {
                 ServerProfile {
                     timezone: Some("UTC".into()),
                     settings: None,
-                    macros: None,
                 },
                 r#"{"timezone":"UTC"}"#,
             ),
@@ -178,22 +166,6 @@ mod tests {
                 r#"{"settings":{}}"#,
             ),
             (
-                "absent macros omitted (unknown)",
-                ServerProfile {
-                    macros: None,
-                    ..Default::default()
-                },
-                "{}",
-            ),
-            (
-                "empty macros sent (the complete set is empty)",
-                ServerProfile {
-                    macros: Some(BTreeMap::new()),
-                    ..Default::default()
-                },
-                r#"{"macros":{}}"#,
-            ),
-            (
                 "every member, keys sorted",
                 ServerProfile {
                     timezone: Some("Europe/Berlin".into()),
@@ -201,21 +173,18 @@ mod tests {
                         ("max_threads", "8"),
                         ("date_time_input_format", "best_effort"),
                     ])),
-                    macros: Some(map(&[("shard", "01"), ("replica", "r1")])),
                 },
-                r#"{"timezone":"Europe/Berlin","settings":{"date_time_input_format":"best_effort","max_threads":"8"},"macros":{"replica":"r1","shard":"01"}}"#,
+                r#"{"timezone":"Europe/Berlin","settings":{"date_time_input_format":"best_effort","max_threads":"8"}}"#,
             ),
             // Passed through as given: a zone DateLUT will not load, a setting
-            // no server knows, a value no server parses and a macro name no
-            // reader keeps are the library's to refuse, never the binding's.
+            // no server knows and a value no server parses are the library's to refuse, never the binding's.
             (
                 "never validated",
                 ServerProfile {
                     timezone: Some("Not/AZone".into()),
-                    settings: Some(map(&[("no_such_setting", "eight")])),
-                    macros: Some(map(&[("", "x"), ("a.b", "<&>")])),
+                    settings: Some(map(&[("no_such_setting", "<&>")])),
                 },
-                r#"{"timezone":"Not/AZone","settings":{"no_such_setting":"eight"},"macros":{"":"x","a.b":"<&>"}}"#,
+                r#"{"timezone":"Not/AZone","settings":{"no_such_setting":"<&>"}}"#,
             ),
         ];
         for (name, profile, want) in cases {
@@ -236,28 +205,6 @@ mod tests {
             };
             assert!(e.message.to_lossy().contains("given twice"), "{e}");
         }
-    }
-
-    /// Fails if the normative distinction collapses: absent macros mean
-    /// UNKNOWN, an empty set means the server has none (`input:server_profile`).
-    #[test]
-    fn absent_macros_are_not_empty_macros() {
-        let absent = json(&ServerProfile {
-            timezone: Some("UTC".into()),
-            macros: None,
-            ..Default::default()
-        });
-        let empty = json(&ServerProfile {
-            timezone: Some("UTC".into()),
-            macros: Some(BTreeMap::new()),
-            ..Default::default()
-        });
-        assert_ne!(
-            absent, empty,
-            "absent (unknown) and {{}} (complete) must differ"
-        );
-        assert!(!absent.contains("macros"), "{absent}");
-        assert!(empty.contains(r#""macros":{}"#), "{empty}");
     }
 
     #[test]

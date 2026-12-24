@@ -80,7 +80,7 @@ Pick a line you actually need. Each artifact is 160–300 MB on disk and about 1
 
 ## On a Mac
 
-**2.0 is Linux only at first.** 2.0.0 has builds for `linux-amd64` and `linux-arm64`, and none for macOS. The package installs on a Mac, but `chtypes fetch 26.8` and an open that may fetch fail with `CHTYPES_ARTIFACT_UNPUBLISHED`, and the message lists the platforms there are. 1.x has macOS builds, and so do the development versions of 2.0 (`2.0.0-dev`) published so far.
+**2.0 is Linux only at first.** 2.0.0 has builds for `linux-amd64` and `linux-arm64`, and none for macOS. The package installs on a Mac, but `chtypes fetch 26.8` and an open that may fetch fail with `CHTYPES_ARTIFACT_UNPUBLISHED`, and the message lists the platforms there are. 1.x has macOS builds, and so do the 2.0 development versions up to `2.0.0-dev.15`. Newer development versions have none for now.
 
 Until there are macOS builds, run your program in a Linux container. From your project's directory:
 

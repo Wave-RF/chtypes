@@ -448,8 +448,8 @@ function section6(lib: Library): void {
     blank();
 
     kv('values[]', `${r.values.length} stored of ${r.columns.length} entries`);
-    kv('substituted', 'columns whose source is default_substituted');
-    for (const v of r.columns.filter((c) => c.source === 'default_substituted')) {
+    kv('substituted', 'columns whose source is default_substituted or input_substituted');
+    for (const v of r.columns.filter((c) => c.source === 'default_substituted' || c.source === 'input_substituted')) {
       kv(`  ${v.column.toString()}`, `${text(v)}   (insert the library's output so the server stores THIS value)`);
     }
     blank();
@@ -578,14 +578,14 @@ async function section7(lib: Library, registry: Registry, lines: readonly string
 // SECTION 8: Engines, MergeTree settings and TTL, in the CREATE TABLE
 //
 // WHAT: declare the engine and the TTL in the one CREATE TABLE statement, then
-// watch the STORAGE layer change what a batch stores, including storing nothing.
-// WHY: a row can be accepted per row and absent per batch. SummingMergeTree
-// folds rows at insert; a TTL already in the past deletes them at merge, with no
-// error at any point. A gateway reading only per-row verdicts previews rows the
-// table will never hold. (The v0 setters setEngine/setTtl are gone: a schema is
+// watch the STORAGE layer change what a batch stores.
+// WHY: a row can be accepted per row and absent per batch: SummingMergeTree
+// folds rows at insert, with no error at any point. A gateway reading only
+// per-row verdicts previews rows the table will never hold. What a later merge
+// does under a TTL is not reported. (The v0 setters setEngine/setTtl are gone: a schema is
 // immutable and the statement says it all, bindings-v1.md §7.)
 // LOOK FOR: engineRows being SHORTER than the input; the TTL batch whose row is
-// accepted and whose engineRows is empty; the refusal-vs-decline pair on a
+// accepted; the refusal-vs-decline pair on a
 // MergeTree setting and on a clock-reading TTL.
 // C API: chs_schema_create, chs_preview_batch.
 // ---------------------------------------------------------------------------
@@ -624,9 +624,8 @@ function section8(lib: Library): void {
     for (const t of batch.transformed) {
       kv('  batch transform', `row=${t.row} column=${JSON.stringify(t.column.toString())} reason=${t.reason} lossy=${t.lossy}`);
     }
-    note('accepted per ROW, stored nowhere per BATCH: the 2020 timestamp is already past the');
-    note('TTL. On a real server this is a silent merge-time delete; the ttl_expired');
-    note('transform is the only warning anyone gets.');
+    note('the row parsed and the INSERT accepts it, although a 2020 timestamp is past the TTL:');
+    note('a later merge can delete it, and the library does not report that.');
   });
   blank();
 
@@ -1113,8 +1112,8 @@ function section17(lib: Library): void {
 // ---------------------------------------------------------------------------
 // SECTION 18: The server profile
 //
-// WHAT: describe one ClickHouse server (its timezone; its settings and macros
-// can be given too) with lib.newServer, then compile a table ON it with the
+// WHAT: describe one ClickHouse server (its timezone; its settings can be
+// given too) with lib.newServer, then compile a table ON it with the
 // `server` option of compileTable. The schema's home zone is the server's, as
 // on the server.
 // WHY: the same table on a Tokyo server and a UTC server fills a timezone()
@@ -1129,8 +1128,8 @@ function section18(lib: Library): void {
   section(18, 'The server profile');
 
   // Every profile member is optional and passed through as given: the library
-  // validates the zone with DateLUT, the settings with the server's own SET
-  // check and the macros with ClickHouse's own reader.
+  // validates the zone with DateLUT and the settings with the server's own SET
+  // check.
   let server: Server;
   try {
     server = lib.newServer({ timezone: 'Asia/Tokyo' });

@@ -7,7 +7,7 @@ import json
 
 import pytest
 
-from chtypes import ColumnDefault, ParamEncoding, Posture, ServerProfile, UsageError, VerdictBasis
+from chtypes import ColumnDefault, ParamEncoding, Posture, ServerProfile, UsageError
 from chtypes._input import (
     body_bytes,
     columns_json,
@@ -104,15 +104,7 @@ def test_a_non_utf8_value_travels_as_the_b64_object_form() -> None:
         ),
         # a surrogate that is not a surrogateescape byte has no bytes to carry
         (lambda: settings_json({"k": "\ud800"}), ("settings", 'the value for key "k"')),
-        # a macro (name or value) and a server timezone have no object form
-        (
-            lambda: server_profile_json(ServerProfile(macros={"m": _LONE})),
-            ("macros", 'the value for key "m"'),
-        ),
-        (
-            lambda: server_profile_json(ServerProfile(macros={_LONE: "v"})),
-            ("macros", 'the key "\\udcff"'),
-        ),
+        # a server timezone has no object form
         (lambda: server_profile_json(ServerProfile(timezone=_LONE)), ("timezone",)),
     ],
 )
@@ -143,7 +135,6 @@ def test_insert_options_are_the_members_set_and_nothing_else() -> None:
     raw = insert_options_json(
         insertable_columns=["a", b"\xff"],
         column_defaults=[ColumnDefault("a", "1"), ColumnDefault(b"\xfe", b"\xfd")],
-        verdict_basis=VerdictBasis.EXPORT,
         defer_defaults="server",
     )
     assert json.loads(raw or b"") == {
@@ -152,7 +143,6 @@ def test_insert_options_are_the_members_set_and_nothing_else() -> None:
             {"name": "a", "value": "1"},
             {"name_b64": "/g==", "value_b64": "/Q=="},
         ],
-        "verdict_basis": "export",
         "defer_defaults": "server",
     }
 
@@ -179,10 +169,10 @@ def test_an_absent_list_is_left_out_and_a_present_empty_one_is_sent() -> None:
 
 def test_an_unnamed_member_is_passed_through_as_json_text_verbatim() -> None:
     raw = insert_options_json(
-        verdict_basis="input", insert_options_extra={"future": '{"a": [1, 2.50]}', "n": "7"}
+        defer_defaults="none", insert_options_extra={"future": '{"a": [1, 2.50]}', "n": "7"}
     )
     # the JSON text is spliced as given (no re-serialization), after the named members
-    assert raw == b'{"verdict_basis":"input","future":{"a": [1, 2.50]},"n":7}'
+    assert raw == b'{"defer_defaults":"none","future":{"a": [1, 2.50]},"n":7}'
     with pytest.raises(UsageError) as info:
         insert_options_json(insert_options_extra={"k": "{not json"})
     assert b"not valid JSON" in info.value.message
@@ -199,16 +189,16 @@ def test_filter_and_schema_options() -> None:
     ) == {"posture": "load", "x": True}
 
 
-@pytest.mark.parametrize("bad", [5, b"input", None.__class__])
+@pytest.mark.parametrize("bad", [5, b"none", None.__class__])
 def test_an_enum_option_is_a_str_or_its_enum(bad) -> None:
     with pytest.raises(TypeError):
-        insert_options_json(verdict_basis=bad)
+        insert_options_json(defer_defaults=bad)
 
 
 def test_the_options_never_validate_a_member() -> None:
     # The library refuses an unknown value, naming it; the binding sends it.
-    assert json.loads(insert_options_json(verdict_basis="nonsense") or b"") == {
-        "verdict_basis": "nonsense"
+    assert json.loads(insert_options_json(defer_defaults="nonsense") or b"") == {
+        "defer_defaults": "nonsense"
     }
 
 

@@ -77,7 +77,7 @@ The lossy ones, by what they are about:
 |                              |                                                                                                          |
 | ---------------------------- | -------------------------------------------------------------------------------------------------------- |
 | numeric domain               | `overflow_wrap`, `decimal_truncate`, `lossy_numeric`, `float_precision`                                  |
-| time                         | `date_clamp`, `datetime_wrap`, `date_shift`, `ttl_expired`, `ttl_column_expired`                         |
+| time                         | `date_clamp`, `datetime_wrap`, `date_shift`                                                              |
 | null handling                | `null_to_default`, `null_loss`                                                                           |
 | strings and structured types | `fixedstring_pad`, `emptied`, `element_changed`, `enum_coerce`, `duplicate_key_dropped`, `value_changed` |
 | identifiers                  | `uuid_mangle`, `ip_mangle`                                                                               |
@@ -111,6 +111,8 @@ preview at 10:30:00.120  ts = 2026-01-15 10:30:00
 INSERT   at 10:30:01.4   ts = 2026-01-15 10:30:01   ← what actually landed
 ```
 
+The same holds for a value your body did supply but does not fully determine, such as a date written without a year, whose year comes from the clock. Its entry has the source `input_substituted`: send the exported value, not the original text.
+
 For tests, pin the instant so the answer is reproducible — the per-call setting `chtypes_now_epoch_nanos` takes a 19-digit nanosecond epoch, as a **string** ([`settings.md`](settings.md) on why it must never be a number). One batch is one clock instant, by construction, so every volatile DEFAULT in a body resolves to the same value. The pin does not reach a date written without a year, which takes its year from the machine's clock ([`limitations.md`](../limitations.md#a-date-written-without-a-year-depends-on-the-clock)).
 
 Two related settings bound the same clock: `chtypes_clock_offset_nanos` carries a measured server-minus-client offset, and `chtypes_max_clock_skew_nanos` refuses substitution altogether past a budget you set, answering `unsupported` rather than substituting a value you would not trust.
@@ -133,11 +135,13 @@ An alternative removes the literal, and the quoting question, entirely: `tenant 
 
 `computed` carries what each MATERIALIZED column evaluated to. It is deliberately kept out of `values`, because `SELECT *` does not return a MATERIALIZED column and a preview that mixed it in would disagree with what a subscriber reading the table actually sees.
 
+A MATERIALIZED column that only the server can compute, such as `generateUUIDv4()` or `now()`, has no `computed` entry when the library defers it. Its entry in `columns` has the source `materialized_deferred` and no value. That holds only where the server cannot refuse the row because of the column. Where it could, as with `dictGet`, the row is declined with the reason `materialized-server-may-refuse`, unless it has a fault that ClickHouse is certain to report first.
+
 ALIAS columns are never reported at all. An `ALTER … MODIFY COLUMN a ALIAS <expr>` retroactively changes what already-inserted rows read back as, so an ALIAS is a fact about the schema at read time, not a fact about the row.
 
 ## Where the batch differs from the row
 
-On a `BatchResult`, `transformed` folds in the storage layer's own verdicts — the ones that are properties of the write rather than of the parse, `ttl_expired` and `ttl_column_expired` among them. When `engineRows` is present it, not `rows`, is the stored truth: the MergeTree insert-time merge can collapse rows, and the batch reports what the table would end up holding.
+On a `BatchResult`, `transformed` lists every row's changes, each with its `row`. TTL effects are not among them: a later merge can delete rows or reset columns by the table's TTL, and the library does not report that. When `engineRows` is present it, not `rows`, is the stored truth: the MergeTree insert-time merge can collapse rows, and the batch reports what the `INSERT` writes.
 
 Also worth knowing: `substituted` lives on the **row**, not on the batch, in every binding. A batch-level `substituted` does not exist — reach it through `batch.rows[i]`.
 

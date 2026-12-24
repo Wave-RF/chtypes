@@ -16,7 +16,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { decodeBatch, decodeInsert } from '../../src/documents.js';
-import { EXCEPTIONS, projectionVerdict, RULES } from './insert-projection-rule.js';
+import { EXCEPTIONS, projectionVerdict, RULES, type ProjectionFacts } from './insert-projection-rule.js';
 
 interface Case {
   readonly id: string;
@@ -26,6 +26,7 @@ interface Case {
   readonly insert: unknown;
   readonly insert_rows_b64: string | null;
   readonly expect: 'equal' | { readonly exception: string } | { readonly violates: string };
+  readonly facts?: ProjectionFacts;
 }
 
 const FIXTURE = path.resolve(import.meta.dirname, '../../../tests/fixtures/abi-v2/insert-projection.json');
@@ -42,7 +43,7 @@ function run(c: Case) {
   const ins = decodeInsert(Buffer.from(JSON.stringify(c.insert)), undefined);
   // The comparator is handed the RAW insert document and the raw output bytes: the public result has
   // no export_declined* member and hides an output that does not exist.
-  return projectionVerdict(ins, bytes(c.insert_rows_b64), batch, bytes(c.batch_export_b64), c.output_format, c.insert as Record<string, unknown>);
+  return projectionVerdict(ins, bytes(c.insert_rows_b64), batch, bytes(c.batch_export_b64), c.output_format, c.insert as Record<string, unknown>, c.facts);
 }
 
 function expected(c: Case) {
@@ -60,24 +61,40 @@ describe.skipIf(!present)('the insert projection gate over the shared fixture', 
   it('reads the fixture it was written for, and refuses a zero-run', () => {
     expect(doc.schema).toBe('chtypes.abi-v2.insert-projection-fixture/1');
     const reds = doc.cases.filter((c) => typeof c.expect === 'object' && 'violates' in c.expect);
-    expect(doc.cases).toHaveLength(44);
-    expect(doc.cases.filter((c) => c.expect === 'equal')).toHaveLength(17);
+    expect(doc.cases).toHaveLength(73);
+    expect(doc.cases.filter((c) => c.expect === 'equal')).toHaveLength(29);
     expect(doc.cases.filter((c) => typeof c.expect === 'object' && 'exception' in c.expect)).toHaveLength(1);
-    expect(reds).toHaveLength(26);
+    expect(reds).toHaveLength(43);
     const byRule: Record<string, number> = {};
     for (const c of reds) byRule[(c.expect as { violates: string }).violates] = (byRule[(c.expect as { violates: string }).violates] ?? 0) + 1;
     expect(byRule).toEqual({
-      e_row_rejects: 8,
-      shared_members: 3,
-      counts: 2,
+      e_row_rejects: 13,
+      where_block_throw: 1,
+      shared_members: 7,
+      counts: 8,
       line_output: 2,
       non_t_row: 2,
       output_presence: 2,
-      export_decline_is_call_decline: 3,
+      export_decline_is_call_decline: 4,
       err_prefix: 1,
       err_suffix: 2,
       native_output: 1,
     });
+  });
+
+  it('every case decodes the fixture\'s rows_undecided_reasons map exactly (the cross-binding check)', () => {
+    // This binding's decoder reads the map the fixture writes, exactly: an absent member as undefined and
+    // {} as an empty Map, so all four bindings read the same document the same way.
+    for (const c of doc.cases) {
+      const raw = c.insert as Record<string, unknown>;
+      const got = decodeInsert(Buffer.from(JSON.stringify(c.insert)), undefined).rowsUndecidedReasons;
+      if (!('rows_undecided_reasons' in raw)) {
+        expect(got, c.id).toBeUndefined();
+      } else {
+        expect(got, c.id).toBeInstanceOf(Map);
+        expect(Object.fromEntries(got ?? []), c.id).toEqual(raw.rows_undecided_reasons);
+      }
+    }
   });
 
   it('output is absent unless accepted', () => {

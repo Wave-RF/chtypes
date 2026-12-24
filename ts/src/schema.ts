@@ -54,7 +54,6 @@ import {
   type ParamEncoding,
   type SettingValue,
   type Settings,
-  type VerdictBasis,
 } from './settings.js';
 
 /** Options of `Library.compileTable`: the profile settings a schema compiles under, and the zone that profile defaults to. */
@@ -64,9 +63,8 @@ export interface CompileOptions {
   readonly sessionTimezone?: SettingValue | undefined;
   /**
    * Compile on this server (`Library.newServer`): the schema's home zone is the
-   * server's timezone, the server's settings layer under the schema's own, and a
-   * Replicated engine's ZooKeeper path and replica name expand the server's
-   * macros. A closed server is a `UsageError`, raised before any call; a server
+   * server's timezone, and the server's settings layer under the schema's own.
+   * A closed server is a `UsageError`, raised before any call; a server
    * from another library is that library's own refusal, also a `UsageError`.
    * Absent (or `undefined`) is no server: the schema is on the image's own server.
    */
@@ -88,8 +86,6 @@ export interface RowOptions {
   readonly insertableColumns?: readonly BytesIn[] | undefined;
   /** `insert_options.column_defaults`: per-call DEFAULT overrides. Absent leaves the member out; `[]` is sent as `[]`. */
   readonly columnDefaults?: readonly ColumnDefault[] | undefined;
-  /** `insert_options.verdict_basis`. */
-  readonly verdictBasis?: VerdictBasis | undefined;
   /** `insert_options.defer_defaults`. */
   readonly deferDefaults?: DeferDefaults | undefined;
   /** `insert_options.memory_limit_bytes` (ABI v2): a per-call memory limit in bytes; `0` is no limit. Reaching it is the library's whole-call decline (`call-memory-budget`), with no partial output. */
@@ -141,8 +137,6 @@ export interface EvalOptions {
   readonly insertableColumns?: readonly BytesIn[] | undefined;
   /** `insert_options.column_defaults`: per-call DEFAULT overrides. Absent leaves the member out; `[]` is sent as `[]`. */
   readonly columnDefaults?: readonly ColumnDefault[] | undefined;
-  /** `insert_options.verdict_basis`. */
-  readonly verdictBasis?: VerdictBasis | undefined;
   /** `insert_options.defer_defaults`. */
   readonly deferDefaults?: DeferDefaults | undefined;
   /** `insert_options.memory_limit_bytes` (ABI v2): a per-call memory limit in bytes; `0` is no limit. Reaching it is the library's whole-call decline (`call-memory-budget`), with no partial output. */
@@ -268,7 +262,10 @@ export class Schema {
     );
   }
 
-  /** A whole body. */
+  /**
+   * A whole body. The verdict is a synchronous INSERT's, also when the settings name `async_insert = 1`; for a queued
+   * INSERT, ask `insert`.
+   */
   rows(format: Format, body: Uint8Array, options: RowsOptions = {}): BatchResult {
     const filter = options.rowFilter === undefined ? null : (filterHandles.get(options.rowFilter) as FilterHandle);
     const exporting = options.exportFormat !== undefined;
@@ -287,11 +284,13 @@ export class Schema {
   }
 
   /**
-   * One synchronous INSERT of a whole body (`chs_preview_insert`), streamed block by block as a server streams it:
-   * the outcome, the counts and the output rows in `outFormat`, with no per-row documents. A refusal or a decline
-   * is the result, never an error; only misuse and internal errors raise. `outFormat` is `EXPORT_NONE` (validate
-   * only: `output` is `undefined`) or a `Format` the build can write. The output exists only if the whole call
-   * succeeded; an `e` verdict from the filter fails the call. Synchronous; `insertAsync` is the cancelable twin.
+   * One INSERT of a whole body (`chs_preview_insert`), synchronous or, from 2.0's library on, through the async
+   * insert queue, as the call's `async_insert` says: the outcome, the counts and the output rows in `outFormat`, with
+   * no per-row documents. A synchronous one is streamed block by block as a server streams it. A refusal or a decline
+   * is the result, never an error; only misuse and
+   * internal errors raise. `outFormat` is `EXPORT_NONE` (validate only: `output` is `undefined`) or a `Format` the
+   * build can write. The output exists only if the whole call succeeded; an `e` verdict from the filter fails the
+   * call. It blocks the thread; `insertAsync` is the cancelable twin.
    */
   insert(format: Format, body: Uint8Array, outFormat: Format | typeof EXPORT_NONE, options: InsertCallOptions = {}): InsertResult {
     const filter = options.rowFilter === undefined ? null : (filterHandles.get(options.rowFilter) as FilterHandle);

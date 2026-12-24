@@ -499,7 +499,7 @@ func TestStubExtraCancelMemberIsRefused(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		_, err := fx.schema.RowContext(ctx, CSV, body, WithInsertOption("verdict_basis", []byte(`"export"`)))
+		_, err := fx.schema.RowContext(ctx, CSV, body, WithInsertOption("defer_defaults", []byte(`"server"`)))
 		done <- err
 	}()
 	waitInflight(t, fx.lib, 1)

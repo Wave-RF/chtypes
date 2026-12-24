@@ -190,7 +190,7 @@ func byteField(m map[string]any, key, path string) (value string, present bool, 
 }
 
 // stringMap reads an object whose values are plain JSON strings (a server's
-// settings or macros, the caller's own values given back): nil when absent, a
+// settings, the caller's own values given back): nil when absent, a
 // non-nil map, even an empty one, when present, so absent and {} stay apart.
 func (r *reader) stringMap(m map[string]any, key, path string) map[string]string {
 	v := r.field(m, key)
@@ -244,6 +244,15 @@ func (r *reader) nameList(m map[string]any, key, path string) []string {
 		out = append(out, r.name(em, "name", p))
 	}
 	return out
+}
+
+// dropUnstored clears what a document carries as the value of an entry whose
+// source the description lists as not stored: such an entry has no value and
+// is not NULL, and an earlier library writes "null" there.
+func (v *Value) dropUnstored() {
+	if v.Source.Known() && !v.IsStored {
+		v.Text, v.Value, v.Null = "", nil, false
+	}
 }
 
 // rawValue reads value_b64: the raw bytes of a scalar String or FixedString
@@ -314,6 +323,36 @@ func (r *reader) u64Of(v any, path string) uint64 {
 	return u
 }
 
+// reasonCounts reads an object of counts keyed by decline catalog id, each
+// value an integer of at least 1: nil when absent, a non-nil map, even an empty
+// one, when present, so absent and {} stay apart. Keys are kept verbatim; like
+// every other id member (reason, verdict_reason) they are not checked against
+// the catalog pattern here.
+func (r *reader) reasonCounts(m map[string]any, key, path string) map[string]uint64 {
+	v := r.field(m, key)
+	if v == nil {
+		return nil
+	}
+	om := r.object(v, path+"."+key)
+	if om == nil {
+		return nil
+	}
+	out := make(map[string]uint64, len(om))
+	for k, e := range om {
+		p := path + "." + key + "." + k
+		n := r.u64Of(e, p)
+		if r.err != nil {
+			return nil
+		}
+		if n < 1 {
+			r.fail(p, "want an integer of at least 1, got %d", n)
+			return nil
+		}
+		out[k] = n
+	}
+	return out
+}
+
 // optU64 reads an unsigned 64-bit integer that may be absent: nil when absent.
 func (r *reader) optU64(m map[string]any, key, path string) *uint64 {
 	v := r.field(m, key)
@@ -359,19 +398,6 @@ func (r *reader) intOf(v any, path string) int {
 		r.fail(path, "want a non-negative integer, got %s", n)
 	}
 	return int(i)
-}
-
-// intList reads a list of non-negative integers: nil when absent.
-func (r *reader) intList(m map[string]any, key, path string) []int {
-	arr := r.array(r.field(m, key), path+"."+key)
-	if arr == nil {
-		return nil
-	}
-	out := make([]int, 0, len(arr))
-	for i, e := range arr {
-		out = append(out, r.intOf(e, fmt.Sprintf("%s.%s[%d]", path, key, i)))
-	}
-	return out
 }
 
 func (r *reader) boolean(m map[string]any, key, path string) bool {
@@ -512,32 +538,6 @@ func (r *reader) transforms(m map[string]any, key, path string) []Transform {
 	return out
 }
 
-// atMerge reads a batch's at_merge list: what an OPTIMIZE TABLE ... FINAL of
-// the part would do to its rows. An unlisted reason is its unknown(n): kept,
-// never a failure (r3).
-func (r *reader) atMerge(m map[string]any, key, path string) []AtMergeEntry {
-	arr := r.array(r.field(m, key), path+"."+key)
-	if arr == nil {
-		return nil
-	}
-	out := make([]AtMergeEntry, 0, len(arr))
-	for i, e := range arr {
-		p := fmt.Sprintf("%s.%s[%d]", path, key, i)
-		em := r.object(e, p)
-		if em == nil {
-			return nil
-		}
-		out = append(out, AtMergeEntry{
-			PartRow:   r.int(em, "part_row", p),
-			Reason:    MergeReason(r.text(em, "reason", p)),
-			Column:    r.optBytes(em, "column", p),
-			Stored:    r.optBytes(em, "stored", p),
-			InputRows: r.intList(em, "input_rows", p),
-		})
-	}
-	return out
-}
-
 // declinedSettings reads a schema description's filter_declined_settings:
 // each entry a name (name or name_b64), its tier and its layer, in the
 // document's order. An unlisted tier or layer is its unknown(n): kept, never a
@@ -604,6 +604,7 @@ func (r *reader) row(m map[string]any, path string) RowResult {
 				Poison:     r.boolean(cm, "poison", p),
 				DupDropped: r.boolean(cm, "dup_dropped", p),
 			}
+			v.dropUnstored()
 			res.Columns = append(res.Columns, v)
 			if v.IsStored {
 				res.Values = append(res.Values, v)
@@ -706,7 +707,6 @@ func decodeBatchGeneric(raw []byte, payload []byte) (BatchResult, error) {
 		// The call's own declined settings, and what a merge of the part would
 		// do (ABI v2): both absent on a document that predates them.
 		UnsupportedSettings: r.nameList(m, "unsupported_settings", "$"),
-		AtMerge:             r.atMerge(m, "at_merge", "$"),
 	}
 	if arr := r.array(r.field(m, "rows"), "$.rows"); arr != nil {
 		res.Rows = make([]RowResult, 0, len(arr))
@@ -801,21 +801,23 @@ func decodeInsertResult(raw []byte, output []byte) (InsertResult, error) {
 	r := &reader{doc: "insert_result"}
 	m := r.object(v, "$")
 	res := InsertResult{
-		Outcome:             parseBatchOutcome(r.text(m, "outcome", "$")),
-		ErrCode:             r.i32(m, "code", "$"),
-		ErrMsg:              r.bytes(m, "err", "$"),
-		Reason:              r.text(m, "reason", "$"),
-		RefusedAt:           RefusalSite(r.text(m, "refused_at", "$")),
-		RowsRead:            r.u64(m, "rows_read", "$"),
-		RowsSkipped:         r.u64(m, "rows_skipped", "$"),
-		RowsPassed:          r.optU64(m, "rows_passed", "$"),
-		RowsCut:             r.optU64(m, "rows_cut", "$"),
-		RowsUndecided:       r.optU64(m, "rows_undecided", "$"),
-		UnsupportedSettings: r.nameList(m, "unsupported_settings", "$"),
-		PartitionCount:      r.optU64(m, "partition_count", "$"),
-		ExportColumns:       r.nameList(m, "export_columns", "$"),
-		Framing:             r.framing(m, "$"),
-		Output:              output,
+		Outcome:              parseBatchOutcome(r.text(m, "outcome", "$")),
+		ErrCode:              r.i32(m, "code", "$"),
+		ErrMsg:               r.bytes(m, "err", "$"),
+		Reason:               r.text(m, "reason", "$"),
+		RefusedAt:            RefusalSite(r.text(m, "refused_at", "$")),
+		RefusedRow:           r.optU64(m, "refused_row", "$"),
+		RowsRead:             r.u64(m, "rows_read", "$"),
+		RowsSkipped:          r.u64(m, "rows_skipped", "$"),
+		RowsPassed:           r.optU64(m, "rows_passed", "$"),
+		RowsCut:              r.optU64(m, "rows_cut", "$"),
+		RowsUndecided:        r.optU64(m, "rows_undecided", "$"),
+		RowsUndecidedReasons: r.reasonCounts(m, "rows_undecided_reasons", "$"),
+		UnsupportedSettings:  r.nameList(m, "unsupported_settings", "$"),
+		PartitionCount:       r.optU64(m, "partition_count", "$"),
+		ExportColumns:        r.nameList(m, "export_columns", "$"),
+		Framing:              r.framing(m, "$"),
+		Output:               output,
 	}
 	if res.Outcome != Accepted {
 		res.Output = nil
@@ -884,11 +886,9 @@ func decodeSchemaDescription(raw []byte) (SchemaDescription, error) {
 				Type:        r.bytes(cm, "type", p),
 				DefaultKind: kind,
 				DefaultExpr: r.bytes(cm, "default_expression", p),
-				// Reserved members: absent until a build reports them. An unlisted
-				// default_support is its unknown(n), kept (r3).
+				// An unlisted default_support is its unknown(n), kept (r3).
 				DefaultSupport:       DefaultSupport(r.text(cm, "default_support", p)),
 				DefaultSupportReason: r.text(cm, "default_support_reason", p),
-				Reads:                r.nameList(cm, "reads", p),
 			})
 		}
 	}
@@ -904,7 +904,6 @@ func decodeSchemaDescription(raw []byte) (SchemaDescription, error) {
 			res.Server = &SchemaServer{
 				Timezone: r.text(sm, "timezone", "$.server"),
 				Settings: r.stringMap(sm, "settings", "$.server"),
-				Macros:   r.stringMap(sm, "macros", "$.server"),
 			}
 		}
 	}

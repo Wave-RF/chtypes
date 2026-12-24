@@ -32,7 +32,6 @@ from chtypes import (
     FilterOutcome,
     Format,
     InternalError,
-    MergeReason,
     Outcome,
     Reason,
     ServerProfile,
@@ -100,12 +99,8 @@ def test_r2_unknown_members_are_ignored(open_variant) -> None:
     assert batch.framing is not None and batch.framing.header is not None
     assert batch.framing.header.names == (b"s",)
     assert batch.payload == b'{"s":"abc"}\n'
-    # ABI v2's batch members (public issue #544): an unknown member inside either is ignored.
+    # The batch's own unsupported_settings (public issue #544): an unknown member inside is ignored.
     assert batch.unsupported_settings == (b"st",)
-    assert len(batch.at_merge) == 1
-    entry = batch.at_merge[0]
-    assert entry.reason is MergeReason.TTL_COLUMN_RESET and entry.column == b"s"
-    assert entry.stored == b"" and entry.input_rows == (0,)
 
     with schema.compile_filter("x > 1") as flt:
         res = flt.rows(JSON, b'{"x":1}')
@@ -155,7 +150,7 @@ def test_r3_unknown_values_are_kept(open_variant) -> None:
     assert reason == "x_future_reason" and not Reason.known(reason)
     assert r.transformed[0].lossy is Reason.lossy(Reason.VALUE_CHANGED)
 
-    r = row("row.verdict")
+    r = batch("batch.rows.verdict").rows[0]
     assert r.verdict == "x" and not r.verdict.known and r.verdict.answered is False
 
     b = batch("batch.outcome")
@@ -173,16 +168,6 @@ def test_r3_unknown_values_are_kept(open_variant) -> None:
     b = batch("batch.transformed.reason")
     assert b.transformed[0].reason == "x_future_reason"
     assert not Reason.known(b.transformed[0].reason)
-
-    # A member this binding does not read carries the unlisted reason: the batch stands.
-    b = batch("batch.storage_transforms.reason")
-    assert b.outcome is Outcome.ACCEPTED and len(b.rows) == 1
-
-    b = batch("batch.at_merge.reason")
-    entry = b.at_merge[0]
-    assert entry.reason == "x_future_reason" and not entry.reason.known
-    assert isinstance(entry.reason, MergeReason) and entry.column == b"s"
-    assert b.outcome is Outcome.ACCEPTED and len(b.rows) == 1
 
     # The schema's enum constrains the writer, never the reader (r3).
     b = batch("batch.framing.container")
@@ -298,7 +283,6 @@ def test_unknown_decline_ids_reach_the_caller(
     row = schema.row(JSON, b"{}")
     assert row.outcome is Outcome.UNSUPPORTED
     declined("x-future-row", row.reason, row.err_code, row.err_msg)
-    declined("x-future-row-verdict", row.verdict_reason, row.verdict_code, row.verdict_err)
 
     batch = schema.rows(JSON, b"{}", export=JSON)
     assert batch.outcome == "unsupported"

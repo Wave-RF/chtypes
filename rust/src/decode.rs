@@ -26,16 +26,16 @@ use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value as Json};
 
 use crate::abi2::vocab_gen::{
-    BYTES_SUFFIX, DeclinedLayer, DeclinedTier, DefaultKind, DefaultSupport, FilterOutcome,
-    MergeReason, Outcome, Posture, Reason, RefusalSite, Source, VALUE_BYTES, Verdict,
+    BYTES_SUFFIX, DeclinedLayer, DeclinedTier, DefaultKind, DefaultSupport, FilterOutcome, Outcome,
+    Posture, Reason, RefusalSite, Source, VALUE_BYTES, Verdict,
 };
 use crate::error::{Error, Result};
 use crate::raw::RawText;
 use crate::result::{
-    AtMergeEntry, BatchResult, BuildInfo, Capabilities, Column, Computed, DeclinedSetting,
-    DiscoveredColumn, Discovery, EngineCell, ErrorCodeEntry, ErrorCodeTable, FilterResult,
-    FilterRowError, Framing, Header, InsertResult, RowResult, SchemaDescription, SchemaReplicated,
-    SchemaServer, Span, Transform, Value,
+    BatchResult, BuildInfo, Capabilities, Column, Computed, DeclinedSetting, DiscoveredColumn,
+    Discovery, EngineCell, ErrorCodeEntry, ErrorCodeTable, FilterResult, FilterRowError, Framing,
+    Header, InsertResult, RowResult, SchemaDescription, SchemaReplicated, SchemaServer, Span,
+    Transform, Value,
 };
 
 // -------------------------------------------------------------- strict parse
@@ -262,24 +262,24 @@ impl<'a> Obj<'a> {
         }
     }
 
-    /// An object whose values are plain JSON strings (a server's settings or
-    /// macros, the caller's own values given back): `None` when absent, `Some`,
-    /// even of an empty map, when present, so absent and `{}` stay apart.
-    fn string_map(&self, key: &str) -> Result<Option<BTreeMap<String, String>>> {
+    /// An object of counts keyed by decline catalog id, each value an integer
+    /// of at least 1: `None` when absent, `Some`, even of an empty map, when
+    /// present, so absent and `{}` stay apart. Keys are kept verbatim; like
+    /// every other id member they are not checked against the catalog pattern
+    /// here.
+    fn reason_counts(&self, key: &str) -> Result<Option<BTreeMap<String, u64>>> {
         let Some(o) = self.object(key)? else {
             return Ok(None);
         };
-        o.map
-            .iter()
-            .map(|(k, v)| match v {
-                Json::String(s) => Ok((k.clone(), s.clone())),
-                _ => Err(Error::internal(format!(
-                    "the {} document: {}.{k} is not a string",
-                    o.doc, o.at
-                ))),
-            })
-            .collect::<Result<BTreeMap<_, _>>>()
-            .map(Some)
+        let mut out = BTreeMap::new();
+        for (k, v) in o.map {
+            let n = o.uint64_of(k, v)?;
+            if n < 1 {
+                return Err(o.fail(k, "an integer of at least 1"));
+            }
+            out.insert(k.clone(), n);
+        }
+        Ok(Some(out))
     }
 
     /// An object whose values are byte values (`json_object_byte_values`): a
@@ -452,13 +452,19 @@ fn value_of(o: &Obj<'_>) -> Result<Value> {
     o.need(&["src", "null"])?;
     let source = Source::from_wire(&o.string("src")?);
     let is_stored = source.is_stored();
+    let (mut text, mut null, mut value) = (o.bytes("stored")?, o.boolean("null")?, o.value()?);
+    if !is_stored && source.is_known() {
+        // A source listed as not stored has no value and is not NULL, whatever
+        // the document carries there: an earlier library writes "null".
+        (text, null, value) = (RawText::default(), false, None);
+    }
     Ok(Value {
         column: o.name("name")?,
-        text: o.bytes("stored")?,
-        null: o.boolean("null")?,
+        text,
+        null,
         source,
         is_stored,
-        value: o.value()?,
+        value,
         null_input: o.boolean("null_input")?,
         poison: o.boolean("poison")?,
         dup_dropped: o.boolean("dup_dropped")?,
@@ -593,14 +599,6 @@ pub(crate) fn batch(bytes: &[u8], payload: Option<Vec<u8>>) -> Result<BatchResul
         None => None,
         Some(f) => Some(framing_of(&f)?),
     };
-    let mut at_merge = Vec::new();
-    for (i, v) in o.array("at_merge")?.iter().enumerate() {
-        at_merge.push(at_merge_of(&Obj::of(
-            "batch",
-            format!("at_merge[{i}]"),
-            v,
-        )?)?);
-    }
     let export_declined = o.bytes("export_declined")?;
     // A declined export has no payload, no row map and no columns, whatever the
     // call returned: the library returns a NULL out_export for it (builds up to
@@ -627,7 +625,6 @@ pub(crate) fn batch(bytes: &[u8], payload: Option<Vec<u8>>) -> Result<BatchResul
         transformed: transforms(&o, "transformed")?,
         unsupported_settings: o.name_objects("unsupported_settings")?,
         engine_rows,
-        at_merge,
         payload,
         spans: row_spans,
         row_positions,
@@ -673,37 +670,18 @@ pub(crate) fn insert_result(bytes: &[u8], output: Option<Vec<u8>>) -> Result<Ins
         refused_at: o
             .opt_string("refused_at")?
             .map(|v| RefusalSite::from_wire(&v)),
+        refused_row: o.opt_uint64("refused_row")?,
         rows_read: o.uint64("rows_read")?,
         rows_skipped: o.uint64("rows_skipped")?,
         rows_passed: o.opt_uint64("rows_passed")?,
         rows_cut: o.opt_uint64("rows_cut")?,
         rows_undecided: o.opt_uint64("rows_undecided")?,
+        rows_undecided_reasons: o.reason_counts("rows_undecided_reasons")?,
         unsupported_settings: o.name_objects("unsupported_settings")?,
         framing,
         partition_count: o.opt_uint64("partition_count")?,
         export_columns,
         output,
-    })
-}
-
-/// One entry of `at_merge`. An unlisted reason is its `Unknown` (rule r3): kept,
-/// never a failure.
-fn at_merge_of(o: &Obj<'_>) -> Result<AtMergeEntry> {
-    let input_rows = match o.opt_array("input_rows")? {
-        None => None,
-        Some(items) => Some(
-            items
-                .iter()
-                .map(|v| o.uint64_of("input_rows", v))
-                .collect::<Result<Vec<u64>>>()?,
-        ),
-    };
-    Ok(AtMergeEntry {
-        part_row: o.uint64("part_row")?,
-        reason: MergeReason::from_wire(&o.string("reason")?),
-        column: o.bytes_opt("column")?.map(RawText::from),
-        stored: o.bytes_opt("stored")?.map(RawText::from),
-        input_rows,
     })
 }
 
@@ -797,15 +775,10 @@ pub(crate) fn schema_description(bytes: &[u8]) -> Result<SchemaDescription> {
             r#type: c.bytes("type")?,
             default_kind,
             default_expr: c.bytes("default_expression")?,
-            // Reserved members: absent while the library does not write them.
             default_support: c
                 .opt_string("default_support")?
                 .map(|v| DefaultSupport::from_wire(&v)),
             default_support_reason: c.opt_string("default_support_reason")?,
-            reads: match c.opt_array("reads")? {
-                None => None,
-                Some(_) => Some(c.name_objects("reads")?),
-            },
         });
     }
     // Both are absent on a schema compiled without a server, so that document
@@ -815,7 +788,6 @@ pub(crate) fn schema_description(bytes: &[u8]) -> Result<SchemaDescription> {
         Some(sm) => Some(SchemaServer {
             timezone: sm.string("timezone")?,
             settings: sm.byte_value_map("settings")?.unwrap_or_default(),
-            macros: sm.string_map("macros")?,
         }),
     };
     let replicated = match o.object("replicated")? {
@@ -955,9 +927,7 @@ pub(crate) fn build_info(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::abi2::vocab_gen::{
-        DefaultKind, FilterOutcome, MergeReason, Outcome, Reason, Source, Verdict,
-    };
+    use crate::abi2::vocab_gen::{DefaultKind, FilterOutcome, Outcome, Reason, Source, Verdict};
 
     fn internal(e: Error) -> String {
         match e {
@@ -1040,6 +1010,77 @@ mod tests {
         let stored: Vec<&[u8]> = r.values.iter().map(|v| v.column.as_bytes()).collect();
         assert_eq!(stored, vec![&b"a"[..], &b"c"[..]]);
         assert!(r.columns[2].is_stored && !r.columns[1].is_stored);
+    }
+
+    /// A batch and an insert with an undecided row carry no `partition_count`,
+    /// no `engine_rows` and no `partition_id`: each is `None`, never 0 or empty,
+    /// and a count of 0 is 0.
+    #[test]
+    fn an_absent_count_stays_absent() {
+        let b = batch(
+            br#"{"outcome":"accepted","code":0,"rows_read":1,"rows_skipped":0,
+                "rows":[{"outcome":"accepted","code":0,"verdict":"d","verdict_code":-2}]}"#,
+            None,
+        )
+        .unwrap();
+        assert_eq!(b.partition_count, None);
+        assert!(b.engine_rows.is_none() && b.rows[0].partition_id.is_none());
+        let ins = |outcome: &str, count: &str| {
+            let doc = format!(
+                r#"{{"outcome":"{outcome}","code":0,"rows_read":1,"rows_skipped":0,"rows_undecided":1{count}}}"#
+            );
+            insert_result(doc.as_bytes(), None).unwrap().partition_count
+        };
+        assert_eq!(ins("accepted", ""), None);
+        assert_eq!(ins("rejected", r#","partition_count":0"#), Some(0));
+    }
+
+    /// Both shapes a library writes for a source that is not stored show no
+    /// value, no NULL and no `Computed` entry; `is_stored` in the document is
+    /// the fact of its `src`.
+    #[test]
+    fn an_entry_that_is_not_stored_shows_no_value() {
+        for (src, stored) in [
+            ("input", true),
+            ("default", true),
+            ("default_substituted", true),
+            ("input_substituted", true),
+            ("default_generated", true),
+            ("absent", true),
+            ("materialized_input", true),
+            ("default_override", true),
+            ("skipped", false),
+            ("ephemeral_input", false),
+            ("default_expr_unsupported", false),
+            ("default_volatile_unresolved", false),
+            ("default_pending", false),
+            ("default_deferred", false),
+            ("materialized_deferred", false),
+        ] {
+            for (null, members) in [
+                (false, r#""null":false"#),
+                (
+                    true,
+                    r#""stored":"null","value_b64":"bnVsbA==","null":true"#,
+                ),
+            ] {
+                let doc = format!(
+                    r#"{{"outcome":"accepted","computed":[],"cols":[{{"name":"id","src":"{src}","is_stored":{stored},{members}}}]}}"#
+                );
+                let r = row(doc.as_bytes()).unwrap();
+                let v = &r.columns[0];
+                assert!(v.source.is_known(), "{src}");
+                assert_eq!(v.is_stored, stored, "{src}");
+                assert_eq!(r.values.len(), usize::from(stored), "{src}");
+                if stored {
+                    assert_eq!(v.null, null, "{src}");
+                } else {
+                    assert!(v.text.as_bytes().is_empty(), "{src}: {v:?}");
+                    assert!(v.value.is_none() && !v.null, "{src}: {v:?}");
+                    assert!(r.computed.is_empty(), "{src}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -1275,28 +1316,20 @@ mod tests {
         const COLS: &str =
             r#""columns":[{"name":"k","type":"UInt8","default_kind":"","default_expression":""}]"#;
         let doc = |extra: &str| schema_description(format!("{{{COLS}{extra}}}").as_bytes());
-        let map = |p: &[(&str, &str)]| -> BTreeMap<String, String> {
-            p.iter()
-                .map(|(k, v)| (k.to_string(), v.to_string()))
-                .collect()
-        };
 
         // Absent: the document is the one from before servers existed.
         let d = doc("").unwrap();
         assert!(d.server.is_none() && d.replicated.is_none() && d.columns.len() == 1);
 
-        // A server described by {}: the image zone, settings {}, macros absent.
+        // A server described by {}: the image zone, settings {}.
         let d = doc(r#","server":{"timezone":"UTC","settings":{}}"#).unwrap();
         let s = d.server.expect("server");
         assert_eq!(s.timezone, "UTC");
         assert!(s.settings.is_empty());
-        assert_eq!(s.macros, None, "absent macros are unknown, not empty");
 
-        // Macros present but empty: the complete set, empty; never read as absent.
-        let d = doc(
-            r#","server":{"timezone":"Asia/Tokyo","settings":{"max_threads":"8"},"macros":{}}"#,
-        )
-        .unwrap();
+        // A setting.
+        let d =
+            doc(r#","server":{"timezone":"Asia/Tokyo","settings":{"max_threads":"8"}}"#).unwrap();
         let s = d.server.expect("server");
         assert_eq!(s.timezone, "Asia/Tokyo");
         assert_eq!(
@@ -1304,20 +1337,16 @@ mod tests {
             Some(&b"8"[..])
         );
         assert_eq!(s.settings.len(), 1);
-        assert_eq!(s.macros, Some(BTreeMap::new()));
 
-        // Macros and a Replicated engine's resolved path, a name in its _b64
+        // A Replicated engine's resolved path, a name in its _b64
         // form, and members no description names (rule r2), all ignored.
         let d = doc(
-            r#","server":{"timezone":"UTC","settings":{},"macros":{"shard":"01","replica":"r1"},"x_future":1},
+            r#","server":{"timezone":"UTC","settings":{},"x_future":1},
             "replicated":{"zookeeper_path":"/clickhouse/tables/01/db/t","replica_name_b64":"/3Ix","x_future":{"a":[1]}},
             "x_future_top":[1]"#,
         )
         .unwrap();
-        assert_eq!(
-            d.server.expect("server").macros,
-            Some(map(&[("shard", "01"), ("replica", "r1")]))
-        );
+        assert_eq!(d.server.expect("server").timezone, "UTC");
         let r = d.replicated.expect("replicated");
         assert_eq!(r.zookeeper_path.as_bytes(), b"/clickhouse/tables/01/db/t");
         assert_eq!(r.replica_name.as_bytes(), b"\xffr1");
@@ -1328,10 +1357,6 @@ mod tests {
             (
                 "a setting that is not a string",
                 r#","server":{"timezone":"UTC","settings":{"max_threads":8}}"#,
-            ),
-            (
-                "macros not an object",
-                r#","server":{"timezone":"UTC","settings":{},"macros":[]}"#,
             ),
             (
                 "timezone not a string",
@@ -1349,6 +1374,54 @@ mod tests {
             let err = doc(extra).unwrap_err();
             assert!(
                 matches!(err, Error::Internal(_)) && err.to_string().contains("schema_description"),
+                "{name}: {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_insert_result_reads_rows_undecided_reasons_one_to_one() {
+        let doc = |extra: &str| {
+            insert_result(
+                format!(r#"{{"outcome":"accepted","rows_read":3{extra}}}"#).as_bytes(),
+                None,
+            )
+        };
+        // Two reasons, keys verbatim.
+        let r = doc(
+            r#","rows_undecided":3,"rows_undecided_reasons":{"admission-memory-budget":1,"drawn-value":2}"#,
+        )
+        .unwrap();
+        let want: BTreeMap<String, u64> = [("admission-memory-budget", 1), ("drawn-value", 2)]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+        assert_eq!(r.rows_undecided_reasons, Some(want));
+        // `{}` (a filter and nothing undecided) is not absent.
+        let r = doc(r#","rows_undecided":0,"rows_undecided_reasons":{}"#).unwrap();
+        assert_eq!(r.rows_undecided_reasons, Some(BTreeMap::new()));
+        // Absent (no filter).
+        assert_eq!(doc("").unwrap().rows_undecided_reasons, None);
+        // A wrong type, a wrong value type and a count below 1 are decode errors.
+        for (name, extra) in [
+            ("not an object", r#","rows_undecided_reasons":[1]"#),
+            (
+                "a string count",
+                r#","rows_undecided_reasons":{"drawn-value":"x"}"#,
+            ),
+            (
+                "a float count",
+                r#","rows_undecided_reasons":{"drawn-value":1.5}"#,
+            ),
+            ("zero", r#","rows_undecided_reasons":{"drawn-value":0}"#),
+            (
+                "negative",
+                r#","rows_undecided_reasons":{"drawn-value":-1}"#,
+            ),
+        ] {
+            let err = doc(extra).unwrap_err();
+            assert!(
+                matches!(err, Error::Internal(_)) && err.to_string().contains("insert_result"),
                 "{name}: {err:?}"
             );
         }
@@ -1375,141 +1448,30 @@ mod tests {
         assert_eq!(m.get("chs_filter"), Some(&0));
     }
 
-    /// ABI v2's `at_merge`, in every shape the spec gives an entry, and the
-    /// batch's own `unsupported_settings` (public issue #544).
-    const AT_MERGE_BATCH: &[u8] = br#"{
-        "outcome": "accepted",
-        "unsupported_settings": [{"name": "session_timezone"}, {"name_b64": "/w=="}],
-        "at_merge": [
-            {"part_row": 0, "reason": "ttl_delete"},
-            {"part_row": 1, "reason": "ttl_column_reset", "column": "c", "stored": "0"},
-            {"part_row": 2, "reason": "ttl_column_reset", "column": "t"},
-            {"part_row": 3, "reason": "ttl_column_reset", "column_b64": "/wA=", "stored_b64": "/w=="},
-            {"part_row": 4, "reason": "ttl_delete", "input_rows": [4, 7]},
-            {"part_row": 5, "reason": "a_reason_nobody_listed", "x_future": {"a": [1]}, "x_future_b64": "/w=="},
-            {"part_row": 6, "reason": "ttl_column_reset", "column": "e", "stored": "", "input_rows": []}
-        ]
-    }"#;
-
-    #[test]
-    fn a_batch_decodes_at_merge_one_to_one() {
-        let b = batch(AT_MERGE_BATCH, None).unwrap();
-        let bytes = |t: &Option<RawText>| t.as_ref().map(|r| r.as_bytes().to_vec());
-        let got: Vec<_> = b
-            .at_merge
-            .iter()
-            .map(|e| {
-                (
-                    e.part_row,
-                    e.reason.clone(),
-                    e.reason.is_known(),
-                    bytes(&e.column),
-                    bytes(&e.stored),
-                    e.input_rows.clone(),
-                )
-            })
-            .collect();
-        assert_eq!(
-            got,
-            vec![
-                (0, MergeReason::TtlDelete, true, None, None, None),
-                (
-                    1,
-                    MergeReason::TtlColumnReset,
-                    true,
-                    Some(b"c".to_vec()),
-                    Some(b"0".to_vec()),
-                    None
-                ),
-                // stored absent: the column's DEFAULT is decided at the merge
-                (
-                    2,
-                    MergeReason::TtlColumnReset,
-                    true,
-                    Some(b"t".to_vec()),
-                    None,
-                    None
-                ),
-                // both by their _b64 form
-                (
-                    3,
-                    MergeReason::TtlColumnReset,
-                    true,
-                    Some(vec![0xff, 0x00]),
-                    Some(vec![0xff]),
-                    None
-                ),
-                (
-                    4,
-                    MergeReason::TtlDelete,
-                    true,
-                    None,
-                    None,
-                    Some(vec![4, 7])
-                ),
-                // an unlisted reason is its Unknown, and the unknown members are ignored (r2, r3)
-                (
-                    5,
-                    MergeReason::Unknown("a_reason_nobody_listed".into()),
-                    false,
-                    None,
-                    None,
-                    None
-                ),
-                // an empty stored is not an absent one
-                (
-                    6,
-                    MergeReason::TtlColumnReset,
-                    true,
-                    Some(b"e".to_vec()),
-                    Some(vec![]),
-                    Some(vec![])
-                ),
-            ]
-        );
-    }
-
+    /// The batch's own `unsupported_settings` (ABI v2, public issue #544).
     #[test]
     fn a_batch_carries_its_own_unsupported_settings() {
-        let b = batch(AT_MERGE_BATCH, None).unwrap();
+        let b = batch(
+            br#"{"outcome":"accepted","unsupported_settings":[{"name":"session_timezone"},{"name_b64":"/w=="}]}"#,
+            None,
+        )
+        .unwrap();
         let names: Vec<&[u8]> = b
             .unsupported_settings
             .iter()
             .map(RawText::as_bytes)
             .collect();
         assert_eq!(names, vec![&b"session_timezone"[..], &[0xff][..]]);
-    }
-
-    #[test]
-    fn absent_at_merge_and_unsupported_settings_are_empty() {
         let docs: [&[u8]; 3] = [
             br#"{"outcome":"accepted"}"#,
-            br#"{"outcome":"accepted","at_merge":null,"unsupported_settings":null}"#,
-            br#"{"outcome":"accepted","at_merge":[],"unsupported_settings":[]}"#,
+            br#"{"outcome":"accepted","unsupported_settings":null}"#,
+            br#"{"outcome":"accepted","unsupported_settings":[]}"#,
         ];
         for doc in docs {
             let b = batch(doc, None).unwrap();
-            assert!(
-                b.at_merge.is_empty() && b.unsupported_settings.is_empty(),
-                "{b:?}"
-            );
+            assert!(b.unsupported_settings.is_empty(), "{b:?}");
         }
-    }
-
-    #[test]
-    fn an_at_merge_that_breaks_its_schema_is_internal() {
-        let docs: [&[u8]; 7] = [
-            br#"{"at_merge":[{"part_row":0,"reason":"ttl_column_reset","column":"c","column_b64":"Yw=="}]}"#,
-            br#"{"at_merge":[{"part_row":0,"reason":"ttl_column_reset","column":"c","stored_b64":"!!"}]}"#,
-            br#"{"at_merge":[{"part_row":0,"reason":"ttl_delete","input_rows":["x"]}]}"#,
-            br#"{"at_merge":[{"part_row":0,"reason":"ttl_delete","input_rows":[-1]}]}"#,
-            br#"{"at_merge":[{"part_row":0,"reason":7}]}"#,
-            br#"{"at_merge":{"row":0}}"#,
-            br#"{"unsupported_settings":["session_timezone"]}"#,
-        ];
-        for doc in docs {
-            internal(batch(doc, None).unwrap_err());
-        }
+        internal(batch(br#"{"unsupported_settings":["session_timezone"]}"#, None).unwrap_err());
     }
 
     #[test]
@@ -1608,34 +1570,50 @@ mod tests {
         );
     }
 
+    /// An `e` row, one the filter threw on, fails the call at `where`:
+    /// a listed site, never `row`; a site nobody lists yet is still `Unknown`.
     #[test]
-    fn a_schema_description_carries_posture_support_reads_and_b64_server_settings() {
+    fn an_insert_whose_where_threw_is_refused_at_where() {
+        let doc = |site: &str| {
+            format!(
+                r#"{{"outcome":"rejected","code":72,"err":"Cannot parse number","refused_at":"{site}",
+                "rows_read":3,"rows_skipped":0,"rows_passed":0,"rows_cut":0,"rows_undecided":0,
+                "unsupported_settings":[],"framing":{{"bom_skipped":false,"container":null,"header":null}}}}"#
+            )
+        };
+        let ins = insert_result(doc("where").as_bytes(), None).unwrap();
+        assert_eq!(ins.refused_at, Some(RefusalSite::Where));
+        assert_ne!(ins.refused_at, Some(RefusalSite::Row));
+        assert!(ins.refused_at.as_ref().is_some_and(RefusalSite::is_known));
+        assert_eq!(ins.outcome, Outcome::Rejected);
+        assert_eq!(ins.err_code, 72);
+        assert_eq!(ins.err_msg.as_bytes(), b"Cannot parse number");
+        assert_eq!(ins.output, None);
+        let future = insert_result(doc("a_site_nobody_listed").as_bytes(), None).unwrap();
+        assert_eq!(
+            future.refused_at,
+            Some(RefusalSite::Unknown("a_site_nobody_listed".into()))
+        );
+    }
+
+    #[test]
+    fn a_schema_description_carries_posture_support_and_b64_server_settings() {
         let d = schema_description(
             br#"{"posture":"load",
                 "columns":[
                   {"name":"a","type":"UInt8","default_kind":"","default_expression":""},
                   {"name":"b","type":"UInt8","default_kind":"DEFAULT","default_expression":"a",
-                   "default_support":"deferred","default_support_reason":"why-id",
-                   "reads":[{"name":"a"},{"name_b64":"AP8="}]}],
+                   "default_support":"deferred","default_support_reason":"why-id"}],
                 "server":{"timezone":"UTC","settings":{"s":"v","raw":{"b64":"AP8="}}}}"#,
         )
         .unwrap();
         assert_eq!(d.posture, Some(Posture::Load));
         assert_eq!(d.columns[0].default_support, None);
-        assert_eq!(d.columns[0].reads, None);
         assert_eq!(d.columns[1].default_support, Some(DefaultSupport::Deferred));
         assert_eq!(
             d.columns[1].default_support_reason.as_deref(),
             Some("why-id")
         );
-        let reads: Vec<&[u8]> = d.columns[1]
-            .reads
-            .as_ref()
-            .unwrap()
-            .iter()
-            .map(RawText::as_bytes)
-            .collect();
-        assert_eq!(reads, vec![&b"a"[..], &[0x00, 0xff][..]]);
         let s = d.server.unwrap().settings;
         assert_eq!(s["s"].as_bytes(), b"v");
         assert_eq!(s["raw"].as_bytes(), &[0x00, 0xff]);
@@ -1657,7 +1635,7 @@ mod tests {
         let r = row(br#"{"outcome":"accepted","cols":[
                 {"name":"s","null":false,"src":"input","stored":"\"a\"","value_b64":"YQ=="},
                 {"name":"t","null":false,"src":"input","stored":"1"}],
-              "computed":[{"name":"m","kind":"materialized","stored":"2","value_b64":"Mg=="}]}"#)
+              "computed":[{"name":"m","kind":"MATERIALIZED","stored":"2","value_b64":"Mg=="}]}"#)
         .unwrap();
         assert_eq!(
             r.columns[0].value.as_ref().map(RawText::as_bytes),

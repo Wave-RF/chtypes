@@ -24,8 +24,8 @@ use crate::result::*;
 use crate::server::server_profile_json;
 use crate::{
     ColumnDefault, DeclinedLayer, DeclinedTier, DefaultKind, DefaultSupport, DeferDefaults,
-    FilterOutcome, MergeReason, Outcome, ParamEncoding, Posture, Reason, RefusalSite,
-    ServerProfile, Source, Verdict, VerdictBasis, decode,
+    FilterOutcome, Outcome, ParamEncoding, Posture, Reason, RefusalSite, ServerProfile, Source,
+    Verdict, decode,
 };
 
 /// The key a record's tree carries its type's name under.
@@ -51,7 +51,6 @@ word!(
     DefaultKind,
     DefaultSupport,
     FilterOutcome,
-    MergeReason,
     Outcome,
     Posture,
     Reason,
@@ -120,7 +119,6 @@ list!(
     Computed,
     EngineCell,
     Vec<EngineCell>,
-    AtMergeEntry,
     RowResult,
     Span,
     Option<Span>,
@@ -138,7 +136,6 @@ record! {
     Transform { column, input, stored, reason, lossy, row }
     Computed { column, kind, text, value }
     EngineCell { column, text, null, value }
-    AtMergeEntry { part_row, reason, column, stored, input_rows }
     RowResult {
         outcome, err_code, err_msg, reason, refused_at, refused_row, columns, values, transformed,
         unknown_fields, computed, verdict, verdict_code, verdict_reason, verdict_err, partition_id,
@@ -148,13 +145,13 @@ record! {
     Framing { bom_skipped, container, header }
     BatchResult {
         outcome, err_code, err_msg, reason, refused_at, refused_row, rows, rows_read, rows_skipped,
-        transformed, unsupported_settings, engine_rows, at_merge, payload, spans, row_positions, export_columns,
+        transformed, unsupported_settings, engine_rows, payload, spans, row_positions, export_columns,
         export_declined, export_declined_reason, rows_passed, rows_cut, partition_count, unconsumed,
         framing,
     }
     InsertResult {
-        outcome, err_code, err_msg, reason, refused_at, rows_read, rows_skipped, rows_passed,
-        rows_cut, rows_undecided, unsupported_settings, framing, partition_count, export_columns,
+        outcome, err_code, err_msg, reason, refused_at, refused_row, rows_read, rows_skipped, rows_passed,
+        rows_cut, rows_undecided, rows_undecided_reasons, unsupported_settings, framing, partition_count, export_columns,
         output,
     }
     FilterRowError { row, code, reason, msg }
@@ -162,9 +159,9 @@ record! {
         outcome, err_code, err_msg, reason, refused_at, refused_row, rows_read,
         unsupported_settings, verdicts, errors,
     }
-    Column { name, r#type, default_kind, default_expr, default_support, default_support_reason, reads }
+    Column { name, r#type, default_kind, default_expr, default_support, default_support_reason }
     SchemaDescription { columns, posture, filter_declined_settings, server, replicated }
-    SchemaServer { timezone, settings, macros }
+    SchemaServer { timezone, settings }
     DeclinedSetting { name, tier, layer }
     SchemaReplicated { zookeeper_path, replica_name }
     DiscoveredColumn { name, declaration }
@@ -343,9 +340,6 @@ fn every_option_builds_the_member_it_is_named_for() {
                 InsertMembers {
                     insertable_columns: Some(&names),
                     column_defaults: Some(&defaults),
-                    verdict_basis: [VerdictBasis::Input, VerdictBasis::Export]
-                        .into_iter()
-                        .find(|b| want["verdict_basis"] == b.as_str()),
                     defer_defaults: [DeferDefaults::None, DeferDefaults::Server]
                         .into_iter()
                         .find(|b| want["defer_defaults"] == b.as_str()),
@@ -370,7 +364,6 @@ fn every_option_builds_the_member_it_is_named_for() {
                 timezone: Some(text(&want["timezone"])),
                 settings: string_map(&want["settings"])
                     .map(|m| m.into_iter().map(|(k, v)| (k, v.into())).collect()),
-                macros: string_map(&want["macros"]),
             }),
             other => panic!("this test builds no {other} document"),
         };
@@ -378,6 +371,27 @@ fn every_option_builds_the_member_it_is_named_for() {
         assert_eq!(&got, want, "{name}");
     }
     assert_eq!(inputs.len(), 4);
+}
+
+/// Every member, as `document.member`, of every document
+/// `spec/abi-v2/abi.json` marks as an options document.
+fn described_members() -> BTreeSet<String> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../spec/abi-v2/abi.json");
+    let bytes = std::fs::read(&path).expect("spec/abi-v2/abi.json is readable");
+    let abi: Json = serde_json::from_slice(&bytes).expect("spec/abi-v2/abi.json is JSON");
+    let mut out = BTreeSet::new();
+    for (name, document) in abi["inputs"].as_object().unwrap() {
+        if document["options"].as_bool().unwrap() {
+            for key in document["schema"]["properties"].as_object().unwrap().keys() {
+                out.insert(format!("{name}.{key}"));
+            }
+        }
+    }
+    assert!(
+        !out.is_empty(),
+        "spec/abi-v2/abi.json lists no options member"
+    );
+    out
 }
 
 /// An extra member never replaces one the call sets itself: over every member
@@ -394,19 +408,18 @@ fn an_extra_member_never_replaces_one_the_call_sets() {
     let none = || InsertMembers {
         insertable_columns: None,
         column_defaults: None,
-        verdict_basis: None,
         defer_defaults: None,
         memory_limit_bytes: None,
         cancel: None,
         extra: &[],
     };
-    let mut members = 0;
+    let mut tried = BTreeSet::new();
     for (name, want) in data["inputs"].as_object().unwrap() {
         if name == "server_profile" {
             continue; // a struct: it takes no other member
         }
         for (key, value) in want.as_object().unwrap() {
-            members += 1;
+            tried.insert(format!("{name}.{key}"));
             let extra = [(key.clone(), value.to_string())];
             let build = |own: bool| match (name.as_str(), key.as_str()) {
                 ("schema_options", "posture") => {
@@ -425,7 +438,6 @@ fn an_extra_member_never_replaces_one_the_call_sets() {
                         _ if !own => {}
                         "insertable_columns" => m.insertable_columns = Some(&names),
                         "column_defaults" => m.column_defaults = Some(&defaults),
-                        "verdict_basis" => m.verdict_basis = Some(VerdictBasis::Export),
                         "defer_defaults" => m.defer_defaults = Some(DeferDefaults::Server),
                         "memory_limit_bytes" => m.memory_limit_bytes = Some(1),
                         "cancel" => m.cancel = Some("c"),
@@ -446,5 +458,15 @@ fn an_extra_member_never_replaces_one_the_call_sets() {
             assert_eq!(alone, json!({ key.as_str(): value }), "{name}");
         }
     }
-    assert!(members >= 9, "only {members} members were read");
+    let described = described_members();
+    let missed: Vec<_> = described.difference(&tried).collect();
+    assert!(
+        missed.is_empty(),
+        "in spec/abi-v2/abi.json and not tried: {missed:?}"
+    );
+    let unknown: Vec<_> = tried.difference(&described).collect();
+    assert!(
+        unknown.is_empty(),
+        "tried and not in spec/abi-v2/abi.json: {unknown:?}"
+    );
 }

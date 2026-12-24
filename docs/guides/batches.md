@@ -163,7 +163,7 @@ So look at the outcome, or at the error's class, first: the id only says why. Er
 
 ### Too many partitions: a batch-shape 252
 
-A schema whose `CREATE TABLE` declares a `PARTITION BY` answers which partition each stored row lands in (`partition_id` on each row) and how many partitions the batch spans (`partition_count`). There is no separate partition setter in 1.0: the key is part of the one statement you compile ([`reference/bindings-v1.md` §7](../reference/bindings-v1.md#7-what-v0-api-is-deleted-and-why)). A body that would split into more partitions than the call's `max_partitions_per_insert_block` allows — `100` unless a setting says otherwise, `0` meaning unlimited — is refused the way the server refuses it: the batch `outcome` is `rejected` with ClickHouse's own **code 252**, and the rows stay itemized, exactly the shape a `CHECK` violation has. Nothing in any row is wrong; the batch is. The remedy is to split the body by partition, and grouping an accepted batch's export spans by `partition_id` gives exactly those per-partition bodies. On ABI v2 the limit, and `throw_on_max_partitions_per_insert_block`, come from the per-call settings, the server profile and the setup defaults only: one in the compile profile does not reach the INSERT, as a server's CREATE-time settings never reach its INSERT ([`settings.md`](settings.md#the-compile-profile-at-the-insert-abi-v2)).
+A schema whose `CREATE TABLE` declares a `PARTITION BY` answers which partition each stored row lands in (`partition_id` on each row) and how many partitions the batch spans (`partition_count`). With a filter, both speak of the kept rows only. An absent `partition_count` means that nothing was counted, for example because a row's partition key threw or a row's verdict is undecided; it never means one partition or none. There is no separate partition setter in 1.0: the key is part of the one statement you compile ([`reference/bindings-v1.md` §7](../reference/bindings-v1.md#7-what-v0-api-is-deleted-and-why)). A body that would split into more partitions than the call's `max_partitions_per_insert_block` allows — `100` unless a setting says otherwise, `0` meaning unlimited — is refused the way the server refuses it: the batch `outcome` is `rejected` with ClickHouse's own **code 252**, and the rows stay itemized, exactly the shape a `CHECK` violation has. Nothing in any row is wrong; the batch is. The remedy is to split the body by partition, and grouping an accepted batch's export spans by `partition_id` gives exactly those per-partition bodies. On ABI v2 the limit, and `throw_on_max_partitions_per_insert_block`, come from the per-call settings, the server profile and the setup defaults only: one in the compile profile does not reach the INSERT, as a server's CREATE-time settings never reach its INSERT ([`settings.md`](settings.md#the-compile-profile-at-the-insert-abi-v2)).
 
 **Branch on code 252, never on the message text.** The message is ClickHouse's own wording and moves between lines; the code is the stable part. And the name a code carries is the loaded build's own, so if you want it for a log line, ask the library rather than writing it down: its error-code table (`lib.ErrorCodes()` in Go, `lib.error_codes()` in Python and Rust, `lib.errorCodes()` in TypeScript) answers the name for 252 on that line ([`ErrorCodeTable`](../reference/bindings-v1.md#errorcodetable-from-the-error_code_table-document)).
 
@@ -224,7 +224,13 @@ if batch.outcome == Outcome::Rejected && batch.err_code == 252 {
 
 </details>
 
-The verdict is the one a **synchronous** insert of this body gets. Under `async_insert` the server counts partitions over a coalesced flush of which this body is only a part, so a refusal here means the server refuses too, while an acceptance here does not guarantee the server accepts.
+The verdict is the one a **synchronous** INSERT of this body gets, also when the settings name `async_insert = 1`. From 2.0's library on, the insert call (`Insert` in Go, `insert` in Python, TypeScript and Rust; `chs_preview_insert`) models a synchronous INSERT or one through the async insert queue, as the call's `async_insert` says.
+
+<!-- TODO(2.0.0): confirm this section against the published 2.0.0 build. -->
+
+**With `async_insert = 1` the two calls can then differ, in either direction,** because the queue reads a body and forms its blocks in its own way. If your server queues the INSERT, ask the insert call, with the same `async_insert`. What a build doesn't answer as the queue does yet is in [limitations](../limitations.md#chs_preview_insert-with-async_insert1-can-accept-a-short-body-that-the-servers-queued-insert-refuses).
+
+The queue can also write several bodies in one flush, and the server counts partitions over the whole flush. Each call sees one body, so an accepted body doesn't guarantee that the flush it lands in is accepted.
 
 ## The pairing rule for a gateway and a worker
 
@@ -236,11 +242,13 @@ Validate with it at the gate, forward only the accepted rows, and the worker's I
 
 ## `engine_rows` is the stored truth when it is present
 
-`rows` describes the parse. The storage layer can do more: the MergeTree insert-time merge collapses rows under a ReplacingMergeTree or a CollapsingMergeTree, and a table-level TTL can drop them outright.
+`rows` describes the parse. The storage layer can do more: the MergeTree insert-time merge collapses rows under a ReplacingMergeTree or a CollapsingMergeTree.
 
-When the result carries `engine_rows` (`EngineRows` in Go, `engineRows` in TypeScript), **it, not `rows`, is what the table would end up holding.** The batch-level `transformed` folds in the storage layer's own verdicts alongside it — `ttl_expired` and `ttl_column_expired` are batch facts, not parse facts.
+When the result carries `engine_rows` (`EngineRows` in Go, `engineRows` in TypeScript), **it, not `rows`, is what the `INSERT` writes**.
 
-`engine_rows` is what the table would hold only for a call with no filter. With a filter attached, `engine_rows` and `partition_count` also include the rows the filter cut, in the current builds ([`limitations.md`](../limitations.md#under-a-filter-engine_rows-and-partition_count-include-rows-the-filter-cut)).
+The result describes the part the `INSERT` writes. A row whose TTL has already expired comes back exactly as the server's `INSERT` writes it, or with a named decline, never missing. A later merge can delete rows or reset columns by the table's TTL, and the library does not report that.
+
+With a filter attached, `engine_rows` and `partition_count` speak of the rows the filter keeps. The current builds don't do that yet: they also include the rows the filter cut ([`limitations.md`](../limitations.md#under-a-filter-engine_rows-and-partition_count-include-rows-the-filter-cut)).
 
 ## Exporting the accepted rows as wire bytes
 
@@ -295,7 +303,7 @@ Three payload states, and they are distinct: absent means no export was requeste
 
 `export_declined` is populated for **every** non-accepted batch that requested an export, including a batch with zero rows — a `CSVWithNames` body naming an unknown header column under `input_format_skip_unknown_fields=0`, say, which rejects before a single row is admitted. A non-accepted batch that asked for export always names the reason, rows or no rows. In 0.x, builds from before the artifact producer's relink at `chtypes_build` 1790845279 left it empty there, and v1 artifacts are later builds (`inferred`).
 
-**An export is also how you insert a DEFAULT the library drew.** If a row carries a `default_generated` column, insert the export's `payload`, never the original body: [`reference/bindings-v1.md` §5, Generated defaults](../reference/bindings-v1.md#generated-defaults-insert-the-librarys-output-not-your-input).
+**An export is also how you insert a DEFAULT the library drew.** If a row carries a `default_generated`, `default_substituted` or `input_substituted` column, insert the export's `payload`, never the original body: [`reference/bindings-v1.md` §5, Generated defaults](../reference/bindings-v1.md#generated-defaults-insert-the-librarys-output-not-your-input).
 
 **Document flags** thin the _description_ without ever changing the _verdict_. In 2.0 an absent flag set means **0**, the lean result, in all four bindings, with or without an export: the batch carries the verdicts but none of the per-value documents (values, transformations, computed defaults). In 1.x an absent flag set meant all groups. To get the per-value documents, ask for them: `WithDocFlags` in Go, `doc_flags=` in Python, `docFlags` in TypeScript, `doc_flags` in Rust, built from `DocValues` / `DocTransforms` / `DocDefaults` in Go, `DocFlags.VALUES` / `.TRANSFORMS` / `.DEFAULTS` in Python and TypeScript, `DocFlags::VALUES` / `TRANSFORMS` / `DEFAULTS` in Rust, or `DocAll` for everything.
 

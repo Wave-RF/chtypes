@@ -199,6 +199,11 @@ jobs:
         run: uv run --no-project --python 3.11 scripts/abi-v2/check-insert-projection.py --selftest
       - name: the insert projection fixture agrees with the rule
         run: uv run --no-project --python 3.11 scripts/abi-v2/check-insert-projection.py
+      # Where a body and its filter both fail, one document speaks of one failure
+      # (docs.md, refusal_site). The cases need published libraries; here only the
+      # comparison is proved.
+      - name: two failures — the comparison refuses every planted mix of the two
+        run: uv run --no-project --python 3.11 scripts/abi-v2/check-two-failures.py --selftest
       # Every member of the description against docs/reference/bindings-v1.md, and
       # the fixture each binding's member test decodes. The bindings are held to
       # both by those tests, in each binding's own job. Selftest first.
@@ -212,6 +217,13 @@ jobs:
         run: uv run --no-project --python 3.11 scripts/abi-v2/check-documented-platform.py --selftest
       - name: the documented platform differences agree with their README
         run: uv run --no-project --python 3.11 scripts/abi-v2/check-documented-platform.py --check
+      # What the description names against what the library writes and honors
+      # (spec/abi-v2/emitted/). The comparison itself joins with the first
+      # list read from the library.
+      - name: what the library writes and honors — every rule fires on planted trees
+        run: uv run --no-project --python 3.11 scripts/abi-v2/check-emitted.py --selftest
+      - name: the description names only what the library writes and honors
+        run: uv run --no-project --python 3.11 scripts/abi-v2/check-emitted.py --check
       - name: ABI v2's fingerprint and canonical forms, recomputed by an independent RFC 8785 implementation
         run: |
           ours="$(uv run --no-project --python 3.11 scripts/abi-v1/gen.py --major 2 --fingerprint)"

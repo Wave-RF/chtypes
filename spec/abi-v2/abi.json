@@ -248,25 +248,6 @@
         {
           "value": "default_materialized",
           "lossy": false
-        },
-        {
-          "value": "ttl_expired",
-          "lossy": true
-        },
-        {
-          "value": "ttl_column_expired",
-          "lossy": true
-        }
-      ]
-    },
-    "merge_reason": {
-      "repr": "string",
-      "values": [
-        {
-          "value": "ttl_delete"
-        },
-        {
-          "value": "ttl_column_reset"
         }
       ]
     },
@@ -287,6 +268,10 @@
         },
         {
           "value": "default_substituted",
+          "is_stored": true
+        },
+        {
+          "value": "input_substituted",
           "is_stored": true
         },
         {
@@ -328,6 +313,10 @@
         {
           "value": "default_override",
           "is_stored": true
+        },
+        {
+          "value": "materialized_deferred",
+          "is_stored": false
         }
       ]
     },
@@ -424,6 +413,9 @@
         },
         {
           "value": "body_step"
+        },
+        {
+          "value": "where"
         }
       ]
     },
@@ -596,7 +588,6 @@
         "columns[].name",
         "columns[].type",
         "columns[].default_expression",
-        "columns[].reads[].name",
         "filter_declined_settings[].name",
         "replicated.zookeeper_path",
         "replicated.replica_name"
@@ -701,12 +692,6 @@
               "default_support_reason": {
                 "type": "string",
                 "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
-              },
-              "reads": {
-                "type": "array",
-                "items": {
-                  "$ref": "#/$defs/named"
-                }
               }
             },
             "allOf": [
@@ -743,30 +728,19 @@
                   {
                     "required": [
                       "default_expression"
-                    ],
-                    "properties": {
-                      "default_expression_b64": false
-                    }
+                    ]
                   },
                   {
                     "required": [
                       "default_expression_b64"
-                    ],
-                    "properties": {
-                      "default_expression": false
-                    }
-                  },
-                  {
-                    "properties": {
-                      "default_expression": false,
-                      "default_expression_b64": false
-                    }
+                    ]
                   }
                 ]
               }
             ],
             "required": [
-              "default_kind"
+              "default_kind",
+              "default_is_literal"
             ]
           },
           "bytes_value": {
@@ -780,34 +754,6 @@
                 "pattern": "^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
               }
             }
-          },
-          "named": {
-            "type": "object",
-            "properties": {
-              "name": {
-                "type": "string"
-              },
-              "name_b64": {
-                "type": "string",
-                "pattern": "^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
-              }
-            },
-            "allOf": [
-              {
-                "oneOf": [
-                  {
-                    "required": [
-                      "name"
-                    ]
-                  },
-                  {
-                    "required": [
-                      "name_b64"
-                    ]
-                  }
-                ]
-              }
-            ]
           }
         },
         "type": "object",
@@ -849,12 +795,6 @@
                       "$ref": "#/$defs/bytes_value"
                     }
                   ]
-                }
-              },
-              "macros": {
-                "type": "object",
-                "additionalProperties": {
-                  "type": "string"
                 }
               }
             }
@@ -921,7 +861,6 @@
       "carries_names": true,
       "byte_fields": [
         "err",
-        "verdict_err",
         "partition_id",
         "unknown_fields[].name",
         "cols[].name",
@@ -995,7 +934,12 @@
             "type": "object",
             "required": [
               "null",
-              "src"
+              "src",
+              "is_stored",
+              "nullable",
+              "poison",
+              "null_input",
+              "dup_dropped"
             ],
             "properties": {
               "null": {
@@ -1007,6 +951,7 @@
                   "input",
                   "default",
                   "default_substituted",
+                  "input_substituted",
                   "default_generated",
                   "absent",
                   "materialized_input",
@@ -1016,8 +961,12 @@
                   "default_volatile_unresolved",
                   "default_pending",
                   "default_deferred",
-                  "default_override"
+                  "default_override",
+                  "materialized_deferred"
                 ]
+              },
+              "is_stored": {
+                "type": "boolean"
               },
               "nullable": {
                 "type": "boolean"
@@ -1115,24 +1064,12 @@
                   {
                     "required": [
                       "type"
-                    ],
-                    "properties": {
-                      "type_b64": false
-                    }
+                    ]
                   },
                   {
                     "required": [
                       "type_b64"
-                    ],
-                    "properties": {
-                      "type": false
-                    }
-                  },
-                  {
-                    "properties": {
-                      "type": false,
-                      "type_b64": false
-                    }
+                    ]
                   }
                 ]
               },
@@ -1141,24 +1078,12 @@
                   {
                     "required": [
                       "base"
-                    ],
-                    "properties": {
-                      "base_b64": false
-                    }
+                    ]
                   },
                   {
                     "required": [
                       "base_b64"
-                    ],
-                    "properties": {
-                      "base": false
-                    }
-                  },
-                  {
-                    "properties": {
-                      "base": false,
-                      "base_b64": false
-                    }
+                    ]
                   }
                 ]
               },
@@ -1167,24 +1092,12 @@
                   {
                     "required": [
                       "input"
-                    ],
-                    "properties": {
-                      "input_b64": false
-                    }
+                    ]
                   },
                   {
                     "required": [
                       "input_b64"
-                    ],
-                    "properties": {
-                      "input": false
-                    }
-                  },
-                  {
-                    "properties": {
-                      "input": false,
-                      "input_b64": false
-                    }
+                    ]
                   }
                 ]
               },
@@ -1219,24 +1132,12 @@
                   {
                     "required": [
                       "ref"
-                    ],
-                    "properties": {
-                      "ref_b64": false
-                    }
+                    ]
                   },
                   {
                     "required": [
                       "ref_b64"
-                    ],
-                    "properties": {
-                      "ref": false
-                    }
-                  },
-                  {
-                    "properties": {
-                      "ref": false,
-                      "ref_b64": false
-                    }
+                    ]
                   }
                 ]
               },
@@ -1245,24 +1146,12 @@
                   {
                     "required": [
                       "ref_type"
-                    ],
-                    "properties": {
-                      "ref_type_b64": false
-                    }
+                    ]
                   },
                   {
                     "required": [
                       "ref_type_b64"
-                    ],
-                    "properties": {
-                      "ref_type": false
-                    }
-                  },
-                  {
-                    "properties": {
-                      "ref_type": false,
-                      "ref_type_b64": false
-                    }
+                    ]
                   }
                 ]
               },
@@ -1305,7 +1194,10 @@
                 "pattern": "^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
               },
               "kind": {
-                "type": "string"
+                "type": "string",
+                "enum": [
+                  "MATERIALIZED"
+                ]
               },
               "stored": {
                 "type": "string"
@@ -1339,24 +1231,12 @@
                   {
                     "required": [
                       "stored"
-                    ],
-                    "properties": {
-                      "stored_b64": false
-                    }
+                    ]
                   },
                   {
                     "required": [
                       "stored_b64"
-                    ],
-                    "properties": {
-                      "stored": false
-                    }
-                  },
-                  {
-                    "properties": {
-                      "stored": false,
-                      "stored_b64": false
-                    }
+                    ]
                   }
                 ]
               }
@@ -1368,11 +1248,6 @@
           "transform": {
             "type": "object",
             "properties": {
-              "row": {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 9007199254740991
-              },
               "reason": {
                 "vocabulary": "transform_reason",
                 "enum": [
@@ -1397,9 +1272,7 @@
                   "reformat",
                   "default_filled",
                   "zero_filled",
-                  "default_materialized",
-                  "ttl_expired",
-                  "ttl_column_expired"
+                  "default_materialized"
                 ]
               },
               "lossy": {
@@ -1447,24 +1320,12 @@
                   {
                     "required": [
                       "input"
-                    ],
-                    "properties": {
-                      "input_b64": false
-                    }
+                    ]
                   },
                   {
                     "required": [
                       "input_b64"
-                    ],
-                    "properties": {
-                      "input": false
-                    }
-                  },
-                  {
-                    "properties": {
-                      "input": false,
-                      "input_b64": false
-                    }
+                    ]
                   }
                 ]
               },
@@ -1473,24 +1334,12 @@
                   {
                     "required": [
                       "stored"
-                    ],
-                    "properties": {
-                      "stored_b64": false
-                    }
+                    ]
                   },
                   {
                     "required": [
                       "stored_b64"
-                    ],
-                    "properties": {
-                      "stored": false
-                    }
-                  },
-                  {
-                    "properties": {
-                      "stored": false,
-                      "stored_b64": false
-                    }
+                    ]
                   }
                 ]
               }
@@ -1505,7 +1354,8 @@
         "required": [
           "outcome",
           "code",
-          "input_span"
+          "input_span",
+          "transformed"
         ],
         "properties": {
           "outcome": {
@@ -1520,24 +1370,15 @@
           },
           "code": {
             "type": "integer",
-            "minimum": -2
-          },
-          "verdict": {
-            "vocabulary": "filter_verdict",
-            "enum": [
-              "t",
-              "f",
-              "e",
-              "d"
+            "anyOf": [
+              {
+                "minimum": 0
+              },
+              {
+                "minimum": -2,
+                "maximum": -2
+              }
             ]
-          },
-          "verdict_code": {
-            "type": "integer",
-            "minimum": -2
-          },
-          "verdict_reason": {
-            "type": "string",
-            "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
           },
           "input_span": {
             "$ref": "#/$defs/span"
@@ -1573,13 +1414,6 @@
             "type": "string",
             "pattern": "^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
           },
-          "verdict_err": {
-            "type": "string"
-          },
-          "verdict_err_b64": {
-            "type": "string",
-            "pattern": "^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
-          },
           "partition_id": {
             "type": "string"
           },
@@ -1612,50 +1446,12 @@
               {
                 "required": [
                   "err"
-                ],
-                "properties": {
-                  "err_b64": false
-                }
+                ]
               },
               {
                 "required": [
                   "err_b64"
-                ],
-                "properties": {
-                  "err": false
-                }
-              },
-              {
-                "properties": {
-                  "err": false,
-                  "err_b64": false
-                }
-              }
-            ]
-          },
-          {
-            "oneOf": [
-              {
-                "required": [
-                  "verdict_err"
-                ],
-                "properties": {
-                  "verdict_err_b64": false
-                }
-              },
-              {
-                "required": [
-                  "verdict_err_b64"
-                ],
-                "properties": {
-                  "verdict_err": false
-                }
-              },
-              {
-                "properties": {
-                  "verdict_err": false,
-                  "verdict_err_b64": false
-                }
+                ]
               }
             ]
           },
@@ -1712,10 +1508,6 @@
         "rows[].transformed[].stored",
         "engine_rows[][].name",
         "engine_rows[][].stored",
-        "storage_transforms[].column",
-        "storage_transforms[].stored",
-        "at_merge[].column",
-        "at_merge[].stored",
         "transformed[].column",
         "transformed[].input",
         "transformed[].stored",
@@ -1726,8 +1518,7 @@
       "value_entries": [
         "rows[].cols[]",
         "rows[].computed[]",
-        "engine_rows[][]",
-        "storage_transforms[]"
+        "engine_rows[][]"
       ],
       "schema": {
         "$defs": {
@@ -1782,7 +1573,12 @@
             "type": "object",
             "required": [
               "null",
-              "src"
+              "src",
+              "is_stored",
+              "nullable",
+              "poison",
+              "null_input",
+              "dup_dropped"
             ],
             "properties": {
               "null": {
@@ -1794,6 +1590,7 @@
                   "input",
                   "default",
                   "default_substituted",
+                  "input_substituted",
                   "default_generated",
                   "absent",
                   "materialized_input",
@@ -1803,8 +1600,12 @@
                   "default_volatile_unresolved",
                   "default_pending",
                   "default_deferred",
-                  "default_override"
+                  "default_override",
+                  "materialized_deferred"
                 ]
+              },
+              "is_stored": {
+                "type": "boolean"
               },
               "nullable": {
                 "type": "boolean"
@@ -1902,24 +1703,12 @@
                   {
                     "required": [
                       "type"
-                    ],
-                    "properties": {
-                      "type_b64": false
-                    }
+                    ]
                   },
                   {
                     "required": [
                       "type_b64"
-                    ],
-                    "properties": {
-                      "type": false
-                    }
-                  },
-                  {
-                    "properties": {
-                      "type": false,
-                      "type_b64": false
-                    }
+                    ]
                   }
                 ]
               },
@@ -1928,24 +1717,12 @@
                   {
                     "required": [
                       "base"
-                    ],
-                    "properties": {
-                      "base_b64": false
-                    }
+                    ]
                   },
                   {
                     "required": [
                       "base_b64"
-                    ],
-                    "properties": {
-                      "base": false
-                    }
-                  },
-                  {
-                    "properties": {
-                      "base": false,
-                      "base_b64": false
-                    }
+                    ]
                   }
                 ]
               },
@@ -1954,24 +1731,12 @@
                   {
                     "required": [
                       "input"
-                    ],
-                    "properties": {
-                      "input_b64": false
-                    }
+                    ]
                   },
                   {
                     "required": [
                       "input_b64"
-                    ],
-                    "properties": {
-                      "input": false
-                    }
-                  },
-                  {
-                    "properties": {
-                      "input": false,
-                      "input_b64": false
-                    }
+                    ]
                   }
                 ]
               },
@@ -2006,24 +1771,12 @@
                   {
                     "required": [
                       "ref"
-                    ],
-                    "properties": {
-                      "ref_b64": false
-                    }
+                    ]
                   },
                   {
                     "required": [
                       "ref_b64"
-                    ],
-                    "properties": {
-                      "ref": false
-                    }
-                  },
-                  {
-                    "properties": {
-                      "ref": false,
-                      "ref_b64": false
-                    }
+                    ]
                   }
                 ]
               },
@@ -2032,24 +1785,12 @@
                   {
                     "required": [
                       "ref_type"
-                    ],
-                    "properties": {
-                      "ref_type_b64": false
-                    }
+                    ]
                   },
                   {
                     "required": [
                       "ref_type_b64"
-                    ],
-                    "properties": {
-                      "ref_type": false
-                    }
-                  },
-                  {
-                    "properties": {
-                      "ref_type": false,
-                      "ref_type_b64": false
-                    }
+                    ]
                   }
                 ]
               },
@@ -2092,7 +1833,10 @@
                 "pattern": "^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
               },
               "kind": {
-                "type": "string"
+                "type": "string",
+                "enum": [
+                  "MATERIALIZED"
+                ]
               },
               "stored": {
                 "type": "string"
@@ -2126,24 +1870,12 @@
                   {
                     "required": [
                       "stored"
-                    ],
-                    "properties": {
-                      "stored_b64": false
-                    }
+                    ]
                   },
                   {
                     "required": [
                       "stored_b64"
-                    ],
-                    "properties": {
-                      "stored": false
-                    }
-                  },
-                  {
-                    "properties": {
-                      "stored": false,
-                      "stored_b64": false
-                    }
+                    ]
                   }
                 ]
               }
@@ -2184,9 +1916,7 @@
                   "reformat",
                   "default_filled",
                   "zero_filled",
-                  "default_materialized",
-                  "ttl_expired",
-                  "ttl_column_expired"
+                  "default_materialized"
                 ]
               },
               "lossy": {
@@ -2234,24 +1964,12 @@
                   {
                     "required": [
                       "input"
-                    ],
-                    "properties": {
-                      "input_b64": false
-                    }
+                    ]
                   },
                   {
                     "required": [
                       "input_b64"
-                    ],
-                    "properties": {
-                      "input": false
-                    }
-                  },
-                  {
-                    "properties": {
-                      "input": false,
-                      "input_b64": false
-                    }
+                    ]
                   }
                 ]
               },
@@ -2260,24 +1978,117 @@
                   {
                     "required": [
                       "stored"
-                    ],
-                    "properties": {
-                      "stored_b64": false
-                    }
+                    ]
                   },
                   {
                     "required": [
                       "stored_b64"
-                    ],
-                    "properties": {
-                      "stored": false
-                    }
+                    ]
+                  }
+                ]
+              }
+            ],
+            "required": [
+              "reason",
+              "lossy",
+              "row"
+            ]
+          },
+          "row_transform": {
+            "type": "object",
+            "properties": {
+              "reason": {
+                "vocabulary": "transform_reason",
+                "enum": [
+                  "overflow_wrap",
+                  "null_to_default",
+                  "null_loss",
+                  "decimal_truncate",
+                  "date_clamp",
+                  "datetime_wrap",
+                  "date_shift",
+                  "uuid_mangle",
+                  "ip_mangle",
+                  "float_precision",
+                  "lossy_numeric",
+                  "fixedstring_pad",
+                  "emptied",
+                  "element_changed",
+                  "enum_coerce",
+                  "value_changed",
+                  "poisoned",
+                  "duplicate_key_dropped",
+                  "reformat",
+                  "default_filled",
+                  "zero_filled",
+                  "default_materialized"
+                ]
+              },
+              "lossy": {
+                "type": "boolean"
+              },
+              "column": {
+                "type": "string"
+              },
+              "column_b64": {
+                "type": "string",
+                "pattern": "^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
+              },
+              "input": {
+                "type": "string"
+              },
+              "input_b64": {
+                "type": "string",
+                "pattern": "^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
+              },
+              "stored": {
+                "type": "string"
+              },
+              "stored_b64": {
+                "type": "string",
+                "pattern": "^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
+              }
+            },
+            "allOf": [
+              {
+                "oneOf": [
+                  {
+                    "required": [
+                      "column"
+                    ]
                   },
                   {
-                    "properties": {
-                      "stored": false,
-                      "stored_b64": false
-                    }
+                    "required": [
+                      "column_b64"
+                    ]
+                  }
+                ]
+              },
+              {
+                "oneOf": [
+                  {
+                    "required": [
+                      "input"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "input_b64"
+                    ]
+                  }
+                ]
+              },
+              {
+                "oneOf": [
+                  {
+                    "required": [
+                      "stored"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "stored_b64"
+                    ]
                   }
                 ]
               }
@@ -2292,7 +2103,9 @@
             "required": [
               "outcome",
               "code",
-              "input_span"
+              "input_span",
+              "transformed",
+              "cols"
             ],
             "properties": {
               "outcome": {
@@ -2307,7 +2120,15 @@
               },
               "code": {
                 "type": "integer",
-                "minimum": -2
+                "anyOf": [
+                  {
+                    "minimum": 0
+                  },
+                  {
+                    "minimum": -2,
+                    "maximum": -2
+                  }
+                ]
               },
               "verdict": {
                 "vocabulary": "filter_verdict",
@@ -2320,7 +2141,15 @@
               },
               "verdict_code": {
                 "type": "integer",
-                "minimum": -2
+                "anyOf": [
+                  {
+                    "minimum": 0
+                  },
+                  {
+                    "minimum": -2,
+                    "maximum": -2
+                  }
+                ]
               },
               "verdict_reason": {
                 "type": "string",
@@ -2350,7 +2179,7 @@
               "transformed": {
                 "type": "array",
                 "items": {
-                  "$ref": "#/$defs/transform"
+                  "$ref": "#/$defs/row_transform"
                 }
               },
               "err": {
@@ -2377,20 +2206,6 @@
               "reason": {
                 "type": "string",
                 "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
-              },
-              "refused_at": {
-                "vocabulary": "refusal_site",
-                "enum": [
-                  "call",
-                  "body_read",
-                  "row",
-                  "body_step"
-                ]
-              },
-              "refused_row": {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 9007199254740991
               }
             },
             "allOf": [
@@ -2399,24 +2214,12 @@
                   {
                     "required": [
                       "err"
-                    ],
-                    "properties": {
-                      "err_b64": false
-                    }
+                    ]
                   },
                   {
                     "required": [
                       "err_b64"
-                    ],
-                    "properties": {
-                      "err": false
-                    }
-                  },
-                  {
-                    "properties": {
-                      "err": false,
-                      "err_b64": false
-                    }
+                    ]
                   }
                 ]
               },
@@ -2522,191 +2325,12 @@
                   {
                     "required": [
                       "stored"
-                    ],
-                    "properties": {
-                      "stored_b64": false
-                    }
-                  },
-                  {
-                    "required": [
-                      "stored_b64"
-                    ],
-                    "properties": {
-                      "stored": false
-                    }
-                  },
-                  {
-                    "properties": {
-                      "stored": false,
-                      "stored_b64": false
-                    }
-                  }
-                ]
-              }
-            ]
-          },
-          "storage_transform": {
-            "type": "object",
-            "properties": {
-              "row": {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 9007199254740991
-              },
-              "column": {
-                "type": "string"
-              },
-              "column_b64": {
-                "type": "string",
-                "pattern": "^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
-              },
-              "stored": {
-                "type": "string"
-              },
-              "stored_b64": {
-                "type": "string",
-                "pattern": "^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
-              },
-              "value_b64": {
-                "type": "string",
-                "pattern": "^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
-              }
-            },
-            "allOf": [
-              {
-                "oneOf": [
-                  {
-                    "required": [
-                      "column"
                     ]
                   },
                   {
                     "required": [
-                      "column_b64"
+                      "stored_b64"
                     ]
-                  }
-                ]
-              },
-              {
-                "oneOf": [
-                  {
-                    "required": [
-                      "stored"
-                    ],
-                    "properties": {
-                      "stored_b64": false
-                    }
-                  },
-                  {
-                    "required": [
-                      "stored_b64"
-                    ],
-                    "properties": {
-                      "stored": false
-                    }
-                  },
-                  {
-                    "properties": {
-                      "stored": false,
-                      "stored_b64": false
-                    }
-                  }
-                ]
-              }
-            ]
-          },
-          "at_merge": {
-            "type": "object",
-            "required": [
-              "part_row",
-              "reason"
-            ],
-            "properties": {
-              "part_row": {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 9007199254740991
-              },
-              "reason": {
-                "vocabulary": "merge_reason",
-                "enum": [
-                  "ttl_delete",
-                  "ttl_column_reset"
-                ]
-              },
-              "column": {
-                "type": "string"
-              },
-              "column_b64": {
-                "type": "string",
-                "pattern": "^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
-              },
-              "stored": {
-                "type": "string"
-              },
-              "stored_b64": {
-                "type": "string",
-                "pattern": "^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
-              },
-              "input_rows": {
-                "type": "array",
-                "items": {
-                  "type": "integer",
-                  "minimum": 0,
-                  "maximum": 9007199254740991
-                }
-              }
-            },
-            "allOf": [
-              {
-                "oneOf": [
-                  {
-                    "required": [
-                      "column"
-                    ],
-                    "properties": {
-                      "column_b64": false
-                    }
-                  },
-                  {
-                    "required": [
-                      "column_b64"
-                    ],
-                    "properties": {
-                      "column": false
-                    }
-                  },
-                  {
-                    "properties": {
-                      "column": false,
-                      "column_b64": false
-                    }
-                  }
-                ]
-              },
-              {
-                "oneOf": [
-                  {
-                    "required": [
-                      "stored"
-                    ],
-                    "properties": {
-                      "stored_b64": false
-                    }
-                  },
-                  {
-                    "required": [
-                      "stored_b64"
-                    ],
-                    "properties": {
-                      "stored": false
-                    }
-                  },
-                  {
-                    "properties": {
-                      "stored": false,
-                      "stored_b64": false
-                    }
                   }
                 ]
               }
@@ -2722,7 +2346,8 @@
           "rows_skipped",
           "unsupported_settings",
           "unconsumed",
-          "framing"
+          "framing",
+          "transformed"
         ],
         "properties": {
           "outcome": {
@@ -2736,7 +2361,15 @@
           },
           "code": {
             "type": "integer",
-            "minimum": -2
+            "anyOf": [
+              {
+                "minimum": 0
+              },
+              {
+                "minimum": -2,
+                "maximum": -2
+              }
+            ]
           },
           "rows": {
             "type": "array",
@@ -2757,18 +2390,6 @@
               "items": {
                 "$ref": "#/$defs/cell"
               }
-            }
-          },
-          "storage_transforms": {
-            "type": "array",
-            "items": {
-              "$ref": "#/$defs/storage_transform"
-            }
-          },
-          "at_merge": {
-            "type": "array",
-            "items": {
-              "$ref": "#/$defs/at_merge"
             }
           },
           "transformed": {
@@ -2938,24 +2559,12 @@
               {
                 "required": [
                   "err"
-                ],
-                "properties": {
-                  "err_b64": false
-                }
+                ]
               },
               {
                 "required": [
                   "err_b64"
-                ],
-                "properties": {
-                  "err": false
-                }
-              },
-              {
-                "properties": {
-                  "err": false,
-                  "err_b64": false
-                }
+                ]
               }
             ]
           },
@@ -3079,7 +2688,15 @@
           },
           "code": {
             "type": "integer",
-            "minimum": -2
+            "anyOf": [
+              {
+                "minimum": 0
+              },
+              {
+                "minimum": -2,
+                "maximum": -2
+              }
+            ]
           },
           "err": {
             "type": "string"
@@ -3098,8 +2715,14 @@
               "call",
               "body_read",
               "row",
-              "body_step"
+              "body_step",
+              "where"
             ]
+          },
+          "refused_row": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
           },
           "rows_read": {
             "type": "integer",
@@ -3195,6 +2818,17 @@
             "type": "integer",
             "minimum": 0,
             "maximum": 9007199254740991
+          },
+          "rows_undecided_reasons": {
+            "type": "object",
+            "propertyNames": {
+              "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+            },
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
           }
         },
         "allOf": [
@@ -3203,24 +2837,12 @@
               {
                 "required": [
                   "err"
-                ],
-                "properties": {
-                  "err_b64": false
-                }
+                ]
               },
               {
                 "required": [
                   "err_b64"
-                ],
-                "properties": {
-                  "err": false
-                }
-              },
-              {
-                "properties": {
-                  "err": false,
-                  "err_b64": false
-                }
+                ]
               }
             ]
           }
@@ -3274,7 +2896,15 @@
               },
               "code": {
                 "type": "integer",
-                "minimum": -2
+                "anyOf": [
+                  {
+                    "minimum": 0
+                  },
+                  {
+                    "minimum": -2,
+                    "maximum": -2
+                  }
+                ]
               },
               "reason": {
                 "type": "string",
@@ -3294,24 +2924,12 @@
                   {
                     "required": [
                       "err"
-                    ],
-                    "properties": {
-                      "err_b64": false
-                    }
+                    ]
                   },
                   {
                     "required": [
                       "err_b64"
-                    ],
-                    "properties": {
-                      "err": false
-                    }
-                  },
-                  {
-                    "properties": {
-                      "err": false,
-                      "err_b64": false
-                    }
+                    ]
                   }
                 ]
               }
@@ -3334,7 +2952,15 @@
           },
           "code": {
             "type": "integer",
-            "minimum": -2
+            "anyOf": [
+              {
+                "minimum": 0
+              },
+              {
+                "minimum": -2,
+                "maximum": -2
+              }
+            ]
           },
           "rows_read": {
             "type": "integer",
@@ -3388,24 +3014,12 @@
               {
                 "required": [
                   "err"
-                ],
-                "properties": {
-                  "err_b64": false
-                }
+                ]
               },
               {
                 "required": [
                   "err_b64"
-                ],
-                "properties": {
-                  "err": false
-                }
-              },
-              {
-                "properties": {
-                  "err": false,
-                  "err_b64": false
-                }
+                ]
               }
             ]
           }
@@ -3491,24 +3105,12 @@
                   {
                     "required": [
                       "type"
-                    ],
-                    "properties": {
-                      "type_b64": false
-                    }
+                    ]
                   },
                   {
                     "required": [
                       "type_b64"
-                    ],
-                    "properties": {
-                      "type": false
-                    }
-                  },
-                  {
-                    "properties": {
-                      "type": false,
-                      "type_b64": false
-                    }
+                    ]
                   }
                 ]
               },
@@ -3517,24 +3119,12 @@
                   {
                     "required": [
                       "default_kind"
-                    ],
-                    "properties": {
-                      "default_kind_b64": false
-                    }
+                    ]
                   },
                   {
                     "required": [
                       "default_kind_b64"
-                    ],
-                    "properties": {
-                      "default_kind": false
-                    }
-                  },
-                  {
-                    "properties": {
-                      "default_kind": false,
-                      "default_kind_b64": false
-                    }
+                    ]
                   }
                 ]
               },
@@ -3543,24 +3133,12 @@
                   {
                     "required": [
                       "default_expression"
-                    ],
-                    "properties": {
-                      "default_expression_b64": false
-                    }
+                    ]
                   },
                   {
                     "required": [
                       "default_expression_b64"
-                    ],
-                    "properties": {
-                      "default_expression": false
-                    }
-                  },
-                  {
-                    "properties": {
-                      "default_expression": false,
-                      "default_expression_b64": false
-                    }
+                    ]
                   }
                 ]
               },
@@ -3569,24 +3147,12 @@
                   {
                     "required": [
                       "declaration"
-                    ],
-                    "properties": {
-                      "declaration_b64": false
-                    }
+                    ]
                   },
                   {
                     "required": [
                       "declaration_b64"
-                    ],
-                    "properties": {
-                      "declaration": false
-                    }
-                  },
-                  {
-                    "properties": {
-                      "declaration": false,
-                      "declaration_b64": false
-                    }
+                    ]
                   }
                 ]
               }
@@ -3618,24 +3184,12 @@
               {
                 "required": [
                   "columns_sql"
-                ],
-                "properties": {
-                  "columns_sql_b64": false
-                }
+                ]
               },
               {
                 "required": [
                   "columns_sql_b64"
-                ],
-                "properties": {
-                  "columns_sql": false
-                }
-              },
-              {
-                "properties": {
-                  "columns_sql": false,
-                  "columns_sql_b64": false
-                }
+                ]
               }
             ]
           }
@@ -3665,15 +3219,6 @@
                 }
               ]
             }
-          },
-          "macros": {
-            "type": "object",
-            "propertyNames": {
-              "minLength": 1
-            },
-            "additionalProperties": {
-              "type": "string"
-            }
           }
         },
         "$defs": {
@@ -3691,13 +3236,6 @@
             }
           }
         }
-      }
-    },
-    "server_options": {
-      "options": true,
-      "schema": {
-        "type": "object",
-        "additionalProperties": false
       }
     },
     "schema_options": {
@@ -3742,12 +3280,6 @@
             "items": {
               "$ref": "#/$defs/column_default"
             }
-          },
-          "verdict_basis": {
-            "enum": [
-              "input",
-              "export"
-            ]
           },
           "memory_limit_bytes": {
             "type": "string",
@@ -4533,7 +4065,6 @@
       "class": "api",
       "thread": "any",
       "init": "required",
-      "growable": true,
       "returns": {
         "kind": "status"
       },
@@ -4542,11 +4073,6 @@
           "name": "profile",
           "kind": "bytes_in",
           "content": "input:server_profile"
-        },
-        {
-          "name": "options",
-          "kind": "bytes_in",
-          "content": "input:server_options"
         },
         {
           "name": "out",
