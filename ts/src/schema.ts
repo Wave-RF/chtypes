@@ -108,9 +108,9 @@ export interface RowsOptions extends RowOptions {
   readonly docFlags?: number | undefined;
 }
 
-/** Options of `Schema.insert`: the INSERT's settings, column list and `insert_options` members, and the WHERE it carries. */
+/** Options of `Schema.insert`: the INSERT's settings, column list and `insert_options` members, and its row filter. */
 export interface InsertCallOptions extends RowOptions {
-  /** A compiled filter that is the INSERT's WHERE (`INSERT INTO t SELECT * FROM input(...) WHERE <filter>`): only the `t` rows are output. Absent (NULL to the library) outputs every accepted row. A closed filter is a `UsageError`, never a NULL. */
+  /** A compiled filter that judges each row as the INSERT computes it, with its `DEFAULT` and `MATERIALIZED` values: only the `t` rows are output. Absent (NULL to the library) outputs every accepted row. A closed filter is a `UsageError`, never a NULL. */
   readonly rowFilter?: Filter | undefined;
 }
 
