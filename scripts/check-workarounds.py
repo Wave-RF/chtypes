@@ -28,6 +28,7 @@ import importlib.util
 import json
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -83,6 +84,12 @@ def marked(page):
     if pending:
         out.append((0, "", pending))
     return out
+
+
+def marked_pages(root):
+    """Every page under docs that has a marker, by path. A page no case names is
+    among them: its cases may be gone."""
+    return {p.relative_to(root).as_posix() for p in (root / "docs").rglob("*.md") if MARKER.search(p.read_text(encoding="utf-8"))}
 
 
 def check(page, doc, known_kinds, others=None):
@@ -181,7 +188,16 @@ def selftest():
         if not ok:
             wrong += 1
             print(f"selftest: {name}: got {faults}")
-    print(f"selftest: {len(plants)} plants, {wrong} wrong")
+    with tempfile.TemporaryDirectory() as tmp:
+        deep = Path(tmp) / "docs" / "deep"
+        deep.mkdir(parents=True)
+        (deep / "marked.md").write_text(guide, encoding="utf-8")
+        (deep / "plain.md").write_text("Write it out instead.\n", encoding="utf-8")
+        found = [Path(p).name for p in marked_pages(Path(tmp))]
+    if found != ["marked.md"]:
+        wrong += 1
+        print(f"selftest: a marked page no case names: found {found}")
+    print(f"selftest: {len(plants) + 1} plants, {wrong} wrong")
     return 1 if wrong else 0
 
 
@@ -193,8 +209,7 @@ def main(argv):
         return 2
     doc = json.loads(CASES.read_text(encoding="utf-8"))
     named = {c.get("page", HOME) for c in doc.get("cases", [])} - {HOME}
-    # A page with a marker is read though no case names it: its cases may be gone.
-    named |= {p.relative_to(ROOT).as_posix() for p in (ROOT / "docs").rglob("*.md") if MARKER.search(p.read_text(encoding="utf-8"))} - {HOME}
+    named |= marked_pages(ROOT) - {HOME}
     others = {n: (ROOT / n).read_text(encoding="utf-8") for n in sorted(named) if (ROOT / n).is_file()}
     faults = check((ROOT / HOME).read_text(encoding="utf-8"), doc, kinds(), others)
     for fault in faults:
