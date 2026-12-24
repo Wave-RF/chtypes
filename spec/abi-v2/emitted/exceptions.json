@@ -1,4 +1,14 @@
 {
+  "batch.rows[].cols[].stored: an entry whose is_stored is false": {
+    "state": "planned",
+    "owner": "library",
+    "issue": 811
+  },
+  "decline=ttl-merge-throws": {
+    "state": "removing",
+    "owner": "library",
+    "issue": 809
+  },
   "filter_options.param_encoding=raw": {
     "state": "planned",
     "owner": "library",
@@ -13,6 +23,11 @@
     "state": "planned",
     "owner": "library",
     "issue": 726
+  },
+  "schema_description.server.macros": {
+    "state": "removing",
+    "owner": "library",
+    "issue": 419
   },
   "value_src=materialized_deferred": {
     "state": "planned",

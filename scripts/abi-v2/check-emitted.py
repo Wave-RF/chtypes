@@ -20,7 +20,9 @@ An item is one of:
   <vocabulary>=<value>         a value of a vocabulary (abi.json's `enums`)
   <input>.<path>[=<value>]     an option, and each value its schema lists
   <function>=<status>          a status the description lets a function return
-  decline=<id>                 an id of declines.json that some line raises
+  decline=<id>                 an id of declines.json that some line raises; a
+                               retired entry, which stays there under its id and
+                               is never raised (rule r4), is no item
 
 emitted.json holds `library_commit`, `written` (the items of documents, the
 vocabulary values the library puts in one, the statuses and the decline ids) and
@@ -35,6 +37,11 @@ list, each with a `state`, an `owner` and a public `issue`:
   planned     the library's change is being made
   undecided   whether the item stays is being decided
   input-only  a vocabulary value a caller may ask for and no document carries
+  removing    the item is leaving: the library still writes or honors what the
+              description no longer names, or no longer writes a decline id that
+              its next catalog retires
+A case of presence.json may be `planned` too, under its own name: until its
+change is in, the library answers it otherwise, or not at all.
 
 Until the first list arrives, --check checks the exceptions and the cases alone
 and says NOT RUN; a description that is not `unstable` fails without a list.
@@ -54,12 +61,15 @@ non-zero exit status):
                an option value every build declines is one, listed as written or not
   declined     an honored option value that declines.json names, as
                `<input>.<path>=<value>`, in the trigger of a decline
-  presence     a case the library answered otherwise, or did not answer
-  undescribed  an item in the list that the description does not name
+  presence     a case the library answered otherwise, or did not answer, and no
+               exception plans
+  undescribed  an item in the list that the description does not name, and no
+               `removing` exception
   stale        an exception for an item the description does not name, or that
-               the library already writes or honors
+               the library already writes or honors; a `removing` one once
+               neither side has the item
   input-only   an input-only exception for a value no option honors
-  locked       a planned or undecided exception once abi.json's `stability` is
+  locked       a planned, undecided or removing exception once abi.json's `stability` is
                no longer `unstable`
   private      a string that points into the artifact producer's private half
 
@@ -87,7 +97,7 @@ PROOF = re.compile(r"^(run|source) [a-z0-9][a-z0-9._-]{2,}$")
 # Every schema keyword walk() reads, or that names no member and no value.
 KEYWORDS = {"$defs", "$ref", "additionalProperties", "allOf", "anyOf", "const", "enum", "items", "maximum", "minLength",
             "minimum", "oneOf", "pattern", "properties", "propertyNames", "required", "type", "vocabulary"}
-STATES = ("planned", "undecided", "input-only")
+STATES = ("planned", "undecided", "input-only", "removing")
 COMMIT = re.compile(r"^[0-9a-f]{40}$")
 # Built from parts so this file does not itself spell a private name (lint-public).
 PRIVATE = re.compile("|".join(["ci" + "/steps", "chtypes" + "-core", "chtypes" + "-infra", "notes" + "/", r"[.](?:inc|cpp|h)\b", "#[0-9]"]))
@@ -158,7 +168,7 @@ def described(abi: dict, declines: dict) -> dict[str, set[str]]:
         options |= walk(name, d["schema"])
     values = {f"{e}={_text(v['value'])}" for e, d in abi["enums"].items() for v in d["values"]}
     statuses = {f"{f['name']}={s}" for f in abi["functions"] for s in f.get("may_return", [])}
-    ids = {f"decline={d['id']}" for d in declines["declines"] if d["lines"]}
+    ids = {f"decline={d['id']}" for d in declines["declines"] if d["lines"] and not d["retirement"].startswith("retired: ")}
     items = {"document": docs, "option": options, "value": values, "status": statuses, "decline": ids}
     for kind, got in items.items():
         if not got:
@@ -197,7 +207,11 @@ def problems(root: Path) -> list[str]:
             ok = isinstance(x, dict) and set(x) == {"state", "owner", "issue"} and x["state"] in STATES
             if not ok or not isinstance(x["owner"], str) or not x["owner"].strip() or type(x["issue"]) is not int or x["issue"] < 1:
                 raise Bad(f"{EXCEPTIONS}: {item}: not a `state` of {list(STATES)}, an `owner` and a public `issue` number")
-        every = set().union(*items.values())
+            if x["state"] == "removing" and item in items["document"] | items["option"] | items["value"] | items["status"]:
+                raise Bad(f"{EXCEPTIONS}: {item}: `removing`, and {ABI} still names it")
+            if item in cases and x["state"] != "planned":
+                raise Bad(f"{EXCEPTIONS}: {item}: a case of {PRESENCE} can only be `planned`")
+        every = set().union(cases, *items.values())
         wait = waiting(root, abi)
         if not wait:
             emitted = load(root, EMITTED)
@@ -213,7 +227,7 @@ def problems(root: Path) -> list[str]:
     out = [f"presence: {c}: names no described member" for c in sorted(cases) if c.partition(": ")[0] not in items["document"]]
     out += private_names(root, [EXCEPTIONS, PRESENCE] if wait else [EMITTED, EXCEPTIONS, PRESENCE])
     if wait:
-        return out + [f"stale: {i}: {ABI} does not name it" for i in sorted(set(exceptions) - every)]
+        return out + [f"stale: {i}: {ABI} does not name it" for i in sorted(set(exceptions) - every) if exceptions[i]["state"] != "removing"]
     written, honored = set(proofs["written"]), set(proofs["honored"])
     for key, got in proofs.items():
         for i, p in sorted(got.items()):
@@ -240,10 +254,13 @@ def problems(root: Path) -> list[str]:
     for i in sorted(missing - set(exceptions)):
         why = "no build honors it" if i in items["option"] else "the library neither writes nor honors it"
         out.append(f"unwritten: {i}: described, and {why}; remove it, or list it in {EXCEPTIONS}")
-    for i in sorted((written | honored) - every):
+    leaving = {i for i, x in exceptions.items() if x["state"] == "removing"}
+    extra = (written | honored) - every.difference(cases)
+    for i in sorted(extra - leaving):
         out.append(f"undescribed: {i}: the library writes or honors it, and {ABI} does not name it")
+    late = {c for c in cases if cases[c] != seen.get(c)}
     for i, x in sorted(exceptions.items()):
-        if i not in missing:
+        if i not in missing | late | (extra & leaving):
             out.append(f"stale: {i}: " + ("the library writes or honors it now" if i in every else f"{ABI} does not name it"))
             continue
         if x["state"] == "input-only":
@@ -254,7 +271,7 @@ def problems(root: Path) -> list[str]:
         elif abi.get("stability") != "unstable":
             out.append(f"locked: {i}: still {x['state']} ({x['owner']}, issue {x['issue']}), and the description is {abi.get('stability')}")
     for c in sorted(set(cases) | set(seen)):
-        if cases.get(c) != seen.get(c):
+        if cases.get(c) != seen.get(c) and not (c in late and c in exceptions):
             out.append(f"presence: {c}: want {cases.get(c, 'no such case')}, the library gave {seen.get(c, 'no answer')}")
     return out
 
@@ -314,7 +331,7 @@ def selftest() -> int:
         "inputs": {"opts": {"schema": {"properties": {"posture": {"enum": ["create", "load"]}}}}},
         "functions": [{"name": "chs_go", "may_return": ["CHS_OK", "CHS_DECLINED"]}, {"name": "chs_free"}],
     }
-    declines = {"declines": [{"id": "no-raw", "trigger": "opts.basis=input, or opts.posture=raw", "lines": ["1"]}, {"id": "dormant", "trigger": "", "lines": []}]}
+    declines = {"declines": [{"id": "no-raw", "trigger": "opts.basis=input, or opts.posture=raw", "lines": ["1"], "retirement": "none"}, {"id": "dormant", "trigger": "", "lines": [], "retirement": "none"}, {"id": "old", "trigger": "", "lines": ["1"], "retirement": "retired: replaced by no-raw"}]}
     good = {
         "library_commit": "0" * 40,
         "written": ["batch.rows", "batch.rows[].name", "batch.rows[].why", "batch.kind", "batch.kind=array", "batch.posture", "build_info.abi", "reason=wrap", "posture=load", "status=0", "chs_go=CHS_OK", "chs_go=CHS_DECLINED", "decline=no-raw"],
@@ -365,8 +382,53 @@ def selftest() -> int:
     def private(a, g, x):
         x["reason=later"]["owner"] = "chtypes" + "-core"
 
+    def planned_case(answer, state="planned"):
+        def plant(a, g, x):
+            x["batch.kind: a case"] = {"state": state, "owner": "library", "issue": 1}
+            if answer is None:
+                del g["presence"]["batch.kind: a case"]
+            else:
+                g["presence"]["batch.kind: a case"] = answer
+
+        return plant
+
+    def removed(key, item, still):
+        def plant(a, g, x):
+            x[item] = {"state": "removing", "owner": "library", "issue": 1}
+            if still:
+                g[key][item] = "run case-x"
+
+        return plant
+
+    def leaving_id(a, g, x):
+        del g["written"]["decline=no-raw"]
+        x["decline=no-raw"] = {"state": "removing", "owner": "library", "issue": 1}
+
+    def removed_at_the_lock(a, g, x):
+        removed("written", "batch.old", True)(a, g, x)
+        del x["reason=later"]
+        g["written"]["reason=later"] = "run case-x"
+        a["stability"] = "locked"
+
+    def planned_case_at_the_lock(a, g, x):
+        planned_case("absent")(a, g, x)
+        del x["reason=later"]
+        g["written"]["reason=later"] = "run case-x"
+        a["stability"] = "locked"
+
     cases = [
         ("clean", None, "ok"),
+        ("a case whose change is planned", planned_case("absent"), "ok"),
+        ("a planned case the library now answers", planned_case("present"), "stale: batch.kind: a case"),
+        ("a planned case with no answer", planned_case(None), "ok"),
+        ("a case that is not planned but undecided", planned_case("absent", "undecided"), "data: "),
+        ("a planned case at the lock", planned_case_at_the_lock, "locked: batch.kind: a case"),
+        ("a removed member the library still writes", removed("written", "batch.old", True), "ok"),
+        ("a removed member the library no longer writes", removed("written", "batch.old", False), "stale: batch.old"),
+        ("a decline id on its way out", leaving_id, "ok"),
+        ("a removed member the description still names", removed("written", "batch.kind", True), "data: "),
+        ("a removed member at the lock", removed_at_the_lock, "locked: batch.old"),
+        ("a retired id the library still raises", lambda a, g, x: g["written"].update({"decline=old": "run case-x"}), "undescribed: decline=old"),
         ("a member nobody writes", member, "unwritten: batch.rows[].merged"),
         ("a value nobody writes", value, "unwritten: reason=never"),
         ("an option nobody honors", option, "unwritten: opts.basis"),
