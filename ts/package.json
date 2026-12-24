@@ -24,7 +24,7 @@
   "engines": {
     "node": ">=22.21"
   },
-  "packageManager": "pnpm@12.4.1",
+  "packageManager": "pnpm@12.10.0",
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.test.json",
