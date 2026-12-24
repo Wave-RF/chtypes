@@ -11,6 +11,10 @@ block stands on with a comment, in the block or alone just above it:
     <!-- cases: <place>, ... -->      not advice, but its statements have cases
     <!-- no-way-round: <why> -->      reads like advice and has nothing to run
 
+A case belongs to the limits page unless it names another in `page`. On that
+other page only the marked blocks are held to their cases; advice with no
+comment is looked for on the limits page alone.
+
 It fails on: a case whose place the page does not mark, a marked place with no
 case, a case quoting words its place does not say, a block that reads like advice
 and carries no comment, and a statement in a `way-round` block that no case of
@@ -27,7 +31,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PAGE = ROOT / "docs" / "limitations.md"
+HOME = "docs/limitations.md"
 CASES = ROOT / "docs" / "workarounds.json"
 
 MARKER = re.compile(r"<!--\s*(way-round|cases|no-way-round):\s*(.*?)\s*-->")
@@ -81,17 +85,18 @@ def marked(page):
     return out
 
 
-def check(page, doc, known_kinds):
-    """The faults, as lines."""
+def check(page, doc, known_kinds, others=None):
+    """The faults, as lines. `page` is the limits page, `others` the text of
+    every other page a case names, by path."""
     faults = []
     cases = doc.get("cases", [])
     if not cases:
         faults.append("the case file holds no case")
     ids = [c.get("id") for c in cases]
     faults += [f"two cases are called {i}" for i in sorted({i for i in ids if ids.count(i) > 1})]
-    by_place = {}
+    by_place = {}  # (page, place) -> its cases
     for c in cases:
-        by_place.setdefault(c.get("place"), []).append(c)
+        by_place.setdefault((c.get("page", HOME), c.get("place")), []).append(c)
         if c.get("kind") not in known_kinds:
             faults.append(f"case {c.get('id')}: the runner has no kind {c.get('kind')!r}")
         if not c.get("expect"):
@@ -104,39 +109,42 @@ def check(page, doc, known_kinds):
         if not c.get("quotes"):
             faults.append(f"case {c.get('id')}: quotes nothing from the page")
 
-    said = {}  # place -> the text of its blocks
+    pages = {HOME: page, **(others or {})}
+    faults += [f"{name}: a case names this page and it is not there" for name in sorted({n for n, _ in by_place} - set(pages))]
+    said = {}  # (page, place) -> the text of its blocks
     exempt = set(doc.get("not_statements", []))
-    for start, text, markers in marked(page):
+    for name, start, text, markers in [(n, *block) for n, body in pages.items() for block in marked(body)]:
+        where = f"line {start}" if name == HOME else f"{name} line {start}"
         if not markers:
-            if ADVICE.search(text) and not text.startswith("#"):
-                faults.append(f"line {start}: reads like advice and has no comment: {ADVICE.search(text).group(0)!r}")
+            if name == HOME and ADVICE.search(text) and not text.startswith("#"):
+                faults.append(f"{where}: reads like advice and has no comment: {ADVICE.search(text).group(0)!r}")
             continue
         places, advises = [], False
         for sort, value in markers:
             if sort == "no-way-round":
                 if not value:
-                    faults.append(f"line {start}: no-way-round gives no reason")
+                    faults.append(f"{where}: no-way-round gives no reason")
                 continue
             advises = advises or sort == "way-round"
             places += [p.strip() for p in value.split(",") if p.strip()]
         for place in places:
-            said[place] = said.get(place, "") + "\n" + text
-            if place not in by_place:
-                faults.append(f"line {start}: {place} has no case")
+            said[name, place] = said.get((name, place), "") + "\n" + text
+            if (name, place) not in by_place:
+                faults.append(f"{where}: {place} has no case")
         if advises:
-            runs = [c for p in places for c in by_place.get(p, [])]
+            runs = [c for p in places for c in by_place.get((name, p), [])]
             covered = [q for c in runs for q in c.get("quotes", [])]
             ran = {c.get(k) for c in runs for k in ("filter", "rewrite") if isinstance(c.get(k), str)}
             for span in SPAN.findall(text):
                 if STATEMENT.search(span) and span not in exempt and span not in ran and not any(span in q for q in covered):
-                    faults.append(f"line {start}: no case runs or quotes `{span}`")
+                    faults.append(f"{where}: no case runs or quotes `{span}`")
 
-    for place, group in by_place.items():
-        if place not in said:
-            faults.append(f"{place}: its cases have no place on the page")
+    for (name, place), group in by_place.items():
+        if (name, place) not in said:
+            faults.append(f"{place}: its cases have no place on the page {name}")
             continue
         for c in group:
-            faults += [f"case {c.get('id')}: {place} does not say {q!r}" for q in c.get("quotes", []) if q not in said[place]]
+            faults += [f"case {c.get('id')}: {place} does not say {q!r}" for q in c.get("quotes", []) if q not in said[name, place]]
     return faults
 
 
@@ -145,8 +153,14 @@ def selftest():
     case = {"id": "one", "place": "a", "kind": "k", "quotes": ["`f(x)`"], "expect": {"s": 1}}
     other = {"id": "two", "place": "b", "kind": "k", "quotes": ["`g(y)`"], "expect": {"s": 1}}
     good = [case, other]
+    guide = "Write it out instead, unmarked.\n\nGive `h(z)`. <!-- way-round: c -->\n"
+    away = {"id": "three", "page": "guide", "place": "c", "kind": "k", "quotes": ["`h(z)`"], "expect": {"s": 1}}
     plants = (
         ("a page and its cases agree", page, good, None),
+        ("a case on another page is found there", page, good + [away], None),
+        ("a case naming a page that is not there", page, good + [{**away, "page": "gone"}], "it is not there"),
+        ("a case its page does not mark", page, good + [{**away, "place": "d"}], "no place on the page"),
+        ("a case another page does not say", page, good + [{**away, "quotes": ["`f(x)`"]}], "does not say"),
         ("a case with no place", page, good + [{**case, "id": "three", "place": "c"}], "no place on the page"),
         ("a place with no case", page, [case], "has no case"),
         ("a case the page does not say", page, [{**case, "quotes": ["`h(z)`"]}, other], "does not say"),
@@ -161,7 +175,8 @@ def selftest():
     )
     wrong = 0
     for name, text, cases, want in plants:
-        faults = check(text, {"cases": cases}, {"k"})
+        others = {"guide": guide} if any("page" in c for c in cases) else None
+        faults = check(text, {"cases": cases}, {"k"}, others)
         ok = not faults if want is None else any(want in f for f in faults)
         if not ok:
             wrong += 1
@@ -177,7 +192,9 @@ def main(argv):
         print(__doc__)
         return 2
     doc = json.loads(CASES.read_text(encoding="utf-8"))
-    faults = check(PAGE.read_text(encoding="utf-8"), doc, kinds())
+    named = {c.get("page", HOME) for c in doc.get("cases", [])} - {HOME}
+    others = {n: (ROOT / n).read_text(encoding="utf-8") for n in sorted(named) if (ROOT / n).is_file()}
+    faults = check((ROOT / HOME).read_text(encoding="utf-8"), doc, kinds(), others)
     for fault in faults:
         print(f"FAIL: {fault}")
     print(f"check-workarounds: {len(doc.get('cases', []))} cases, {len(faults)} faults")
