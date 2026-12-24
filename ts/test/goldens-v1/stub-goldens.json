@@ -44,6 +44,7 @@
       "document": {
        "outcome": "accepted",
        "code": 0,
+       "err": "",
        "input_span": {
         "off": 0,
         "len": 5
@@ -53,9 +54,17 @@
         {
          "name": "s",
          "type": "String",
+         "base": "String",
          "src": "input",
+         "is_stored": true,
          "input": "ab",
+         "ref_type": "",
+         "ref": "",
          "stored": "ab",
+         "nullable": false,
+         "poison": false,
+         "null_input": false,
+         "dup_dropped": false,
          "null": false,
          "value_b64": "YWI="
         }
@@ -151,6 +160,7 @@
       "document": {
        "outcome": "accepted",
        "code": 0,
+       "err": "",
        "input_span": {
         "off": 0,
         "len": 5
@@ -160,9 +170,17 @@
         {
          "name": "s",
          "type": "String",
+         "base": "String",
          "src": "input",
+         "is_stored": true,
          "input": "cd",
+         "ref_type": "",
+         "ref": "",
          "stored": "cd",
+         "nullable": false,
+         "poison": false,
+         "null_input": false,
+         "dup_dropped": false,
          "null": false,
          "value_b64": "Y2Q="
         }

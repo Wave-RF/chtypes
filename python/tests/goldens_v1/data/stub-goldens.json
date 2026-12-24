@@ -44,6 +44,7 @@
       "document": {
        "outcome": "accepted",
        "code": 0,
+       "err": "",
        "input_span": {
         "off": 0,
         "len": 8
@@ -53,9 +54,17 @@
         {
          "name": "s",
          "type": "String",
+         "base": "String",
          "src": "input",
+         "is_stored": true,
          "input": "hello",
+         "ref_type": "",
+         "ref": "",
          "stored": "hello",
+         "nullable": false,
+         "poison": false,
+         "null_input": false,
+         "dup_dropped": false,
          "null": false,
          "value_b64": "aGVsbG8="
         }
@@ -121,6 +130,7 @@
       "document": {
        "outcome": "accepted",
        "code": 0,
+       "err": "",
        "input_span": {
         "off": 0,
         "len": 9
@@ -130,9 +140,17 @@
         {
          "name": "s",
          "type": "String",
+         "base": "String",
          "src": "input",
+         "is_stored": true,
          "input_b64": "//4AcmF3",
+         "ref_type": "",
+         "ref": "",
          "stored_b64": "//4AcmF3",
+         "nullable": false,
+         "poison": false,
+         "null_input": false,
+         "dup_dropped": false,
          "null": false,
          "value_b64": "//4AcmF3"
         }
