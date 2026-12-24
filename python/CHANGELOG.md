@@ -154,12 +154,15 @@ Everything that changed since 1.1.0. This SDK speaks ABI generation 2 and loads 
 
 ### Breaking changes
 
-- Libraries, the cache and the lock are 2.0's own. Fetch each line again, and run `chtypes fetch <line> --lock chtypes.lock` again: it replaces a 1.x lock and says what it pinned, and `chtypes update` refuses one. 1.x and 2.0 can share a machine ([how](../docs/guides/migrating-from-1.x.md#the-package-the-library-and-the-lock)).
+- Libraries, the cache and the lock are 2.0's own. Fetch each line again, and run `chtypes fetch <lines> --lock chtypes.lock` again with every line the old lock pins: it replaces the whole 1.x lock and says what it pinned, and `chtypes fetch --update` refuses one. 1.x and 2.0 can share a machine ([how](../docs/guides/migrating-from-1.x.md#the-package-the-library-and-the-lock)).
   <!-- TODO(2.0.0): the lock sentence waits for the change that lets `fetch --lock` replace an older lock. -->
 - 2.0 serves the ClickHouse lines 26.3, 26.8 and 26.10.
+  <!-- TODO(2.0.0): true once the production registry holds the 2.0 builds. -->
 - A filter that reads a column whose omitted value the library made up (`DEFAULT now()`, `rand()`, `generateUUIDv4()`) gives `d` with the reason `drawn-value`, and a row filter cuts the row. It compared the made-up value and gave `t` or `f`. Send the value, or give it to the call with `column_defaults=` ([how](../docs/guides/migrating-from-1.x.md#a-filter-that-reads-a-generated-value-needs-the-value)).
 - The first time a process opens an installed build it asks the registry whether the build is revoked, also with autofetch off. If the registry cannot be reached the build opens after a wait, with a warning. `CHTYPES_OFFLINE=1` or `FetchOptions(offline=True)` makes no request (#625, [how](../docs/guides/migrating-from-1.x.md#opening-an-installed-build-asks-the-registry)).
 - An installed build is used only when a key in the trust list signed it. One installed without a signature needs a call that allows unsigned builds. It was used without asking again.
+- `CHTYPES_ALLOW_UNSIGNED` and `CHTYPES_TRUSTED_KEYS` are ignored, with a warning. Use the fetch options, or `--allow-unsigned` and `--trusted-keys <file>` on the command line.
+  <!-- TODO(2.0.0): waits for the production channel (the first variable and its flag) and the hybrid signature (the second, its flag and the form of a key). -->
 - `Schema.row` takes exactly one row. Two rows or none is a usage error, and other bytes after the row make it `rejected`. It read the first row and ignored the rest ([how](../docs/guides/migrating-from-1.x.md#a-one-row-preview-takes-exactly-one-row)).
 - `Schema.rows` returns no per-value documents unless you ask: the default was all of them. Pass `doc_flags=DocFlags.ALL` ([how](../docs/guides/migrating-from-1.x.md#rows-returns-no-per-value-documents-unless-you-ask)).
 - `BatchResult.spans` holds `None` for a row that was not exported (a skipped row, or one a filter cut). It held a `Span` of offset 0 and length 0. Reading `.off` from every entry raises `AttributeError` ([how](../docs/guides/migrating-from-1.x.md#a-row-that-was-not-exported-has-no-span)).
@@ -175,18 +178,18 @@ Everything that changed since 1.1.0. This SDK speaks ABI generation 2 and loads 
 - A registry that answers `410 Gone` is `CHTYPES_SOURCE_RETIRED` (`SourceRetiredError`, exit status 10), never retried. It was `CHTYPES_SOURCE_UNREACHABLE` (#571).
 - A build withdrawn by a signed notice is refused with `CHTYPES_ARTIFACT_REVOKED` (`ArtifactRevokedError`, exit status 11), also when it is installed or pinned. So `--frozen` makes one request; `--frozen --offline` makes none (#625).
 - `chtypes list` prints the published lines only, not every version (#613). `chtypes resolve <line>` prints the version.
-- `FetchOptions(trusted_keys=(TrustedKey(keyid, public_key),))` → `FetchOptions(trusted_keys=("<64 hex digits>",))`, and `TrustedKey` is gone: the key id is derived (#500).
+- `FetchOptions(trusted_keys=(TrustedKey(keyid, public_key),))` → `FetchOptions(trusted_keys=("<hex digits>",))`, and `TrustedKey` is gone: the key id is derived (#500).
 - `SourceUnreachableError.retryable` and `.retry_after` → removed: the fetch has used its retries when it raises (#500).
 - `chtypes.errors.misuse` and `chtypes.errors.internal` → removed: catch `UsageError` and `InternalError` (#499).
 - The result classes have new fields. Code that builds one by hand, in a test for example, must name every field.
 - A setting's name that is not valid UTF-8 is a usage error. It was sent to the library.
 
-<!-- TODO(2.0.0): when each merges, add its line: An option name that the binding sets itself is a usage error. `row_positions` is a public option. A registry base with a user name or a password in it is refused, and a download token goes over plain `http` only to loopback. -->
+<!-- TODO(2.0.0): when each merges, add its line: A lock is read only with `--frozen`: a lock path alone, and `--offline` with `--lock`, are configuration errors. `CHTYPES_CPU_UNSUPPORTED`, exit status 12: the processor lacks an instruction the build needs. Under Added: the source value `materialized_deferred` and the reason `materialized-deferred-reader`, for a `MATERIALIZED` column that is not computed. Check that `macros` has left the server profile. An option name that the binding sets itself is a usage error. `row_positions` is a public option. A registry base with a user name or a password in it is refused, and a download token goes over plain `http` only to loopback. `CHTYPES_AUTOFETCH` counts only as exactly `1`; `true`, `yes` and `on` also worked. -->
 
 ### Added
 
 - `Schema.insert` and `InsertResult`: one whole INSERT, run block by block as a server runs it, with its output and no per-row documents.
-- `Library.new_server`, `ServerProfile` and the `server=` option of `compile_table`: a server's time zone, settings and macros, given once (#419).
+- `Library.new_server`, `ServerProfile` and the `server=` option of `compile_table`: a server's time zone and settings, given once (#419).
 - `CancelToken`, and `cancel=` on `row`, `rows`, `insert`, `parse_block`, `Filter.rows` and `compile_table`. A canceled call raises `CallCanceledError`.
 - `memory_limit_bytes=`: a memory bound for one call.
 - `insertable_columns=`, `column_defaults=` and `defer_defaults=`: what the client may insert, values for omitted columns, and who evaluates the defaults.

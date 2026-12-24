@@ -103,7 +103,7 @@ println!("{:?}", res.verdicts); // decided on the time you gave
 
 </details>
 
-**The server must store the same value.** If you send it the original body, it works out its own `now()`, and the verdict was about another value. Give `rows` or `insert` the same `column_defaults` and an export format, and send the exported bytes: they carry the value.
+**The server must store the same value.** If you send it the original body, it works out its own `now()`, and the verdict was about another value. Give `rows` or `insert` the same `column_defaults`, export as `Native`, and send the exported bytes with `FORMAT Native`: they carry the value. Not every format can be exported, and `JSONEachRow` and `CSV` cannot.
 
 A `MATERIALIZED` column cannot be given a value, in the body or on the call. For a filter that reads one made from `now()`, ask the server.
 
@@ -132,12 +132,17 @@ The command moves with it: `github.com/wave-rf/chtypes/go/v2/cmd/chtypes`. Pytho
 Then, for every binding:
 
 - **Fetch again.** `chtypes fetch 26.8` with the 2.0 command installs the 2.0 build of that line.
+  <!-- TODO(2.0.0): true once the production registry holds the 2.0 builds; run it then. -->
 - **The cache is separate.** 1.x and 2.0 can run side by side on one machine: 2.0 keeps its builds in a directory of its own, under `CHTYPES_CACHE` too. `chtypes where` prints it. A cache or a system directory you filled for 1.x has to be filled again.
-- **Write the lock again.** A lock names the generation of the library it pins, so a 1.x `chtypes.lock` does not pin a 2.0 build. Run `chtypes fetch 26.8 --lock chtypes.lock` once and commit the result. It replaces the 1.x lock and says what it pinned. `chtypes update` does not: it refuses a 1.x lock and names the command to run.
+- **Write the lock again.** A lock names the generation of the library it pins, so a 1.x `chtypes.lock` does not pin a 2.0 build. Run `chtypes fetch 26.3 26.8 --lock chtypes.lock` once, with every line your old lock pins, and commit the result. It replaces the whole 1.x lock and says what the old one pinned. `chtypes fetch --update --lock chtypes.lock` does not: it refuses a 1.x lock and names the command to run.
   <!-- TODO(2.0.0): this describes `fetch --lock` over an older lock as it will be; it waits for that change to merge, and is not true of the code before it. -->
+  <!-- TODO(2.0.0): when the same change merges, add: "**A lock is read only with `--frozen`.** A lock path alone, without `--frozen`, `--lock` or `--update`, is a configuration error, and so is `--offline` with `--lock`. In 1.x, Python and Rust followed the lock in a plain fetch, and Go and TypeScript ignored it." -->
 - **`--frozen` needs the network, for one request, even when the build is installed**: it asks whether the pinned build has been revoked. On a machine with no network, add `--offline`.
-- **An installed build is checked against your keys.** One that was installed without a signature opens only when the call allows unsigned builds (`CHTYPES_ALLOW_UNSIGNED=1`), and one signed by a key that is not in your trust list is not used. 1.x did not ask again after the install.
+- **An installed build is checked against your keys.** One that was installed without a signature opens only when the call allows unsigned builds, with the fetch option or `--allow-unsigned` on the command line. One signed by a key that is not in your trust list is not used. 1.x did not ask again after the install.
+- **Two environment variables no longer change what is trusted.** `CHTYPES_ALLOW_UNSIGNED` and `CHTYPES_TRUSTED_KEYS` are ignored, with a warning. To allow unsigned builds, use the fetch option or `--allow-unsigned`. To trust other keys, use the fetch option or `--trusted-keys <file>`.
+  <!-- TODO(2.0.0): both items wait for the production channel (`CHTYPES_ALLOW_UNSIGNED` and `--allow-unsigned`) and for the hybrid signature (`CHTYPES_TRUSTED_KEYS`, `--trusted-keys <file>` and the form of a key). Run them then. -->
 - **Check your line.** 2.0 serves 26.3, 26.8 and 26.10. [`support-v2.md`](../support-v2.md) says when a new line is supported.
+  <!-- TODO(2.0.0): true once the production registry holds the 2.0 builds of the three lines. -->
 - **`chtypes list` prints lines.** In Python, TypeScript and Rust, 1.x also printed every version. `chtypes resolve 26.8` prints the version a line stands for.
 
 <!-- TODO(2.0.0): when the redirect and credential rules merge, add: "**Check a private registry's address.** A base address with a user name or a password in it is refused. A download token is sent over plain `http` only to this machine (loopback)." -->
@@ -755,6 +760,8 @@ match reg.for_version("26.4") {
 
 </details>
 
+<!-- TODO(2.0.0): when the CPU check merges, there are three new codes. Change the heading, the links to it and this table: `CHTYPES_CPU_UNSUPPORTED`, exit status 12, "this machine's processor lacks an instruction the build needs". -->
+
 A call you cancel, which is new in 2.0, also has an error of its own. You get it only if you pass a context, a token or a signal.
 
 ## Names that changed or went away
@@ -797,10 +804,13 @@ fmt.Println(chtypes.JSONEachRow.ChName())
 
 ### Python
 
-- `FetchOptions.trusted_keys` takes each key as 64 hex digits, as `CHTYPES_TRUSTED_KEYS` does. `TrustedKey` is gone, and the key id is worked out for you.
+- `FetchOptions.trusted_keys` takes each key as a string of hex digits. `TrustedKey` is gone, and the key id is worked out for you.
+  <!-- TODO(2.0.0): check the form of a key, and the sample below, when the hybrid signature merges. -->
 - `SourceUnreachableError.retryable` and `.retry_after` are gone. The fetch has already used its retries when it raises.
 - `chtypes.errors.misuse` and `chtypes.errors.internal` are gone. They only built errors: catch `UsageError` and `InternalError`.
 - The result classes have new fields, so a test that builds a `RowResult` or a `BatchResult` by hand must name every field.
+
+<!-- TODO(2.0.0): when it merges, add: "`CHTYPES_AUTOFETCH` turns autofetch on only when it is exactly `1`. 1.x also took `true`, `yes` and `on`." -->
 
 ```python
 # 1.x
@@ -816,12 +826,16 @@ options = FetchOptions(trusted_keys=[key_hex])
 - `LoaderCorruptError` is `ArtifactCorruptError`, and the type `LoaderErrorFields` is gone. The fields `reason`, `path`, `want` and `got` are on `ArtifactError`.
 - `ArtifactError.exitStatus` and `SourceUnreachableError.retryAfterRefused` are gone.
 - `BatchOutcome` is `Outcome`.
-- In `FetchOptions`, `trustedKeys` takes each key as a string of 64 hex digits. `platform` is gone: a registry opens libraries for the machine it runs on. `lockAllPlatforms` is gone: a lock always pins every platform.
+- In `FetchOptions`, `trustedKeys` takes each key as a string of hex digits. `platform` is gone: a registry opens libraries for the machine it runs on. `lockAllPlatforms` is gone: a lock always pins every platform.
 - A value in `Settings` can be a `Uint8Array` as well as a string. Code that reads one back must allow for both.
 - `Outcome`, `Verdict`, `Format` and the other value types also allow a value this version does not know. An exhaustive `switch` needs a `default` branch.
 - `sourceIsStored`, `reasonLossy` and `verdictAnswered` return `false` for an unknown value. They returned `undefined`.
 
 <!-- TODO(2.0.0): when it merges, add: "SQL text with a lone surrogate, half of a UTF-16 pair, is a usage error. It was changed without a warning into the replacement character, so a filter could match other rows." -->
+
+<!-- TODO(2.0.0): when it merges, add: "`CHTYPES_AUTOFETCH` turns autofetch on only when it is exactly `1`. 1.x also took `true`, `yes` and `on`." -->
+
+<!-- TODO(2.0.0): check the form of a key, and the sample below, when the hybrid signature merges. -->
 
 ```ts
 // 1.x
@@ -888,7 +902,8 @@ for t in &row.transformed {
 None of this needs a change in your code:
 
 - **`insert`** previews one whole INSERT as the server runs it, with no per-row documents ([`batches.md`](batches.md)).
-- **A server profile** describes one server's time zone, settings and macros, and a table is compiled on it ([`settings.md`](settings.md)).
+- **A server profile** describes one server's time zone and settings, and a table is compiled on it ([`settings.md`](settings.md)).
+  <!-- TODO(2.0.0): check that `macros` has left the server profile. -->
 - **Canceling a call**, and a **memory limit** for one.
 - **`reason`** on every decline: a fixed id beside the message.
 - **`fetch`** on a registry installs a build and opens nothing. `chtypes resolve` and `chtypes prune` are new commands ([`artifacts.md`](artifacts.md)).

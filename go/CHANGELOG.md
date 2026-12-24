@@ -159,12 +159,15 @@ Everything that changed since 1.1.0. This SDK speaks ABI generation 2 and loads 
 ### Breaking changes
 
 - The module path is `github.com/wave-rf/chtypes/go/v2`. Import `github.com/wave-rf/chtypes/go/v2/chtypes`; the command is `github.com/wave-rf/chtypes/go/v2/cmd/chtypes`.
-- Libraries, the cache and the lock are 2.0's own. Fetch each line again, and run `chtypes fetch <line> --lock chtypes.lock` again: it replaces a 1.x lock and says what it pinned, and `chtypes update` refuses one. 1.x and 2.0 can share a machine ([how](../docs/guides/migrating-from-1.x.md#the-package-the-library-and-the-lock)).
+- Libraries, the cache and the lock are 2.0's own. Fetch each line again, and run `chtypes fetch <lines> --lock chtypes.lock` again with every line the old lock pins: it replaces the whole 1.x lock and says what it pinned, and `chtypes fetch --update` refuses one. 1.x and 2.0 can share a machine ([how](../docs/guides/migrating-from-1.x.md#the-package-the-library-and-the-lock)).
   <!-- TODO(2.0.0): the lock sentence waits for the change that lets `fetch --lock` replace an older lock. -->
 - 2.0 serves the ClickHouse lines 26.3, 26.8 and 26.10.
+  <!-- TODO(2.0.0): true once the production registry holds the 2.0 builds. -->
 - A filter that reads a column whose omitted value the library made up (`DEFAULT now()`, `rand()`, `generateUUIDv4()`) gives `d` with the reason `drawn-value`, and a row filter cuts the row. It compared the made-up value and gave `t` or `f`. Send the value, or give it to the call with `WithColumnDefaults` ([how](../docs/guides/migrating-from-1.x.md#a-filter-that-reads-a-generated-value-needs-the-value)).
 - The first time a process opens an installed build it asks the registry whether the build is revoked, also with autofetch off. If the registry cannot be reached the build opens after a wait, with a warning. `CHTYPES_OFFLINE=1` or `FetchOptions.Offline` makes no request (#625, [how](../docs/guides/migrating-from-1.x.md#opening-an-installed-build-asks-the-registry)).
 - An installed build is used only when a key in the trust list signed it. One installed without a signature needs a call that allows unsigned builds. It was used without asking again.
+- `CHTYPES_ALLOW_UNSIGNED` and `CHTYPES_TRUSTED_KEYS` are ignored, with a warning. Use the fetch options, or `--allow-unsigned` and `--trusted-keys <file>` on the command line.
+  <!-- TODO(2.0.0): waits for the production channel (the first variable and its flag) and the hybrid signature (the second, its flag and the form of a key). -->
 - `(*Schema).Row` takes exactly one row. Two rows or none is a usage error, and other bytes after the row make it `rejected`. It read the first row and ignored the rest ([how](../docs/guides/migrating-from-1.x.md#a-one-row-preview-takes-exactly-one-row)).
 - `(*Schema).Rows` returns no per-value documents unless you ask: the default was all of them. Pass `WithDocFlags(DocAll)` ([how](../docs/guides/migrating-from-1.x.md#rows-returns-no-per-value-documents-unless-you-ask)).
 - `BatchResult.Spans` is `[]*Span`, and the entry of a row that was not exported is nil (a skipped row, or one a filter cut). It was `[]Span` with an entry of offset 0 and length 0. **This compiles without a change and panics on a nil entry** ([how](../docs/guides/migrating-from-1.x.md#a-row-that-was-not-exported-has-no-span)).
@@ -185,12 +188,12 @@ Everything that changed since 1.1.0. This SDK speaks ABI generation 2 and loads 
 - `Format.CHName()` → `Format.ChName()` (#500).
 - `WithRowFilter` returns a `RowFilterOption`, which `Rows` and `Insert` both take. Only code that names its type is affected.
 
-<!-- TODO(2.0.0): when each merges, add its line: An option name that the binding sets itself is a usage error. `row_positions` is a public option. A registry base with a user name or a password in it is refused, and a download token goes over plain `http` only to loopback. -->
+<!-- TODO(2.0.0): when each merges, add its line: A lock is read only with `--frozen`: a lock path alone, and `--offline` with `--lock`, are configuration errors. `CHTYPES_CPU_UNSUPPORTED`, exit status 12: the processor lacks an instruction the build needs. Under Added: the source value `materialized_deferred` and the reason `materialized-deferred-reader`, for a `MATERIALIZED` column that is not computed. Check that `macros` has left the server profile. An option name that the binding sets itself is a usage error. `row_positions` is a public option. A registry base with a user name or a password in it is refused, and a download token goes over plain `http` only to loopback. A 401 or 403 from a base is the answer of the call, and no later base is asked, except in the search for a signature. -->
 
 ### Added
 
 - `(*Schema).Insert` and `InsertResult`: one whole INSERT, run block by block as a server runs it, with its output and no per-row documents.
-- `(*Library).NewServer`, `ServerProfile` and the compile option `OnServer`: a server's time zone, settings and macros, given once (#419).
+- `(*Library).NewServer`, `ServerProfile` and the compile option `OnServer`: a server's time zone and settings, given once (#419).
 - Every call that can run long has a variant that takes a `context.Context`: `RowContext`, `RowsContext`, `InsertContext`, `ParseBlockContext`, `(*Filter).RowsContext` and `CompileTableContext`. A canceled call returns a `*CanceledError`, and `errors.Is(err, context.Canceled)` holds.
 - `WithMemoryLimit`: a memory bound for one call.
 - `WithInsertableColumns`, `WithColumnDefaults` and `WithDeferDefaults`: what the client may insert, values for omitted columns, and who evaluates the defaults.

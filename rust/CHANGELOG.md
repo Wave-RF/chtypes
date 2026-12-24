@@ -164,12 +164,15 @@ Everything that changed since 1.1.0. This SDK speaks ABI generation 2 and loads 
 
 ### Breaking changes
 
-- Libraries, the cache and the lock are 2.0's own. Fetch each line again, and run `chtypes fetch <line> --lock chtypes.lock` again: it replaces a 1.x lock and says what it pinned, and `chtypes update` refuses one. 1.x and 2.0 can share a machine ([how](../docs/guides/migrating-from-1.x.md#the-package-the-library-and-the-lock)).
+- Libraries, the cache and the lock are 2.0's own. Fetch each line again, and run `chtypes fetch <lines> --lock chtypes.lock` again with every line the old lock pins: it replaces the whole 1.x lock and says what it pinned, and `chtypes fetch --update` refuses one. 1.x and 2.0 can share a machine ([how](../docs/guides/migrating-from-1.x.md#the-package-the-library-and-the-lock)).
   <!-- TODO(2.0.0): the lock sentence waits for the change that lets `fetch --lock` replace an older lock. -->
 - 2.0 serves the ClickHouse lines 26.3, 26.8 and 26.10.
+  <!-- TODO(2.0.0): true once the production registry holds the 2.0 builds. -->
 - A filter that reads a column whose omitted value the library made up (`DEFAULT now()`, `rand()`, `generateUUIDv4()`) gives `d` with the reason `drawn-value`, and a row filter cuts the row. It compared the made-up value and gave `t` or `f`. Send the value, or give it to the call with `column_defaults` ([how](../docs/guides/migrating-from-1.x.md#a-filter-that-reads-a-generated-value-needs-the-value)).
 - The first time a process opens an installed build it asks the registry whether the build is revoked, also with autofetch off. If the registry cannot be reached the build opens after a wait, with a warning. `CHTYPES_OFFLINE=1` or `FetchOptions::offline` makes no request (#625, [how](../docs/guides/migrating-from-1.x.md#opening-an-installed-build-asks-the-registry)).
 - An installed build is used only when a key in the trust list signed it. One installed without a signature needs a call that allows unsigned builds. It was used without asking again.
+- `CHTYPES_ALLOW_UNSIGNED` and `CHTYPES_TRUSTED_KEYS` are ignored, with a warning. Use the fetch options, or `--allow-unsigned` and `--trusted-keys <file>` on the command line.
+  <!-- TODO(2.0.0): waits for the production channel (the first variable and its flag) and the hybrid signature (the second, its flag and the form of a key). -->
 - `Schema::row` takes exactly one row. Two rows or none is a usage error, and other bytes after the row make it `rejected`. It read the first row and ignored the rest ([how](../docs/guides/migrating-from-1.x.md#a-one-row-preview-takes-exactly-one-row)).
 - `Schema::rows` returns no per-value documents unless you ask: the default was all of them. Pass `doc_flags: Some(DocFlags::ALL)` ([how](../docs/guides/migrating-from-1.x.md#rows-returns-no-per-value-documents-unless-you-ask)).
 - `BatchResult::spans` is `Option<Vec<Option<Span>>>`, with `None` for a row that was not exported (a skipped row, or one a filter cut). It held a `Span` of offset 0 and length 0 ([how](../docs/guides/migrating-from-1.x.md#a-row-that-was-not-exported-has-no-span)).
@@ -195,12 +198,12 @@ Everything that changed since 1.1.0. This SDK speaks ABI generation 2 and loads 
 - `source::is_stored(s)` returns `bool`, and `false` for an unknown value. It was `Option<bool>`.
 - `Value` no longer implements `Default`.
 
-<!-- TODO(2.0.0): when each merges, add its line: An option name that the binding sets itself is a usage error. `row_positions` is a public option. A registry base with a user name or a password in it is refused, and a download token goes over plain `http` only to loopback. Settings and query-parameter values are bytes, and `ch_type` is gone from the results. -->
+<!-- TODO(2.0.0): when each merges, add its line: A lock is read only with `--frozen`: a lock path alone, and `--offline` with `--lock`, are configuration errors. `CHTYPES_CPU_UNSUPPORTED`, exit status 12: the processor lacks an instruction the build needs. Under Added: the source value `materialized_deferred` and the reason `materialized-deferred-reader`, for a `MATERIALIZED` column that is not computed. Check that `macros` has left the server profile. An option name that the binding sets itself is a usage error. `row_positions` is a public option. A registry base with a user name or a password in it is refused, and a download token goes over plain `http` only to loopback. Settings and query-parameter values are bytes, and `ch_type` is gone from the results. -->
 
 ### Added
 
 - `Schema::insert` and `InsertResult`: one whole INSERT, run block by block as a server runs it, with its output and no per-row documents.
-- `Library::new_server`, `ServerProfile` and the `server` field of `CompileOptions`: a server's time zone, settings and macros, given once (#419).
+- `Library::new_server`, `ServerProfile` and the `server` field of `CompileOptions`: a server's time zone and settings, given once (#419).
 - `CancelToken`, and the `cancel` field of the option structs of `row`, `rows`, `insert`, `parse_block`, a filter's `rows` and `compile_table`. A canceled call is `Error::Canceled`.
 - `memory_limit_bytes`: a memory bound for one call.
 - `insertable_columns`, `column_defaults` and `defer_defaults`: what the client may insert, values for omitted columns, and who evaluates the defaults.
