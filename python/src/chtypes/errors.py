@@ -102,7 +102,8 @@ class CallError(ChtypesError):
         ch_name: the name this build's vendored table gives the code; ASCII;
             empty if none.
         message: ClickHouse's own message for a refusal, the library's
-            otherwise; bytes.
+            otherwise; bytes. `str(error)` prints it with a byte that is not
+            valid UTF-8 as `\\xNN`, and a backslash as two.
         column: the column concerned, empty if none; bytes.
         reason: the catalog id (`chs_error_reason`), ASCII; empty if none.
     """
@@ -116,7 +117,13 @@ class CallError(ChtypesError):
         column: bytes = b"",
         reason: str = "",
     ) -> None:
-        super().__init__(message.decode("utf-8", "replace"))
+        # What str(error) prints: text as it is; when the bytes are not all valid
+        # UTF-8, each byte that is not as \xNN and a backslash as two.
+        try:
+            shown = message.decode("utf-8")
+        except UnicodeDecodeError:
+            shown = message.replace(b"\\", b"\\\\").decode("utf-8", "backslashreplace")
+        super().__init__(shown)
         self.status = status
         self.ch_code = ch_code
         self.ch_name = ch_name

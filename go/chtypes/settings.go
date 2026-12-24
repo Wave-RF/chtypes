@@ -181,14 +181,28 @@ func columnsJSON(names []string, have bool) ([]byte, error) {
 // set, by key. An option the binding has no name for is set with its raw JSON
 // value and passed through as given (rule r1: the library refuses a key it does
 // not know, naming it; the binding never drops or rewrites one). Setting a key
-// twice keeps the last value.
+// twice the same way keeps the last value; a key set both by its own option and
+// by raw JSON is a clash, which json refuses.
 type optionDoc map[string]any
+
+// optionClash is the value of a key set both ways.
+type optionClash struct{}
 
 func (d *optionDoc) set(key string, v any) {
 	if *d == nil {
 		*d = optionDoc{}
 	}
+	if old, ok := (*d)[key]; ok && (old == optionClash{} || isRawMember(old) != isRawMember(v)) {
+		v = optionClash{}
+	}
 	(*d)[key] = v
+}
+
+func isRawMember(v any) bool { _, ok := v.(rawMember); return ok }
+
+// clashError is the refusal of a raw member under a key the call sets itself.
+func clashError(what, key string) error {
+	return usageError("%s: the key %s is given twice: the call sets it itself, and an extra member may not replace it", what, strconv.QuoteToASCII(key))
 }
 
 // json is the document, or nil when no member was set (length 0 is "none", the
@@ -198,6 +212,9 @@ func (d optionDoc) json(what string) ([]byte, error) {
 		return nil, nil
 	}
 	for k, v := range d {
+		if _, ok := v.(optionClash); ok {
+			return nil, clashError(what, k)
+		}
 		if raw, ok := v.(rawMember); ok && !json.Valid(raw) {
 			return nil, usageError("%s: the value for key %s is not valid JSON", what, strconv.QuoteToASCII(k))
 		}

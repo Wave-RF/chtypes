@@ -30,8 +30,9 @@
 
 use chtypes::{
     BatchResult, Capabilities, CompileOptions, DocFlags, Error, EvalOptions, FilterOptions,
-    FilterOutcome, FilterResult, Format, InsertOptions, InsertResult, Library, Outcome, Registry,
-    RegistryOptions, RowOptions, RowsOptions, ServerProfile, SetupOptions, Value, Verdict,
+    FilterOutcome, FilterResult, Format, InsertOptions, InsertResult, Library, Outcome, RawText,
+    Registry, RegistryOptions, RowOptions, RowsOptions, ServerProfile, SetupOptions, Value,
+    Verdict,
 };
 use std::sync::Arc;
 
@@ -89,9 +90,9 @@ fn ddl(columns: &str) -> String {
 
 /// Owned `(name, value)` pairs from borrowed ones: settings values are strings
 /// and cross the boundary exactly as written.
-fn pairs(p: &[(&str, &str)]) -> Vec<(String, String)> {
+fn pairs(p: &[(&str, &str)]) -> Vec<(String, RawText)> {
     p.iter()
-        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .map(|(k, v)| (k.to_string(), RawText::from(*v)))
         .collect()
 }
 
@@ -405,7 +406,7 @@ fn print_columns(schema: &chtypes::Schema) {
 // WHY: a tenant's server runs with its own settings; a stock compile answers
 // for a server they do not have.
 // LOOK FOR: the same DDL compiling to different columns, and the refusals
-// carrying ClickHouse's own codes. Settings values are STRINGS, only strings.
+// carrying ClickHouse's own codes. Settings values are STRINGS (or bytes), never numbers.
 // The v0 compile mode is deleted (bindings-v1.md section 7: compile takes
 // exactly one CREATE TABLE statement).
 // ---------------------------------------------------------------------------

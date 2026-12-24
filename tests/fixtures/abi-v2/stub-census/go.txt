@@ -10,7 +10,10 @@
 github.com/wave-rf/chtypes/go/v2/chtypes TestAFailedFetchBeforeStep7UnlocksTheSetup
 github.com/wave-rf/chtypes/go/v2/chtypes TestAFailedOpenUnlocksOnlyItsOwnRecordAndNeverALatchedOne
 github.com/wave-rf/chtypes/go/v2/chtypes TestARetiredRepositoryIsTheSourceRetiredCode
+github.com/wave-rf/chtypes/go/v2/chtypes TestAnErrorShowsTheBytesOfItsMessage
+github.com/wave-rf/chtypes/go/v2/chtypes TestAnOpensWarningPrintsNoControlCharacter
 github.com/wave-rf/chtypes/go/v2/chtypes TestBindingDetectedMisuseHasTheInvalidArgumentShape
+github.com/wave-rf/chtypes/go/v2/chtypes TestBuildInfoNeedsEveryMember
 github.com/wave-rf/chtypes/go/v2/chtypes TestCacheRootAndSearchDirsCreateNothing
 github.com/wave-rf/chtypes/go/v2/chtypes TestCacheRootPrecedence
 github.com/wave-rf/chtypes/go/v2/chtypes TestCacheRootsSharedTable
@@ -61,9 +64,12 @@ github.com/wave-rf/chtypes/go/v2/chtypes TestDecodeSchemaDescriptionAndDiscovery
 github.com/wave-rf/chtypes/go/v2/chtypes TestDecodeSchemaDescriptionBatch2
 github.com/wave-rf/chtypes/go/v2/chtypes TestDecodeSchemaDescriptionFilterDeclinedSettings
 github.com/wave-rf/chtypes/go/v2/chtypes TestDecodeSchemaDescriptionServer
+github.com/wave-rf/chtypes/go/v2/chtypes TestDecoderCases
+github.com/wave-rf/chtypes/go/v2/chtypes TestDecoderRefusesAStringThatIsNotText
 github.com/wave-rf/chtypes/go/v2/chtypes TestDevFingerprintMessageIsRuleR6Exactly
 github.com/wave-rf/chtypes/go/v2/chtypes TestDevFingerprintRefusalThroughALoad
 github.com/wave-rf/chtypes/go/v2/chtypes TestEverySharedCodeHasASentinel
+github.com/wave-rf/chtypes/go/v2/chtypes TestExtraMemberNeverReplacesTheCallsOwn
 github.com/wave-rf/chtypes/go/v2/chtypes TestFilterAndSchemaOptionsDocuments
 github.com/wave-rf/chtypes/go/v2/chtypes TestFirstOpenCommitsTheEmptySetup
 github.com/wave-rf/chtypes/go/v2/chtypes TestGoldensV1StubSelfCheck
@@ -145,6 +151,7 @@ github.com/wave-rf/chtypes/go/v2/chtypes TestRegistryHonorsNoTrustOverride
 github.com/wave-rf/chtypes/go/v2/chtypes TestRegistryOverTheRealFetchDerivation
 github.com/wave-rf/chtypes/go/v2/chtypes TestRegistryStep5DisagreementIsCorrupt
 github.com/wave-rf/chtypes/go/v2/chtypes TestRegistryUntrustedWithoutTheTestKey
+github.com/wave-rf/chtypes/go/v2/chtypes TestRowPositionsAreDecoded
 github.com/wave-rf/chtypes/go/v2/chtypes TestRowsDocFlagsOnTheWire
 github.com/wave-rf/chtypes/go/v2/chtypes TestSearchDirsOrderAndSystemDirs
 github.com/wave-rf/chtypes/go/v2/chtypes TestServerProfileJSON
@@ -164,6 +171,7 @@ github.com/wave-rf/chtypes/go/v2/chtypes TestSetupCases/setup.a_retry_after_a_fa
 github.com/wave-rf/chtypes/go/v2/chtypes TestSetupCases/setup.latches_only_on_success
 github.com/wave-rf/chtypes/go/v2/chtypes TestSetupProcessOnce
 github.com/wave-rf/chtypes/go/v2/chtypes TestStrictCacheIsTheCacheUnusableClass
+github.com/wave-rf/chtypes/go/v2/chtypes TestStubByteCases
 github.com/wave-rf/chtypes/go/v2/chtypes TestStubBytesBothWays
 github.com/wave-rf/chtypes/go/v2/chtypes TestStubCancelAlreadyFired
 github.com/wave-rf/chtypes/go/v2/chtypes TestStubCancelDuringTheCall
@@ -180,6 +188,7 @@ github.com/wave-rf/chtypes/go/v2/chtypes TestStubCrossLibraryHandleIsTheLibrarys
 github.com/wave-rf/chtypes/go/v2/chtypes TestStubDefaultsAreAppliedAtStep7
 github.com/wave-rf/chtypes/go/v2/chtypes TestStubDescriptionWithoutAServer
 github.com/wave-rf/chtypes/go/v2/chtypes TestStubErrorCodesAndLiveHandles
+github.com/wave-rf/chtypes/go/v2/chtypes TestStubExtraCancelMemberIsRefused
 github.com/wave-rf/chtypes/go/v2/chtypes TestStubInsertFilterIsNullableOnTheWire
 github.com/wave-rf/chtypes/go/v2/chtypes TestStubInsertFormatsReachTheABI
 github.com/wave-rf/chtypes/go/v2/chtypes TestStubInsertOptionsSettingsColumnsReachTheABI
@@ -218,6 +227,7 @@ github.com/wave-rf/chtypes/go/v2/cmd/chtypes TestFetchVerifyListAgainstTheFixtur
 github.com/wave-rf/chtypes/go/v2/cmd/chtypes TestHelpIsStdoutAnywhere
 github.com/wave-rf/chtypes/go/v2/cmd/chtypes TestListOfflineIsInstalledOnly
 github.com/wave-rf/chtypes/go/v2/cmd/chtypes TestOfflineMissIsArtifactMissing
+github.com/wave-rf/chtypes/go/v2/cmd/chtypes TestPrintedTextHoldsNoControlCharacter
 github.com/wave-rf/chtypes/go/v2/cmd/chtypes TestPruneAgainstTheFixtureTree
 github.com/wave-rf/chtypes/go/v2/cmd/chtypes TestRealBinarySpeaksTheDevChannel
 github.com/wave-rf/chtypes/go/v2/cmd/chtypes TestResolveAgainstTheFixtureTree
@@ -457,6 +467,7 @@ github.com/wave-rf/chtypes/go/v2/internal/abi2 TestFreeOnceDispatcherFree/chs_fi
 github.com/wave-rf/chtypes/go/v2/internal/abi2 TestFreeOnceDispatcherFree/chs_schema
 github.com/wave-rf/chtypes/go/v2/internal/abi2 TestFreeOnceDispatcherFree/chs_server
 github.com/wave-rf/chtypes/go/v2/internal/abi2 TestFreeOnceErrorPerCall
+github.com/wave-rf/chtypes/go/v2/internal/abi2 TestTheUnverifiedLinePrintsNoControlCharacter
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestAFailedWriteIsCacheUnusable
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestAFetchLeavesAnUntrustedEntryItCannotReplace
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestAFetchReplacesAnUntrustedEntry
@@ -490,6 +501,12 @@ github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestAnonymousTokenFlow
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestArtifactIncompatibleHasNoSentinel
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestBuildRequestURL
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestBuildRequestURLRejectsUnsupportedScheme
+github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestCompositeCapabilityCheck
+github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestCompositeCases
+github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestCompositeRFCVector
+github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestCompositeTrustEntries
+github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestCompositeVerifyRunsTheCheck
+github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestCompositeWycheproofMLDSA65
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestConcurrentSignedAndUnsignedInstallsEachEndWithAUsableBuild
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestConcurrentUnsignedInstallsShareOneEntry
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestConformancePreInstallNeedsTheKey

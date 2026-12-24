@@ -7,6 +7,32 @@
 # no line names (an added or renamed test: the refusal prints the line to add).
 # "[linux] " or "[darwin] " before a test: required on that OS only, because it
 # runs on that OS only. Keep the lines sorted.
+tests.abi2.test_byte_cases::test_a_key_that_is_not_utf8_is_a_usage_error[ascii]
+tests.abi2.test_byte_cases::test_a_key_that_is_not_utf8_is_a_usage_error[beyond-ascii]
+tests.abi2.test_byte_cases::test_a_key_that_is_not_utf8_is_a_usage_error[empty]
+tests.abi2.test_byte_cases::test_a_key_that_is_not_utf8_is_a_usage_error[invalid-ff-fe]
+tests.abi2.test_byte_cases::test_a_key_that_is_not_utf8_is_a_usage_error[invalid-inside]
+tests.abi2.test_byte_cases::test_a_key_that_is_not_utf8_is_a_usage_error[invalid-overlong]
+tests.abi2.test_byte_cases::test_a_key_that_is_not_utf8_is_a_usage_error[invalid-surrogate]
+tests.abi2.test_byte_cases::test_a_key_that_is_not_utf8_is_a_usage_error[invalid-truncated]
+tests.abi2.test_byte_cases::test_a_key_that_is_not_utf8_is_a_usage_error[proto]
+tests.abi2.test_byte_cases::test_a_key_that_is_not_utf8_is_a_usage_error[quote-nul-backslash]
+tests.abi2.test_byte_cases::test_a_lone_surrogate_in_the_setup_zone_is_a_usage_error['\\ud800']
+tests.abi2.test_byte_cases::test_a_lone_surrogate_in_the_setup_zone_is_a_usage_error['\\udc00']
+tests.abi2.test_byte_cases::test_a_lone_surrogate_in_the_setup_zone_is_a_usage_error['\\udc00\\ud800']
+tests.abi2.test_byte_cases::test_a_lone_surrogate_in_the_setup_zone_is_a_usage_error['a\\ud800b']
+tests.abi2.test_byte_cases::test_a_lone_surrogate_is_a_usage_error_wherever_it_is_given['\\ud800']
+tests.abi2.test_byte_cases::test_a_lone_surrogate_is_a_usage_error_wherever_it_is_given['\\udc00']
+tests.abi2.test_byte_cases::test_a_lone_surrogate_is_a_usage_error_wherever_it_is_given['\\udc00\\ud800']
+tests.abi2.test_byte_cases::test_a_lone_surrogate_is_a_usage_error_wherever_it_is_given['a\\ud800b']
+tests.abi2.test_byte_cases::test_a_name_and_a_column_default_arrive_as_the_bytes_given
+tests.abi2.test_byte_cases::test_a_value_arrives_as_the_bytes_given[bytes]
+tests.abi2.test_byte_cases::test_a_value_arrives_as_the_bytes_given[str]
+tests.abi2.test_byte_cases::test_an_error_shows_the_bytes_of_its_message
+tests.abi2.test_byte_cases::test_sql_text_arrives_as_the_bytes_given
+tests.abi2.test_byte_cases::test_the_byte_cases_are_present_where_they_are_required
+tests.abi2.test_byte_cases::test_the_byte_cases_are_the_ones_this_test_reads
+tests.abi2.test_byte_cases::test_the_setup_zone_is_the_bytes_given
 tests.abi2.test_cancel::test_a_fire_registered_after_cancel_runs_at_once
 tests.abi2.test_cancel::test_a_token_fired_before_the_call_cancels_it_at_entry[compile_table]
 tests.abi2.test_cancel::test_a_token_fired_before_the_call_cancels_it_at_entry[filter_rows]
@@ -26,6 +52,12 @@ tests.abi2.test_cancel::test_a_token_never_fired_changes_nothing_but_the_options
 tests.abi2.test_cancel::test_a_token_never_fired_changes_nothing_but_the_options_id[parse_block]
 tests.abi2.test_cancel::test_a_token_never_fired_changes_nothing_but_the_options_id[row]
 tests.abi2.test_cancel::test_a_token_never_fired_changes_nothing_but_the_options_id[rows]
+tests.abi2.test_cancel::test_an_extra_member_named_cancel_is_refused_on_a_cancelable_call[compile_table]
+tests.abi2.test_cancel::test_an_extra_member_named_cancel_is_refused_on_a_cancelable_call[filter_rows]
+tests.abi2.test_cancel::test_an_extra_member_named_cancel_is_refused_on_a_cancelable_call[insert]
+tests.abi2.test_cancel::test_an_extra_member_named_cancel_is_refused_on_a_cancelable_call[parse_block]
+tests.abi2.test_cancel::test_an_extra_member_named_cancel_is_refused_on_a_cancelable_call[row]
+tests.abi2.test_cancel::test_an_extra_member_named_cancel_is_refused_on_a_cancelable_call[rows]
 tests.abi2.test_cancel::test_cancel_after_last_check_point
 tests.abi2.test_cancel::test_cancel_must_be_a_cancel_token
 tests.abi2.test_cancel::test_cancel_token_cancel_from_many_threads_fires_each_call_once
@@ -36,7 +68,7 @@ tests.abi2.test_cancel::test_no_source_creates_no_token_and_makes_no_extra_call
 tests.abi2.test_cancel::test_one_source_across_concurrent_calls_cancels_all_of_them
 tests.abi2.test_cancel::test_planted_red_a_fire_kept_past_the_free_is_counted
 tests.abi2.test_cancel::test_racing_cancels_and_returns_leave_no_handle_and_no_fire_after_free
-tests.abi2.test_cancel::test_the_cancel_id_joins_the_other_options_and_wins_over_an_extra
+tests.abi2.test_cancel::test_the_cancel_id_joins_the_other_options
 tests.abi2.test_canceled_error::test_call_canceled_error_is_a_call_error_and_not_asyncio_canceled
 tests.abi2.test_canceled_error::test_status_canceled_maps_to_call_canceled_error
 tests.abi2.test_conformance::test_case[cancel.chs_block_create.after_last]

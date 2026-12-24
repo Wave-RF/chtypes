@@ -292,19 +292,43 @@ describe.skipIf(!stubsAvailable)('cancelable async calls over the stub library',
     expect(new Set(seen.map((s) => (s.args.at(-1) as Buffer).toString())).size).toBe(seen.length);
   });
 
-  it('the cancel id merges with the options the call already builds, and replaces a cancel key in insertOptionsExtra', async () => {
+  it('the cancel id merges with the options the call already builds', async () => {
     const { library } = openStub();
     const schema = library.compileTable(CREATE);
     const seen = recordReturns();
     await schema.rowAsync(Format.JSONEachRow, BODY, {
       signal: new AbortController().signal,
       memoryLimitBytes: 7,
-      insertOptionsExtra: { cancel: '"c0000000000000000"' },
+      insertOptionsExtra: { verdict_basis: '"export"' },
     });
     const doc = JSON.parse(optionsDoc(seen[0]).toString('utf8')) as Record<string, string>;
     expect(doc.memory_limit_bytes).toBe('7');
+    expect(doc.verdict_basis).toBe('export');
     expect(doc.cancel).toMatch(CANCEL_ID);
-    expect(doc.cancel).not.toBe('c0000000000000000');
+    schema.close();
+  });
+
+  it('an extra member named cancel is refused on a call given a signal, before the call is made', async () => {
+    const { library } = openStub();
+    const schema = library.compileTable(CREATE);
+    const filter = schema.compileFilter('a > 1');
+    const seen = recordReturns();
+    const { signal } = new AbortController();
+    const extra = { cancel: '"c0000000000000000"' };
+    const insert = { signal, insertOptionsExtra: extra };
+    const calls: readonly (() => Promise<unknown>)[] = [
+      () => schema.rowAsync(Format.JSONEachRow, BODY, insert),
+      () => schema.rowsAsync(Format.JSONEachRow, BODY, insert),
+      () => schema.insertAsync(Format.JSONEachRow, BODY, Format.CSV, insert),
+      () => schema.parseBlockAsync(Format.JSONEachRow, BODY, insert),
+      () => filter.rowsAsync(Format.JSONEachRow, BODY, insert),
+      () => library.compileTableAsync(CREATE, { signal, schemaOptionsExtra: extra }),
+    ];
+    for (const call of calls) await expect(call()).rejects.toThrow(expect.objectContaining({ message: expect.stringContaining('is given twice') }));
+    await expect(calls[0]?.()).rejects.toThrow('"cancel"');
+    expect(seen).toEqual([]);
+    for (const [kind, n] of Object.entries(library.liveHandles())) if (kind.includes('cancel')) expect(n, kind).toBe(0);
+    filter.close();
     schema.close();
   });
 

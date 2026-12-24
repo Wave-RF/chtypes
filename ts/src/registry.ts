@@ -70,6 +70,7 @@ import {
 } from './ocifetch/index.js';
 import { ENV_AUTOFETCH_NAME, SPELLING_REGEX } from './ocifetch/constants.gen.js';
 import { trustedKeysOfHex, withEnvironment } from './env.js';
+import { printWarnings } from './printed.js';
 import { commitSetup, latchSetup, settleFailedOpen, setupGeneration } from './setup.js';
 
 /**
@@ -289,7 +290,7 @@ export class Registry {
       for (const w of warnings) {
         if (said.has(w)) continue;
         said.add(w);
-        process.stderr.write(`${w}\n`);
+        printWarnings([w]);
       }
     };
     try {

@@ -587,11 +587,11 @@ A `String` value nested inside `Array(String)`, `Map` or `Tuple` carries no raw 
 
 **Workaround:** read the rendering for a nested value, or select the nested element as its own scalar column when you need the bytes. **Planned.** <!-- way-round: nested-bytes -->
 
-### Binary input parameters must be UTF-8
+### Setting and parameter names must be UTF-8
 
-The values of `settings` and `query_params` must be UTF-8. A value that is not valid UTF-8 is refused.
+**Fixed for values in 2.0; still present in 1.0.** In 1.0 the values of `settings` and `query_params` must be UTF-8. **Workaround on 1.0:** inline the value as `unhex('<hex>')`, built from hex digits only. In 2.0 a value can be any bytes. <!-- way-round: binary-parameter -->
 
-**Workaround:** inline the value as `unhex('<hex>')`, built from hex digits only. **Planned:** a byte-safe object form. <!-- way-round: binary-parameter -->
+A name must be UTF-8, and so must a macro's name and value: 2.0 refuses another before the call. **Workaround:** give a query parameter an ASCII name. ClickHouse's own setting names are ASCII. <!-- no-way-round: a choice of name, with nothing to run -->
 
 ### Zone names outside ClickHouse's embedded table follow the host
 

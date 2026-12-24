@@ -9,6 +9,7 @@ package chtypes
 
 import (
 	"reflect"
+	"strconv"
 	"sync"
 )
 
@@ -57,15 +58,7 @@ func describeSetup(o SetupOptions) string {
 	if err != nil || defaults == nil {
 		defaults = []byte("{}")
 	}
-	return "timezone " + quoteForMessage(o.Timezone) + ", defaults " + string(defaults)
-}
-
-func quoteForMessage(s string) string {
-	b, err := marshalNoEscape(s)
-	if err != nil {
-		return `"?"`
-	}
-	return string(b)
+	return "timezone " + strconv.Quote(o.Timezone) + ", defaults " + string(defaults)
 }
 
 // Setup records the process setup. It records and does not load: called before

@@ -34,16 +34,18 @@ export type BytesIn = Uint8Array | string;
 
 const ZONE_KEY = 'session_timezone';
 
-/** The bytes of a `BytesIn`: UTF-8 for a string, the same bytes for a `Uint8Array`. */
-export function bytesIn(value: BytesIn): Buffer {
-  return typeof value === 'string' ? Buffer.from(value, 'utf8') : asBuffer(value);
+/** The bytes of a `BytesIn`: UTF-8 for a string, the same bytes for a `Uint8Array`. A string with a lone surrogate has no UTF-8 bytes (`Buffer.from` writes U+FFFD in its place), so it is a `UsageError` naming `what`. */
+export function bytesIn(value: BytesIn, what: string): Buffer {
+  if (typeof value !== 'string') return asBuffer(value);
+  if (hasLoneSurrogate(value)) throw usageError(`${what} holds a lone surrogate, which has no UTF-8 bytes; pass a Uint8Array for bytes that are not text`);
+  return Buffer.from(value, 'utf8');
 }
 
 const NON_UTF8_HINT =
   'a JSON input cannot carry these bytes here (only a settings or query-parameter value has the {"b64": ...} object form, and a string holding a lone surrogate has no bytes; pass a Uint8Array)';
 
 /** True for a string with a lone surrogate, which no UTF-8 encoding carries: `JSON.stringify` writes it as a `\udXXX` escape and `TextEncoder` as U+FFFD. */
-function hasLoneSurrogate(text: string): boolean {
+export function hasLoneSurrogate(text: string): boolean {
   return /\p{Surrogate}/u.test(text);
 }
 
@@ -130,11 +132,7 @@ export function encodeParams(params: Settings | undefined): Buffer {
 /** The INSERT column list: a JSON array of names, each an object carrying `name` when its bytes are valid UTF-8 and `name_b64` otherwise, or nothing (length 0) when absent. */
 export function encodeColumns(columns: readonly BytesIn[] | undefined): Buffer {
   if (columns === undefined) return Buffer.alloc(0);
-  const names = columns.map((c) => {
-    if (typeof c === 'string') return { name: c };
-    return isValidUtf8(c) ? { name: Buffer.from(c.buffer, c.byteOffset, c.byteLength).toString('utf8') } : { name_b64: asBuffer(c).toString('base64') };
-  });
-  return Buffer.from(JSON.stringify(names), 'utf8');
+  return Buffer.from(JSON.stringify(columns.map((c) => nameObject('columns', c))), 'utf8');
 }
 
 /** The process default settings, as `chs_set_defaults` takes them: the wire form of each value (a value that is not valid UTF-8 is `{"b64": ...}`). */
@@ -236,11 +234,11 @@ export interface InsertOptions {
   /**
    * `insert_options.memory_limit_bytes` (ABI v2): a per-call memory limit in bytes, honored by every call that takes
    * the document. Absent leaves the member out; `0` is sent as `"0"` (no limit). The document carries it as a decimal
-   * string of at most 18 digits: a `bigint`, a safe non-negative integer or that string. Anything else is a `UsageError`
-   * before any call. Reaching the limit is the library's whole-call decline (`call-memory-budget`), never a rejection.
+   * string: a `bigint`, a number or that string, passed on as given for the library to judge. A number that is not an
+   * integer JavaScript holds exactly is a `UsageError` before any call. Reaching the limit is the library's whole-call decline (`call-memory-budget`), never a rejection.
    */
   readonly memoryLimitBytes?: bigint | number | string | undefined;
-  /** Any other member of `insert_options`: key to its value as JSON text, passed through as given (rule r1). A key also named above keeps this value. Text that is not valid JSON is a `UsageError` before any call. */
+  /** Any other member of `insert_options`: key to its value as JSON text, passed through as given (rule r1). A key the call also sets itself (by the member's own option, or `cancel` by a signal) and text that is not valid JSON are a `UsageError`: the call is not made. */
   readonly insertOptionsExtra?: Readonly<Record<string, string>> | undefined;
 }
 
@@ -273,7 +271,7 @@ function nameObject(what: string, name: BytesIn): Record<string, string> {
   return byteMember(what, 'name', name);
 }
 
-/** The members of an options document under construction, each as its JSON text, by key; a key set twice keeps the last. */
+/** The members of an options document under construction, each as its JSON text, by key. */
 class OptionDoc {
   readonly #members = new Map<string, string>();
   readonly what: string;
@@ -286,12 +284,16 @@ class OptionDoc {
     this.#members.set(key, JSON.stringify(value));
   }
 
-  /** Members given as JSON text, passed through verbatim after a validity check. */
+  /** Members given as JSON text, passed through verbatim after a validity check. Called last: a key the call already set itself is a `UsageError`, never replaced. */
   setRaw(extra: Readonly<Record<string, string>> | undefined): void {
     if (extra === undefined) return;
     for (const [key, text] of Object.entries(extra)) {
       if (hasLoneSurrogate(key)) throw usageError(`${this.what}: ${keyName(key)} is not valid UTF-8, and ${NON_UTF8_HINT}`);
       if (typeof text !== 'string') throw new TypeError(`chtypes: ${this.what}[${JSON.stringify(key)}] must be JSON text (a string), got ${typeof text}`);
+      if (this.#members.has(key)) {
+        throw usageError(`${this.what}: the key ${JSON.stringify(key)} is given twice: the call sets it itself, and an extra member may not replace it`);
+      }
+      if (hasLoneSurrogate(text)) throw usageError(`${this.what}: the value for key ${JSON.stringify(key)} holds a lone surrogate, which has no UTF-8 bytes`);
       try {
         JSON.parse(text);
       } catch {
@@ -309,23 +311,17 @@ class OptionDoc {
   }
 }
 
-/** `memory_limit_bytes` as the document spells it: a decimal string, no sign, no leading zero, at most 18 digits. */
+/** `memory_limit_bytes` as the document spells it, a decimal string: the digits as given, for the library to judge. A number that does not hold an integer exactly is refused here, because its digits may already be lost. */
 function memoryLimitText(v: bigint | number | string): string {
-  let text: string;
-  if (typeof v === 'bigint') text = v.toString();
-  else if (typeof v === 'number') text = Number.isSafeInteger(v) && v >= 0 ? String(v) : '';
-  else if (typeof v === 'string') text = v;
-  else throw new TypeError(`chtypes: insert options: memoryLimitBytes must be a bigint, a number or a decimal string, got ${typeof v}`);
-  if (!/^(0|[1-9][0-9]{0,17})$/.test(text)) {
-    throw usageError('insert options: memoryLimitBytes must be a non-negative integer of at most 18 decimal digits, with no leading zero');
-  }
-  return text;
+  if (typeof v === 'bigint' || typeof v === 'string') return String(v);
+  if (typeof v !== 'number') throw new TypeError(`chtypes: insert options: memoryLimitBytes must be a bigint, a number or a decimal string, got ${typeof v}`);
+  if (!Number.isSafeInteger(v)) throw usageError(`insert options: memoryLimitBytes ${v} is not an integer a JavaScript number holds exactly; pass a bigint or a decimal string`);
+  return String(v);
 }
 
 /**
  * The `insert_options` document of a call that models an INSERT. `cancelId` is the id of the call's own cancel token
- * (`./cancel.ts`), set only by an asynchronous call given a signal; it is written last, so it replaces a `cancel` key
- * in `insertOptionsExtra`.
+ * (`./cancel.ts`), set only by an asynchronous call given a signal.
  */
 export function encodeInsertOptions(o: InsertOptions, cancelId?: string): Buffer {
   const doc = new OptionDoc('insert options');
@@ -339,8 +335,8 @@ export function encodeInsertOptions(o: InsertOptions, cancelId?: string): Buffer
   if (o.verdictBasis !== undefined) doc.set('verdict_basis', o.verdictBasis);
   if (o.deferDefaults !== undefined) doc.set('defer_defaults', o.deferDefaults);
   if (o.memoryLimitBytes !== undefined) doc.set('memory_limit_bytes', memoryLimitText(o.memoryLimitBytes));
-  doc.setRaw(o.insertOptionsExtra);
   if (cancelId !== undefined) doc.set('cancel', cancelId);
+  doc.setRaw(o.insertOptionsExtra);
   return doc.encode();
 }
 
@@ -356,7 +352,7 @@ export function encodeFilterOptions(o: FilterOptionMembers): Buffer {
 export function encodeSchemaOptions(o: SchemaOptionMembers, cancelId?: string): Buffer {
   const doc = new OptionDoc('schema options');
   if (o.posture !== undefined) doc.set('posture', o.posture);
-  doc.setRaw(o.schemaOptionsExtra);
   if (cancelId !== undefined) doc.set('cancel', cancelId);
+  doc.setRaw(o.schemaOptionsExtra);
   return doc.encode();
 }

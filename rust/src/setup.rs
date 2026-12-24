@@ -26,9 +26,11 @@
 
 use std::sync::Mutex;
 
-use serde_json::{Map, Value as Json};
+use serde_json::Value as Json;
 
 use crate::error::{Error, Result};
+use crate::options::byte_values;
+use crate::raw::RawText;
 
 /// The image zone and the default settings, chosen once per process.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -38,8 +40,20 @@ pub struct SetupOptions {
     /// `DateLUT` cannot load is refused by the library at the first open.
     pub timezone: Option<String>,
     /// The default settings every later call starts from, applied to each
-    /// image at load. Values are strings, and only strings.
-    pub defaults: Vec<(String, String)>,
+    /// image at load. A value is any bytes, sent exactly as given;
+    /// [`default_setting`](Self::default_setting) takes a `&str`, a `String` or
+    /// bytes as they are.
+    pub defaults: Vec<(String, RawText)>,
+}
+
+impl SetupOptions {
+    /// Add one default setting. The value is any bytes: a `&str`, a `String`, a
+    /// `&[u8]` or a `Vec<u8>`.
+    #[must_use]
+    pub fn default_setting(mut self, name: impl Into<String>, value: impl Into<RawText>) -> Self {
+        self.defaults.push((name.into(), value.into()));
+        self
+    }
 }
 
 /// What is recorded: the zone as bytes, and the defaults as the JSON object
@@ -76,19 +90,12 @@ struct State {
     generation: u64,
 }
 
-fn recorded_of(options: &SetupOptions) -> Result<Recorded> {
+pub(crate) fn recorded_of(options: &SetupOptions) -> Result<Recorded> {
     let timezone = options.timezone.clone().unwrap_or_default().into_bytes();
     let defaults = if options.defaults.is_empty() {
         None
     } else {
-        let mut map = Map::new();
-        for (k, v) in &options.defaults {
-            if map.insert(k.clone(), Json::String(v.clone())).is_some() {
-                return Err(Error::usage(format!(
-                    "setup: the default setting {k:?} is given twice"
-                )));
-            }
-        }
+        let map = byte_values(&options.defaults, "setup: the default settings")?;
         // serde_json's map is ordered by key, so two orders of one set of
         // defaults serialize identically.
         Some(
@@ -103,7 +110,7 @@ fn describe(r: &Recorded) -> String {
     let zone = if r.timezone.is_empty() {
         "the empty zone (UTC)".to_string()
     } else {
-        format!("timezone {:?}", String::from_utf8_lossy(&r.timezone))
+        format!("timezone {:?}", RawText::from(r.timezone.as_slice()))
     };
     match &r.defaults {
         None => format!("{zone} and no defaults"),
@@ -188,7 +195,7 @@ mod tests {
             timezone: zone.map(str::to_string),
             defaults: defaults
                 .iter()
-                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .map(|(k, v)| (k.to_string(), RawText::from(*v)))
                 .collect(),
         }
     }

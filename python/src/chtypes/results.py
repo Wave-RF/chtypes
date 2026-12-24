@@ -234,7 +234,9 @@ class BatchResult:
     sits, None when the document carries none. `spans` is `row_spans`: one entry
     per `rows` entry, index-aligned, None for a row not exported (a skipped row, or
     a row a filter cut); the tuple itself is None when absent, and always None when
-    the export was declined. `export_columns` is the export's one column list, in
+    the export was declined. `row_positions` is the same for a `Native` export, where
+    no byte range of `payload` holds one row: each entry is the row's index from 0 in
+    the export's one block. `export_columns` is the export's one column list, in
     the order every line carries its columns (None when no export ran), and
     `export_declined_reason` the catalog id of a declined export (None when the
     export ran or none was asked for); `export_declined` stays the cause text.
@@ -259,6 +261,7 @@ class BatchResult:
     engine_rows: tuple[tuple[EngineCell, ...], ...] | None
     payload: bytes | None
     spans: tuple[Span | None, ...] | None
+    row_positions: tuple[int | None, ...] | None
     export_columns: tuple[bytes, ...] | None
     export_declined: bytes
     export_declined_reason: str | None
