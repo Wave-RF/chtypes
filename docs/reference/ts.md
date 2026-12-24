@@ -43,7 +43,7 @@ The four are **peers** under the abstract `CallError`: a decline never satisfies
 ## Bytes, settings and results
 
 - Every name, statement, message and rendered value is a `Buffer`, never assumed to be UTF-8. Input is `BytesIn` (`Uint8Array | string`; a string is encoded as UTF-8), and a body is a `Uint8Array` and never a string.
-- `Settings` is `Readonly<Record<string, string>>`: values are strings and only strings, and a number is a `TypeError`.
+- `Settings` is `Readonly<Record<string, string | Uint8Array>>`: a value is a string, or a `Uint8Array` for bytes that are not text, and a number is a `TypeError`. Text the library takes as bytes (a statement, an expression, a type, a name, a literal, the setup time zone) is a `UsageError` when it holds a lone surrogate, which has no UTF-8 bytes.
 - Results are `RowResult`, `BatchResult`, `FilterResult`, `Value`, `Transform`, `Computed`, `EngineCell`, `Span`, `Framing`, `SchemaDescription`, `Discovery` and `ErrorCodeTable`, decoded one to one from the library's documents. `BatchResult#exportDeclined` is a `Buffer`, read from `export_declined` or `export_declined_b64`; both forms in one document is an `InternalError`.
 - The vocabularies are `Format`, `Outcome`, `FilterOutcome`, `Verdict`, `Reason`, `Source`, `DefaultKind` and `DocFlags`. Their facts are free functions generated from the description: `formatChName`, `verdictAnswered`, `reasonLossy` and `sourceIsStored`.
 

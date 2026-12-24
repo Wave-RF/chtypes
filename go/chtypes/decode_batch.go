@@ -47,8 +47,10 @@ import (
 var errDeclined = errors.New("chtypes: batch fast path declined")
 
 func decodeBatch(raw []byte, payload []byte) (BatchResult, error) {
-	if res, ok := decodeBatchFast(raw, payload); ok {
-		return res, nil
+	if isDocumentText(raw) {
+		if res, ok := decodeBatchFast(raw, payload); ok {
+			return res, nil
+		}
 	}
 	return decodeBatchGeneric(raw, payload)
 }
@@ -446,6 +448,12 @@ type spanDoc struct {
 	Len fU64 `json:"len"`
 }
 
+// whole reports a span that carries both of its members, as every span does;
+// one that does not is the generic reader's to refuse.
+func (s *spanDoc) whole() bool {
+	return s.Off.seen && !s.Off.null && s.Len.seen && !s.Len.null
+}
+
 // spanSlot is one element of a list of spans (row_spans, unconsumed). A
 // pointer element would cost the stock decoder an allocation per span; a value
 // element does not, and a null element is told apart by null.
@@ -469,6 +477,9 @@ func (s *spanSlot) UnmarshalJSON(data []byte) error {
 	err := sd.decode(data, &s.v)
 	if err == nil {
 		stringDecoders.Put(sd)
+		if !s.v.whole() {
+			return errDeclined
+		}
 	}
 	return err
 }
@@ -741,6 +752,9 @@ func atMergeOf(list []atMergeDoc, present bool) ([]AtMergeEntry, bool) {
 	out := make([]AtMergeEntry, 0, len(list))
 	for i := range list {
 		a := &list[i]
+		if !a.PartRow.seen && !a.Reason.seen {
+			return nil, false // a null entry reads as an empty one here
+		}
 		e := AtMergeEntry{PartRow: a.PartRow.v, Reason: MergeReason(a.Reason.s)}
 		column, present, ok := byteOf(&a.Column.fString, &a.ColumnB64)
 		if !ok {
@@ -841,6 +855,45 @@ func decodeRowSpans(dec *json.Decoder, hint int) ([]*Span, error) {
 	return list, nil
 }
 
+// decodeRowPositions reads row_positions: a row's number, or null for a row not
+// exported (a nil entry). The entries share chunks, as decodeRowSpans' do.
+func decodeRowPositions(dec *json.Decoder, hint int) ([]*uint64, error) {
+	t, err := dec.Token()
+	if err != nil {
+		return nil, errDeclined
+	}
+	if t == nil {
+		return nil, nil
+	}
+	if t != json.Delim('[') {
+		return nil, errDeclined
+	}
+	list := make([]*uint64, 0, hint)
+	var chunk []uint64
+	slot := new(fU64)
+	for dec.More() {
+		*slot = fU64{}
+		if err := dec.Decode(slot); err != nil {
+			return nil, errDeclined
+		}
+		if slot.null {
+			list = append(list, nil)
+			continue
+		}
+		if len(chunk) == 0 {
+			chunk = make([]uint64, slabChunk)
+		}
+		p := &chunk[0]
+		chunk = chunk[1:]
+		*p = slot.v
+		list = append(list, p)
+	}
+	if t, err := dec.Token(); err != nil || t != json.Delim(']') {
+		return nil, errDeclined
+	}
+	return list, nil
+}
+
 // optU64Of is reader.optU64: nil when the member is absent or null.
 func optU64Of(f *fU64) *uint64 {
 	if !f.seen || f.null {
@@ -896,8 +949,8 @@ func (d *batchRowDoc) result(slabs *rowSlabs) (RowResult, bool) {
 		stored := 0
 		for i := range cols {
 			// An unlisted src is its unknown(n), as in the generic reader (r3);
-			// an absent one is the generic reader's to refuse.
-			if !cols[i].Src.seen || cols[i].Src.null {
+			// an absent src or null is the generic reader's to refuse.
+			if !cols[i].Src.seen || cols[i].Src.null || !cols[i].Null.seen || cols[i].Null.null {
 				return res, false
 			}
 			src := Source(cols[i].Src.s)
@@ -952,6 +1005,9 @@ func (d *batchRowDoc) result(slabs *rowSlabs) (RowResult, bool) {
 		res.PartitionID = slabs.partition(s)
 	}
 	if d.InputSpan.present() {
+		if !d.InputSpan.v.whole() {
+			return res, false
+		}
 		res.InputSpan = slabs.span(Span{Off: d.InputSpan.v.Off.v, Len: d.InputSpan.v.Len.v})
 	}
 	return res, true
@@ -1026,6 +1082,7 @@ const (
 	kRefusedRow
 	kExportDeclinedReason
 	kExportColumns
+	kRowPositions
 )
 
 // decodeBatchFast reads a batch document; ok is false when the generic reader
@@ -1052,6 +1109,7 @@ func decodeBatchFast(raw, payload []byte) (res BatchResult, ok bool) {
 		partitionCount        fU64
 		transformed           []transformDoc
 		rowSpans              []*Span
+		rowPositions          []*uint64
 		unconsumed            []Span
 		reason, refusedAt     fWord
 		refusedRow            fU64
@@ -1107,6 +1165,9 @@ func decodeBatchFast(raw, payload []byte) (res BatchResult, ok bool) {
 			// One span per row, so rows_read, when it came first, sizes the list.
 			bit = kRowSpans
 			top.rowSpans, err = decodeRowSpans(dec, spanHint(top.rowsRead, len(raw)))
+		case "row_positions":
+			bit = kRowPositions
+			top.rowPositions, err = decodeRowPositions(dec, spanHint(top.rowsRead, len(raw)))
 		case "unconsumed":
 			bit = kUnconsumed
 			top.unconsumed, err = decodeSpanList(dec, 0)
@@ -1168,16 +1229,18 @@ func decodeBatchFast(raw, payload []byte) (res BatchResult, ok bool) {
 	if res.ExportDeclined, good = bytesOf(&top.exportDeclined, &top.exportDeclinedB64); !good {
 		return res, false
 	}
-	// A declined export has no payload and no spans, whatever buffer the call
+	// A declined export has no payload, no row map and no columns, whatever the call
 	// returned: the library returns a NULL out_export for it (builds up to
 	// 20261011.105019 returned a zero-length buffer), and the document's
 	// export_declined decides, never the buffer.
-	if res.ExportDeclined == "" {
-		res.Payload = payload
-		res.Spans = top.rowSpans
-	}
 	if res.ExportColumns, good = namesOf(&top.exportColumns); !good {
 		return res, false
+	}
+	if res.ExportDeclined == "" {
+		res.Payload = payload
+		res.Spans, res.RowPositions = top.rowSpans, top.rowPositions
+	} else {
+		res.ExportColumns = nil
 	}
 	res.RowsPassed, res.RowsCut = top.rowsPassed.v, top.rowsCut.v
 	res.Unconsumed = top.unconsumed
@@ -1201,9 +1264,15 @@ func decodeBatchFast(raw, payload []byte) (res BatchResult, ok bool) {
 		}
 		res.EngineRows = make([][]EngineCell, 0, len(top.engineRows))
 		for _, cells := range top.engineRows {
+			if cells == nil {
+				return res, false // a null row
+			}
 			out := make([]EngineCell, 0, len(cells))
 			for i := range cells {
 				c := &cells[i]
+				if !c.Null.seen || c.Null.null {
+					return res, false
+				}
 				var cell EngineCell
 				if cell.Column, good = nameOf(&c.Name.fString, &c.NameB64); !good {
 					return res, false

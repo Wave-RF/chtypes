@@ -263,6 +263,22 @@
       "binding": "rust",
       "kind": "extra",
       "names": [
+        "CompileOptions.setting",
+        "EvalOptions.setting",
+        "FilterOptions.param",
+        "FilterOptions.setting",
+        "InsertOptions.setting",
+        "RowOptions.setting",
+        "RowsOptions.setting",
+        "ServerProfile.setting",
+        "SetupOptions.default_setting"
+      ],
+      "reason": "§2: each adds one entry to the public field beside it (settings, params or defaults), which the document names, and converts a &str, a String or bytes to the field's RawText. A Go, Python or TypeScript map literal takes the value as it is, so they have nothing to name."
+    },
+    {
+      "binding": "rust",
+      "kind": "extra",
+      "names": [
         "CacheFault.path",
         "CacheFault.reason",
         "CacheFault.os_error"
@@ -572,7 +588,6 @@
         "DiscoverQueryParam.Unknown",
         "DiscoverQueryParam.from_wire",
         "DiscoverQueryParam.is_known",
-        "DiscoverQueryParam.ch_type",
         "RefusalSite.Unknown",
         "RefusalSite.from_wire",
         "RefusalSite.is_known",
@@ -584,7 +599,7 @@
         "DefaultSupport.is_known"
       ],
       "issue": 511,
-      "reason": "The ABI v2 dev binding's rule r3 (spec/abi-v2/docs.md): every vocabulary has an explicit unknown(n) member, an unlisted value kept per field, which Rust spells as an Unknown variant carrying the raw value, with is_known() false and from_wire/from_code to read one; the call status, the transform reasons and the value sources gain types of their own (Status, Reason, Source; the 1.x status, reason and source modules stay beside them). DiscoverQueryParam.ch_type is the description's ch_type fact of the discovery query's parameters, which Rust alone exposes; the v2 surface document settles it. Refusal.dev_message is rule r6's exact fingerprint message. docs/reference/bindings-v1.md is the 1.x surface and names none of them; the v2 surface document lands with the other dev bindings (public issue #511), and this entry goes with it."
+      "reason": "The ABI v2 dev binding's rule r3 (spec/abi-v2/docs.md): every vocabulary has an explicit unknown(n) member, an unlisted value kept per field, which Rust spells as an Unknown variant carrying the raw value, with is_known() false and from_wire/from_code to read one; the call status, the transform reasons and the value sources gain types of their own (Status, Reason, Source; the 1.x status, reason and source modules stay beside them). Refusal.dev_message is rule r6's exact fingerprint message. docs/reference/bindings-v1.md is the 1.x surface and names none of them; the v2 surface document lands with the other dev bindings (public issue #511), and this entry goes with it."
     },
     {
       "binding": "python",

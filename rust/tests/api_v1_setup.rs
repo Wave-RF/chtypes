@@ -42,7 +42,7 @@ fn setup_records_and_a_step_7_failure_is_the_calls_own_error() {
     let injected = "!S:CHS_INVALID_ARGUMENT:0::zones differ: UTC vs Asia/Tokyo";
     let options = SetupOptions {
         timezone: Some(injected.to_string()),
-        defaults: vec![("max_threads".to_string(), "1".to_string())],
+        defaults: vec![("max_threads".to_string(), "1".into())],
     };
     chtypes::setup(options.clone()).expect("the first setup records");
     chtypes::setup(options.clone()).expect("the same setup again is a no-op");

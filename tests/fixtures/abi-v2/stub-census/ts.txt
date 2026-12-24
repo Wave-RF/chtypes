@@ -7,17 +7,27 @@
 # no line names (an added or renamed test: the refusal prints the line to add).
 # "[linux] " or "[darwin] " before a test: required on that OS only, because it
 # runs on that OS only. Keep the lines sorted.
+byte-cases.test.ts :: an error of many bytes that are not text is built without an exception for each
+byte-cases.test.ts :: an error shows the bytes of its message: text as it is, and one that is not valid UTF-8 as \xNN
+byte-cases.test.ts :: the shared byte cases over the stub library SQL text and the setup zone arrive as the bytes given
+byte-cases.test.ts :: the shared byte cases over the stub library a key arrives as given
+byte-cases.test.ts :: the shared byte cases over the stub library a lone surrogate is a UsageError wherever it is given
+byte-cases.test.ts :: the shared byte cases over the stub library a name and a column default arrive as the bytes given
+byte-cases.test.ts :: the shared byte cases over the stub library a value arrives as the bytes given: bytes
+byte-cases.test.ts :: the shared byte cases over the stub library a value arrives as the bytes given: strings where they are text
+byte-cases.test.ts :: the shared byte cases over the stub library are the ones this test reads
 cancel.test.ts :: cancelable async calls over the stub library a call queued behind a full threadpool rejects at once on abort, and the library answers it at entry
 cancel.test.ts :: cancelable async calls over the stub library a soak of racing aborts and returns: live handles back at baseline, and no fire ever reaches a freed token
 cancel.test.ts :: cancelable async calls over the stub library an abort during the call: each of the six blocks in the stub, the abort rejects it, and the library answers CHS_CANCELED
 cancel.test.ts :: cancelable async calls over the stub library an already-aborted signal rejects at once with CallCanceledError, and the library still answered CHS_CANCELED at entry with no output
+cancel.test.ts :: cancelable async calls over the stub library an extra member named cancel is refused on a call given a signal, before the call is made
 cancel.test.ts :: cancelable async calls over the stub library cancel after the last check point
 cancel.test.ts :: cancelable async calls over the stub library close() while a call is in flight: later calls are refused at once, the free waits for the call, and close does not cancel it
 cancel.test.ts :: cancelable async calls over the stub library independent signals cancel only their own call
 cancel.test.ts :: cancelable async calls over the stub library keep-alive: a queued call whose caller dropped every reference still reads its own body (and, with CHTYPES_TS_PLANTED_RED=1, the planted red: with it off, a use-after-free)
 cancel.test.ts :: cancelable async calls over the stub library never aborted: the same answer as the synchronous call, with the token id in the options document
 cancel.test.ts :: cancelable async calls over the stub library one signal across concurrent calls cancels all of them
-cancel.test.ts :: cancelable async calls over the stub library the cancel id merges with the options the call already builds, and replaces a cancel key in insertOptionsExtra
+cancel.test.ts :: cancelable async calls over the stub library the cancel id merges with the options the call already builds
 cancel.test.ts :: cancelable async calls over the stub library with no signal: no token is made and no extra call, and the options document is the synchronous one
 conformance.test.ts :: abi v2 conformance (ts) concurrent chs_block_create.concurrent
 conformance.test.ts :: abi v2 conformance (ts) concurrent chs_filter_create.concurrent
@@ -308,6 +318,7 @@ insert.test.ts :: Schema.insert over the stub library memory_limit_bytes reaches
 insert.test.ts :: Schema.insert over the stub library passes the defaults to the one ABI call: the format, no settings, no columns, NULL filter, the out format, no options
 insert.test.ts :: Schema.insert over the stub library refuses a closed schema and a closed filter with a UsageError before any call, never passing NULL
 insert.test.ts :: Schema.insert over the stub library the stub saw the format, the out format, a NULL filter, and the body, in the ABI order
+loader-step7.test.ts :: loader step 7 and the re-check of an open image keeps the library's bytes when it refuses a second zone
 loader-step7.test.ts :: loader step 7 and the re-check of an open image maps a zone the library refuses to a SchemaError, and a conflicting spelling to a UsageError naming the zone asked for
 loader-step7.test.ts :: loader step 7 and the re-check of an open image opens once the setup is acceptable, with defaults seeded after the zone
 [linux] loader-step7.test.ts :: loader step 7 and the re-check of an open image re-checks the glibc floor on an open image too
