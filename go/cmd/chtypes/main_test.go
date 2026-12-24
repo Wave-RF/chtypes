@@ -346,10 +346,12 @@ func TestPrintedTextHoldsNoControlCharacter(t *testing.T) {
 	}
 	// With a build installed: fetch prints its directory, list and prune a row.
 	base, key := fixtureBase(t)
+	installed := 0
 	for _, c := range f.Cases {
 		if c.ID != "escape-sequence" && c.ID != "line-feed-and-tab" && c.ID != "line-and-paragraph-separator" {
 			continue
 		}
+		installed++
 		given, want := filepath.Join(root, c.Text), filepath.Join(root, c.OneLine)
 		env := map[string]string{"CHTYPES_ARTIFACTS_URL": base, "CHTYPES_TRUSTED_KEYS": key, "CHTYPES_CACHE": given, "CHTYPES_TARGET": "linux-arm64"}
 		var dirs []string
@@ -371,6 +373,10 @@ func TestPrintedTextHoldsNoControlCharacter(t *testing.T) {
 			t.Errorf("%s: prune = %d %q %q, want a row ending in %q", c.ID, code, out, errText, dirs[0])
 		}
 	}
+	if installed != 3 {
+		t.Errorf("installed under %d paths, want 3", installed)
+	}
+
 	var out bytes.Buffer
 	fmt.Fprint(printer{&out}, "a\xff\x1b\\")
 	if got := out.String(); got != `a\xff\u{1b}\` {

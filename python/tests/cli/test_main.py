@@ -7,6 +7,8 @@ with the fetch layer's own environment (`CHTYPES_ARTIFACTS_URL`,
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import re
@@ -305,6 +307,28 @@ def test_a_retired_repository_exits_10_with_the_registry_message(tmp_path, monke
             assert len(requests) == 1, (argv, requests)
     finally:
         httpd.shutdown()
+
+
+@pytest.mark.parametrize("encoding", ["utf-8:strict", "ascii:strict"])
+def test_a_directory_alone_on_its_line_is_its_own_bytes(tmp_path, encoding) -> None:
+    """A byte that is not valid UTF-8 prints as it is, whatever the encoding of
+    the output; a line feed beside it is escaped."""
+    root = os.fsencode(tmp_path)
+    done = subprocess.run(
+        [sys.executable, "-m", "chtypes", "where", "--cache", root + b"/a\xff\xc3\xa9\nb"],
+        env={**os.environ, "PYTHONIOENCODING": encoding},
+        capture_output=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.startswith(root + b"/a\xff\xc3\xa9\\u{a}b"), done.stdout
+    assert done.stdout.endswith(b"\n") and done.stdout.count(b"\n") == 1, done.stdout
+
+
+def test_a_directory_prints_on_a_stream_that_takes_only_text(env, tmp_path) -> None:
+    with contextlib.redirect_stdout(io.StringIO()) as out:
+        code = cli.main(["where", "--cache", f"{tmp_path}/a\nb"])
+    assert (code, out.getvalue()) == (0, f"{tmp_path}/a\\u{{a}}b\n")
 
 
 def test_printed_text_holds_no_control_character(env, tmp_path, monkeypatch, capsys) -> None:

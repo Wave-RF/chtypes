@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 from collections.abc import Iterable, Sequence
@@ -78,8 +79,17 @@ def _print(line: str) -> None:
 
 
 def _print_dir(directory: object) -> None:
-    """A directory alone on its line, for a script to read."""
-    sys.stdout.write(f"{one_line(directory)}\n")
+    """A directory alone on its line, for a script to read: its own bytes,
+    whatever the encoding of the output. A stream that takes only text, such as
+    `io.StringIO`, gets the text."""
+    line = one_line(directory) + "\n"
+    binary = getattr(sys.stdout, "buffer", None)
+    if binary is None:
+        sys.stdout.write(line)
+        return
+    sys.stdout.flush()
+    binary.write(os.fsencode(line))
+    binary.flush()
 
 
 def _json_line(doc: object) -> str:
