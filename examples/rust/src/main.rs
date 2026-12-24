@@ -1574,7 +1574,9 @@ fn section18(lib: &Arc<Library>) {
 // ---------------------------------------------------------------------------
 // SECTIONS 19-21: The INSERT call (ABI v2)
 //
-// WHAT: `schema.insert` models one whole synchronous INSERT and returns the
+// WHAT: `schema.insert` models one whole INSERT, synchronous or, from 2.0's
+// library on, through the async insert queue, as the call's `async_insert`
+// says, and returns the
 // output rows in a format of your choice. Three checks, each against the
 // batch call as the reference: the insert's output is exactly the batch
 // export's passing rows (19); a Native output read back as a Native body

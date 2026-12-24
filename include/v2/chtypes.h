@@ -1581,14 +1581,15 @@ CHS_API chs_status chs_preview_row(
 
 /*
  * chs_preview_batch: Validates and coerces a whole body, which may hold many rows, and returns the
- * batch document, with the same declines as `chs_preview_row`. Row separation and the server's
- * error allowance are ClickHouse's own, and the document's `unconsumed` and `framing` say what the
- * reader skipped or left unread and how it framed the body. `filter`, when given, is evaluated over
- * each stored row in the same parse. When that filter's WHERE would read a setting this build's
- * filters do not honor, from the filter's own `settings`, the name joins the batch document's
- * top-level `unsupported_settings` and the batch is `unsupported` by `batch_outcome`'s step 2:
- * every row `unsupported`, filter rows `d`, and no export. The same call without the filter is
- * unchanged. `export_format` is `CHS_EXPORT_NONE` or a `chs_format` the build can write
+ * batch document, with the same declines as `chs_preview_row`. The verdict is a synchronous
+ * INSERT's, also when the settings name `async_insert = 1`. Row separation and the server's error
+ * allowance are ClickHouse's own, and the document's `unconsumed` and `framing` say what the reader
+ * skipped or left unread and how it framed the body. `filter`, when given, is evaluated over each
+ * stored row in the same parse. When that filter's WHERE would read a setting this build's filters
+ * do not honor, from the filter's own `settings`, the name joins the batch document's top-level
+ * `unsupported_settings` and the batch is `unsupported` by `batch_outcome`'s step 2: every row
+ * `unsupported`, filter rows `d`, and no export. The same call without the filter is unchanged.
+ * `export_format` is `CHS_EXPORT_NONE` or a `chs_format` the build can write
  * (`capabilities.export_formats`; this description defines `JSONCompactEachRow`, with `row_spans`,
  * and `Native`, with `row_positions`), and any other number is a decline of the call
  * (`export-format-not-serializable`); with an export that runs, `out_export` receives the accepted
@@ -1657,10 +1658,11 @@ CHS_API chs_status chs_preview_batch(
     chs_error **err);
 
 /*
- * chs_preview_insert: Models one synchronous INSERT of a whole body (the body as a producer sends
- * it, never a read of stored rows) and returns the `insert_result` document, with no per-row
- * documents. Inside the library the body is streamed as a server's INSERT streams it: the reader's
- * chunks of `max_insert_block_size` rows, squashed to `min_insert_block_size_rows` and
+ * chs_preview_insert: Models one INSERT of a whole body, synchronous or through the async insert
+ * queue, as the call's `async_insert` says. The body is as a producer sends it, never a read of
+ * stored rows. The call returns the `insert_result` document, with no per-row documents. Inside the
+ * library the body is streamed as a server's INSERT streams it: the reader's chunks of
+ * `max_insert_block_size` rows, squashed to `min_insert_block_size_rows` and
  * `min_insert_block_size_bytes`, then every per-block step, one server block at a time. Its inputs
  * are `chs_preview_batch`'s without `doc_flags`, with `output_format` in place of `export_format`
  * and `out_rows` in place of `out_export`, and `settings`, `columns` and `options`
