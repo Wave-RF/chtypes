@@ -257,13 +257,23 @@ def first_difference(want: str, have: str) -> str:
 
 def check(root: Path, major: int = 1) -> list[str]:
     try:
-        _, outs = build(root, major)
+        model, outs = build(root, major)
         want = expected_files(root, outs, major)
     except abimodel.ModelError as e:
         return e.problems
     except ProseError as e:
         return [str(e)]
     problems = []
+    # A build-time file is never committed, so nothing else would notice that it
+    # no longer renders: a stub's canned document without a member that is now
+    # required, for one.
+    for mod in discover(root, major):
+        fn = getattr(mod, "render_files", None)
+        if callable(fn):
+            try:
+                fn(model)
+            except ValueError as e:
+                problems.append(f"emit/{mod.__name__.rsplit('.', 1)[-1]}.py renders no build-time file: {e}")
     for path, text in sorted(want.items()):
         try:
             have = (root / path).read_text(encoding="utf-8")
@@ -1046,6 +1056,16 @@ def _selftest_v2() -> list[str]:
             "(r1) an input document that is not a JSON object",
             lambda w: _json_edit(w / abi, lambda d: d["inputs"]["filter_options"].update(schema={"type": "string"})),
             "inputs.filter_options.schema is not an object schema; (r1) an input document is a JSON object",
+        )
+
+        plant(
+            "a stub's canned document that leaves out a required member",
+            lambda w: _edit(
+                w / "scripts" / "abi-v1" / "emit" / "_stubshared.py",
+                '        "null_input": True,\n        "dup_dropped": False,\n        "null": False,\n',
+                '        "null_input": True,\n        "null": False,\n',
+            ),
+            "NULL_INPUT_DOCS['row'] fails documents.row.schema: [\"$.cols[0]: missing required 'dup_dropped'\"",
         )
 
         def fixed_purpose(w: Path) -> None:
