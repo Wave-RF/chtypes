@@ -2572,8 +2572,21 @@ def _selftest() -> int:
     exit_3("unknown-all-bad-unpublished", "a statement that does not verify is not excused before publication", "26.9 linux-amd64: omitted", "26.9: support unknown, and a read failed")
     exit_3("unknown-read-fails-unpublished", "a read that fails is not no build", "26.7: omitted, the line could not be resolved", "26.7: support unknown, and a read failed")
     exit_3("unknown-read-fails-published", "a read that fails, once published", "26.7: omitted, the line could not be resolved")
-    unknown = [ln for ln in results["unknown-no-build-published"].said.splitlines() if ln.startswith("support-v2: 26.7:")]
-    check(unknown and not any("unsupported" in ln for ln in unknown), "unknown with no build, once published: not called unsupported")
+
+    # "unsupported" may stand on the retired 26.9's own line and on no other: not on
+    # an unnamed line's own, and not on one that sums lines up.
+    def wrongly_unsupported(said: str) -> list[str]:
+        return [ln for ln in said.splitlines() if "unsupported" in ln and not ln.startswith("support-v2: 26.9:")]
+
+    said = results["unknown-no-build-published"].said
+    check(not wrongly_unsupported(said), "unknown with no build, once published: not called unsupported")
+    check("support-v2: 26.9: retired since" in said, "unknown with no build, once published: 26.9's own line is there to leave out")
+    for what, line in (
+        ("on a summary line", "support-v2: unsupported: 26.6, 26.7"),
+        ("on 26.7's own line", "support-v2: 26.7: support unknown, unsupported"),
+        ("on another unnamed line's own", "support-v2: 26.6: unsupported"),
+    ):
+        check(wrongly_unsupported(f"{said}\n{line}") == [line], f"an unnamed line called unsupported {what}: caught")
 
     for name in ("retired-with-build", "retired-with-bad-statement"):
         r = results[name]
