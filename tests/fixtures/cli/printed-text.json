@@ -1,0 +1,14 @@
+{
+  "schema": "chtypes.cli.printed-text/1",
+  "about": "Text from outside that a CLI prints, and how all four print it: a control character as \\u{…} with its number in hexadecimal, but a line feed and a tab as they are, and a backslash too. Each `text` is the last element of the cache directory given to `chtypes verify`, whose message names the directory.",
+  "cases": [
+    {"id": "escape-sequence", "text": "a\u001b[31mred\u001b[0mb", "printed": "a\\u{1b}[31mred\\u{1b}[0mb"},
+    {"id": "eight-bit-escape-sequence", "text": "a\u009b31mb", "printed": "a\\u{9b}31mb"},
+    {"id": "carriage-return", "text": "new\rold", "printed": "new\\u{d}old"},
+    {"id": "line-feed-and-tab", "text": "a\tb\nc", "printed": "a\tb\nc"},
+    {"id": "every-other-c0-control", "text": "\u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f", "printed": "\\u{1}\\u{2}\\u{3}\\u{4}\\u{5}\\u{6}\\u{7}\\u{8}\\u{b}\\u{c}\\u{d}\\u{e}\\u{f}\\u{10}\\u{11}\\u{12}\\u{13}\\u{14}\\u{15}\\u{16}\\u{17}\\u{18}\\u{19}\\u{1a}\\u{1b}\\u{1c}\\u{1d}\\u{1e}\\u{1f}"},
+    {"id": "delete-and-every-c1-control", "text": "\u007f\u0080\u0081\u0082\u0083\u0084\u0085\u0086\u0087\u0088\u0089\u008a\u008b\u008c\u008d\u008e\u008f\u0090\u0091\u0092\u0093\u0094\u0095\u0096\u0097\u0098\u0099\u009a\u009b\u009c\u009d\u009e\u009f", "printed": "\\u{7f}\\u{80}\\u{81}\\u{82}\\u{83}\\u{84}\\u{85}\\u{86}\\u{87}\\u{88}\\u{89}\\u{8a}\\u{8b}\\u{8c}\\u{8d}\\u{8e}\\u{8f}\\u{90}\\u{91}\\u{92}\\u{93}\\u{94}\\u{95}\\u{96}\\u{97}\\u{98}\\u{99}\\u{9a}\\u{9b}\\u{9c}\\u{9d}\\u{9e}\\u{9f}"},
+    {"id": "backslashes-stay", "text": "a\\x1b \\u{1b} \\n", "printed": "a\\x1b \\u{1b} \\n"},
+    {"id": "text-beyond-ascii", "text": "\u00a0\u00e9 \u65e5\u672c \ud83d\ude00", "printed": "\u00a0\u00e9 \u65e5\u672c \ud83d\ude00"}
+  ]
+}

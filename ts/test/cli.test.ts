@@ -5,12 +5,12 @@
  * does not own. Nothing here needs a library: a fetch that would need one is refused earlier.
  */
 
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { EXIT_OK, EXIT_USAGE, runCli } from '../src/cli.js';
+import { EXIT_OK, EXIT_USAGE, jsonLine, printed, runCli } from '../src/cli.js';
 import { ERROR_EXIT_CODES } from '../src/ocifetch/constants.gen.js';
 import { TEST_KEYS } from './support/fixture-keys.gen.js';
 import { listTags } from '../src/ocifetch/index.js';
@@ -328,5 +328,30 @@ describe('resolve and prune', () => {
     expect(listed.out).toContain('installed 26.7.15.5 ');
     expect(listed.out).toContain('installed 26.8.15.10 ');
     expect(await run('prune')).toMatchObject({ code: EXIT_OK, out: '' });
+  });
+});
+
+const PRINTED = path.resolve(import.meta.dirname, '../../tests/fixtures/cli/printed-text.json');
+describe.skipIf(!existsSync(PRINTED) && process.env.CHTYPES_REQUIRE_FIXTURES !== '1')('text from outside', () => {
+  it('prints with its control characters escaped, the same in all four CLIs; a directory alone on its line is the directory', async () => {
+    const data = JSON.parse(readFileSync(PRINTED, 'utf8')) as { schema: string; cases: { id: string; text: string; printed: string }[] };
+    expect(data.schema).toBe('chtypes.cli.printed-text/1');
+    expect(data.cases.length).toBeGreaterThanOrEqual(8);
+    for (const c of data.cases) {
+      const given = `${tmp}/${c.text}`;
+      const want = `${tmp}/${c.printed}`;
+      const plain = await run('verify', '--cache', given);
+      expect(plain.code, c.id).toBe(EXIT_OK);
+      expect(plain.err, c.id).toContain(`verified 0 builds under ${want}\n`);
+      const strict = await run('verify', '--strict', '--cache', given);
+      expect(strict.code, c.id).toBe(1);
+      expect(strict.err, c.id).toContain(`no build is installed under ${want}`);
+      const where = await run('where', '--cache', given);
+      expect(where.out.startsWith(given), c.id).toBe(true);
+      const line = jsonLine([c.text]);
+      expect(line, c.id).not.toMatch(/\p{Cc}/u);
+      expect(JSON.parse(line), c.id).toEqual([c.text]);
+    }
+    expect(printed('a\ud800\u001b\\')).toBe('a\\u{d800}\\u{1b}\\');
   });
 });

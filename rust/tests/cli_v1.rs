@@ -563,3 +563,49 @@ fn fetch_all_offline_is_every_installed_line() {
     assert_eq!(code, untrusted, "{err}");
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// Text from outside prints with its control characters escaped, the same in
+/// all four CLIs (`tests/fixtures/cli/printed-text.json`); a directory alone on
+/// its line is the directory.
+#[test]
+fn printed_text_holds_no_control_character() {
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/cli/printed-text.json");
+    let Ok(bytes) = std::fs::read(&fixture) else {
+        assert!(
+            std::env::var("CHTYPES_REQUIRE_FIXTURES").as_deref() != Ok("1"),
+            "CHTYPES_REQUIRE_FIXTURES=1 and {} is absent",
+            fixture.display()
+        );
+        eprintln!(
+            "SKIP: the shared cases are not in this tree ({})",
+            fixture.display()
+        );
+        return;
+    };
+    let data: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(data["schema"], "chtypes.cli.printed-text/1");
+    let cases = data["cases"].as_array().unwrap();
+    assert!(cases.len() >= 8);
+    let root = scratch("printed").display().to_string();
+    for c in cases {
+        let id = &c["id"];
+        let given = format!("{root}/{}", c["text"].as_str().unwrap());
+        let want = format!("{root}/{}", c["printed"].as_str().unwrap());
+        let (code, _, err) = run(&["verify", "--cache", &given]);
+        assert_eq!(code, 0, "{id}: {err}");
+        assert!(
+            err.contains(&format!("verified 0 builds under {want}/{DEV}\n")),
+            "{id}: {err:?}"
+        );
+        let (code, _, err) = run(&["verify", "--strict", "--cache", &given]);
+        assert_eq!(code, 1, "{id}: {err}");
+        assert!(
+            err.contains(&format!("no build is installed under {want}")),
+            "{id}: {err:?}"
+        );
+        let (code, out, _) = run(&["where", "--cache", &given]);
+        assert_eq!((code, out), (0, format!("{given}/{DEV}\n")), "{id}");
+    }
+    std::fs::remove_dir_all(&root).unwrap();
+}

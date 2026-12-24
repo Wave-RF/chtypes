@@ -67,9 +67,41 @@ _EXIT_FALLBACK = C.ERROR_EXIT_CODES[CODE_ARTIFACT_CORRUPT]
 _EXIT_INTERRUPTED = 130
 
 
+# A control character other than a line feed and a tab, and a surrogate, which is
+# how a str holds a byte that is not text.
+_NOT_PRINTED = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff]")
+
+
+def _printed(text: str) -> str:
+    """`text` for people: a control character as `\\u{...}` and a byte that is not
+    valid UTF-8 as `\\xNN`, so that a name or a message from outside cannot drive
+    a terminal. A line feed, a tab and a backslash print as they are."""
+
+    def escape(match: re.Match[str]) -> str:
+        code = ord(match[0])
+        return f"\\x{code - 0xDC00:02x}" if 0xDC80 <= code <= 0xDCFF else f"\\u{{{code:x}}}"
+
+    return _NOT_PRINTED.sub(escape, text)
+
+
 def _say(line: str) -> None:
-    sys.stderr.write(line + "\n")
+    sys.stderr.write(_printed(line) + "\n")
     sys.stderr.flush()
+
+
+def _print(line: str) -> None:
+    sys.stdout.write(_printed(line) + "\n")
+
+
+def _print_dir(directory: object) -> None:
+    """A directory alone on its line, as it is: a script opens what it reads
+    there, and the caller gave the cache's root."""
+    sys.stdout.write(f"{directory}\n")
+
+
+def _json_line(doc: object) -> str:
+    """One line of JSON. json.dumps writes U+007F as it is, so it is escaped here."""
+    return json.dumps(doc, separators=(",", ":")).replace("\x7f", "\\u007f")
 
 
 class _Parser(argparse.ArgumentParser):
@@ -378,7 +410,7 @@ def _cmd_fetch(args: argparse.Namespace) -> int:
             _say(f"chtypes: warning: {warning}")
         state = "already installed" if resolved.already_installed else "installed"
         _say(f"chtypes: {request.spelling} -> {resolved.version} ({resolved.platform}) {state}")
-        sys.stdout.write(f"{resolved.dir}\n")
+        _print_dir(resolved.dir)
     sys.stdout.flush()
     if not_used is not None:
         _say(f"chtypes: {not_used.code}")
@@ -437,12 +469,12 @@ def _cmd_list(args: argparse.Namespace) -> int:
     options = _options(args)
     installed = fetch_layer.list_installed(options)
     for r in sorted(installed, key=lambda r: (r.version, r.platform)):
-        sys.stdout.write(f"installed {r.version} {r.platform} {r.dir}\n")
+        _print(f"installed {r.version} {r.platform} {r.dir}")
     sys.stdout.flush()
     _say_notes(options)
     if not options.resolved_offline():
         for tag in _published_tags(options):
-            sys.stdout.write(f"published {tag} support unknown\n")
+            _print(f"published {tag} support unknown")
     sys.stdout.flush()
     return EXIT_OK
 
@@ -454,9 +486,9 @@ def _cmd_where(args: argparse.Namespace) -> int:
         probe_roots(search_roots(options.cache_dir, options.system_dirs), strict=True)
     if args.all:
         for directory in search_roots(options.cache_dir, options.system_dirs):
-            sys.stdout.write(f"{directory}\n")
+            _print_dir(directory)
         return EXIT_OK
-    sys.stdout.write(f"{resolve_cache_root(args.cache)}\n")
+    _print_dir(resolve_cache_root(args.cache))
     return EXIT_OK
 
 
@@ -471,10 +503,10 @@ def _cmd_resolve(args: argparse.Namespace) -> int:
             {"platform": r.platform, "version": r.version, "build": r.build, "manifest": r.manifest}
             for r in rows
         ]
-        sys.stdout.write(json.dumps(doc, separators=(",", ":")) + "\n")
+        _print(_json_line(doc))
     else:
         for r in rows:
-            sys.stdout.write(f"resolved {r.version} {r.platform} {r.build} {r.manifest}\n")
+            _print(f"resolved {r.version} {r.platform} {r.build} {r.manifest}")
     sys.stdout.flush()
     return EXIT_OK
 
@@ -493,7 +525,7 @@ def _cmd_prune(args: argparse.Namespace) -> int:
         else:
             removed += 1
             word = "would-prune" if args.dry_run else "pruned"
-        sys.stdout.write(f"{word} {r.version} {r.platform} {r.dir}\n")
+        _print(f"{word} {r.version} {r.platform} {r.dir}")
     sys.stdout.flush()
     _say_notes(options)
     root = resolve_cache_root(args.cache)

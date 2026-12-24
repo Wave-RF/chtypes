@@ -305,3 +305,25 @@ def test_a_retired_repository_exits_10_with_the_registry_message(tmp_path, monke
             assert len(requests) == 1, (argv, requests)
     finally:
         httpd.shutdown()
+
+
+def test_printed_text_holds_no_control_character(env, tmp_path, monkeypatch, capsys) -> None:
+    """Text from outside prints with its control characters escaped, the same in
+    all four CLIs; a directory alone on its line is the directory."""
+    fixture = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "cli"
+    if not fixture.exists() and os.environ.get("CHTYPES_REQUIRE_FIXTURES") != "1":
+        pytest.skip(f"the shared cases are not in this tree ({fixture})")
+    data = json.loads((fixture / "printed-text.json").read_text(encoding="utf-8"))
+    assert data["schema"] == "chtypes.cli.printed-text/1" and len(data["cases"]) >= 8
+    for case in data["cases"]:
+        given, want = f"{tmp_path}/{case['text']}", f"{tmp_path}/{case['printed']}"
+        code, _, err = run(capsys, "verify", "--cache", given)
+        assert code == 0 and f"verified 0 builds under {want}\n" in err, (case["id"], err)
+        code, _, err = run(capsys, "verify", "--strict", "--cache", given)
+        assert code == 1 and f"no build is installed under {want}" in err, (case["id"], err)
+        code, out, _ = run(capsys, "where", "--cache", given)
+        assert code == 0 and out.startswith(given), (case["id"], out)
+        line = cli._json_line([case["text"]])
+        assert not cli._NOT_PRINTED.search(line) and json.loads(line) == [case["text"]], case["id"]
+    # How a str holds the byte 0xff, and half a surrogate pair.
+    assert cli._printed("a\udcff\x1b\\\ud800") == "a\\xff\\u{1b}\\\\u{d800}"

@@ -3,12 +3,15 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/wave-rf/chtypes/go/v2/internal/ocifetch"
 )
@@ -299,6 +302,49 @@ func TestVerifyOfNothingSaysSo(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(zeroX, "oci-layout")); err == nil {
 		t.Errorf("a read-only command wrote %s", filepath.Join(zeroX, "oci-layout"))
+	}
+}
+
+// Text from outside prints with its control characters escaped, the same in all
+// four CLIs (tests/fixtures/cli/printed-text.json); a directory alone on its
+// line is the directory.
+func TestPrintedTextHoldsNoControlCharacter(t *testing.T) {
+	var f struct {
+		Schema string
+		Cases  []struct{ ID, Text, Printed string }
+	}
+	path := filepath.Join("..", "..", "..", "tests", "fixtures", "cli", "printed-text.json")
+	if _, err := os.Stat(path); err != nil && os.Getenv("CHTYPES_REQUIRE_FIXTURES") != "1" {
+		t.Skipf("SKIPPED: the shared cases are not beside this checkout (%v)", err)
+	}
+	if err := json.Unmarshal(mustRead(t, path), &f); err != nil {
+		t.Fatal(err)
+	}
+	if f.Schema != "chtypes.cli.printed-text/1" || len(f.Cases) < 8 {
+		t.Fatalf("not the cases this test was written for: %q, %d", f.Schema, len(f.Cases))
+	}
+	root := t.TempDir()
+	for _, c := range f.Cases {
+		dir, want := filepath.Join(root, c.Text), filepath.Join(root, c.Printed)
+		if code, _, errText := runCLI(t, nil, "verify", "--cache", dir); code != 0 || !strings.Contains(errText, "verified 0 builds under "+want+"\n") {
+			t.Errorf("%s: verify = %d %q, want it to name %q", c.ID, code, errText, want)
+		}
+		if code, _, errText := runCLI(t, nil, "verify", "--strict", "--cache", dir); code != 1 || !strings.Contains(errText, "no build is installed under "+want) {
+			t.Errorf("%s: verify --strict = %d %q, want it to name %q", c.ID, code, errText, want)
+		}
+		if code, out, _ := runCLI(t, nil, "where", "--cache", dir); code != 0 || !strings.HasPrefix(out, dir) {
+			t.Errorf("%s: where = %d %q, want %q", c.ID, code, out, dir)
+		}
+		line, err := jsonLine([]string{c.Text})
+		var back []string
+		if err != nil || strings.ContainsFunc(line, unicode.IsControl) || json.Unmarshal([]byte(line), &back) != nil || len(back) != 1 || back[0] != c.Text {
+			t.Errorf("%s: jsonLine = %q, %v", c.ID, line, err)
+		}
+	}
+	var out bytes.Buffer
+	fmt.Fprint(printed{&out}, "a\xff\x1b\\")
+	if got := out.String(); got != `a\xff\u{1b}\` {
+		t.Errorf("bytes that are not text print as %q", got)
 	}
 }
 
