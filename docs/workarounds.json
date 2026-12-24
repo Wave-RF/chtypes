@@ -1767,34 +1767,6 @@
       ]
     },
     {
-      "id": "nested-has",
-      "place": "nested-unflattened",
-      "kind": "where",
-      "quotes": [
-        "`has(n.a, 1)` asks the same question"
-      ],
-      "table": "CREATE TABLE t (id UInt32, n Nested(a UInt8)) ENGINE = MergeTree ORDER BY id",
-      "rows": [
-        "{\"id\":1,\"n\":[{\"a\":1}]}",
-        "{\"id\":2,\"n\":[{\"a\":2},{\"a\":1}]}",
-        "{\"id\":3,\"n\":[]}"
-      ],
-      "filter": "has(n.a, 1)",
-      "create_settings": {
-        "flatten_nested": "0"
-      },
-      "expect": {
-        "server": "ttf",
-        "library": "ttf"
-      },
-      "same": [
-        [
-          "server",
-          "library"
-        ]
-      ]
-    },
-    {
       "id": "nested-first",
       "place": "nested-unflattened",
       "kind": "where",
@@ -1843,34 +1815,6 @@
       "expect": {
         "server": "tff",
         "library": "tff"
-      },
-      "same": [
-        [
-          "server",
-          "library"
-        ]
-      ]
-    },
-    {
-      "id": "nested-has-on-the-lambda-paragraph",
-      "place": "lambda",
-      "kind": "where",
-      "quotes": [
-        "`has(n.a, 1)`"
-      ],
-      "table": "CREATE TABLE t (id UInt32, n Nested(a UInt8)) ENGINE = MergeTree ORDER BY id",
-      "rows": [
-        "{\"id\":1,\"n\":[{\"a\":1}]}",
-        "{\"id\":2,\"n\":[{\"a\":2},{\"a\":1}]}",
-        "{\"id\":3,\"n\":[]}"
-      ],
-      "filter": "has(n.a, 1)",
-      "create_settings": {
-        "flatten_nested": "0"
-      },
-      "expect": {
-        "server": "ttf",
-        "library": "ttf"
       },
       "same": [
         [
@@ -1936,29 +1880,277 @@
       ]
     },
     {
-      "id": "nested-has-string",
+      "id": "nested-lambda-position",
       "place": "nested-unflattened",
       "kind": "where",
       "quotes": [
-        "For a numeric or `String` element"
+        "use the same two forms",
+        "`arrayExists(x -> x.1 = 1, n)`"
       ],
-      "table": "CREATE TABLE t (id UInt32, n Nested(a String)) ENGINE = MergeTree ORDER BY id",
+      "table": "CREATE TABLE t (id UInt32, n Nested(a UInt8)) ENGINE = MergeTree ORDER BY id",
       "rows": [
-        "{\"id\":1,\"n\":[{\"a\":\"x\"}]}",
-        "{\"id\":2,\"n\":[{\"a\":\"y\"}]}"
+        "{\"id\":1,\"n\":[{\"a\":1}]}",
+        "{\"id\":2,\"n\":[{\"a\":2},{\"a\":1}]}",
+        "{\"id\":3,\"n\":[]}"
       ],
-      "filter": "has(n.a, 'x')",
+      "filter": "arrayExists(x -> x.a = 1, n)",
+      "rewrite": "arrayExists(x -> x.1 = 1, n)",
+      "create_settings": {
+        "flatten_nested": "0"
+      },
+      "expect": {
+        "server": "ttf",
+        "library": "refused 47",
+        "rewrite_server": "ttf",
+        "rewrite_library": "ttf"
+      },
+      "same": [
+        [
+          "server",
+          "rewrite_server"
+        ],
+        [
+          "server",
+          "rewrite_library"
+        ]
+      ]
+    },
+    {
+      "id": "nested-lambda-tupleelement",
+      "place": "nested-unflattened",
+      "kind": "where",
+      "quotes": [
+        "`arrayExists(x -> tupleElement(x, 'a') = 1, n)`"
+      ],
+      "table": "CREATE TABLE t (id UInt32, n Nested(a UInt8)) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"n\":[{\"a\":1}]}",
+        "{\"id\":2,\"n\":[{\"a\":2},{\"a\":1}]}",
+        "{\"id\":3,\"n\":[]}"
+      ],
+      "filter": "arrayExists(x -> x.a = 1, n)",
+      "rewrite": "arrayExists(x -> tupleElement(x, 'a') = 1, n)",
+      "create_settings": {
+        "flatten_nested": "0"
+      },
+      "expect": {
+        "server": "ttf",
+        "library": "refused 47",
+        "rewrite_server": "ttf",
+        "rewrite_library": "ttf"
+      },
+      "same": [
+        [
+          "server",
+          "rewrite_server"
+        ],
+        [
+          "server",
+          "rewrite_library"
+        ]
+      ]
+    },
+    {
+      "id": "nested-position-negative",
+      "place": "nested-unflattened",
+      "kind": "where",
+      "quotes": [
+        "use the same two forms"
+      ],
+      "table": "CREATE TABLE t (id UInt32, n Nested(a UInt64)) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"n\":[{\"a\":\"18446744073709551615\"}]}",
+        "{\"id\":2,\"n\":[{\"a\":\"1\"}]}"
+      ],
+      "filter": "arrayExists(x -> x.a = -1, n)",
+      "rewrite": "arrayExists(x -> x.1 = -1, n)",
+      "create_settings": {
+        "flatten_nested": "0"
+      },
+      "expect": {
+        "server": "ff",
+        "library": "refused 47",
+        "rewrite_server": "ff",
+        "rewrite_library": "ff"
+      },
+      "same": [
+        [
+          "server",
+          "rewrite_server"
+        ],
+        [
+          "server",
+          "rewrite_library"
+        ]
+      ]
+    },
+    {
+      "id": "nested-tupleelement-negative",
+      "place": "nested-unflattened",
+      "kind": "where",
+      "quotes": [
+        "use the same two forms"
+      ],
+      "table": "CREATE TABLE t (id UInt32, n Nested(a UInt64)) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"n\":[{\"a\":\"18446744073709551615\"}]}",
+        "{\"id\":2,\"n\":[{\"a\":\"1\"}]}"
+      ],
+      "filter": "arrayExists(x -> x.a = -1, n)",
+      "rewrite": "arrayExists(x -> tupleElement(x, 'a') = -1, n)",
+      "create_settings": {
+        "flatten_nested": "0"
+      },
+      "expect": {
+        "server": "ff",
+        "library": "refused 47",
+        "rewrite_server": "ff",
+        "rewrite_library": "ff"
+      },
+      "same": [
+        [
+          "server",
+          "rewrite_server"
+        ],
+        [
+          "server",
+          "rewrite_library"
+        ]
+      ]
+    },
+    {
+      "id": "nested-position-null",
+      "place": "nested-unflattened",
+      "kind": "where",
+      "quotes": [
+        "use the same two forms"
+      ],
+      "table": "CREATE TABLE t (id UInt32, n Nested(a Nullable(UInt8))) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"n\":[{\"a\":null}]}",
+        "{\"id\":2,\"n\":[{\"a\":1}]}"
+      ],
+      "filter": "arrayExists(x -> x.a = NULL, n)",
+      "rewrite": "arrayExists(x -> x.1 = NULL, n)",
+      "create_settings": {
+        "flatten_nested": "0"
+      },
+      "expect": {
+        "server": "ff",
+        "library": "refused 47",
+        "rewrite_server": "ff",
+        "rewrite_library": "ff"
+      },
+      "same": [
+        [
+          "server",
+          "rewrite_server"
+        ],
+        [
+          "server",
+          "rewrite_library"
+        ]
+      ]
+    },
+    {
+      "id": "nested-tupleelement-null",
+      "place": "nested-unflattened",
+      "kind": "where",
+      "quotes": [
+        "use the same two forms"
+      ],
+      "table": "CREATE TABLE t (id UInt32, n Nested(a Nullable(UInt8))) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"n\":[{\"a\":null}]}",
+        "{\"id\":2,\"n\":[{\"a\":1}]}"
+      ],
+      "filter": "arrayExists(x -> x.a = NULL, n)",
+      "rewrite": "arrayExists(x -> tupleElement(x, 'a') = NULL, n)",
+      "create_settings": {
+        "flatten_nested": "0"
+      },
+      "expect": {
+        "server": "ff",
+        "library": "refused 47",
+        "rewrite_server": "ff",
+        "rewrite_library": "ff"
+      },
+      "same": [
+        [
+          "server",
+          "rewrite_server"
+        ],
+        [
+          "server",
+          "rewrite_library"
+        ]
+      ]
+    },
+    {
+      "id": "nested-position-decimal",
+      "place": "nested-unflattened",
+      "kind": "where",
+      "quotes": [
+        "use the same two forms"
+      ],
+      "table": "CREATE TABLE t (id UInt32, n Nested(a Decimal(9, 2))) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"n\":[{\"a\":\"1.23\"}]}",
+        "{\"id\":2,\"n\":[{\"a\":\"2\"}]}"
+      ],
+      "filter": "arrayExists(x -> x.a = 1.23, n)",
+      "rewrite": "arrayExists(x -> x.1 = 1.23, n)",
       "create_settings": {
         "flatten_nested": "0"
       },
       "expect": {
         "server": "tf",
-        "library": "tf"
+        "library": "refused 47",
+        "rewrite_server": "tf",
+        "rewrite_library": "tf"
       },
       "same": [
         [
           "server",
-          "library"
+          "rewrite_server"
+        ],
+        [
+          "server",
+          "rewrite_library"
+        ]
+      ]
+    },
+    {
+      "id": "nested-tupleelement-decimal",
+      "place": "nested-unflattened",
+      "kind": "where",
+      "quotes": [
+        "use the same two forms"
+      ],
+      "table": "CREATE TABLE t (id UInt32, n Nested(a Decimal(9, 2))) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"n\":[{\"a\":\"1.23\"}]}",
+        "{\"id\":2,\"n\":[{\"a\":\"2\"}]}"
+      ],
+      "filter": "arrayExists(x -> x.a = 1.23, n)",
+      "rewrite": "arrayExists(x -> tupleElement(x, 'a') = 1.23, n)",
+      "create_settings": {
+        "flatten_nested": "0"
+      },
+      "expect": {
+        "server": "tf",
+        "library": "refused 47",
+        "rewrite_server": "tf",
+        "rewrite_library": "tf"
+      },
+      "same": [
+        [
+          "server",
+          "rewrite_server"
+        ],
+        [
+          "server",
+          "rewrite_library"
         ]
       ]
     },
