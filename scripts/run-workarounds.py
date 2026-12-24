@@ -249,9 +249,10 @@ def kind_insert(env, case):
     return seen
 
 
-def server_rows(env):
+def server_rows(env, where=None):
+    """The table's rows, or those a `WHERE` of `where` finds."""
     out = env.sql(
-        "SELECT * FROM t ORDER BY all FORMAT JSONCompactEachRow",
+        f"SELECT * FROM t{f' WHERE {where}' if where else ''} ORDER BY all FORMAT JSONCompactEachRow",
         settings={"output_format_json_quote_denormals": "1", "output_format_json_quote_64bit_integers": "0"},
     )
     if isinstance(out, int):
@@ -274,13 +275,13 @@ def stored_server(env, case, body, settings):
     env.create(case)
     named = f" ({', '.join(case['columns'])})" if "columns" in case else ""
     out = env.sql(f"INSERT INTO t{named} FORMAT {case.get('format', 'JSONEachRow')}", body, settings)
-    return out if out != "" else server_rows(env)
+    return out if out != "" else server_rows(env, case.get("filter"))
 
 
 def stored_library(env, case, body, settings):
     """What the library says: a batch preview's rows, or one row's (`call`: row),
     or of `chs_preview_insert` only the outcome (`call`: insert) or the rows it
-    outputs (`call`: insert-rows)."""
+    outputs (`call`: insert-rows), through the case's row `filter` if it has one."""
     form = fmt(env, case.get("format", "JSONEachRow"))
     try:
         kw = {}
@@ -298,6 +299,8 @@ def stored_library(env, case, body, settings):
         return "accepted" if r.outcome == "accepted" else outcome(env, r)
     if case.get("call") == "insert-rows":
         out = env.chtypes.Format.JSON_COMPACT_EACH_ROW
+        if "filter" in case:
+            named["row_filter"] = schema.compile_filter(case["filter"])
         r = schema.insert(form, body, out, settings=settings, **named)
         if r.outcome != "accepted":
             return outcome(env, r)

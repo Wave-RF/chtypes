@@ -4054,7 +4054,7 @@
       "place": "guarded-default",
       "kind": "stored",
       "quotes": [
-        "a server stores the value you wrote"
+        "a server stores what you wrote"
       ],
       "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT if(k = 0, 0, intDiv(1, k))) ENGINE = MergeTree ORDER BY tuple()",
       "rows": [
@@ -4317,7 +4317,7 @@
       "kind": "stored",
       "quotes": [
         "`SummingMergeTree`",
-        "a server stores no row whose summed columns are all zero"
+        "a `SummingMergeTree` table stores no row whose summed columns are all zero"
       ],
       "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT if(k = 0, 0, intDiv(1, k))) ENGINE = SummingMergeTree ORDER BY tuple()",
       "rows": [
@@ -4760,6 +4760,355 @@
           "library"
         ]
       ]
+    },
+    {
+      "id": "guard-merge-replacing",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "share a sorting key",
+        "`ReplacingMergeTree`"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT k = 0 OR intDiv(1, k) > 0) ENGINE = ReplacingMergeTree ORDER BY k",
+      "rows": [
+        "{\"k\":0}",
+        "{\"k\":0}"
+      ],
+      "call": "insert-rows",
+      "expect": {
+        "server": [
+          [
+            0,
+            1
+          ]
+        ],
+        "library": [
+          [
+            0,
+            1
+          ],
+          [
+            0,
+            1
+          ]
+        ]
+      },
+      "same": []
+    },
+    {
+      "id": "guard-merge-aggregating",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "share a sorting key",
+        "`AggregatingMergeTree`"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT k = 0 OR intDiv(1, k) > 0) ENGINE = AggregatingMergeTree ORDER BY k",
+      "rows": [
+        "{\"k\":0}",
+        "{\"k\":0}"
+      ],
+      "call": "insert-rows",
+      "expect": {
+        "server": [
+          [
+            0,
+            1
+          ]
+        ],
+        "library": [
+          [
+            0,
+            1
+          ],
+          [
+            0,
+            1
+          ]
+        ]
+      },
+      "same": []
+    },
+    {
+      "id": "guard-merge-summing",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "share a sorting key",
+        "or other sums"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT k = 0 OR intDiv(1, k) > 0) ENGINE = SummingMergeTree ORDER BY k",
+      "rows": [
+        "{\"k\":0}",
+        "{\"k\":0}"
+      ],
+      "call": "insert-rows",
+      "expect": {
+        "server": [
+          [
+            0,
+            2
+          ]
+        ],
+        "library": [
+          [
+            0,
+            1
+          ],
+          [
+            0,
+            1
+          ]
+        ]
+      },
+      "same": []
+    },
+    {
+      "id": "guard-merge-collapsing",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "share a sorting key",
+        "`CollapsingMergeTree`"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT k = 0 OR intDiv(1, k) > 0, sign Int8 DEFAULT 1) ENGINE = CollapsingMergeTree(sign) ORDER BY k",
+      "rows": [
+        "{\"k\":0}",
+        "{\"k\":0}"
+      ],
+      "call": "insert-rows",
+      "expect": {
+        "server": [
+          [
+            0,
+            1,
+            1
+          ]
+        ],
+        "library": [
+          [
+            0,
+            1,
+            1
+          ],
+          [
+            0,
+            1,
+            1
+          ]
+        ]
+      },
+      "same": []
+    },
+    {
+      "id": "guard-merge-versionedcollapsing",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "share a sorting key",
+        "`VersionedCollapsingMergeTree`"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT k = 0 OR intDiv(1, k) > 0, sign Int8, ver UInt8) ENGINE = VersionedCollapsingMergeTree(sign, ver) ORDER BY k",
+      "rows": [
+        "{\"k\":0,\"sign\":1}",
+        "{\"k\":0,\"sign\":-1}"
+      ],
+      "call": "insert-rows",
+      "expect": {
+        "server": [],
+        "library": [
+          [
+            0,
+            1,
+            -1,
+            0
+          ],
+          [
+            0,
+            1,
+            1,
+            0
+          ]
+        ]
+      },
+      "same": []
+    },
+    {
+      "id": "guard-merge-distinct-keys",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "Rows with distinct keys agree"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT k = 0 OR intDiv(1, k) > 0) ENGINE = SummingMergeTree ORDER BY k",
+      "rows": [
+        "{\"k\":0}",
+        "{\"k\":1}"
+      ],
+      "call": "insert-rows",
+      "expect": {
+        "server": [
+          [
+            0,
+            1
+          ],
+          [
+            1,
+            1
+          ]
+        ],
+        "library": [
+          [
+            0,
+            1
+          ],
+          [
+            1,
+            1
+          ]
+        ]
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "guard-merge-off",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "`optimize_on_insert=0`"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT k = 0 OR intDiv(1, k) > 0) ENGINE = SummingMergeTree ORDER BY k",
+      "rows": [
+        "{\"k\":0}",
+        "{\"k\":0}"
+      ],
+      "call": "insert-rows",
+      "settings": {
+        "optimize_on_insert": "0"
+      },
+      "expect": {
+        "server": [
+          [
+            0,
+            1
+          ],
+          [
+            0,
+            1
+          ]
+        ],
+        "library": [
+          [
+            0,
+            1
+          ],
+          [
+            0,
+            1
+          ]
+        ]
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "guard-merge-off-all-zero",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "`optimize_on_insert=0`"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT if(k = 0, 0, intDiv(1, k))) ENGINE = SummingMergeTree ORDER BY k",
+      "rows": [
+        "{\"k\":0}"
+      ],
+      "call": "insert-rows",
+      "settings": {
+        "optimize_on_insert": "0"
+      },
+      "expect": {
+        "server": [
+          [
+            0,
+            0
+          ]
+        ],
+        "library": [
+          [
+            0,
+            0
+          ]
+        ]
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "guard-merge-filter-passes-gone",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "it judges the rows before the merge"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT k = 0 OR intDiv(1, k) > 0) ENGINE = SummingMergeTree ORDER BY k",
+      "rows": [
+        "{\"k\":0}",
+        "{\"k\":0}"
+      ],
+      "call": "insert-rows",
+      "filter": "x = 1",
+      "expect": {
+        "server": [],
+        "library": [
+          [
+            0,
+            1
+          ],
+          [
+            0,
+            1
+          ]
+        ]
+      },
+      "same": []
+    },
+    {
+      "id": "guard-merge-filter-misses-sum",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "it judges the rows before the merge"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT k = 0 OR intDiv(1, k) > 0) ENGINE = SummingMergeTree ORDER BY k",
+      "rows": [
+        "{\"k\":0}",
+        "{\"k\":0}"
+      ],
+      "call": "insert-rows",
+      "filter": "x = 2",
+      "expect": {
+        "server": [
+          [
+            0,
+            2
+          ]
+        ],
+        "library": []
+      },
+      "same": []
     },
     {
       "id": "context-passed-in",
