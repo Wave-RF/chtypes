@@ -14,7 +14,8 @@ against its signed per-line document (public issue #438).
     uv run scripts/support-v2/gen.py --selftest       prove every rule below on a fixture registry
 
 THE PAGE holds only what the SDK owns: languages, SDK to ABI, platforms, the rule
-that decides a line's support, and the link to the per-line page. That page is the
+that decides a line's support, a table of the lines written here by hand
+(SUPPORTED_LINES, NOT_YET_LINES), and the link to the per-line page. That page is the
 artifact producer's: its publish job renders it and serves it at
 `<channel base>/support-matrix.md`, so a publish opens no pull request here. The
 page here depends on nothing the registry says, and the same tree gives the same
@@ -238,6 +239,11 @@ def _speak(channel: _channel.Channel) -> Callable[[], None]:
 
 
 PAGE = ROOT / "docs" / "support-v2.md"
+# The page's table of lines, by hand: the lines chtypes supports, and the ones
+# upstream supports that have no build yet. Move a line from the second to the
+# first in the change that adds it to lines.json.
+SUPPORTED_LINES = ("26.3", "26.8", "26.10")
+NOT_YET_LINES = ("26.11", "26.12")
 LINES_JSON = ROOT / "spec" / "abi-v2" / "where-settings" / "lines.json"
 
 
@@ -954,9 +960,9 @@ def render(ctx: Context) -> str:
         "",
         "Three independent axes, and a combination works only if all three do: the "
         "**language** you call from, the **platform** you run on, and the **ClickHouse line** "
-        "you want answers for. This page states the two the SDK owns and the rule for the "
-        f"third; the lines themselves are on the [per-line support page]({ctx.matrix_url}), "
-        "published with the builds. Where something is not known it is **support unknown**, "
+        "you want answers for. This page states all three; the builds of each line are on "
+        f"the [per-line support page]({ctx.matrix_url}), "
+        "published with them. Where something is not known it is **support unknown**, "
         "which is not the same as unsupported.",
         "",
         "## Languages",
@@ -999,11 +1005,18 @@ def render(ctx: Context) -> str:
         "## ClickHouse lines",
         "",
         "One library per ClickHouse line, each carrying that release's own C++. **A line is "
-        "supported exactly while upstream's "
+        "supported while upstream's "
         "[`SECURITY.md`](https://github.com/ClickHouse/ClickHouse/blob/master/SECURITY.md) "
-        "lists it.** A line upstream no longer lists is retired: its published builds stay "
+        "lists it and chtypes publishes a build for it.** A new upstream line is supported "
+        "once chtypes publishes a build for it. A line upstream no longer lists is retired: its published builds stay "
         "served, and they are unsupported. A line the channel's signed per-line document does "
         "not name is support unknown.",
+        "",
+        *_table(
+            ["ClickHouse line", "Status"],
+            [[f"`{x}`", "supported"] for x in SUPPORTED_LINES]
+            + [[f"`{x}`", "not yet supported: no build"] for x in NOT_YET_LINES],
+        ),
         "",
         "The artifact producer's publish job renders the full per-line page and serves it "
         f"with the builds, at <{ctx.matrix_url}>. A 404 there means this channel has not "
