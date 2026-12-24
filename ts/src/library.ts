@@ -115,8 +115,8 @@ export class Library {
    * or a setting the server's SET check refuses, is the library's own refusal (a
    * `SchemaError` carrying ClickHouse's code); a malformed profile is a
    * `UsageError`; a build that will not describe the profile declines it (an
-   * `UnsupportedError`). The binding checks none of it first. No server option is
-   * defined yet, so the options document is empty.
+   * `UnsupportedError`). The binding checks none of it first. The call takes the
+   * profile alone: it has no options document.
    */
   newServer(profile: ServerProfile): Server {
     return new Server(this.#calls.serverCreate(encodeServerProfile(profile)));
