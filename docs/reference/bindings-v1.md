@@ -494,7 +494,7 @@ The batch-level `transformed` list is the library's; the binding neither stamps 
 
 ### Generated defaults: insert the library's output, not your input
 
-A column whose DEFAULT calls one of the random or UUID generators this build admits (`rand`, `generateUUIDv4` and the rest; the build lists the feature as `default_generators` in `capabilities.features`) has its value drawn by the library, with ClickHouse's own vendored function, when the input does not supply the column. The column's entry says so: `Value.source` is `default_generated` (`SourceDefaultGenerated`, `Source.DEFAULT_GENERATED`, `Source.DefaultGenerated`, `source::DEFAULT_GENERATED`), and `Value.text` is the value drawn.
+A column whose DEFAULT calls one of the random or UUID generators this build admits (`rand`, `generateUUIDv4` and the rest; the build lists the feature as `default_generators` in `capabilities.features`) has its value drawn by the library, with ClickHouse's own vendored function, when the input does not supply the column. The column's entry says so: `Value.source` is `default_generated` (`SourceDefaultGenerated`, `Source.DEFAULT_GENERATED`, `Source.DefaultGenerated`, `Source::DefaultGenerated`), and `Value.text` is the value drawn.
 
 **That value is stored only if the caller inserts the library's output.** A server evaluates a DEFAULT only for a column the INSERT does not supply. So a caller that previews a body and then inserts its original input makes the server draw a different value from the one the preview reported, and anything it showed, signed or forwarded from the preview no longer matches the table. The contract, the same in all four bindings:
 
