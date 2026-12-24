@@ -29,6 +29,8 @@ In each sample, the lines under `1.x` are the 1.1.0 code and the lines under `2.
 
 When a row leaves out a column whose `DEFAULT` is `now()`, `today()`, `rand()` or `generateUUIDv4()`, the library makes up a value, and it is not the one the server will store. 1.x compared that value and answered `t` or `f`. 2.0 answers `d`, "not decided", with the reason `drawn-value`. **If the filter is a row filter, the row is cut**, so it is missing from the export. A filter that does not read the column is not affected.
 
+<!-- way-round: generated-default -->
+
 There are two ways to get a verdict:
 
 - **Send the value in the body.** Then nothing is made up. For `rand()` and `generateUUIDv4()`, where each row needs a value of its own, this is the only way.
@@ -102,6 +104,8 @@ println!("{:?}", res.verdicts); // decided on the time you gave
 ```
 
 </details>
+
+<!-- way-round: generated-default -->
 
 **The server must store the same value.** If you send it the original body, it works out its own `now()`, and the verdict was about another value. Give `rows` or `insert` the same `column_defaults`, export as `Native`, and send the exported bytes with `FORMAT Native`: they carry the value. Not every format can be exported, and `JSONEachRow` and `CSV` cannot.
 
