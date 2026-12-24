@@ -1683,7 +1683,7 @@ func section19(lib *chtypes.Library) {
 	kv("insert", fmt.Sprintf("%s  rows_passed=%d rows_cut=%d  %d bytes", ins.Outcome, *ins.RowsPassed, *ins.RowsCut, len(ins.Output)))
 	kv("batch", fmt.Sprintf("%s  rows_passed=%d rows_cut=%d", bat.Outcome, bat.RowsPassed, bat.RowsCut))
 	kv("equal", fmt.Sprintf("insert output == batch export of the t rows (%d bytes)", len(want)))
-	note("with filter `k > 2` the insert outputs the rows the INSERT's WHERE passes;")
+	note("with filter `k > 2` the insert outputs the rows the filter passes;")
 	note("the batch call says which those are (verdict t) and where their bytes sit")
 }
 

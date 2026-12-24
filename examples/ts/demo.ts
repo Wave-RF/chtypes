@@ -1173,8 +1173,8 @@ function section18(lib: Library): void {
 // ---------------------------------------------------------------------------
 // SECTIONS 19-21: Schema.insert, the whole body in one call (ABI v2)
 //
-// WHAT: insert() runs a whole INSERT of a body, optionally with the INSERT's
-// WHERE, and hands back the outcome, the counts and the OUTPUT rows in a format
+// WHAT: insert() runs a whole INSERT of a body, optionally with a row
+// filter, and hands back the outcome, the counts and the OUTPUT rows in a format
 // the build can write. No per-row documents.
 // WHY: an ingest gateway that only wants the rows to forward does not need a
 // document per row. These three sections check that the short call agrees with
