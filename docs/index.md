@@ -72,7 +72,7 @@ chtypes derives that report and it is not optional: every accepted row carries a
 | [`guides/filters.md`](guides/filters.md)                       | boolean expressions over rows, query parameters, the parse-once block |
 | [`guides/multi-version.md`](guides/multi-version.md)           | several ClickHouse versions in one process; thread-safety             |
 | [`guides/fetch-v1.md`](guides/fetch-v1.md)                     | the fetch and verification contract, normatively                      |
-| [`guides/migrating-from-1.x.md`](guides/migrating-from-1.x.md) | every breaking change from 1.x to 2.0, with the code before and after |
+| [`guides/migrating-from-1.x.md`](guides/migrating-from-1.x.md) | the breaking changes from 1.x to 2.0, with the code before and after  |
 | [`limitations.md`](limitations.md)                             | what chtypes declines to answer, and why                              |
 
 ### Reference

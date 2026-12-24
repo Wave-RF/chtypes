@@ -131,8 +131,8 @@ let schema = lib.compile_table(ddl, &CompileOptions::default())?;
 
 let r = schema.row(Format::JsonEachRow, br#"{"x":256}"#, &RowOptions::default())?;
 assert_eq!(r.outcome, chtypes::Outcome::Accepted);
-assert_eq!(r.values[0].text, b"0");                            // what would be stored
-assert_eq!(r.transformed[0].reason, chtypes::reason::OVERFLOW_WRAP);
+assert_eq!(r.values[0].text.as_bytes(), b"0");                 // what would be stored
+assert_eq!(r.transformed[0].reason, chtypes::Reason::OverflowWrap);
 ```
 
 </details>
@@ -152,14 +152,14 @@ A bad row is a **verdict, not an error**: `outcome` becomes `rejected`, carrying
 
 ## The guarantees every binding is held to
 
-- **`Transformed` is the product.** ClickHouse never says _"I changed your value"_; chtypes derives that report (`overflow_wrap`, `date_clamp`, `poisoned`, `ttl_expired`, …) and it is not optional.
+- **`Transformed` is the product.** ClickHouse never says _"I changed your value"_; chtypes derives that report (`overflow_wrap`, `date_clamp`, `poisoned`, …) and it is not optional.
 - **Over-accepts and over-rejects have no budget** — a non-zero count is refused unless a person has named that case and recorded why, with a tracking reference. Known cases exist and are registered individually rather than absorbed into an allowance; what that does and does not promise: [`docs/limitations.md`](docs/limitations.md#the-error-model-is-normative).
 - **`unsupported` is an answer, never a guess.** A binding surfaces the library's decline; it never papers over one.
 - **The four bindings give one answer.** The golden set — a published file of expected answers every binding must reproduce — is run by all of them, and each is scored against real ClickHouse servers at the same agreement as the reference.
 
 ## What is supported
 
-Three axes — the language you call from, the platform you run on, and the ClickHouse line you want answers for. **[docs/support-v2.md](docs/support-v2.md)** states all three: Go, Python, TypeScript and Rust; `linux-amd64`, `linux-arm64` and `darwin-arm64` (Unix only — the loaders are `dlopen`). A ClickHouse line is supported while upstream's `SECURITY.md` lists it and chtypes publishes a build for it, a retired line's published builds stay served and unsupported, and the page links the per-line page the artifact producer publishes with the builds. Where something is not known it is **support unknown**, never unsupported. The 1.x line's page, written by hand, is [docs/support-v1.md](docs/support-v1.md).
+Three axes — the language you call from, the platform you run on, and the ClickHouse line you want answers for. **[docs/support-v2.md](docs/support-v2.md)** states all three: Go, Python, TypeScript and Rust; `linux-amd64`, `linux-arm64` and `darwin-arm64` (Unix only — the loaders are `dlopen`; 2.0.0 has builds for Linux only at first, see [On a Mac](docs/install.md#on-a-mac)). From 2.0.0, a ClickHouse line is supported while upstream's `SECURITY.md` lists it and chtypes publishes a build for it, a retired line's published builds stay served and unsupported, and the page links the per-line page the artifact producer publishes with the builds. Where something is not known it is **support unknown**, never unsupported. The 1.x line's page, written by hand, is [docs/support-v1.md](docs/support-v1.md).
 
 ## Known gaps in 1.0
 
