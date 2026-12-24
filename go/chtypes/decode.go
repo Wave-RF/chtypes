@@ -731,6 +731,7 @@ func decodeInsertResult(raw []byte, output []byte) (InsertResult, error) {
 		ErrMsg:               r.bytes(m, "err", "$"),
 		Reason:               r.text(m, "reason", "$"),
 		RefusedAt:            RefusalSite(r.text(m, "refused_at", "$")),
+		RefusedRow:           r.optU64(m, "refused_row", "$"),
 		RowsRead:             r.u64(m, "rows_read", "$"),
 		RowsSkipped:          r.u64(m, "rows_skipped", "$"),
 		RowsPassed:           r.optU64(m, "rows_passed", "$"),

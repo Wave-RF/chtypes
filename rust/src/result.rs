@@ -289,11 +289,14 @@ pub struct InsertResult {
     /// [`InsertResult::err_code`] is `CHS_CODE_DECLINED` (-2). ASCII.
     pub reason: Option<String>,
     /// Where a refusal or decline sits (`refused_at`), present whenever the
-    /// outcome is not accepted. The document has no `refused_row`. An `e` row,
+    /// outcome is not accepted. An `e` row,
     /// one the filter threw on, fails the call at
     /// [`RefusalSite::Where`], a site no other result carries: the code alone
     /// cannot tell it from a parse error.
     pub refused_at: Option<RefusalSite>,
+    /// The refused row's place in the body (`refused_row`), counted from 0, the
+    /// skipped rows included; `None` at every site but [`RefusalSite::Row`].
+    pub refused_row: Option<u64>,
     /// Rows the reader read.
     pub rows_read: u64,
     /// Rows the reader skipped under error recovery.

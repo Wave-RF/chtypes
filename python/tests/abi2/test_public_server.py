@@ -105,9 +105,9 @@ def test_options_documents_are_empty(lib, monkeypatch) -> None:
     seen: list[tuple] = []
     real_create, real_schema = lib._api.server_create, lib._api.schema_create
 
-    def spy_server(profile, options):
-        seen.append(("server", profile, options))
-        return real_create(profile, options)
+    def spy_server(profile):
+        seen.append(("server", profile))
+        return real_create(profile)
 
     def spy_schema(server, create_table, settings, options):
         seen.append(("schema", server is not None, options))
@@ -117,7 +117,7 @@ def test_options_documents_are_empty(lib, monkeypatch) -> None:
     monkeypatch.setattr(lib._api, "schema_create", spy_schema)
     with lib.new_server(ServerProfile(timezone="UTC")) as srv:
         lib.compile_table(CREATE, server=srv).close()
-    assert seen == [("server", b'{"timezone":"UTC"}', None), ("schema", True, None)]
+    assert seen == [("server", b'{"timezone":"UTC"}'), ("schema", True, None)]
 
 
 def test_compile_on_a_server_passes_a_non_null_server_to_the_library(lib) -> None:

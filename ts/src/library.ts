@@ -119,7 +119,7 @@ export class Library {
    * defined yet, so the options document is empty.
    */
   newServer(profile: ServerProfile): Server {
-    return new Server(this.#calls.serverCreate(encodeServerProfile(profile), Buffer.alloc(0)));
+    return new Server(this.#calls.serverCreate(encodeServerProfile(profile)));
   }
 
   /** Compile exactly one `CREATE TABLE` statement, on `options.server` or on the image's own server. */

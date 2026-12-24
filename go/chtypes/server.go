@@ -75,14 +75,13 @@ type Server struct {
 // setting the server's SET check refuses, is the library's own refusal, a
 // *SchemaError carrying ClickHouse's code; a malformed macro set is a
 // *UsageError; a build that will not describe the profile declines it, an
-// *UnsupportedError. The binding checks none of it first. No server option is
-// defined yet, so the options document is empty.
+// *UnsupportedError. The binding checks none of it first.
 func (l *Library) NewServer(p ServerProfile) (*Server, error) {
 	profile, err := serverProfileJSON(p)
 	if err != nil {
 		return nil, err
 	}
-	h, cerr := l.tbl.ServerCreate(profile, nil)
+	h, cerr := l.tbl.ServerCreate(profile)
 	if cerr != nil {
 		return nil, callError(cerr)
 	}

@@ -229,12 +229,14 @@ export interface InsertResult {
   readonly outcome: Outcome;
   /** The document's `code`, as `BatchResult.errCode`. */
   readonly errCode: number;
-  /** ClickHouse's own message, verbatim: a reader refusal's `(at row N)` is inside it. The document has no `refusedRow`. */
+  /** ClickHouse's own message, verbatim: a reader refusal's `(at row N)` is inside it. */
   readonly errMsg: Buffer;
   /** The catalog id of a declined insert (`errCode` is -2), from `reason`; `undefined` when the document carries none. */
   readonly reason: string | undefined;
   /** Where a refusal or decline sits, from `refused_at`; `undefined` for an accepted insert. An `e` row, one the filter threw on, fails the call at `where`, a site no other result carries: the code alone cannot tell it from a parse error. */
   readonly refusedAt: RefusalSite | undefined;
+  /** The refused row's place in the body, counted from 0, the skipped rows included, from `refused_row`; `undefined` at every site but `row`. */
+  readonly refusedRow: number | undefined;
   readonly rowsRead: number;
   readonly rowsSkipped: number;
   /** The `t` rows, which are the output's rows, from `rows_passed`; `undefined` when the call carried no filter (the document carries it exactly with a filter). */
@@ -529,7 +531,7 @@ function refusalOf(doc: string, o: Obj): { reason: string | undefined; refusedAt
   return { reason: optStr(doc, o, 'reason'), refusedAt: refusedAtOf(doc, o), refusedRow: optInt(doc, o, 'refused_row') };
 }
 
-/** `refused_at`, shared by every document that carries it (an `insert_result` has no `refused_row`). */
+/** `refused_at`, shared by every document that carries it. */
 function refusedAtOf(doc: string, o: Obj): RefusalSite | undefined {
   const site = optStr(doc, o, 'refused_at');
   return site === undefined ? undefined : refusalSiteOf(site);
@@ -702,6 +704,7 @@ export function decodeInsert(bytes: Uint8Array, output: Buffer | undefined): Ins
     errMsg: bytesOr(doc, o, 'err'),
     reason: optStr(doc, o, 'reason'),
     refusedAt: refusedAtOf(doc, o),
+    refusedRow: optInt(doc, o, 'refused_row'),
     rowsRead: intOr(doc, o, 'rows_read', 0),
     rowsSkipped: intOr(doc, o, 'rows_skipped', 0),
     rowsPassed: optInt(doc, o, 'rows_passed'),

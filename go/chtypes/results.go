@@ -213,12 +213,15 @@ type InsertResult struct {
 	ErrCode int32
 	ErrMsg  string
 	// Reason is the catalog id of a decline; RefusedAt says where a refusal or
-	// decline sits. Both are "" when the document carries none. An e row, one
+	// decline sits. Both are "" when the document carries none. RefusedRow is
+	// the row's place in the body, counted from 0, the skipped rows included;
+	// nil at every site but RefusedAtRow. An e row, one
 	// the filter threw on, fails the call at RefusedAtWhere, a site no
 	// other result carries: the code alone cannot tell it from a parse error.
-	Reason    string
-	RefusedAt RefusalSite
-	RowsRead  uint64
+	Reason     string
+	RefusedAt  RefusalSite
+	RefusedRow *uint64
+	RowsRead   uint64
 	// RowsSkipped is the rows the reader skipped.
 	RowsSkipped uint64
 	// RowsPassed (the t rows, which are the output's rows), RowsCut (the f

@@ -268,7 +268,8 @@ class InsertResult:
     the call: it is in no count, and the outcome is `rejected` with that row's code
     and message, `refused_at` `RefusalSite.WHERE` (the call's filter threw), a site
     no other result carries: the code alone cannot tell it from a parse error. There
-    is no per-row document and no `refused_row`: a reader refusal's row is inside `err_msg`.
+    is no per-row document. `refused_row` is the row's place in the body, counted from
+    0, the skipped rows included, at `RefusalSite.ROW` and None at every other site.
     `export_columns` is the output's one column list (None unless the call is
     accepted and an output was asked for). `partition_count` is 0 on a rejected
     call whose batch document carries one, and otherwise the batch's: None when
@@ -279,6 +280,7 @@ class InsertResult:
     err_msg: bytes
     reason: str | None
     refused_at: RefusalSite | None
+    refused_row: int | None
     rows_read: int
     rows_skipped: int
     rows_passed: int | None

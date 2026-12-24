@@ -602,7 +602,7 @@ class Library:
         binding checks none of it first. No server option is defined yet, so the
         options document is empty."""
         document = server_profile_json(profile)
-        return Server(self, self._api.server_create(document, None))
+        return Server(self, self._api.server_create(document))
 
     def compile_table(
         self,

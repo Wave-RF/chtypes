@@ -253,10 +253,10 @@ func callResolved(t *Table, fn string, a []resolved) (*InvokeResult, error) {
 	}
 	switch fn {
 	case "chs_server_create":
-		if err := need(2); err != nil {
+		if err := need(1); err != nil {
 			return nil, err
 		}
-		h, ce := t.ServerCreate(a[0].b(), a[1].b())
+		h, ce := t.ServerCreate(a[0].b())
 		r, err := finishResult(t, fn, ce, nil)
 		if r != nil {
 			r.Handle = h

@@ -123,7 +123,7 @@ func mint(t *testing.T, tbl *Table, k freelog.Kind) (interface{ Close() error },
 		}
 		return b, uintptr(b.ptr)
 	case freelog.Server:
-		s, cerr := tbl.ServerCreate([]byte("{}"), []byte("{}"))
+		s, cerr := tbl.ServerCreate([]byte("{}"))
 		if cerr != nil {
 			t.Fatalf("chs_server_create: %v", cerr)
 		}
@@ -220,7 +220,7 @@ func TestFreeOnceDispatcherFree(t *testing.T) {
 		kind freelog.Kind
 		arg  Arg
 	}{
-		{freelog.Server, handle("chs_server_create", hexArg("{}"), hexArg("{}"))},
+		{freelog.Server, handle("chs_server_create", hexArg("{}"))},
 		{freelog.Schema, schema},
 		{freelog.Filter, handle("chs_filter_create", schema, hexArg("x < 5"), hexArg("{}"), hexArg("{}"), hexArg("{}"))},
 		{freelog.Block, handle("chs_block_create", schema, intArg(0), hexArg("a\x00\xffz"), hexArg("{}"), hexArg("[]"), hexArg("{}"))},

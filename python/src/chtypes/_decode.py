@@ -508,6 +508,7 @@ def decode_insert_result(raw: bytes, output: bytes | None) -> InsertResult:
         err_msg=_bytes(obj, "err", where),
         reason=_opt_text(obj, "reason", where),
         refused_at=_refused_at(obj, where),
+        refused_row=_opt_u64(obj, "refused_row", where),
         rows_read=_u64(obj, "rows_read", where),
         rows_skipped=_u64(obj, "rows_skipped", where),
         rows_passed=_opt_u64(obj, "rows_passed", where),

@@ -668,6 +668,7 @@ pub(crate) fn insert_result(bytes: &[u8], output: Option<Vec<u8>>) -> Result<Ins
         refused_at: o
             .opt_string("refused_at")?
             .map(|v| RefusalSite::from_wire(&v)),
+        refused_row: o.opt_uint64("refused_row")?,
         rows_read: o.uint64("rows_read")?,
         rows_skipped: o.uint64("rows_skipped")?,
         rows_passed: o.opt_uint64("rows_passed")?,

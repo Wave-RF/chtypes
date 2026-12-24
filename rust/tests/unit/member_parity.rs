@@ -149,7 +149,7 @@ record! {
         framing,
     }
     InsertResult {
-        outcome, err_code, err_msg, reason, refused_at, rows_read, rows_skipped, rows_passed,
+        outcome, err_code, err_msg, reason, refused_at, refused_row, rows_read, rows_skipped, rows_passed,
         rows_cut, rows_undecided, rows_undecided_reasons, unsupported_settings, framing, partition_count, export_columns,
         output,
     }
