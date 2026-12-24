@@ -11,11 +11,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde::Serialize;
-use serde_json::Value as Json;
+use serde_json::{Map, Value as Json};
 
 use crate::abi2::calls_gen::ServerHandle;
 use crate::error::{Error, Result};
-use crate::options::byte_value;
+use crate::options::byte_values;
 use crate::raw::RawText;
 
 /// One ClickHouse server, as `input:server_profile` describes it. Every field
@@ -35,7 +35,10 @@ pub struct ServerProfile {
     /// layer. `Some` of an empty map is sent as `{}`. A value is any bytes, sent
     /// exactly as given; [`setting`](Self::setting) takes a `&str`, a `String`
     /// or bytes as they are, and [`RawText::as_str`] is the checked text of one.
-    pub settings: Option<BTreeMap<String, RawText>>,
+    ///
+    /// A name given twice is refused by [`Library::new_server`](crate::Library::new_server)
+    /// with [`Error::Usage`], as it is in the settings of a call.
+    pub settings: Option<Vec<(String, RawText)>>,
     /// The server's `<macros>`, which a Replicated engine's ZooKeeper path and
     /// replica name expand. `None` omits it, and the server's macros are
     /// UNKNOWN: a schema whose engine reads one is declined. `Some`, even of an
@@ -46,13 +49,13 @@ pub struct ServerProfile {
 }
 
 impl ServerProfile {
-    /// Add one setting, or replace the one of that name. The value is any bytes:
-    /// a `&str`, a `String`, a `&[u8]` or a `Vec<u8>`.
+    /// Add one setting. The value is any bytes: text (`&str`, `String`, `&String`)
+    /// or bytes (`&[u8]`, `&[u8; N]`, `Vec<u8>`).
     #[must_use]
     pub fn setting(mut self, name: impl Into<String>, value: impl Into<RawText>) -> Self {
         self.settings
             .get_or_insert_default()
-            .insert(name.into(), value.into());
+            .push((name.into(), value.into()));
         self
     }
 }
@@ -64,7 +67,7 @@ struct ProfileDoc<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     timezone: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    settings: Option<BTreeMap<&'a str, Json>>,
+    settings: Option<Map<String, Json>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     macros: Option<&'a BTreeMap<String, String>>,
 }
@@ -77,7 +80,8 @@ pub(crate) fn server_profile_json(profile: &ServerProfile) -> Result<Vec<u8>> {
         settings: profile
             .settings
             .as_ref()
-            .map(|m| m.iter().map(|(k, v)| (k.as_str(), byte_value(v))).collect()),
+            .map(|s| byte_values(s, "server profile settings"))
+            .transpose()?,
         macros: profile.macros.as_ref(),
     })
     .map_err(|e| Error::internal(format!("the server profile does not encode: {e}")))
@@ -131,7 +135,7 @@ impl Eq for Server {}
 mod tests {
     use super::*;
 
-    fn map<V: From<&'static str>>(p: &[(&str, &'static str)]) -> BTreeMap<String, V> {
+    fn map<M: FromIterator<(String, V)>, V: From<&'static str>>(p: &[(&str, &'static str)]) -> M {
         p.iter().map(|(k, v)| (k.to_string(), V::from(v))).collect()
     }
 
@@ -168,7 +172,7 @@ mod tests {
             (
                 "empty settings sent",
                 ServerProfile {
-                    settings: Some(BTreeMap::new()),
+                    settings: Some(Vec::new()),
                     ..Default::default()
                 },
                 r#"{"settings":{}}"#,
@@ -216,6 +220,21 @@ mod tests {
         ];
         for (name, profile, want) in cases {
             assert_eq!(json(&profile), want, "{name}");
+        }
+    }
+
+    /// One name, two values: neither is dropped in silence, whether the setter or
+    /// a literal gave them, and equal values are no exception.
+    #[test]
+    fn a_setting_given_twice_is_misuse() {
+        for second in ["1", "2"] {
+            let twice = ServerProfile::default()
+                .setting("a", "1")
+                .setting("a", second);
+            let Err(Error::Usage(e)) = server_profile_json(&twice) else {
+                panic!("want a usage error")
+            };
+            assert!(e.message.to_lossy().contains("given twice"), "{e}");
         }
     }
 

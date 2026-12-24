@@ -446,7 +446,7 @@ fn effective_doc_flags(options: &RowsOptions) -> DocFlags {
 macro_rules! value_setter {
     ($($t:ty: $method:ident -> $field:ident, $what:literal;)*) => {$(
         impl $t {
-            #[doc = concat!("Add one ", $what, ". The value is any bytes: a `&str`, a `String`, a `&[u8]` or a `Vec<u8>`.")]
+            #[doc = concat!("Add one ", $what, ". The value is any bytes: text (`&str`, `String`, `&String`) or bytes (`&[u8]`, `&[u8; N]`, `Vec<u8>`).")]
             #[must_use]
             pub fn $method(mut self, name: impl Into<String>, value: impl Into<RawText>) -> Self {
                 self.$field.push((name.into(), value.into()));

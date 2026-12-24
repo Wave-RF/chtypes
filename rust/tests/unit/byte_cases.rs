@@ -132,7 +132,7 @@ fn the_bytes_given_are_the_bytes_that_arrive_over_the_stub() {
     };
     let profile: Json = serde_json::from_slice(
         &server_profile_json(&ServerProfile {
-            settings: Some(given.iter().cloned().collect()),
+            settings: Some(given.clone()),
             ..Default::default()
         })
         .unwrap(),
@@ -311,29 +311,32 @@ fn the_bytes_given_are_the_bytes_that_arrive_over_the_stub() {
 /// as bytes, with its text only where it is text.
 #[test]
 fn a_setting_value_is_given_as_text_or_bytes_and_reads_back_as_bytes() {
+    let text = String::from("5");
     let profile = ServerProfile::default()
         .setting("a", "1")
         .setting("b", String::from("2"))
-        .setting("c", b"\xff".as_slice())
-        .setting("d", vec![0x33]);
+        .setting("c", b"\xff")
+        .setting("d", vec![0x33])
+        .setting("e", b"4".as_slice())
+        .setting("f", &text);
     let settings = profile.settings.as_ref().unwrap();
-    assert_eq!(settings["b"].as_bytes(), b"2");
-    assert_eq!(settings["b"].as_str(), Some("2"));
-    assert_eq!(settings["c"].as_bytes(), b"\xff");
-    assert_eq!(settings["c"].as_str(), None);
+    assert_eq!(settings[1].1.as_bytes(), b"2");
+    assert_eq!(settings[1].1.as_str(), Some("2"));
+    assert_eq!(settings[2].1.as_bytes(), b"\xff");
+    assert_eq!(settings[2].1.as_str(), None);
     assert_eq!(
         server_profile_json(&profile).unwrap(),
-        br#"{"settings":{"a":"1","b":"2","c":{"b64":"/w=="},"d":"3"}}"#
+        br#"{"settings":{"a":"1","b":"2","c":{"b64":"/w=="},"d":"3","e":"4","f":"5"}}"#
     );
     let setup = SetupOptions::default()
         .default_setting("a", "1")
-        .default_setting("c", b"\xff".as_slice());
+        .default_setting("c", b"\xff");
     assert_eq!(
         recorded_of(&setup).unwrap().defaults.unwrap(),
         br#"{"a":"1","c":{"b64":"/w=="}}"#
     );
     let twice = SetupOptions::default()
         .default_setting("a", "1")
-        .default_setting("a", b"\xff".as_slice());
+        .default_setting("a", b"\xff");
     assert!(matches!(recorded_of(&twice), Err(Error::Usage(_))));
 }

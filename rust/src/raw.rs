@@ -109,6 +109,12 @@ impl From<&[u8]> for RawText {
     }
 }
 
+impl<const N: usize> From<&[u8; N]> for RawText {
+    fn from(b: &[u8; N]) -> RawText {
+        RawText(b.to_vec())
+    }
+}
+
 impl From<String> for RawText {
     fn from(s: String) -> RawText {
         RawText(s.into_bytes())
@@ -117,6 +123,12 @@ impl From<String> for RawText {
 
 impl From<&str> for RawText {
     fn from(s: &str) -> RawText {
+        RawText(s.as_bytes().to_vec())
+    }
+}
+
+impl From<&String> for RawText {
+    fn from(s: &String) -> RawText {
         RawText(s.as_bytes().to_vec())
     }
 }
