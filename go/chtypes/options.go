@@ -177,8 +177,9 @@ func WithColumns(names []string) ColumnsOption {
 }
 
 // WithRowFilter attaches a compiled filter to a Rows or an Insert call. On
-// Rows it adds the per-row verdict; on Insert the filter is the INSERT's WHERE
-// (only the t rows are output), and without it every accepted row is output.
+// Rows it adds the per-row verdict; on Insert it judges each row as the INSERT
+// computes it (only the t rows are output), and without it every accepted row is
+// output.
 // The filter must have been compiled on the schema the call is made on.
 func WithRowFilter(f *Filter) RowFilterOption {
 	return rowFilterOpt{f}

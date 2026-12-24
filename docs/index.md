@@ -39,7 +39,7 @@ A bad **row** is a verdict, not an exception. Exceptions (or the `Err` arm) are 
 
 ClickHouse never says _"I silently changed your value."_ It accepts the row and stores something else. `256` into a `UInt8` is stored as `0`, and the INSERT succeeds.
 
-chtypes derives that report and it is not optional: every accepted row carries a list of the changes made to it, each named — `overflow_wrap`, `date_clamp`, `poisoned`, `ttl_expired`, and the rest. It is the one answer in the whole system that is _computed_ rather than merely relayed, and it is why the product exists. [`guides/transformations.md`](guides/transformations.md) is the guide.
+chtypes derives that report and it is not optional: every accepted row carries a list of the changes made to it, each named — `overflow_wrap`, `date_clamp`, `poisoned`, and the rest. It is the one answer in the whole system that is _computed_ rather than merely relayed, and it is why the product exists. [`guides/transformations.md`](guides/transformations.md) is the guide.
 
 ## The guarantees behind the answers
 
@@ -62,17 +62,18 @@ chtypes derives that report and it is not optional: every accepted row carries a
 
 ### Guides
 
-|                                                          |                                                                       |
-| -------------------------------------------------------- | --------------------------------------------------------------------- |
-| [`guides/artifacts.md`](guides/artifacts.md)             | getting an artifact, where it lands, verifying and pinning it         |
-| [`guides/batches.md`](guides/batches.md)                 | rows, and what happens at the first bad one                           |
-| [`guides/transformations.md`](guides/transformations.md) | the silent-change report, and the DEFAULTs you must echo back         |
-| [`guides/settings.md`](guides/settings.md)               | the four settings channels and which one wins                         |
-| [`guides/discovery.md`](guides/discovery.md)             | asking a real server what profile to validate under                   |
-| [`guides/filters.md`](guides/filters.md)                 | boolean expressions over rows, query parameters, the parse-once block |
-| [`guides/multi-version.md`](guides/multi-version.md)     | several ClickHouse versions in one process; thread-safety             |
-| [`guides/fetch-v1.md`](guides/fetch-v1.md)               | the fetch and verification contract, normatively                      |
-| [`limitations.md`](limitations.md)                       | what chtypes declines to answer, and why                              |
+|                                                                |                                                                       |
+| -------------------------------------------------------------- | --------------------------------------------------------------------- |
+| [`guides/artifacts.md`](guides/artifacts.md)                   | getting an artifact, where it lands, verifying and pinning it         |
+| [`guides/batches.md`](guides/batches.md)                       | rows, and what happens at the first bad one                           |
+| [`guides/transformations.md`](guides/transformations.md)       | the silent-change report, and the DEFAULTs you must echo back         |
+| [`guides/settings.md`](guides/settings.md)                     | the four settings channels and which one wins                         |
+| [`guides/discovery.md`](guides/discovery.md)                   | asking a real server what profile to validate under                   |
+| [`guides/filters.md`](guides/filters.md)                       | boolean expressions over rows, query parameters, the parse-once block |
+| [`guides/multi-version.md`](guides/multi-version.md)           | several ClickHouse versions in one process; thread-safety             |
+| [`guides/fetch-v1.md`](guides/fetch-v1.md)                     | the fetch and verification contract, normatively                      |
+| [`guides/migrating-from-1.x.md`](guides/migrating-from-1.x.md) | the breaking changes from 1.x to 2.0, with the code before and after  |
+| [`limitations.md`](limitations.md)                             | what chtypes declines to answer, and why                              |
 
 ### Reference
 

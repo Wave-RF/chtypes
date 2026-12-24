@@ -17,11 +17,12 @@ In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. 
 - Some bodies a server stores are refused, and some are refused with a different error code than the server's. The list says which are fixed in the code the next library build is made from. [Details](../docs/limitations.md#known-wrong-refusals-in-this-build).
 - `Schema.insert` with `async_insert=1` can accept a short body holding a malformed floating-point value, such as `--0.0`, that the server's queued insert refuses with error 72. Not yet fixed. [Details](../docs/limitations.md#chs_preview_insert-with-async_insert1-can-accept-a-short-body-that-the-servers-queued-insert-refuses).
 - Some inserts past the server's partition limit (`max_partitions_per_insert_block`, error 252), or that hit a check depending on how rows are grouped into blocks, are accepted by `Schema.rows` or `Schema.insert`. Some are fixed in the code the next library build is made from. [Details](../docs/limitations.md#some-inserts-that-exceed-the-servers-partition-limit-or-hit-a-check-that-depends-on-how-rows-are-grouped-into-blocks-are-accepted).
+- With a filter attached to `Schema.rows` or `Schema.insert`, `BatchResult.engine_rows` and `partition_count`, and `InsertResult.partition_count`, include the rows the filter cut. Not yet fixed. [Details](../docs/limitations.md#under-a-filter-engine_rows-and-partition_count-include-rows-the-filter-cut).
 
 ### Added
 
 - Cancellation (ABI v2): `CancelToken`, and a keyword-only `cancel=` on `Schema.row`, `Schema.rows`, `Schema.insert`, `Schema.parse_block`, `Filter.rows` and `Library.compile_table`. `tok.cancel()` works from any thread and is idempotent, and `tok.canceled` reports it; one token may cover many calls, and a call started after the cancel is canceled at entry, reading no byte of its body. A canceled call raises `CallCanceledError` (reason `call-canceled`) and answers nothing; a call that passed its last check point returns its complete answer. Each call with a token creates its own C token, names its id in the call's options document, and frees it only after any fire in progress has finished, so a token is never fired after it is freed; without `cancel=` nothing changes and no extra ABI call is made. `Filter.eval` over a parsed block is not cancelable. The calls release the GIL, so a cancel from another thread reaches a call while it runs, but Ctrl-C cannot interrupt a call on the main thread: run the call on a worker thread, or under `asyncio.to_thread`, and call `tok.cancel()` when its task is canceled. Stub tests cover a token fired before and during each call, a token never fired, one token across concurrent calls, independent tokens, and a soak of racing cancels that leaves no live token and no fire after free.
-- `Schema.insert(format, body, out_format, *, row_filter=None, settings=None, session_timezone=None, columns=None, ..., memory_limit_bytes=None)` (ABI v2): the server-native INSERT of a whole body, `chs_preview_insert`, streamed block by block, answering an `InsertResult` (one to one with the `insert_result` document: `outcome`, `err_code`, `err_msg`, `reason`, `refused_at`, `rows_read`, `rows_skipped`, `rows_passed`, `rows_cut`, `rows_undecided`, `partition_count`, `unsupported_settings`, `framing`, `export_columns`) and the `output` rows in `out_format` (`None` validates only). A declined output is the call's decline (`outcome` `unsupported`, `reason` the decline id, code -2, `refused_at` `body_step`); `output` is present only when the call is accepted and an output format was asked for, and `None` otherwise. `row_filter` is the INSERT's WHERE (none outputs every accepted row); `rows_passed`, `rows_cut` and `rows_undecided` are `None` without one. A refusal, a decline and an `e` row's rejection are the result, never an exception. A projection gate over the shared fixture (`tests/fixtures/abi-v2/insert-projection.json`) reads every case through the real decoders and answers as the reference checker does.
+- `Schema.insert(format, body, out_format, *, row_filter=None, settings=None, session_timezone=None, columns=None, ..., memory_limit_bytes=None)` (ABI v2): the server-native INSERT of a whole body, `chs_preview_insert`, streamed block by block, answering an `InsertResult` (one to one with the `insert_result` document: `outcome`, `err_code`, `err_msg`, `reason`, `refused_at`, `rows_read`, `rows_skipped`, `rows_passed`, `rows_cut`, `rows_undecided`, `partition_count`, `unsupported_settings`, `framing`, `export_columns`) and the `output` rows in `out_format` (`None` validates only). A declined output is the call's decline (`outcome` `unsupported`, `reason` the decline id, code -2, `refused_at` `body_step`); `output` is present only when the call is accepted and an output format was asked for, and `None` otherwise. `row_filter` judges each row as the INSERT computes it (none outputs every accepted row); `rows_passed`, `rows_cut` and `rows_undecided` are `None` without one. A refusal, a decline and an `e` row's rejection are the result, never an exception. A projection gate over the shared fixture (`tests/fixtures/abi-v2/insert-projection.json`) reads every case through the real decoders and answers as the reference checker does.
 - `memory_limit_bytes` (ABI v2, `insert_options`): a per-call memory limit in bytes (an `int`, or a decimal `str` written as given), on `Schema.row`, `Schema.rows`, `Schema.insert`, `Schema.parse_block` and `Filter.rows`. Reaching it declines the whole call (`call-memory-budget`) with no partial output.
 - `CallCanceledError` (ABI v2, `CHS_CANCELED`): raised when a call's cancel token fired. A `CallError` peer of the other four, deliberately not `asyncio.CancelledError`, which means the task itself was canceled.
 - `Value.null_input` (ABI v2): whether the input field was the format's NULL literal (a JSON `null`, a TSV `\N`), decoded from `cols[].null_input` in the row and batch documents; false when the document carries none. It differs from `null` where a NULL literal is read into a column that is not Nullable. Decode cells over the ABI v2 stub (variant `null-input`: a NULL literal into a non-Nullable UUID, FixedString, Int32, DateTime, LowCardinality(String) and Enum8 column, in JSONEachRow and TSV) run in all four bindings.
@@ -156,6 +157,73 @@ In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. 
 - `BatchResult.export_columns` is absent when the export was declined, like the payload and the spans, in all four bindings. A malformed `export_columns` is an `InternalError` even on an insert that was not accepted, where the result drops it.
 - A `str` holding a lone surrogate is a `UsageError` naming the input wherever the library takes its bytes (a statement, an expression, a type, a name, a literal, a column name, the setup time zone), instead of a `UnicodeEncodeError`.
 - A result document that escapes half of a surrogate pair is an `InternalError` wherever the escape is, as in the other bindings. A member the binding keeps as text, such as `outcome` or `src`, came back as a `str` with the lone surrogate in it.
+
+## [2.0.0]
+
+Not released yet: this section describes 2.0.0, and a development version can differ.
+
+The changes since 1.1.0 that a program can notice. This SDK speaks ABI generation 2 and loads only libraries built for it. [The migration guide](../docs/guides/migrating-from-1.x.md) shows the breaking changes with the code before and after.
+
+### Breaking changes
+
+- Libraries, the cache and the lock are 2.0's own. Fetch each line again, and run `chtypes fetch <lines> --lock chtypes.lock` again with every line the old lock pins: it replaces the whole 1.x lock and says what it pinned, and `chtypes fetch --update` refuses one. 1.x and 2.0 can share a machine ([how](../docs/guides/migrating-from-1.x.md#the-package-the-library-and-the-lock)).
+  <!-- TODO(2.0.0): the lock sentence waits for the change that lets `fetch --lock` replace an older lock. -->
+- 2.0 serves the ClickHouse lines 26.3, 26.8 and 26.10.
+  <!-- TODO(2.0.0): true once the production registry holds the 2.0 builds. -->
+- 2.0.0 has builds for Linux only at first. On macOS a fetch is `CHTYPES_ARTIFACT_UNPUBLISHED` ([what to do on a Mac](../docs/install.md#on-a-mac)).
+- A filter that reads a column whose omitted value the library made up (`DEFAULT now()`, `rand()`, `generateUUIDv4()`) gives `d` with the reason `drawn-value`, and a row filter cuts the row. It compared the made-up value and gave `t` or `f`. Send the value, or give it to the call with `column_defaults=` ([how](../docs/guides/migrating-from-1.x.md#a-filter-that-reads-a-generated-value-needs-the-value)).
+- The first time a process opens an installed build it asks the registry whether the build is revoked, also with autofetch off. If the registry cannot be reached the build opens after a wait, with a warning. `CHTYPES_OFFLINE=1` or `FetchOptions(offline=True)` makes no request (#625, [how](../docs/guides/migrating-from-1.x.md#opening-an-installed-build-asks-the-registry)).
+- An installed build is used only when a key in the trust list signed it. One installed without a signature needs a call that allows unsigned builds.
+- `CHTYPES_ALLOW_UNSIGNED` and `CHTYPES_TRUSTED_KEYS` are ignored, with a warning. Use the fetch options, or `--allow-unsigned` and `--trusted-keys <file>` on the command line.
+  <!-- TODO(2.0.0): waits for the production channel (the first variable and its flag) and the hybrid signature (the second, its flag and the form of a key). -->
+- `Schema.row` takes exactly one row. Two rows or none is a usage error, and other bytes after the row make it `rejected`. It read the first row and ignored the rest ([how](../docs/guides/migrating-from-1.x.md#a-one-row-preview-takes-exactly-one-row)).
+- `Schema.rows` returns no per-value documents unless you ask: the default was all of them. Pass `doc_flags=DocFlags.ALL` ([how](../docs/guides/migrating-from-1.x.md#rows-returns-no-per-value-documents-unless-you-ask)).
+- `BatchResult.spans` holds `None` for a row that was not exported (a skipped row, or one a filter cut). It held a `Span` of offset 0 and length 0. Reading `.off` from every entry raises `AttributeError` ([how](../docs/guides/migrating-from-1.x.md#a-row-that-was-not-exported-has-no-span)).
+- The settings a table was compiled with reach only the reading of an INSERT's body. Its expressions and limits take their settings from the call, the server profile or `setup`, as on a server (#632, [how](../docs/guides/migrating-from-1.x.md#a-tables-settings-no-longer-reach-the-inserts-expressions)).
+- Over a body the server would refuse, `FilterResult.outcome` is the refusal and every verdict is `d`. It was `ok`, with a verdict for each good row ([how](../docs/guides/migrating-from-1.x.md#a-filter-gives-no-verdict-over-a-body-the-server-would-refuse)).
+- `compile_filter` is an `UnsupportedError` when the table's settings, the server profile or the `setup` defaults carry a setting that a filter does not honor, `final` and `enable_analyzer` for example, for most of them even at the default value. The setting was ignored. `SchemaDescription.filter_declined_settings` lists them (#588, [how](../docs/guides/migrating-from-1.x.md#more-is-declined-when-you-compile)).
+  <!-- TODO(2.0.0): measure this again when a library is published in which a filter ignores the table settings that a server's `SELECT` would not see. -->
+- Declined when the table is compiled: a `DEFAULT` that needs a server (`dictGet`, `joinGet`, `file`, `getMacro` and others), a type that needs a setting you did not give (`LowCardinality(UInt8)` needs `allow_suspicious_low_cardinality_types`), and an `ATTACH TABLE` statement without the `load` posture.
+- A call setting that changes how the server parses the INSERT statement (`dialect`, `implicit_select=1`, a small `max_query_size` or `max_parser_depth`) makes the answer `unsupported`. It was ignored ([how](../docs/guides/migrating-from-1.x.md#more-is-declined-on-a-call)).
+- A declined row, batch or verdict has the code `CODE_DECLINED` (-2). It was 0 in many cases, so a test for `!= 0` now also finds a decline.
+- `RowResult.unsupported_settings` → removed: `BatchResult` and `FilterResult` have the list, and the row has a `reason` ([how](../docs/guides/migrating-from-1.x.md#a-row-result-has-no-list-of-unsupported-settings)).
+- The setting `chtypes_default_eval_wall_nanos` → `chtypes_default_eval_cpu_nanos`, which counts CPU time. The old name is refused ([how](../docs/guides/migrating-from-1.x.md#the-default-time-budget-has-a-new-name)).
+- A registry that answers `410 Gone` is `CHTYPES_SOURCE_RETIRED` (`SourceRetiredError`, exit status 10), never retried. It was `CHTYPES_SOURCE_UNREACHABLE` (#571).
+- A build withdrawn by a signed notice is refused with `CHTYPES_ARTIFACT_REVOKED` (`ArtifactRevokedError`, exit status 11), also when it is installed or pinned. So `--frozen` makes one request; `--frozen --offline` makes none (#625).
+- `chtypes list` prints the published lines only, not every version (#613). `chtypes resolve <line>` prints the version.
+- `FetchOptions(trusted_keys=(TrustedKey(keyid, public_key),))` → `FetchOptions(trusted_keys=("<hex digits>",))`, and `TrustedKey` is gone: the key id is derived (#500).
+- `SourceUnreachableError.retryable` and `.retry_after` → removed: the fetch has used its retries when it raises (#500).
+- `chtypes.errors.misuse` and `chtypes.errors.internal` → removed: catch `UsageError` and `InternalError` (#499).
+- The result classes have new fields. Code that builds one by hand, in a test for example, must name every field.
+- A setting's name that is not valid UTF-8 is a usage error.
+
+<!-- TODO(2.0.0): when each merges, add its line: A lock is read only with `--frozen`: a lock path alone, and `--offline` with `--lock`, are configuration errors. `CHTYPES_CPU_UNSUPPORTED`, exit status 12: the processor lacks an instruction the build needs. `CHTYPES_ALLOW_UNSUPPORTED_CPU=1` skips the check, and 2.0.0 makes none on macOS. With the check skipped, the process can stop with an illegal instruction, when the library loads or later, in a call. Under Added: the source value `materialized_deferred` and the reason `materialized-deferred-reader`, for a `MATERIALIZED` column that is not computed. Check that `macros` has left the server profile. An option name that the binding sets itself is a usage error. `row_positions` is a public option. A registry base with a user name or a password in it is refused, and a download token goes over plain `http` only to loopback. Under Breaking changes: the reasons `Reason.TTL_EXPIRED` and `Reason.TTL_COLUMN_EXPIRED` are gone, because the preview never reports a later merge. A `MATERIALIZED` column that reads a clock or a generator is no longer in `computed`: its source is `materialized_deferred`. A column that is not stored no longer says it is null. With `frozen`, opening a library answers only with the build the lock pins. Under a filter, `engine_rows` and `partition_count` cover the kept rows only, and can be absent. `CHTYPES_AUTOFETCH` counts only as exactly `1`; `true`, `yes` and `on` also worked. -->
+
+### Added
+
+- `Schema.insert` and `InsertResult`: one whole INSERT, run block by block as a server runs it, with its output and no per-row documents.
+- `Library.new_server`, `ServerProfile` and the `server=` option of `compile_table`: a server's time zone and settings, given once (#419).
+- `CancelToken`, and `cancel=` on `row`, `rows`, `insert`, `parse_block`, `Filter.rows` and `compile_table`. A canceled call raises `CallCanceledError`.
+- `memory_limit_bytes=`: a memory bound for one call.
+- `insertable_columns=`, `column_defaults=` and `defer_defaults=`: what the client may insert, values for omitted columns, and who evaluates the defaults.
+- `CallError.reason`, and `reason`, `refused_at` and `refused_row` on the results: a fixed id for every decline, and where it happened (an insert result has no refused row; its message names it).
+- `Value.null_input`, `Value.poison` and `Value.dup_dropped`.
+- A filter takes settings of its own. Before, every one but `session_timezone` was declined. One it cannot honor gives every row `d`, and the result names it.
+- A `str` that holds undecodable bytes (`surrogateescape`) is accepted as a settings value or a query-parameter value.
+- `Registry.fetch`: install a build and open nothing (#492). `cache_root` and `search_dirs`: where a lookup reads (#530).
+- `chtypes resolve` says which build a line resolves to on each platform (#493). `chtypes prune` removes builds that newer ones replace (#494).
+- The `Native` format can be exported, when the library's `capabilities` list it.
+
+### Fixed
+
+- A response cut off part way is retried and then reported as unreachable, never as corrupt (#641, #644).
+- An offline lookup no longer reads every cached blob (#690).
+- Opening one line does not wait for another line's fetch (#491).
+- An export that was declined has `payload` `None`, as documented. It was `b''`.
+- A handle is freed at most once, even when a signal arrives as its free returns.
+- A pre-seeded cache entry is checked against its manifest before it is unpacked.
+- Concurrent installs of one build no longer add one manifest to `index.json` twice (#487).
+- A signature referrer that is not a readable bundle is skipped, and the next one is tried. It ended the fetch.
 
 ## [1.1.0] — 2026-10-06
 
