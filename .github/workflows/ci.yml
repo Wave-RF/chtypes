@@ -481,13 +481,15 @@ jobs:
       # The standalone check below runs from a bare copy of go/, which has no
       # tests/fixtures, so the shared-fixture tests skip there by design. They
       # run here, in the full tree, under CHTYPES_REQUIRE_FIXTURES=1 (the
-      # workflow's env), and this step also refuses a run in which the fixture
+      # workflow's env), and this step also refuses a run in which a fixture
       # test did not pass: a -run filter that matches nothing exits 0.
       - name: the shared fixture tests, in the full tree
         run: |
-          (cd go && go test -tags chtypes_testseams -count=1 -v -run '^(TestInsertProjectionFixture|TestInsertOutputAbsentUnlessAccepted)$' ./chtypes/) | tee "$RUNNER_TEMP/fixture-tests.log"
+          (cd go && go test -tags chtypes_testseams -count=1 -v -run '^(TestInsertProjectionFixture|TestInsertOutputAbsentUnlessAccepted|TestMemberParityDocuments|TestMemberParityOptions)$' ./chtypes/) | tee "$RUNNER_TEMP/fixture-tests.log"
           grep -q -- '^--- PASS: TestInsertProjectionFixture ' "$RUNNER_TEMP/fixture-tests.log" || { echo "::error::TestInsertProjectionFixture did not pass in the full tree"; exit 1; }
           grep -q -- '^--- PASS: TestInsertOutputAbsentUnlessAccepted ' "$RUNNER_TEMP/fixture-tests.log" || { echo "::error::TestInsertOutputAbsentUnlessAccepted did not pass in the full tree"; exit 1; }
+          grep -q -- '^--- PASS: TestMemberParityDocuments ' "$RUNNER_TEMP/fixture-tests.log" || { echo "::error::TestMemberParityDocuments did not pass in the full tree"; exit 1; }
+          grep -q -- '^--- PASS: TestMemberParityOptions ' "$RUNNER_TEMP/fixture-tests.log" || { echo "::error::TestMemberParityOptions did not pass in the full tree"; exit 1; }
       - name: the ABI major this job tests, derived and asserted against the Go binding's compiled-in identity
         run: |
           python3 scripts/abi-v1/majors.py announce go --what "build, vet, standalone"
