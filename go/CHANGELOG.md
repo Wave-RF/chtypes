@@ -155,7 +155,9 @@ In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. 
 
 ## [2.0.0]
 
-Everything that changed since 1.1.0. This SDK speaks ABI generation 2 and loads only libraries built for it. [The migration guide](../docs/guides/migrating-from-1.x.md) shows each breaking change with the code before and after.
+Not released yet: this section describes 2.0.0, and a development version can differ.
+
+The changes since 1.1.0 that a program can notice. This SDK speaks ABI generation 2 and loads only libraries built for it. [The migration guide](../docs/guides/migrating-from-1.x.md) shows the breaking changes with the code before and after.
 
 ### Breaking changes
 
@@ -164,9 +166,10 @@ Everything that changed since 1.1.0. This SDK speaks ABI generation 2 and loads 
   <!-- TODO(2.0.0): the lock sentence waits for the change that lets `fetch --lock` replace an older lock. -->
 - 2.0 serves the ClickHouse lines 26.3, 26.8 and 26.10.
   <!-- TODO(2.0.0): true once the production registry holds the 2.0 builds. -->
+- 2.0.0 has builds for Linux only at first. On macOS a fetch is `CHTYPES_ARTIFACT_UNPUBLISHED` ([what to do on a Mac](../docs/install.md#on-a-mac)).
 - A filter that reads a column whose omitted value the library made up (`DEFAULT now()`, `rand()`, `generateUUIDv4()`) gives `d` with the reason `drawn-value`, and a row filter cuts the row. It compared the made-up value and gave `t` or `f`. Send the value, or give it to the call with `WithColumnDefaults` ([how](../docs/guides/migrating-from-1.x.md#a-filter-that-reads-a-generated-value-needs-the-value)).
 - The first time a process opens an installed build it asks the registry whether the build is revoked, also with autofetch off. If the registry cannot be reached the build opens after a wait, with a warning. `CHTYPES_OFFLINE=1` or `FetchOptions.Offline` makes no request (#625, [how](../docs/guides/migrating-from-1.x.md#opening-an-installed-build-asks-the-registry)).
-- An installed build is used only when a key in the trust list signed it. One installed without a signature needs a call that allows unsigned builds. It was used without asking again.
+- An installed build is used only when a key in the trust list signed it. One installed without a signature needs a call that allows unsigned builds.
 - `CHTYPES_ALLOW_UNSIGNED` and `CHTYPES_TRUSTED_KEYS` are ignored, with a warning. Use the fetch options, or `--allow-unsigned` and `--trusted-keys <file>` on the command line.
   <!-- TODO(2.0.0): waits for the production channel (the first variable and its flag) and the hybrid signature (the second, its flag and the form of a key). -->
 - `(*Schema).Row` takes exactly one row. Two rows or none is a usage error, and other bytes after the row make it `rejected`. It read the first row and ignored the rest ([how](../docs/guides/migrating-from-1.x.md#a-one-row-preview-takes-exactly-one-row)).
@@ -188,8 +191,9 @@ Everything that changed since 1.1.0. This SDK speaks ABI generation 2 and loads 
 - `FetchOptions.ConnectTimeout` and `.IdleReadTimeout` → removed: 30 s to connect and 60 s without data, as in the other bindings (#500).
 - `Format.CHName()` → `Format.ChName()` (#500).
 - `WithRowFilter` returns a `RowFilterOption`, which `Rows` and `Insert` both take. Only code that names its type is affected.
+- A setting's name that is not valid UTF-8 is a usage error.
 
-<!-- TODO(2.0.0): when each merges, add its line: A lock is read only with `--frozen`: a lock path alone, and `--offline` with `--lock`, are configuration errors. `CHTYPES_CPU_UNSUPPORTED`, exit status 12: the processor lacks an instruction the build needs. Under Added: the source value `materialized_deferred` and the reason `materialized-deferred-reader`, for a `MATERIALIZED` column that is not computed. Check that `macros` has left the server profile. An option name that the binding sets itself is a usage error. `row_positions` is a public option. A registry base with a user name or a password in it is refused, and a download token goes over plain `http` only to loopback. A 401 or 403 from a base is the answer of the call, and no later base is asked, except in the search for a signature. -->
+<!-- TODO(2.0.0): when each merges, add its line: A lock is read only with `--frozen`: a lock path alone, and `--offline` with `--lock`, are configuration errors. `CHTYPES_CPU_UNSUPPORTED`, exit status 12: the processor lacks an instruction the build needs. `CHTYPES_ALLOW_UNSUPPORTED_CPU=1` skips the check, and 2.0.0 makes none on macOS. Under Added: the source value `materialized_deferred` and the reason `materialized-deferred-reader`, for a `MATERIALIZED` column that is not computed. Check that `macros` has left the server profile. An option name that the binding sets itself is a usage error. `row_positions` is a public option. A registry base with a user name or a password in it is refused, and a download token goes over plain `http` only to loopback. Under Breaking changes: the reasons `ReasonTTLExpired` and `ReasonTTLColumnExpired` are gone, because the preview never reports a later merge. A `MATERIALIZED` column that reads a clock or a generator is no longer in `Computed`: its source is `materialized_deferred`. A column that is not stored no longer says it is null. With `frozen`, opening a library answers only with the build the lock pins. Under a filter, `EngineRows` and `PartitionCount` cover the kept rows only, and can be absent. A 401 or 403 from a base is the answer of the call, and no later base is asked, except in the search for a signature. -->
 
 ### Added
 

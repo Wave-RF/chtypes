@@ -1,6 +1,8 @@
 # Moving from 1.x to 2.0
 
-2.0 is a new major version of all four bindings and of the library under them. This page lists the changes that can break a 1.1.0 program, with the code before and after. Each binding's CHANGELOG has the complete list.
+2.0 is a new major version of all four bindings and of the library under them. This page lists the changes that can break a 1.1.0 program, with the code before and after. Each binding's CHANGELOG has the longer list.
+
+**2.0.0 is not released yet.** This page describes 2.0.0. Where the text says "from 2.0.0", the development versions (`2.0.0-dev`) behave differently.
 
 The shape of the API is the same: open a registry, ask it for a line, compile a table, preview rows, compile filters. Most programs need a new dependency, a new fetch, and one or two of the sections below.
 
@@ -27,14 +29,14 @@ In each sample, the lines under `1.x` are the 1.1.0 code and the lines under `2.
 
 ## A filter that reads a generated value needs the value
 
-When a row leaves out a column whose `DEFAULT` is `now()`, `today()`, `rand()` or `generateUUIDv4()`, the library makes up a value, and it is not the one the server will store. 1.x compared that value and answered `t` or `f`. 2.0 answers `d`, "not decided", with the reason `drawn-value`. **If the filter is a row filter, the row is cut**, so it is missing from the export. A filter that does not read the column is not affected.
+When a row leaves out a column whose `DEFAULT` is `now()`, `today()`, `rand()` or `generateUUIDv4()`, the library makes up a value, and it is not the one the server will store. 1.x compared that value and answered `t` or `f`. 2.0 answers `d`, "not decided", with the reason `drawn-value` on the row. **If the filter is a row filter, the row is cut**, so it is missing from the export. A filter that does not read the column is not affected.
 
 <!-- way-round: generated-default -->
 
 There are two ways to get a verdict:
 
 - **Send the value in the body.** Then nothing is made up. For `rand()` and `generateUUIDv4()`, where each row needs a value of its own, this is the only way.
-- **Give the call one value for the column** with `column_defaults`. Every row that leaves the column out gets it. This fits `now()` and `today()`, which a server works out once for an INSERT.
+- **Give the call one value for the column** with `column_defaults`. Every row that leaves the column out gets it. This fits `now()` and `today()`, where you usually want one time for the whole INSERT. (A server works the time out once when the INSERT names its columns and leaves this one out. With no column list it works it out again for each block it reads, so one long INSERT can store more than one.)
 
 Write the value as the body's format writes the field, so a JSON string has its quotes. In this example `recent` is the filter `ts > '2020-01-01 00:00:00'`, and `ts` is a `DateTime DEFAULT now()` that the body leaves out.
 
@@ -131,21 +133,22 @@ import "github.com/wave-rf/chtypes/go/chtypes"
 import "github.com/wave-rf/chtypes/go/v2/chtypes"
 ```
 
-The command moves with it: `github.com/wave-rf/chtypes/go/v2/cmd/chtypes`. Python, TypeScript and Rust keep their package names (`chtypes`, `@wavehouse/chtypes`, `chtypes`): raise the version.
+The command moves with it: `github.com/wave-rf/chtypes/go/v2/cmd/chtypes`. Python, TypeScript and Rust keep their package names (`chtypes`, `@wavehouse/chtypes`, `chtypes`): from 2.0.0, raise the version. Until then, name a development version in full.
 
 Then, for every binding:
 
-- **Fetch again.** `chtypes fetch 26.8` with the 2.0 command installs the 2.0 build of that line.
+- **Fetch again.** From 2.0.0, `chtypes fetch 26.8` installs the 2.0 build of that line. A development version installs a development build, from a registry of its own.
   <!-- TODO(2.0.0): true once the production registry holds the 2.0 builds; run it then. -->
 - **The cache is separate.** 1.x and 2.0 can run side by side on one machine: 2.0 keeps its builds in a directory of its own, under `CHTYPES_CACHE` too. `chtypes where` prints it. A cache or a system directory you filled for 1.x has to be filled again.
-- **Write the lock again.** A lock names the generation of the library it pins, so a 1.x `chtypes.lock` does not pin a 2.0 build. Run `chtypes fetch 26.3 26.8 --lock chtypes.lock` once, with every line your old lock pins, and commit the result. It replaces the whole 1.x lock and says what the old one pinned. `chtypes fetch --update --lock chtypes.lock` does not: it refuses a 1.x lock and names the command to run.
+- **Write the lock again, from 2.0.0.** Development versions refuse `--lock`, `--frozen` and `--update`, because a development build can be replaced. A lock names the generation of the library it pins, so a 1.x `chtypes.lock` does not pin a 2.0 build. Run `chtypes fetch 26.3 26.8 --lock chtypes.lock` once, with every line your old lock pins, and commit the result. It replaces the whole 1.x lock and says what the old one pinned. `chtypes fetch --update --lock chtypes.lock` does not: it refuses a 1.x lock and names the command to run.
   <!-- TODO(2.0.0): this describes `fetch --lock` over an older lock as it will be; it waits for that change to merge, and is not true of the code before it. -->
-  <!-- TODO(2.0.0): when the same change merges, add: "**A lock is read only with `--frozen`.** A lock path alone, without `--frozen`, `--lock` or `--update`, is a configuration error, and so is `--offline` with `--lock`. In 1.x, Python and Rust followed the lock in a plain fetch, and Go and TypeScript ignored it." -->
-- **`--frozen` needs the network, for one request, even when the build is installed**: it asks whether the pinned build has been revoked. On a machine with no network, add `--offline`.
-- **An installed build is checked against your keys.** One that was installed without a signature opens only when the call allows unsigned builds, with the fetch option or `--allow-unsigned` on the command line. One signed by a key that is not in your trust list is not used. 1.x did not ask again after the install.
-- **Two environment variables no longer change what is trusted.** `CHTYPES_ALLOW_UNSIGNED` and `CHTYPES_TRUSTED_KEYS` are ignored, with a warning. To allow unsigned builds, use the fetch option or `--allow-unsigned`. To trust other keys, use the fetch option or `--trusted-keys <file>`.
+  <!-- TODO(2.0.0): when the same change merges, add: "**A lock is read only with `--frozen`.** A lock path alone, without `--frozen`, `--lock` or `--update`, is a configuration error, and so is `--offline` with `--lock`. With `--frozen`, opening a library answers only with the build the lock pins." -->
+- **From 2.0.0, `--frozen` needs the network, for one request, even when the build is installed**: it asks whether the pinned build has been revoked. On a machine with no network, add `--offline`.
+- **An installed build is checked against your keys.** From 2.0.0, one that was installed without a signature opens only when the call allows unsigned builds, with the fetch option or `--allow-unsigned` on the command line. One signed by a key that is not in your trust list is not used. Development versions trust one key of their own, and ignore these options with a warning.
+- **Two environment variables no longer change what is trusted.** `CHTYPES_ALLOW_UNSIGNED` and `CHTYPES_TRUSTED_KEYS` are ignored, with a warning. From 2.0.0, to allow unsigned builds, use the fetch option or `--allow-unsigned`. To trust other keys, use the fetch option or `--trusted-keys <file>`.
   <!-- TODO(2.0.0): both items wait for the production channel (`CHTYPES_ALLOW_UNSIGNED` and `--allow-unsigned`) and for the hybrid signature (`CHTYPES_TRUSTED_KEYS`, `--trusted-keys <file>` and the form of a key). Run them then. -->
-- **Check your line.** 2.0 serves 26.3, 26.8 and 26.10. [`support-v2.md`](../support-v2.md) says when a new line is supported.
+- **Check your line.** From 2.0.0, chtypes serves 26.3, 26.8 and 26.10. [`support-v2.md`](../support-v2.md) says when a new line is supported.
+- **On a Mac, use a Linux container at first.** 2.0.0 has builds for Linux only ([`install.md`](../install.md#on-a-mac)).
   <!-- TODO(2.0.0): true once the production registry holds the 2.0 builds of the three lines. -->
 - **`chtypes list` prints lines.** In Python, TypeScript and Rust, 1.x also printed every version. `chtypes resolve 26.8` prints the version a line stands for.
 
@@ -155,7 +158,7 @@ Then, for every binding:
 
 ## Opening an installed build asks the registry
 
-The first time a process opens a build, 2.0 asks the registry whether the build has been revoked. It does this for a build that is already installed, and with autofetch off. 1.x made no request.
+The first time a process opens a build, 2.0 asks the registry whether the build has been revoked. It does this for a build that is already installed, and with autofetch off.
 
 If the registry cannot be reached, the build still opens, with a warning on standard error. The open can take several seconds longer, because the request has to run into its time limit first. On a machine with no network, set `CHTYPES_OFFLINE=1`, or the fetch option `offline` (`Offline` in Go): then there is no request, no wait and no warning.
 
@@ -675,10 +678,10 @@ chtypes::setup(SetupOptions {
 
 Both are permanent, and retrying does not help. If you branch on the error class, on the code or on the command's exit status, add them:
 
-| code                       | exit status | meaning                                                                                       | in 1.1.0                          |
-| -------------------------- | ----------- | --------------------------------------------------------------------------------------------- | --------------------------------- |
-| `CHTYPES_SOURCE_RETIRED`   | 10          | the registry answered `410 Gone`: this repository is retired, and the message says what to do | `CHTYPES_SOURCE_UNREACHABLE` (3)  |
-| `CHTYPES_ARTIFACT_REVOKED` | 11          | a signed notice withdrew this build, for a security defect for example; fetch a newer build   | not checked: the build would load |
+| code                       | exit status | meaning                                                                                       | in 1.1.0                         |
+| -------------------------- | ----------- | --------------------------------------------------------------------------------------------- | -------------------------------- |
+| `CHTYPES_SOURCE_RETIRED`   | 10          | the registry answered `410 Gone`: this repository is retired, and the message says what to do | `CHTYPES_SOURCE_UNREACHABLE` (3) |
+| `CHTYPES_ARTIFACT_REVOKED` | 11          | a signed notice withdrew this build, for a security defect for example; fetch a newer build   | no such code                     |
 
 <details open><summary><b>Go</b></summary>
 
@@ -764,7 +767,7 @@ match reg.for_version("26.4") {
 
 </details>
 
-<!-- TODO(2.0.0): when the CPU check merges, there are three new codes. Change the heading, the links to it and this table: `CHTYPES_CPU_UNSUPPORTED`, exit status 12, "this machine's processor lacks an instruction the build needs". -->
+<!-- TODO(2.0.0): when the CPU check merges, there are three new codes. Change the heading, the links to it and this table: `CHTYPES_CPU_UNSUPPORTED`, exit status 12, "this machine's processor lacks an instruction the build needs". Say too that `CHTYPES_ALLOW_UNSUPPORTED_CPU=1` skips the check, and that 2.0.0 makes no check on macOS. -->
 
 A call you cancel, which is new in 2.0, also has an error of its own. You get it only if you pass a context, a token or a signal.
 
@@ -808,7 +811,7 @@ fmt.Println(chtypes.JSONEachRow.ChName())
 
 ### Python
 
-- `FetchOptions.trusted_keys` takes each key as a string of hex digits. `TrustedKey` is gone, and the key id is worked out for you.
+- `FetchOptions.trusted_keys` takes each key as a string of hex digits. `TrustedKey` is gone, and the key id is worked out for you. The option has an effect from 2.0.0: development versions trust one key of their own.
   <!-- TODO(2.0.0): check the form of a key, and the sample below, when the hybrid signature merges. -->
 - `SourceUnreachableError.retryable` and `.retry_after` are gone. The fetch has already used its retries when it raises.
 - `chtypes.errors.misuse` and `chtypes.errors.internal` are gone. They only built errors: catch `UsageError` and `InternalError`.
@@ -830,12 +833,12 @@ options = FetchOptions(trusted_keys=[key_hex])
 - `LoaderCorruptError` is `ArtifactCorruptError`, and the type `LoaderErrorFields` is gone. The fields `reason`, `path`, `want` and `got` are on `ArtifactError`.
 - `ArtifactError.exitStatus` and `SourceUnreachableError.retryAfterRefused` are gone.
 - `BatchOutcome` is `Outcome`.
-- In `FetchOptions`, `trustedKeys` takes each key as a string of hex digits. `platform` is gone: a registry opens libraries for the machine it runs on. `lockAllPlatforms` is gone: a lock always pins every platform.
+- In `FetchOptions`, `trustedKeys` takes each key as a string of hex digits. It has an effect from 2.0.0: development versions trust one key of their own. `platform` is gone: a registry opens libraries for the machine it runs on. `lockAllPlatforms` is gone: a lock always pins every platform.
 - A value in `Settings` can be a `Uint8Array` as well as a string. Code that reads one back must allow for both.
 - `Outcome`, `Verdict`, `Format` and the other value types also allow a value this version does not know. An exhaustive `switch` needs a `default` branch.
 - `sourceIsStored`, `reasonLossy` and `verdictAnswered` return `false` for an unknown value. They returned `undefined`.
 
-<!-- TODO(2.0.0): when it merges, add: "SQL text with a lone surrogate, half of a UTF-16 pair, is a usage error. It was changed without a warning into the replacement character, so a filter could match other rows." -->
+<!-- TODO(2.0.0): when it merges, add: "SQL text with a lone surrogate, half of a UTF-16 pair, is a usage error." -->
 
 <!-- TODO(2.0.0): when it merges, add: "`CHTYPES_AUTOFETCH` turns autofetch on only when it is exactly `1`. 1.x also took `true`, `yes` and `on`." -->
 
@@ -901,6 +904,8 @@ for t in &row.transformed {
 }
 ```
 
+<!-- TODO(2.0.0): when they merge, add a section on results that changed: the reasons `ttl_expired` and `ttl_column_expired` are gone, because the preview never reports a later merge; a `MATERIALIZED` column that reads a clock or a generator is no longer in `computed`, and its source is `materialized_deferred`; a column that is not stored no longer says it is null; under a filter, `engine_rows` and `partition_count` cover the kept rows only, and can be absent. -->
+
 ## What is new
 
 None of this needs a change in your code:
@@ -912,4 +917,4 @@ None of this needs a change in your code:
 - **`reason`** on every decline: a fixed id beside the message.
 - **`fetch`** on a registry installs a build and opens nothing. `chtypes resolve` and `chtypes prune` are new commands ([`artifacts.md`](artifacts.md)).
 
-Each binding's CHANGELOG has the complete list.
+Each binding's CHANGELOG has the longer list.
