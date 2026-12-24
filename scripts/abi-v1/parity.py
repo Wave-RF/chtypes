@@ -21,10 +21,12 @@ that job, which would let a leg that failed count as `success`.
 
 ENROLLMENT. spec/abi-v<N>/enrolled/<binding> (go, python, ts or rust) marks
 that binding's lane as landed, as JSON
-`{"required_legs": [{"toolchain": "...", "os": "..."}, ...]}`. Its legs must
-be exactly the matrix's legs of that binding: a leg only one of the two names
-is refused (LEGS-DIFFER), and so is a binding the matrix runs that is not
-enrolled. Nothing enrolled is refused for the same reason.
+`{"required_legs": [{"toolchain": "...", "os": "..."}, ...]}`. Such a file
+that is not JSON, or has no `required_legs` list of objects with a `toolchain`
+and an `os`, is refused by its path. Its legs must be exactly the matrix's
+legs of that binding: a leg only one of the two names is refused
+(LEGS-DIFFER), and so is a binding the matrix runs that is not enrolled.
+Nothing enrolled is refused for the same reason.
 
 REPORTS. --reports-dir points at a directory of per-leg JSON files matching
 spec/abi-v1/schema/report.schema.json (one per v1-abi-conformance matrix
@@ -37,9 +39,15 @@ says what its rows were; the job result says whether everything each leg ran
 passed: the stub census, the rest of that binding's stub-backed suite, and
 every step before and after them. Both are required. Anything but `success`
 (failure, canceled, skipped, an empty value, or no option at all) is refused
-by the job's name. An unknown name, a repeated one, or an argument that is
-not NAME=RESULT is a usage error (exit 2) before anything is judged. The
-meaning is the one scripts/fetch-v1/parity.py gives the same option.
+by the job's name, and that is said before a file is read. An unknown name, a
+repeated one, or an argument that is not NAME=RESULT is a usage error (exit 2)
+before anything is judged. The meaning is the one scripts/fetch-v1/parity.py
+gives the same option.
+
+A report file that is not JSON, is not a JSON object, or has a `binding` that
+is no string is refused by its file's name (UNREADABLE); so is one whose
+`binding` is missing or is not one of go, python, ts and rust
+(UNKNOWN-BINDING).
 
 MAJORS. spec/binding-majors.json (scripts/abi-v1/majors.py) says which ABI
 major each binding speaks. A binding is held to ITS major's cases
@@ -255,14 +263,26 @@ def leg_differences(matrix: list[tuple[str, str, str]], enrolled: dict[str, tupl
 
 
 def load_enrolled(root: Path, major: int = 1) -> dict[str, dict]:
+    """Each enrolled binding's file, by name. Raises ValueError, naming the
+    file, on one that is not JSON or has no `required_legs` list."""
     out: dict[str, dict] = {}
     d = root / enrolled_dir(major)
     for name in BINDINGS:
         p = d / name
         if not p.is_file():
             continue
-        text = p.read_text(encoding="utf-8").strip()
-        out[name] = json.loads(text) if text else {"required_legs": []}
+        rel = f"{enrolled_dir(major)}/{name}"
+        try:
+            doc = json.loads(p.read_text(encoding="utf-8"))
+        except (ValueError, RecursionError) as e:
+            raise ValueError(f"{rel}: not JSON: {e}") from None
+        legs = doc.get("required_legs") if isinstance(doc, dict) else None
+        if not isinstance(legs, list) or not all(
+            isinstance(leg, dict) and isinstance(leg.get("toolchain"), str) and isinstance(leg.get("os"), str)
+            for leg in legs
+        ):
+            raise ValueError(f"{rel}: no `required_legs` list of objects with a `toolchain` and an `os`")
+        out[name] = doc
     return out
 
 
@@ -343,26 +363,28 @@ def check(
     return problems, len(enrolled)
 
 
-def parse_job_results(items: list[str]) -> dict[str, str]:
+def parse_job_results(items: list[str], jobs: tuple[str, ...] = REQUIRED_JOBS) -> dict[str, str]:
     """--job-result's NAME=RESULT values, by name. Raises ValueError on one
-    that is not NAME=RESULT, names no job this gate judges, or repeats a name."""
+    that is not NAME=RESULT, names none of `jobs`, or repeats a name.
+    scripts/verdict-job-result.py judges its results with this and
+    check_job_results."""
     out: dict[str, str] = {}
     for item in items:
         name, sep, result = item.partition("=")
         if not sep or not name:
             raise ValueError(f"--job-result {item!r} is not NAME=RESULT")
-        if name not in REQUIRED_JOBS:
-            raise ValueError(f"--job-result names {name!r}, not one of {list(REQUIRED_JOBS)}")
+        if name not in jobs:
+            raise ValueError(f"--job-result names {name!r}, not one of {list(jobs)}")
         if name in out:
             raise ValueError(f"--job-result {name!r} is given twice; a later one must not replace the first")
         out[name] = result
     return out
 
 
-def check_job_results(job_results: dict[str, str]) -> list[str]:
+def check_job_results(job_results: dict[str, str], jobs: tuple[str, ...] = REQUIRED_JOBS) -> list[str]:
     """One problem per required job whose own result is not `success`."""
     problems = []
-    for name in REQUIRED_JOBS:
+    for name in jobs:
         result = job_results.get(name)
         if result != "success":
             shown = "(not given)" if result is None else result or "(empty)"
@@ -370,25 +392,63 @@ def check_job_results(job_results: dict[str, str]) -> list[str]:
     return problems
 
 
+def _say(problems: list[str]) -> None:
+    for p in problems:
+        print(f"v1-abi-parity: {p}", file=sys.stderr, flush=True)
+
+
+def read_reports(reports_dir: Path | None) -> tuple[list[tuple[Path, dict]], list[str]]:
+    """(every report file that holds an object whose `binding` is one of
+    BINDINGS, one problem per file that does not)."""
+    reports: list[tuple[Path, dict]] = []
+    problems: list[str] = []
+    if reports_dir is None or not reports_dir.is_dir():
+        return reports, problems
+    for p in sorted(reports_dir.glob("*.json")):
+        try:
+            doc = _read_json(p)
+        except (OSError, ValueError, RecursionError) as e:
+            problems.append(f"UNREADABLE: {p.name}: {type(e).__name__}: {e}")
+            continue
+        if not isinstance(doc, dict):
+            problems.append(f"UNREADABLE: {p.name}: not a JSON object")
+        elif not isinstance(doc.get("binding", ""), str):
+            problems.append(f"UNREADABLE: {p.name}: `binding` is not a string")
+        elif doc.get("binding") not in BINDINGS:
+            shown = repr(doc["binding"]) if "binding" in doc else "missing"
+            problems.append(f"UNKNOWN-BINDING: {p.name}: `binding` is {shown}, not one of {list(BINDINGS)}")
+        else:
+            reports.append((p, doc))
+    return reports, problems
+
+
 def run(root: Path, reports_dir: Path | None, job_results: dict[str, str]) -> int:
+    # The job result first, and said at once: nothing a workflow file, an
+    # enrollment or a report holds can keep it from being said.
+    problems = check_job_results(job_results)
+    _say(problems)
+    said = len(problems)
     try:
         m = bmajors.load(root)
         matrix = matrix_legs(root)
     except (bmajors.MajorsError, ValueError, OSError) as e:
         print(f"v1-abi-parity: {e}", file=sys.stderr)
         return 1
-    # The job result first: nothing a report holds can keep it from being said.
-    problems = check_job_results(job_results)
     enrollment: dict[str, tuple[str, dict]] = {}
     total = 0
     summary: list[str] = []
-    raw = []
-    if reports_dir is not None and reports_dir.is_dir():
-        raw = [(p, _read_json(p)) for p in sorted(reports_dir.glob("*.json"))]
+    raw, unreadable = read_reports(reports_dir)
+    problems += unreadable
+    _say(unreadable)
+    said += len(unreadable)
     for major in abimodel.MAJORS:
         if not (root / enrolled_dir(major)).is_dir() and major not in m.spoken():
             continue
-        enrolled = load_enrolled(root, major)
+        try:
+            enrolled = load_enrolled(root, major)
+        except (OSError, ValueError) as e:
+            print(f"v1-abi-parity: {e}", file=sys.stderr)
+            return 1
         for b in sorted(enrolled):
             if m[b] != major:
                 problems.append(
@@ -418,8 +478,7 @@ def run(root: Path, reports_dir: Path | None, job_results: dict[str, str]) -> in
         total += n
         summary.append(f"ABI v{major}: {', '.join(sorted(enrolled))} against {len(cases_ids)} cases")
     problems += leg_differences(matrix, enrollment)
-    for p in problems:
-        print(f"v1-abi-parity: {p}", file=sys.stderr)
+    _say(problems[said:])
     if problems:
         print(f"v1-abi-parity: {len(problems)} problem(s) across {total} enrolled binding(s)", file=sys.stderr)
         return 1
@@ -585,7 +644,8 @@ def selftest() -> int:
         # From here on, the real command line on the fabricated tree: the
         # arguments the v1-abi-parity job passes, each case with the exact
         # refusal it must draw, and (rc 1) how many problems in all.
-        def workflow(*legs: str, job: str = "", matrix: str = "") -> None:
+        def workflow(*legs: str, job: str = "", matrix: str = "",
+                     step: str = "") -> None:
             """A v1-abi.yml whose v1-abi-conformance matrix holds these lines."""
             p = root / WORKFLOW
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -595,7 +655,7 @@ def selftest() -> int:
                 f"  {CONFORMANCE_JOB}:\n    needs: v1-abi-stubs\n{job}    strategy:\n      fail-fast: false\n"
                 f"      matrix:\n{matrix}        include:\n          # a comment\n"
                 + "".join(f"          {leg}\n" for leg in legs)
-                + "    runs-on: ${{ matrix.runner }}\n    steps:\n      - run: echo\n"
+                + "    runs-on: ${{ matrix.runner }}\n    steps:\n      - run: echo\n" + step +
                 f"  {CONFORMANCE_JOB}-other:\n    runs-on: ubuntu-latest\n",
                 encoding="utf-8",
             )
@@ -611,6 +671,9 @@ def selftest() -> int:
                 except SystemExit as e:
                     rc = e.code if isinstance(e.code, int) else 1
                     print(e.code)
+                except Exception as e:  # noqa: BLE001 — a crash is a failed expectation, not a dead selftest
+                    rc = 70
+                    print(f"crashed: {e!r}")
             return rc, out.getvalue()
 
         def expect(what: str, got: tuple[int, str], rc: int, *texts: str, problems: int | None = None) -> None:
@@ -636,7 +699,7 @@ def selftest() -> int:
         gh_canceled = "cancel" + "led"
         clean = reports_dir_with(rep, rep_darwin)
         for value, shown in (("failure", "failure"), (gh_canceled, gh_canceled), ("skipped", "skipped"),
-                             ("", "(empty)"), ("Success", "Success")):
+                             ("", "(empty)"), ("Success", "Success"), ("successful", "successful")):
             expect(f"every report passes, job result {value!r}", cli(f"{job}={value}", reports=clean), 1,
                    f"v1-abi-parity: {job}: job result is {shown}, not success", problems=1)
         expect("every report passes, no job result", cli(reports=clean), 1,
@@ -644,6 +707,55 @@ def selftest() -> int:
         expect("an unknown job", cli(ok, "v1-abi-other=success", reports=clean), 2, "not one of")
         expect("a repeated job", cli(f"{job}=failure", ok, reports=clean), 2, "is given twice")
         expect("no NAME=RESULT", cli(job, reports=clean), 2, "is not NAME=RESULT")
+
+        # A report nothing can be read from is refused by its file's name, and
+        # the job result is said first, whatever a report holds.
+        said = f"v1-abi-parity: {job}: job result is failure, not success"
+        for what, body, text in (
+            ("malformed", '{"binding": "go", ', "UNREADABLE: bad.json"),
+            ("a list", "[1, 2]", "UNREADABLE: bad.json: not a JSON object"),
+            ("a binding that is no string", '{"binding": ["go"]}', "UNREADABLE: bad.json: `binding` is not a string"),
+            ("off its schema", '{"binding": "go"}', "bad.json: "),
+            ("nested too deeply to read", "[" * 200000, "UNREADABLE: bad.json: RecursionError"),
+        ):
+            d = reports_dir_with(rep, rep_darwin)
+            (d / "bad.json").write_text(body, encoding="utf-8")
+            expect(f"a report {what} beside a failed job", cli(f"{job}=failure", reports=d), 1, said, text)
+            got = cli(f"{job}=failure", reports=d)
+            if not got[1].startswith(said):
+                fails.append(f"a report {what}: the job result is not the first thing said: {got[1]!r}")
+            expect(f"a report {what}, the job a success", cli(ok, reports=d), 1, text)
+        # An extra report nobody can be held to, beside every report the legs
+        # owe: refused by its file's name, and it is the only problem.
+        for what, extra_report, text in (
+            ("no binding", {k: v for k, v in rep.items() if k != "binding"}, "`binding` is missing"),
+            ("an unknown binding", {**rep, "binding": "perl"}, "`binding` is 'perl'"),
+        ):
+            expect(f"an extra report with {what}", cli(ok, reports=reports_dir_with(rep, rep_darwin, extra_report)), 1,
+                   f"UNKNOWN-BINDING: r2.json: {text}, not one of", problems=1)
+        workflow("- binding: python")
+        expect("a matrix this gate cannot read, beside a failed job", cli(f"{job}=failure", reports=clean), 1, said,
+               "does not read")
+        workflow(go_linux, go_darwin)
+
+        # An enrollment file the gate cannot read is refused by its name, after
+        # the job result.
+        for what, body in (
+            ("not JSON", '{"required_legs": ['),
+            ("empty", ""),
+            ("a list", "[]"),
+            ("without required_legs", "{}"),
+            ("with required_legs that is no list", '{"required_legs": {}}'),
+            ("with a leg that has no os", '{"required_legs": [{"toolchain": "go.mod"}]}'),
+            ("with a leg that is no object", '{"required_legs": ["go.mod"]}'),
+            ("nested too deeply to read", "[" * 200000),
+        ):
+            (root / ENROLLED_DIR / "go").write_text(body, encoding="utf-8")
+            got = cli(f"{job}=failure", reports=clean)
+            expect(f"an enrollment file {what}", got, 1, said, "v1-abi-parity: spec/abi-v1/enrolled/go: ")
+            if "crashed" in got[1] or "Traceback" in got[1]:
+                fails.append(f"an enrollment file {what}: a traceback, not a refusal: {got[1]!r}")
+        enroll([linux, darwin])
 
         # A successful job never stands in for a report: a leg of the matrix
         # that wrote none, no report at all, and a report with a failed case.
@@ -673,6 +785,26 @@ def selftest() -> int:
         workflow(py_linux)
         expect("an enrolled binding the matrix does not run", cli(ok, reports=reports_dir_with(rep)), 1,
                "LEGS-DIFFER: go: spec/abi-v1/enrolled/go enrolls it, but the matrix")
+        # ts and rust are compared both ways, as go and python are.
+        for b, toolchain in (("ts", "node-24"), ("rust", "stable")):
+            line = f"- {{binding: {b}, toolchain: {toolchain}, os: linux-amd64, runner: ubuntu-latest}}"
+            enroll([linux])
+            workflow(go_linux, line)
+            expect(f"a {b} leg the matrix runs, {b} not enrolled", cli(ok, reports=reports_dir_with(rep)), 1,
+                   f"LEGS-DIFFER: {b}: the matrix", f"but {b} is not enrolled", problems=1)
+            _write(root / ENROLLED_DIR / b, {"required_legs": [{"toolchain": toolchain, "os": "linux-amd64"}]})
+            workflow(go_linux)
+            expect(f"{b} enrolled, no leg of it in the matrix", cli(ok, reports=reports_dir_with(rep)), 1,
+                   f"LEGS-DIFFER: {b}: spec/abi-v1/enrolled/{b} enrolls it, but the matrix")
+            (root / ENROLLED_DIR / b).unlink()
+        # Two reports of one leg are both judged.
+        enroll([linux])
+        workflow(go_linux)
+        second = _good_report(cases_hash)
+        second["results"][0]["pass"] = False
+        expect("two reports of one leg, the second one red", cli(ok, reports=reports_dir_with(rep, second)), 1,
+               "FAILED: go go.mod linux-amd64", problems=1)
+
         workflow(go_linux)
         (root / ENROLLED_DIR / "go").unlink()
         expect("nothing enrolled", cli(ok, reports=reports_dir_with()), 1,
@@ -688,6 +820,13 @@ def selftest() -> int:
             ("a bare number", lambda: workflow(go_linux, py_linux.replace('"', "")), "does not read"),
             ("a block-style leg", lambda: workflow(go_linux, "- binding: python"), "does not read"),
             ("an exclude", lambda: workflow(go_linux, "exclude: []"), "does not read"),
+            ("text after a leg", lambda: workflow(go_linux + " and more"), "does not read"),
+            ("a second brace after a leg", lambda: workflow(go_linux + "}"), "does not read"),
+            ("a second matrix", lambda: workflow(
+                go_linux, go_darwin, matrix=f"        include:\n          {go_linux}\n      matrix:\n"),
+             "`matrix:` found 2 times"),
+            ("continue-on-error in a step", lambda: workflow(go_linux, step="        continue-on-error: true\n"),
+             "names continue-on-error"),
             ("another matrix key", lambda: workflow(go_linux, matrix="        os: [linux-amd64]\n"),
              "does not start with `include:`"),
             ("continue-on-error", lambda: workflow(go_linux, job="    continue-on-error: true\n"), "names continue-on-error"),

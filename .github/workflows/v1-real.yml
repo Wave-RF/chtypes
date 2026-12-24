@@ -11,7 +11,8 @@ name: v1-real
 #   (c) the loaded library's build_info, which must carry CHS_ABI_FINGERPRINT
 #       from include/chtypes.h.
 #
-# The verdict job writes one table: binding x platform. With `goldens` set
+# The verdict job writes one table: binding x platform. Each verdict job also
+# requires the result of the job it judges to be success. With `goldens` set
 # (the default) the goldens jobs below also run, per binding x platform, and
 # the goldens verdict gates on the wire kind. Dispatch-only; hosted runners,
 # no secrets.
@@ -251,6 +252,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         continue-on-error: true
         with:
@@ -288,6 +290,11 @@ jobs:
           open(os.environ["GITHUB_STEP_SUMMARY"], "a").write(text + "\n")
           sys.exit(0 if ok else 1)
           PY
+      # The table holds each leg's recorded steps; the job's result says whether
+      # everything each leg ran passed (scripts/verdict-job-result.py).
+      - name: the v1-real-leg job's own result is success
+        if: always()
+        run: python3 scripts/verdict-job-result.py --verdict v1-real-verdict --job-result v1-real-leg=${{ needs.v1-real-leg.result }}
 
   # ---------------------------------------------------------------------------
   # The goldens (docs/guides/goldens-v1.md), on the same registry. Each leg runs
@@ -473,3 +480,8 @@ jobs:
           done
           done
           exit "$gate"
+      # The reports above say what each leg recorded; the job's result says whether
+      # everything each leg ran passed (scripts/verdict-job-result.py).
+      - name: the v1-real-goldens job's own result is success
+        if: always()
+        run: python3 scripts/verdict-job-result.py --verdict v1-real-goldens-verdict --job-result v1-real-goldens=${{ needs.v1-real-goldens.result }}

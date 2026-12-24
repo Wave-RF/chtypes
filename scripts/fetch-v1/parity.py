@@ -852,6 +852,9 @@ def selftest() -> None:
               must=[f"{NETWORK_JOB}: job result is {gh_canceled}, {not_success}"])
         plant("job-skipped", lambda d: None, jobs={CONFORMANCE_JOB: "skipped", NETWORK_JOB: "success"},
               must=[f"{CONFORMANCE_JOB}: job result is skipped, {not_success}"])
+        plant("job-result-longer-than-success", lambda d: None,
+              jobs={CONFORMANCE_JOB: "success", NETWORK_JOB: "successful"},
+              must=[f"{NETWORK_JOB}: job result is successful, {not_success}"])
         plant("job-result-missing", lambda d: None, jobs={CONFORMANCE_JOB: "success"},
               must=[f"{NETWORK_JOB}: job result is (not given), {not_success}"])
 
