@@ -72,10 +72,13 @@
  *   filter result or `chs_preview_row`'s row is a refusal or a decline (`rejected` or
  *   `unsupported`), and never for `accepted`, `accepted_poisoned`, `skipped` or `ok`; `refused_row`
  *   is present exactly when `refused_at` is `row`, except on an insert result, which has none, and
- *   on a batch or a filter result it is less than `rows_read`. The rows of a batch carry neither:
- *   the batch's own say where [`doc.refused_at_iff_refused`]. An insert result's `refused_at` is
- *   `where` exactly when the call is `rejected` because its WHERE's own expression threw, and no
- *   other document carries `where` [`insert.e_row_rejects`].
+ *   on a batch or a filter result it is less than `rows_read`. With a filter attached both still
+ *   speak of the caller's own records, also where the refusal comes from inserting the kept rows:
+ *   `rows_read` counts every record read, those the filter cuts included, and `refused_row` is the
+ *   record's place in the body, never its place among the kept rows. The rows of a batch carry
+ *   neither: the batch's own say where [`doc.refused_at_iff_refused`]. An insert result's
+ *   `refused_at` is `where` exactly when the call is `rejected` because its WHERE's own expression
+ *   threw, and no other document carries `where` [`insert.e_row_rejects`].
  * - **The verdicts.** A filter result's `verdicts` has exactly `rows_read` characters
  *   [`filter.verdicts_len_is_rows_read`].
  *
@@ -1210,8 +1213,11 @@ CHS_API chs_status chs_initialize(const uint8_t *timezone, size_t timezone_len, 
  * are JSON strings, or the object form for bytes (Input values), and a binding never rewrites a
  * value, a boolean included. Each successful call replaces the previous defaults whole. A setting
  * name the server would refuse is refused here, with ClickHouse's own code and message, and nothing
- * is committed. `session_timezone` here is the default zone for later calls; it does not change the
- * image zone that compiled types bind.
+ * is committed. `CHS_DECLINED` means that this build does not take the defaults, and
+ * `chs_error_reason` says why: for example, a default that makes ClickHouse fail or act at random,
+ * or defaults an earlier process died on (the crash breaker, rule r8). Nothing is committed then
+ * either. `session_timezone` here is the default zone for later calls; it does not change the image
+ * zone that compiled types bind.
  *
  * The library's own knobs are `chtypes_*` settings, and this is the only channel for the
  * process-level ones. Each is an integer or a string given as a JSON string, and no server knows
@@ -1361,9 +1367,11 @@ CHS_API chs_status chs_quote_string(
  * as a `chtypes_*` setting included, because a server's profile holds ClickHouse settings only.
  * Nothing is created on any refusal.
  *
- * `CHS_DECLINED` is the crash breaker's answer (rule r8): a profile that an earlier process of the
- * same build on the same host was describing when it died is declined, with the reason id
- * `vendored-crash-previously`. It is never a claim about what a server does.
+ * `CHS_DECLINED` means that this build does not take the profile, and `chs_error_reason` says why.
+ * Two examples: a profile that carries a setting that makes ClickHouse fail or act at random, and,
+ * with the reason `vendored-crash-previously`, a profile that an earlier process of the same build
+ * on the same host was describing when it died (the crash breaker, rule r8). It is never a claim
+ * about what a server does.
  *
  * A server's `<macros>` are not part of a profile, so a schema whose engine reads one is declined
  * (`CHS_DECLINED`, reason `server-macros-required`), on a server or on none, except under
@@ -1859,20 +1867,21 @@ CHS_API chs_status chs_preview_insert(
  *
  * A key of this call's own `settings` other than `session_timezone` is never `CHS_DECLINED` here
  * but for one case, and it is never in `schema_description`. The case is a cell of the line's
- * `where-settings/documented-pathological.tsv`, a value under which the server refuses every query:
- * set in this call's own `settings`, it is `CHS_DECLINED` with ch_code 0 and the reason
- * `setting-server-refuses`, because no verdict under it could stand. A key in this build's honor
- * set is applied to the WHERE; a key passed through is accepted and ignored; and a key this build's
- * filters do not honor is reported at evaluation (`filter_result`'s `unsupported_settings`, every
- * verdict `d`, and `chs_preview_batch`'s). The WHERE runs under this call's layers only (the
- * defaults, the server profile, the schema's own settings and this call's), as a subscriber's
- * SELECT in its own session would. An evaluation's `settings` (`chs_filter_eval_body`,
- * `chs_preview_batch` with a filter, `chs_block_create`) are the INSERT session's: they govern
- * parsing the body and the expressions the INSERT itself evaluates (Settings, above), and never
- * reach the WHERE, so they are never named as WHERE settings. So a filter evaluated in the INSERT's
- * own session, a materialized view's WHERE for example, is created with that session's WHERE-tier
- * settings in its own `settings`. Every key still meets the server's own SET check first, so a name
- * the server does not know is `CHS_REJECTED` with ch_code 115.
+ * `where-settings/documented-pathological.tsv`, a value under which the server refuses every query
+ * with a WHERE, or may refuse this one because of its size: set in this call's own `settings`, it
+ * is `CHS_DECLINED` with ch_code 0 and the reason `setting-server-refuses`, because no verdict
+ * under it is sure to stand. A key in this build's honor set is applied to the WHERE; a key passed
+ * through is accepted and ignored; and a key this build's filters do not honor is reported at
+ * evaluation (`filter_result`'s `unsupported_settings`, every verdict `d`, and
+ * `chs_preview_batch`'s). The WHERE runs under this call's layers only (the defaults, the server
+ * profile, the schema's own settings and this call's), as a subscriber's SELECT in its own session
+ * would. An evaluation's `settings` (`chs_filter_eval_body`, `chs_preview_batch` with a filter,
+ * `chs_block_create`) are the INSERT session's: they govern parsing the body and the expressions
+ * the INSERT itself evaluates (Settings, above), and never reach the WHERE, so they are never named
+ * as WHERE settings. So a filter evaluated in the INSERT's own session, a materialized view's WHERE
+ * for example, is created with that session's WHERE-tier settings in its own `settings`. Every key
+ * still meets the server's own SET check first, so a name the server does not know is
+ * `CHS_REJECTED` with ch_code 115.
  *
  * A filter under a per-call `session_timezone` answers as the artifact producer has measured
  * against live servers, including how the zone in an evaluation's settings combines with the zone
