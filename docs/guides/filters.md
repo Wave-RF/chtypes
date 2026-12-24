@@ -263,6 +263,8 @@ for f in &filters {
 
 </details>
 
+Each row's evaluation has its own time and memory limit, the call has no limit on its total time and can't be canceled, so a caller that needs a bound passes fewer rows per block.
+
 The equivalence is normative: `eval(parse_block(body))` ≡ `rows(body)` for every verdict class. The one thing to know is that volatile DEFAULTs resolve against the **parse** call's clock instant, so pin `chtypes_now_epoch_nanos` if you need cross-call identity.
 
 Evaluation is a pure function of (filter, block). It takes no settings, and it never consumes or mutates the block — that is what makes K evaluations over one block safe.

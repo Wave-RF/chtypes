@@ -1739,6 +1739,10 @@ CHS_API chs_status chs_preview_batch(
  * - Only the rows the filter keeps go through the later steps (the partition split, a CHECK, an
  *   insert-time merge). Where the batch is refused and the filter also fails, the two calls can
  *   report different failures (`refusal_site`).
+ * - The partition limit can depend on how the server groups the body's rows into blocks. The batch
+ *   answers for the body as one call reads it, and can be `accepted`. This call can't tell the
+ *   server's grouping, so it declines there: `unsupported`, `refused_at` `body_step`, `reason`
+ *   `partitions-block-grouping`, and no output.
  * - A WHERE can throw for a block and for no single row of it. The batch then has no `e` row, and
  *   is accepted or declines; the insert is `rejected` at `where` with ClickHouse's own `code` and
  *   `err`, and no single row can be named [`insert.where_block_throw`]. The counts, `rows_read` and
@@ -1805,14 +1809,16 @@ CHS_API chs_status chs_preview_insert(
  * SQL text. A parameter's value is decoded by ClickHouse's escaped-text reader, exactly as a server
  * decodes an HTTP `param_` value (`input:filter_options`' `param_encoding`, `escaped`): `\b` is an
  * escape, so the parameter `a\b` reads as two bytes, `a` and 0x08, and a literal backslash is
- * written `\\`; `\N` reads as NULL for a `Nullable` type and as the type's empty value for any
- * other; `\x41`, `\'` and `\0` decode as that reader decodes them; a raw tab or newline is
- * `CHS_REJECTED` with 457 and a trailing backslash with 25, as a server refuses them; and the bytes
- * an escape produces are kept, valid UTF-8 or not. The object form `{"b64": ...}` (Input values) is
- * decoded from base64 first, and its bytes are then read the same way. `options`
- * (`input:filter_options`) shapes the compile, and `{}` is the compile before the document existed.
- * `settings` is the profile the expression is compiled under, so `session_timezone` there is the
- * zone of its literals. Non-deterministic expressions are declined.
+ * written `\\`; `\N` reads as NULL for a `Nullable` type, `LowCardinality(Nullable(…))` included,
+ * and as the empty string for `String`, `FixedString` and `LowCardinality(String)`, and for any
+ * other type it is `CHS_REJECTED` with that type's own parse error (457 for `UInt8`); `\x41`, `\'`
+ * and `\0` decode as that reader decodes them; a raw tab or newline is `CHS_REJECTED` with 457 and
+ * a trailing backslash with 25, as a server refuses them; and the bytes an escape produces are
+ * kept, valid UTF-8 or not. The object form `{"b64": ...}` (Input values) is decoded from base64
+ * first, and its bytes are then read the same way. `options` (`input:filter_options`) shapes the
+ * compile, and `{}` is the compile before the document existed. `settings` is the profile the
+ * expression is compiled under, so `session_timezone` there is the zone of its literals.
+ * Non-deterministic expressions are declined.
  *
  * The WHERE's settings are layered, lowest first: the build's own, `chs_set_defaults`, the schema's
  * server profile, the schema's own settings, and then this call's `settings`; `session_timezone` at
@@ -1859,6 +1865,11 @@ CHS_API chs_status chs_preview_insert(
  * against live servers, including how the zone in an evaluation's settings combines with the zone
  * the filter was compiled under. Until a path is measured to match a server it declines, which is
  * never a wrong answer. The filter holds a counted reference to the schema.
+ *
+ * Constant expressions in the filter are evaluated when it is created, each under the library's own
+ * time and memory limits; the call has no limit on its total time, which grows with the number of
+ * such expressions. ClickHouse's own limits on a filter's text and nesting apply. The call can't be
+ * canceled.
  *
  * Class: api. Thread: shared. Init: required. Returns one of: CHS_OK, CHS_REJECTED, CHS_DECLINED,
  * CHS_INVALID_ARGUMENT, CHS_INTERNAL. Growable (rule r1): an input it gains is a new member of its
@@ -1914,6 +1925,9 @@ CHS_API void chs_filter_free(chs_filter *filter);
  * decline of the call itself in the document (`refused_at` `call`), never as a status. `options`
  * (`input:insert_options`) is that INSERT's, read as `chs_preview_batch` reads it, so the verdict
  * mirrored is `chs_preview_batch`'s over the same body, settings, columns and options.
+ *
+ * Each row's evaluation has the library's own time and memory limit; a row that passes one is `d`.
+ * The call has no limit on its total time, which grows with the number of rows.
  *
  * Class: api. Thread: shared. Init: required. Returns one of: CHS_OK, CHS_CANCELED,
  * CHS_INVALID_ARGUMENT, CHS_INTERNAL. Growable (rule r1): an input it gains is a new member of its
@@ -2010,6 +2024,11 @@ CHS_API void chs_block_free(chs_block *block);
  * compiled under and the block those it was parsed under. It takes no options document and is not
  * cancelable: it never returns `CHS_CANCELED` (`chs_cancel`). The filter and the block must come
  * from the same schema; a pair from two schemas is `CHS_INVALID_ARGUMENT`.
+ *
+ * Each row's evaluation has the library's own time and memory limit; a row that passes one is `d`.
+ * The call has no limit on its total time, which grows with the number of rows.
+ * `chs_filter_eval_block` can't be canceled: a caller that needs a bound on the time passes fewer
+ * rows per block.
  *
  * Class: api. Thread: shared. Init: required. Returns one of: CHS_OK, CHS_INVALID_ARGUMENT,
  * CHS_INTERNAL.

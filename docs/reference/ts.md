@@ -32,7 +32,7 @@ The four are **peers** under the abstract `CallError`: a decline never satisfies
 ## Schema, Filter and Block
 
 - `schema.describe()` returns the compiled columns. `schema.row(format, body, options?)` answers one row and `schema.rows(format, body, options?)` a whole body, with `RowOptions { settings?, sessionTimezone?, columns? }` and `RowsOptions` adding `rowFilter?`, `exportFormat?` and `docFlags?`.
-- `schema.compileFilter(expr, { params?, settings?, sessionTimezone? })` returns a `Filter`; `filter.rows(format, body, options?)` evaluates over a body and `filter.eval(block)` over a parsed one. `schema.parseBlock(format, body, options?)` returns a `Block`.
+- `schema.compileFilter(expr, { params?, settings?, sessionTimezone? })` returns a `Filter`; `filter.rows(format, body, options?)` evaluates over a body and `filter.eval(block)` over a parsed one. `schema.parseBlock(format, body, options?)` returns a `Block`. In `filter.eval`, each row's evaluation has its own time and memory limit, the call has no limit on its total time and can't be canceled, so a caller that needs a bound passes fewer rows per block.
 - `close()` on a `Schema`, `Filter` or `Block` is idempotent and any order is safe. `Symbol.dispose` is also defined, but **`using` is a syntax error on Node 22**, so portable code calls `close()`. An abandoned handle is freed by its finalizer.
 - Using a closed object is a `UsageError`. The per-call zone is the `session_timezone` key of `settings` and nothing more; passing both spellings is a `UsageError`.
 

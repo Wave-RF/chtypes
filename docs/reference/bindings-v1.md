@@ -176,7 +176,7 @@ The two zones, spelled in each binding:
 | TypeScript | `schema.compileFilter(expr, { sessionTimezone: z })`                                              | `filter.rows(format, body, { sessionTimezone: z })`; `schema.parseBlock(format, body, { sessionTimezone: z })`; `schema.rows(format, body, { rowFilter: f, sessionTimezone: z })`                                                              |
 | Rust       | `schema.compile_filter(expr, &FilterOptions { session_timezone: Some(z), ..Default::default() })` | `filter.rows(format, body, &EvalOptions { session_timezone: Some(z), ..Default::default() })`; `schema.parse_block(…, &RowOptions { … })`; `schema.rows(…, &RowsOptions { filter: Some(f), session_timezone: Some(z), ..Default::default() })` |
 
-`Filter.eval(block)` takes no settings: the filter brings its zone, and the block brought its parse zone when it was parsed.
+`Filter.eval(block)` takes no settings: the filter brings its zone, and the block brought its parse zone when it was parsed. Each row's evaluation has its own time and memory limit, the call has no limit on its total time and can't be canceled, so a caller that needs a bound passes fewer rows per block.
 
 ### What no binding wraps
 
