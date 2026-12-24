@@ -6,6 +6,6 @@ toolchain go1.27.5
 
 require github.com/wave-rf/chtypes/go/v2 v2.0.0
 
-require github.com/klauspost/compress v1.20.5 // indirect
+require github.com/klauspost/compress v1.21.0 // indirect
 
 replace github.com/wave-rf/chtypes/go/v2 => ../../go
