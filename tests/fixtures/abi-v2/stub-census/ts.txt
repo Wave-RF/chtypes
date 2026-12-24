@@ -417,7 +417,7 @@ server.test.ts :: the server handle over the stub library compile with a server 
 server.test.ts :: the server handle over the stub library declines a profile that ended an earlier process, with its reason and no handle
 server.test.ts :: the server handle over the stub library frees a server the caller abandons
 server.test.ts :: the server handle over the stub library new_server, then close twice
-server.test.ts :: the server handle over the stub library sends the serialized profile and an empty options document to the one ABI call
+server.test.ts :: the server handle over the stub library sends the serialized profile alone to the one ABI call
 server.test.ts :: the server handle over the stub library the stub's description without a server decodes with server and replicated absent
 server.test.ts :: the server handle over the stub library without a server the stub receives NULL and holds nothing
 setup-cases.test.ts :: the setup cases file is not empty: a suite that ran nothing must not pass
