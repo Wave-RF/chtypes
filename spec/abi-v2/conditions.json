@@ -270,7 +270,7 @@
     },
     "on_replicated": {
       "call": "schema",
-      "text": "the schema was created on a server, its engine is a Replicated one and the library resolved its path"
+      "text": "the schema was created on a server, its engine is a Replicated one and the library resolved its path and replica name"
     },
     "not_create": {
       "call": "schema",

@@ -431,9 +431,10 @@ extern "C" {
  *   here. A projection that a starting server skips because it no longer parses is declined,
  *   because whether a given server still holds it depends on that server's history. A Replicated
  *   engine's ZooKeeper path and replica name never change a row verdict, so under `load` a stored
- *   definition whose engine arguments read a macro (or carry none, as a Replicated database's table
- *   does) compiles as the server loads it: `schema_description` then carries no `replicated`
- *   member, and only an answer that depends on the path (none today) is declined.
+ *   definition whose engine arguments read one of the server's `<macros>` (or carry none, as a
+ *   Replicated database's table does) compiles as the server loads it: `schema_description` then
+ *   carries no `replicated` member, and only an answer that depends on the path (none today) is
+ *   declined.
  *
  * **The caller's obligation.** `load` asserts that the server holds a table defined by exactly this
  * statement. The library cannot check that assertion, because it never connects to the server. A
@@ -1762,9 +1763,10 @@ CHS_API chs_status chs_preview_batch(
  *   `verdict_code` and `verdict_err` for that row), `refused_at` is `where` when the WHERE's own
  *   expression threw, `rows_passed`, `rows_cut` and `rows_undecided` are 0,
  *   `rows_undecided_reasons` is `{}`, `rows_read` is the batch's, and there is no output. An `e`
- *   row whose failure keeps the site `row` is named in `refused_row` by its index. An `e` row
- *   decides the call even where the batch's export was declined. A value a generator DEFAULT draws
- *   is drawn per call, so two calls can draw differently; every other member is the same.
+ *   row whose failure keeps the site `row` is named in `refused_row`, by its place in the body. An
+ *   `e` row decides the call even where the batch's export was declined. A value a generator
+ *   DEFAULT draws is drawn per call, so two calls can draw differently; every other member is the
+ *   same.
  * - Only the rows the filter keeps go through the later steps (the partition split, a CHECK, an
  *   insert-time merge). Where the batch is refused and the filter also fails, the two calls can
  *   report different failures (`refusal_site`).
