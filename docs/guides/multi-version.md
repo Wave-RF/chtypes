@@ -167,7 +167,7 @@ In Go, Python and Rust, size concurrency inside one process by handles, on every
 
 ### One boundary worth naming: `worker_threads`
 
-In Node, two JS threads share one dlopen'd image and one set of C globals. **`setup` is per isolate, so every worker must call it identically**: a worker whose zone differs from the one the image was set up with is refused by the library at its first open, as a `UsageError` naming both. Do not share a `Schema` across workers.
+`setup` is recorded per isolate. A handle belongs to the thread that opened it: a `Schema` cannot cross to another worker.
 
 ### Go: sizing concurrent handles
 

@@ -22,8 +22,8 @@
  *   3. Every image is set up at loader step 7, once, from this record
  *      (`./abi2/loader.ts`); nothing sets either again for that image.
  *
- * This is state of the isolate: every worker thread calls it identically, and
- * a worker whose zone differs is refused by the library at its first open.
+ * This is state of the isolate. An open whose zone differs from the image's is
+ * refused by the library.
  */
 
 import { usageError } from './abi2/index.js';
