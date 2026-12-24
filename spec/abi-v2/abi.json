@@ -248,14 +248,6 @@
         {
           "value": "default_materialized",
           "lossy": false
-        },
-        {
-          "value": "ttl_expired",
-          "lossy": true
-        },
-        {
-          "value": "ttl_column_expired",
-          "lossy": true
         }
       ]
     },
@@ -1324,9 +1316,7 @@
                   "reformat",
                   "default_filled",
                   "zero_filled",
-                  "default_materialized",
-                  "ttl_expired",
-                  "ttl_column_expired"
+                  "default_materialized"
                 ]
               },
               "lossy": {
@@ -2106,9 +2096,7 @@
                   "reformat",
                   "default_filled",
                   "zero_filled",
-                  "default_materialized",
-                  "ttl_expired",
-                  "ttl_column_expired"
+                  "default_materialized"
                 ]
               },
               "lossy": {

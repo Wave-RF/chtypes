@@ -230,9 +230,11 @@ Validate with it at the gate, forward only the accepted rows, and the worker's I
 
 ## `engine_rows` is the stored truth when it is present
 
-`rows` describes the parse. The storage layer can do more: the MergeTree insert-time merge collapses rows under a ReplacingMergeTree or a CollapsingMergeTree, and a table-level TTL can drop them outright.
+`rows` describes the parse. The storage layer can do more: the MergeTree insert-time merge collapses rows under a ReplacingMergeTree or a CollapsingMergeTree.
 
-When the result carries `engine_rows` (`EngineRows` in Go, `engineRows` in TypeScript), **it, not `rows`, is what the table would end up holding.** The batch-level `transformed` folds in the storage layer's own verdicts alongside it — `ttl_expired` and `ttl_column_expired` are batch facts, not parse facts.
+When the result carries `engine_rows` (`EngineRows` in Go, `engineRows` in TypeScript), **it, not `rows`, is what the `INSERT` writes** (under a filter that drops rows it is wrong: [known divergences](../limitations.md#known-divergences)).
+
+The result describes the part the `INSERT` writes. A row whose TTL has already expired comes back exactly as the server's `INSERT` writes it, or with a named decline, never missing. A later merge can delete rows or reset columns by the table's TTL, and the library does not report that.
 
 ## Exporting the accepted rows as wire bytes
 

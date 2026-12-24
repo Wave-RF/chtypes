@@ -761,14 +761,13 @@ func section7(lib *chtypes.Library, reg *chtypes.Registry) {
 // SECTION 8 — Engines, MergeTree settings, and TTL
 //
 // WHAT: declare the table's engine, settings and TTL IN the statement, then
-// watch the STORAGE layer change what a batch stores, including storing
-// nothing at all.
-// WHY: a row can be accepted per row and absent per batch. SummingMergeTree
-// folds rows at insert; a TTL already in the past deletes them at merge, with
-// no error at any point. A gateway reading only per-row verdicts previews
-// rows the table will never hold.
+// watch the STORAGE layer change what a batch stores.
+// WHY: a row can be accepted per row and absent per batch: SummingMergeTree
+// folds rows at insert, with no error at any point. A gateway reading only
+// per-row verdicts previews rows the table will never hold. What a later
+// merge does under a TTL is not reported.
 // LOOK FOR: EngineRows (the stored truth) being SHORTER than the input; the
-// TTL batch whose row is accepted and whose EngineRows is empty; and the
+// TTL batch whose row is accepted; and the
 // refusal-vs-decline pair on MergeTree settings (the class decides which).
 // C API: chs_schema_create (the engine is part of the statement),
 // chs_preview_batch.
@@ -818,7 +817,7 @@ func section8(lib *chtypes.Library) {
 	note("a real server might well accept it, so validate cautiously.")
 	blank()
 
-	// (c) TTL: accepted per row, gone per batch.
+	// (c) TTL: the row is accepted.
 	ttlDDL := "CREATE TABLE t (ts DateTime, v UInt8) ENGINE = MergeTree ORDER BY ts TTL ts + INTERVAL 1 DAY"
 	s5, err := lib.CompileTable(ttlDDL)
 	if err != nil {
@@ -838,10 +837,9 @@ func section8(lib *chtypes.Library) {
 	for _, t := range bt.Transformed {
 		kv("  batch transform", fmt.Sprintf("row=%d column=%q reason=%s lossy=%v", t.Row, t.Column, t.Reason, t.Lossy))
 	}
-	note("accepted per ROW, stored nowhere per BATCH: a 2020 timestamp is")
-	note("already past a one-day TTL, so the part holds nothing. On a real")
-	note("server this is a silent merge-time delete; the ttl_expired transform")
-	note("is the only warning anyone gets.")
+	note("the row parsed and the INSERT accepts it, although a 2020 timestamp is")
+	note("past a one-day TTL: a later merge can delete it, and the library")
+	note("does not report that.")
 	blank()
 
 	// (d) A TTL this library will not guess at.

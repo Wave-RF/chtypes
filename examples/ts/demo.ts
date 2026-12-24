@@ -578,14 +578,14 @@ async function section7(lib: Library, registry: Registry, lines: readonly string
 // SECTION 8: Engines, MergeTree settings and TTL, in the CREATE TABLE
 //
 // WHAT: declare the engine and the TTL in the one CREATE TABLE statement, then
-// watch the STORAGE layer change what a batch stores, including storing nothing.
-// WHY: a row can be accepted per row and absent per batch. SummingMergeTree
-// folds rows at insert; a TTL already in the past deletes them at merge, with no
-// error at any point. A gateway reading only per-row verdicts previews rows the
-// table will never hold. (The v0 setters setEngine/setTtl are gone: a schema is
+// watch the STORAGE layer change what a batch stores.
+// WHY: a row can be accepted per row and absent per batch: SummingMergeTree
+// folds rows at insert, with no error at any point. A gateway reading only
+// per-row verdicts previews rows the table will never hold. What a later merge
+// does under a TTL is not reported. (The v0 setters setEngine/setTtl are gone: a schema is
 // immutable and the statement says it all, bindings-v1.md §7.)
 // LOOK FOR: engineRows being SHORTER than the input; the TTL batch whose row is
-// accepted and whose engineRows is empty; the refusal-vs-decline pair on a
+// accepted; the refusal-vs-decline pair on a
 // MergeTree setting and on a clock-reading TTL.
 // C API: chs_schema_create, chs_preview_batch.
 // ---------------------------------------------------------------------------
@@ -624,9 +624,8 @@ function section8(lib: Library): void {
     for (const t of batch.transformed) {
       kv('  batch transform', `row=${t.row} column=${JSON.stringify(t.column.toString())} reason=${t.reason} lossy=${t.lossy}`);
     }
-    note('accepted per ROW, stored nowhere per BATCH: the 2020 timestamp is already past the');
-    note('TTL. On a real server this is a silent merge-time delete; the ttl_expired');
-    note('transform is the only warning anyone gets.');
+    note('the row parsed and the INSERT accepts it, although a 2020 timestamp is past the TTL:');
+    note('a later merge can delete it, and the library does not report that.');
   });
   blank();
 

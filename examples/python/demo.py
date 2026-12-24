@@ -608,14 +608,13 @@ def section7(lib: chtypes.Library) -> None:
 # SECTION 8 - Engines, MergeTree settings, TTL and partitions
 #
 # WHAT: declare the table's engine, TTL and partition key IN the statement,
-# then watch the STORAGE layer change what a batch stores, including storing
-# nothing at all.
-# WHY: a row can be accepted per row and absent per batch. SummingMergeTree
-# folds rows at insert; a TTL already in the past deletes them at merge, with
-# no error at any point. A gateway reading only per-row verdicts previews rows
-# the table will never hold.
+# then watch the STORAGE layer change what a batch stores.
+# WHY: a row can be accepted per row and absent per batch: SummingMergeTree
+# folds rows at insert, with no error at any point. A gateway reading only
+# per-row verdicts previews rows the table will never hold. What a later merge
+# does under a TTL is not reported.
 # LOOK FOR: engine_rows (the stored truth) being SHORTER than the input; the
-# TTL batch whose row is accepted and whose engine_rows is empty; the
+# TTL batch whose row is accepted; the
 # refusal-versus-decline pair on a MergeTree SETTINGS clause; the partition id.
 # C API: chs_schema_create, chs_preview_batch.
 # ---------------------------------------------------------------------------
@@ -661,8 +660,8 @@ def section8(lib: chtypes.Library) -> None:
                 "  batch transform",
                 f"row={t.row} column={show(t.column)} reason={t.reason} lossy={t.lossy}",
             )
-        note("accepted per ROW, stored nowhere per BATCH: on a real server this is a")
-        note("silent merge-time delete, and the ttl_expired transform is the only warning")
+        note("the row parsed and the INSERT accepts it, although it is past its TTL: a later")
+        note("merge can delete it, and the library does not report that")
     blank()
 
     kv(

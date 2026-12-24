@@ -77,7 +77,7 @@ The lossy ones, by what they are about:
 |                              |                                                                                                          |
 | ---------------------------- | -------------------------------------------------------------------------------------------------------- |
 | numeric domain               | `overflow_wrap`, `decimal_truncate`, `lossy_numeric`, `float_precision`                                  |
-| time                         | `date_clamp`, `datetime_wrap`, `date_shift`, `ttl_expired`, `ttl_column_expired`                         |
+| time                         | `date_clamp`, `datetime_wrap`, `date_shift`                                                              |
 | null handling                | `null_to_default`, `null_loss`                                                                           |
 | strings and structured types | `fixedstring_pad`, `emptied`, `element_changed`, `enum_coerce`, `duplicate_key_dropped`, `value_changed` |
 | identifiers                  | `uuid_mangle`, `ip_mangle`                                                                               |
@@ -137,7 +137,7 @@ ALIAS columns are never reported at all. An `ALTER … MODIFY COLUMN a ALIAS <ex
 
 ## Where the batch differs from the row
 
-On a `BatchResult`, `transformed` folds in the storage layer's own verdicts — the ones that are properties of the write rather than of the parse, `ttl_expired` and `ttl_column_expired` among them. When `engineRows` is present it, not `rows`, is the stored truth: the MergeTree insert-time merge can collapse rows, and the batch reports what the table would end up holding.
+On a `BatchResult`, `transformed` lists every row's changes, each with its `row`. TTL effects are not among them: a later merge can delete rows or reset columns by the table's TTL, and the library does not report that. When `engineRows` is present it, not `rows`, is the stored truth: the MergeTree insert-time merge can collapse rows, and the batch reports what the `INSERT` writes.
 
 Also worth knowing: `substituted` lives on the **row**, not on the batch, in every binding. A batch-level `substituted` does not exist — reach it through `batch.rows[i]`.
 

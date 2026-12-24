@@ -1,6 +1,4 @@
 {
   "posture=create": { "state": "input-only", "owner": "library", "issue": 477 },
-  "refusal_site=where": { "state": "planned", "owner": "library", "issue": 726 },
-  "transform_reason=ttl_column_expired": { "state": "undecided", "owner": "library", "issue": 809 },
-  "transform_reason=ttl_expired": { "state": "undecided", "owner": "library", "issue": 809 }
+  "refusal_site=where": { "state": "planned", "owner": "library", "issue": 726 }
 }

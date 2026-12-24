@@ -176,7 +176,7 @@ func TestDecodeBatch(t *testing.T) {
 	  "outcome": "accepted_poisoned", "code": 0, "err": "",
 	  "rows_read": 2, "rows_skipped": 1,
 	  "rows": [{"outcome": "accepted", "input_span": {"off": 0, "len": 3}}, {"outcome": "skipped", "input_span": {"off": 3, "len": 4}, "err": "bad"}],
-	  "transformed": [{"column": "a", "input": "1", "stored": "2", "reason": "ttl_expired", "row": 1}],
+	  "transformed": [{"column": "a", "input": "1", "stored": "2", "reason": "date_clamp", "row": 1}],
 	  "engine_rows": [[{"name":"a","stored":"1","null":false},{"name_b64":"/w==","stored_b64":"/wA=","value_b64":"/wA=","null":false},{"name":"n","null":true}]],
 	  "row_spans": [{"off": 0, "len": 5}],
 	  "export_declined": "",
@@ -198,7 +198,7 @@ func TestDecodeBatch(t *testing.T) {
 	if string(b.Payload) != "payload" || len(b.Spans) != 1 || b.Spans[0].Len != 5 {
 		t.Errorf("payload/spans = %q %v", b.Payload, b.Spans)
 	}
-	if len(b.Transformed) != 1 || b.Transformed[0].Reason != ReasonTTLExpired || b.Transformed[0].Row != 1 {
+	if len(b.Transformed) != 1 || b.Transformed[0].Reason != ReasonDateClamp || b.Transformed[0].Row != 1 {
 		t.Errorf("Transformed = %+v: the library's flat list, not stamped here", b.Transformed)
 	}
 	if len(b.EngineRows) != 1 || len(b.EngineRows[0]) != 3 {

@@ -225,8 +225,8 @@ pub struct BatchResult {
     pub rows_read: u64,
     /// Rows the reader skipped under error recovery.
     pub rows_skipped: u64,
-    /// Every transformation in the batch with its `row`, storage transforms
-    /// (TTL) included, as the library lists them.
+    /// Every transformation in the batch with its `row`, as the library
+    /// lists them.
     pub transformed: Vec<Transform>,
     /// The call's own settings the library declined, from the batch's
     /// top-level `unsupported_settings` (name objects), as bytes (ABI v2).

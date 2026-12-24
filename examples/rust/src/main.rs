@@ -807,9 +807,9 @@ fn section7(lib: &Arc<Library>) {
 // WHAT: the engine, its settings, the partition key and the TTL are part of the
 // one CREATE TABLE statement now; this section feeds three statements.
 // WHY: SummingMergeTree merges at insert time, a MergeTree SETTINGS list is
-// validated by the server, and a TTL can make a row stored nowhere.
+// validated by the server, and what a later merge does under a TTL is not reported.
 // LOOK FOR: engine_rows (the stored rows after the engine's insert-time merge),
-// the refusal for an unknown MergeTree setting, and the TTL transform.
+// the refusal for an unknown MergeTree setting, and the row past its TTL.
 // The v0 SetEngine, SetTTL, SetPartitionBy and WithMergeTreeSettings are
 // deleted (bindings-v1.md section 7).
 // ---------------------------------------------------------------------------
@@ -896,7 +896,7 @@ fn section8(lib: &Arc<Library>) {
         },
         Err(err) => kv("  compile", &err.to_string()),
     }
-    note("a row can PARSE fine and still be stored nowhere: the TTL expired it");
+    note("a row past its TTL is accepted: a later merge can delete it, unreported");
 }
 
 // ---------------------------------------------------------------------------
