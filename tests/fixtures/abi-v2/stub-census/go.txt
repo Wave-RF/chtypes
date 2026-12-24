@@ -120,6 +120,7 @@ github.com/wave-rf/chtypes/go/v2/chtypes TestInsertProjectionFixture/red-e-row-o
 github.com/wave-rf/chtypes/go/v2/chtypes TestInsertProjectionFixture/red-e-row-partition-count-is-the-batchs
 github.com/wave-rf/chtypes/go/v2/chtypes TestInsertProjectionFixture/red-e-row-refused-at-body-step
 github.com/wave-rf/chtypes/go/v2/chtypes TestInsertProjectionFixture/red-e-row-refused-at-row
+github.com/wave-rf/chtypes/go/v2/chtypes TestInsertProjectionFixture/red-e-row-refused-row-not-its-own
 github.com/wave-rf/chtypes/go/v2/chtypes TestInsertProjectionFixture/red-e-row-rows-read-differs
 github.com/wave-rf/chtypes/go/v2/chtypes TestInsertProjectionFixture/red-e-row-undecided-not-zero
 github.com/wave-rf/chtypes/go/v2/chtypes TestInsertProjectionFixture/red-e-row-undecided-reasons-not-empty
@@ -133,6 +134,7 @@ github.com/wave-rf/chtypes/go/v2/chtypes TestInsertProjectionFixture/red-line-ou
 github.com/wave-rf/chtypes/go/v2/chtypes TestInsertProjectionFixture/red-native-off-by-one-byte
 github.com/wave-rf/chtypes/go/v2/chtypes TestInsertProjectionFixture/red-output-given-for-validate-only
 github.com/wave-rf/chtypes/go/v2/chtypes TestInsertProjectionFixture/red-output-missing-for-accepted
+github.com/wave-rf/chtypes/go/v2/chtypes TestInsertProjectionFixture/red-refused-row-not-the-batchs
 github.com/wave-rf/chtypes/go/v2/chtypes TestInsertProjectionFixture/red-rejected-partition-count-is-the-batchs
 github.com/wave-rf/chtypes/go/v2/chtypes TestInsertProjectionFixture/red-shared-member-missing-export-columns
 github.com/wave-rf/chtypes/go/v2/chtypes TestInsertProjectionFixture/red-shared-member-rows-read
@@ -712,5 +714,3 @@ github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestWriteCappedRejectsMidStre
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestWriteVerifiedRecordAndReuse
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestWriteVerifiedRecordConcurrentInstallsKeepTheFirst
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestWriteVerifiedRecordReplacesAnUnreadableRecord
-github.com/wave-rf/chtypes/go/v2/chtypes TestInsertProjectionFixture/red-e-row-refused-row-not-its-own
-github.com/wave-rf/chtypes/go/v2/chtypes TestInsertProjectionFixture/red-refused-row-not-the-batchs

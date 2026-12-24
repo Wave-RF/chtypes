@@ -4,7 +4,7 @@ package chtypes
 // over the generated v2 stub (variant "null-input"). The stub answers
 // scripts/abi-v1/emit/_stubshared.py's NULL_INPUT_DOCS: for a JSON null and a
 // TSV \N into each of six non-Nullable types, the entry carries null_input
-// true; two controls carry it false and absent. Each entry's expected value is
+// true; one control carries it false. Each entry's expected value is
 // read off its name (a "control." name expects false), and the cell count is
 // _stubshared.NULL_INPUT_CELL_COUNT, so a document that lost its cells fails.
 // The Enum8 cells also read Poison true (null-as-default stores 0, outside the
@@ -68,7 +68,7 @@ func TestStubNullInput(t *testing.T) {
 // The poison and dup_dropped cells, variant "value-flags"
 // (_stubshared.VALUE_FLAGS_DOCS): a JSON null or TSV \N into a non-Nullable
 // Enum8 (poison, in JSONEachRow and TSV) and one canned entry that carries
-// dup_dropped, plus four controls that hold each member false and absent. A
+// dup_dropped, plus one control that holds both members false. A
 // "poison." entry expects Poison true and DupDropped false, a "dup." entry the
 // reverse, a "control." entry both false,
 // so a binding that swaps the members fails.

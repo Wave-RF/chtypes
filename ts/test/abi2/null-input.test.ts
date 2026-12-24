@@ -3,7 +3,7 @@
  * stub (variant `null-input`). The stub answers
  * `scripts/abi-v1/emit/_stubshared.py`'s NULL_INPUT_DOCS: for a JSON null and
  * a TSV `\N` into each of six non-Nullable types, the entry carries
- * `null_input` true; two controls carry it false and absent. Each entry's
+ * `null_input` true; one control carries it false. Each entry's
  * expected value is read off its name (a `control.` name expects false), and
  * the cell count is the generator's NULL_INPUT_CELL_COUNT, pinned here as 12
  * (the Python suite fails first if the generator changes it), so a document
@@ -56,7 +56,7 @@ if (!stubsAvailable) {
 }
 
 describe.skipIf(!stubsAvailable)('null_input: a NULL literal into a non-Nullable column (stub null-input)', () => {
-  it('every row and batch entry exposes nullInput, false where the member is false or absent', () => {
+  it('every row and batch entry exposes nullInput', () => {
     const lib = openStub('null-input');
     const schema = lib.compileTable('CREATE TABLE t (x Int32)');
     const r = schema.row(Format.JSONEachRow, Buffer.from('{"x":null}', 'utf8'));
@@ -74,7 +74,7 @@ describe.skipIf(!stubsAvailable)('null_input: a NULL literal into a non-Nullable
  * The poison and dup_dropped cells, variant `value-flags`
  * (`_stubshared.VALUE_FLAGS_DOCS`): a JSON null or TSV \N into a non-Nullable
  * Enum8 (poison, in JSONEachRow and TSV) and one canned entry that carries
- * dup_dropped, plus four controls that hold each member false and absent. A
+ * dup_dropped, plus one control that holds both members false. A
  * `poison.` entry expects poison true and dupDropped false, a `dup.` entry the
  * reverse, a `control.` entry both false, so a
  * binding that swaps the members fails. The counts are pinned as 2 and 1 (the
@@ -112,7 +112,7 @@ function checkFlags(where: string, cols: readonly Value[]): { poison: number; du
 }
 
 describe.skipIf(!stubsAvailable)('poison and dup_dropped: an Enum8 NULL read, a canned dup_dropped entry (stub value-flags)', () => {
-  it('every row and batch entry exposes both members, each false where it is false or absent', () => {
+  it('every row and batch entry exposes both members', () => {
     const lib = openStub('value-flags');
     const schema = lib.compileTable('CREATE TABLE t (x Int32)');
     const r = schema.row(Format.JSONEachRow, Buffer.from('{"a":1,"a":2}', 'utf8'));

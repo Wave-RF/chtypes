@@ -4,7 +4,7 @@ stub (variant "null-input").
 The stub answers scripts/abi-v1/emit/_stubshared.py's NULL_INPUT_DOCS: for a
 JSON null and a TSV `\\N` into each of six non-Nullable types (UUID,
 FixedString(4), Int32, DateTime, LowCardinality(String), Enum8), the entry
-carries `null_input` true; two controls carry it false and absent. Each entry's
+carries `null_input` true; one control carries it false. Each entry's
 expected value is read off its name (a NULL_INPUT_CONTROL_PREFIX name expects
 False), and the cell count is the generator's NULL_INPUT_CELL_COUNT, so a
 document that lost its cells fails. The other three bindings pin that count as
@@ -82,7 +82,7 @@ def test_stub_null_input(null_input_library) -> None:
 # The poison and dup_dropped cells, variant "value-flags"
 # (_stubshared.VALUE_FLAGS_DOCS): a JSON null or TSV \N into a non-Nullable
 # Enum8 (poison, in JSONEachRow and TSV) and one canned entry that carries
-# dup_dropped, plus four controls that hold each member false and absent. A
+# dup_dropped, plus one control that holds both members false. A
 # "poison." entry expects poison True and dup_dropped False, a "dup." entry the
 # reverse, a "control." entry both False, so a binding that swaps the members
 # fails. The other three bindings pin the counts as 2 and 1.

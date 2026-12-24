@@ -257,9 +257,9 @@ def _strip_unknown(v):
 # and the document's outcome is accepted_poisoned with code 691 (the poison
 # cells below). The stub is not ClickHouse:
 # these are DECODE cells, proving every binding exposes the member the library
-# sets, under the name bindings-v1.md section 5 gives it. Two control entries
-# per document hold `null_input` false and `null_input` absent, which every
-# binding must read as false. A runner keys each entry's expected value on its
+# sets, under the name bindings-v1.md section 5 gives it. One control entry
+# per document holds `null_input` false; the member is always there, so no
+# document leaves it out. A runner keys each entry's expected value on its
 # name: NULL_INPUT_CONTROL_PREFIX names a control, and every other entry is a
 # cell, NULL_INPUT_CELL_COUNT of them in the row document and as many across
 # the batch's rows, so a document that lost its cells fails rather than
@@ -287,7 +287,10 @@ def _null_input_cell(fmt: str, literal: str, t: tuple) -> dict:
         "type": typ,
         "base": base,
         "src": "input",
+        "is_stored": True,
         "input": literal,
+        "ref_type": "",
+        "ref": "",
         "stored": stored,
         "nullable": False,
         "poison": name == NULL_INPUT_POISON_TYPE,
@@ -301,11 +304,22 @@ def _null_input_cell(fmt: str, literal: str, t: tuple) -> dict:
 
 
 def _null_input_controls() -> list[dict]:
-    base = {"type": "Int32", "base": "Int32", "src": "input", "input": "1", "stored": "1", "null": False}
-    return [
-        {"name": NULL_INPUT_CONTROL_PREFIX + "false", **base, "null_input": False},
-        {"name": NULL_INPUT_CONTROL_PREFIX + "absent", **base},
-    ]
+    base = {
+        "type": "Int32",
+        "base": "Int32",
+        "src": "input",
+        "is_stored": True,
+        "input": "1",
+        "ref_type": "",
+        "ref": "",
+        "stored": "1",
+        "nullable": False,
+        "poison": False,
+        "null_input": False,
+        "dup_dropped": False,
+        "null": False,
+    }
+    return [{"name": NULL_INPUT_CONTROL_PREFIX + "false", **base}]
 
 
 def _null_input_row(formats) -> dict:
@@ -377,7 +391,7 @@ NULL_INPUT_DOCS = {
 # A runner keys each entry's expected pair on its name: a "poison." name
 # expects poison true and dup_dropped false, a "dup." name the reverse (so a
 # binding that swaps the two members fails), and a VALUE_FLAGS_CONTROL_PREFIX
-# name expects both false. The controls hold each member false and absent.
+# name expects both false. The control holds both members false.
 # VALUE_FLAGS_POISON_CELLS and VALUE_FLAGS_DUP_CELLS count the cells in the row
 # document and, as many, across the batch's rows, so a document that lost its
 # cells fails rather than passing on its controls alone.
@@ -399,7 +413,10 @@ def _value_flags_cols(fmt: str) -> list[dict]:
             "type": "Enum8('a' = 1, 'b' = 2)",
             "base": "Enum8('a' = 1, 'b' = 2)",
             "src": "input",
+            "is_stored": True,
             "input": VALUE_FLAGS_NULL_LITERAL[fmt],
+            "ref_type": "",
+            "ref": "",
             "stored": '""',
             "nullable": False,
             "poison": True,
@@ -415,7 +432,10 @@ def _value_flags_cols(fmt: str) -> list[dict]:
                 "type": "Int32",
                 "base": "Int32",
                 "src": "input",
+                "is_stored": True,
                 "input": '{"a":1,"a":2}',
+                "ref_type": "",
+                "ref": "",
                 "stored": "1",
                 "nullable": False,
                 "poison": False,
@@ -428,14 +448,22 @@ def _value_flags_cols(fmt: str) -> list[dict]:
 
 
 def _value_flags_controls() -> list[dict]:
-    base = {"type": "Int32", "base": "Int32", "src": "input", "input": "1", "stored": "1", "null": False}
-    p = VALUE_FLAGS_CONTROL_PREFIX
-    return [
-        {"name": p + "false", **base, "poison": False, "dup_dropped": False},
-        {"name": p + "poison_absent", **base, "dup_dropped": False},
-        {"name": p + "dup_absent", **base, "poison": False},
-        {"name": p + "absent", **base},
-    ]
+    base = {
+        "type": "Int32",
+        "base": "Int32",
+        "src": "input",
+        "is_stored": True,
+        "input": "1",
+        "ref_type": "",
+        "ref": "",
+        "stored": "1",
+        "nullable": False,
+        "poison": False,
+        "null_input": False,
+        "dup_dropped": False,
+        "null": False,
+    }
+    return [{"name": VALUE_FLAGS_CONTROL_PREFIX + "false", **base}]
 
 
 def _value_flags_row(formats) -> dict:

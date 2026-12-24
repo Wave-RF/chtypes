@@ -2,7 +2,7 @@
 //! v2 stub (variant `null-input`). The stub answers
 //! `scripts/abi-v1/emit/_stubshared.py`'s `NULL_INPUT_DOCS`: for a JSON null
 //! and a TSV `\N` into each of six non-Nullable types, the entry carries
-//! `null_input` true; two controls carry it false and absent. Each entry's
+//! `null_input` true; one control carries it false. Each entry's
 //! expected value is read off its name (a `control.` name expects false), and
 //! the cell count is the generator's `NULL_INPUT_CELL_COUNT`, pinned here as 12
 //! (the Python suite fails first if the generator changes it), so a document
@@ -15,8 +15,8 @@
 //!
 //! The same function then runs the `poison` and `dup_dropped` cells over the
 //! `value-flags` variant (`VALUE_FLAGS_DOCS`): a NULL read into a non-Nullable
-//! Enum8 and one canned `dup_dropped` entry, with controls holding each member
-//! false and absent; a `poison.` entry expects `poison` only, a `dup.` entry
+//! Enum8 and one canned `dup_dropped` entry, with a control holding both
+//! members false; a `poison.` entry expects `poison` only, a `dup.` entry
 //! `dup_dropped` only.
 
 use std::path::{Path, PathBuf};
