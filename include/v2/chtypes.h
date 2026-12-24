@@ -1735,6 +1735,9 @@ CHS_API chs_status chs_preview_batch(
  *   call's outcome is not `accepted`. `partition_count` is 0 when the insert result is `rejected`
  *   and the batch carries the member; otherwise it is the batch's own value, absent where the batch
  *   has none [`insert.partition_count_zero_on_rejected`].
+ * - With `async_insert` 1 the batch still answers for a synchronous INSERT and this call for the
+ *   async insert queue, so any equality of this rule can fail where the server's queue answers
+ *   otherwise.
  * - `err`: the batch's `err` is a prefix of this call's, and the remainder is empty or exactly the
  *   suffix ClickHouse's row reader appends to a parse error, `: (at row N)` and a line feed, so the
  *   two are equal wherever ClickHouse appends nothing.
