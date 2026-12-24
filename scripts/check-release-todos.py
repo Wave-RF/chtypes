@@ -18,7 +18,8 @@ four release workflows run this before anything is built, dry runs included.
 
 A marker spelled another way (lower case, a space, a leading v, two numbers, a
 suffix, no closing parenthesis) stops a final release too: which release it
-holds back can't be told.
+holds back can't be told. So does one wrapped onto a second line before the
+parenthesis or before the version.
 
 WHAT IS READ. Every file `git ls-files` names, as bytes, so Markdown, source,
 workflows and files with no suffix alike. An untracked file is not read. A run
@@ -49,7 +50,7 @@ NUMBER = r"(0|[1-9][0-9]*)"
 VERSION = re.compile(rf"{NUMBER}\.{NUMBER}\.{NUMBER}(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?")
 # Everything that reads as a marker, however it is spelled: TODO, a parenthesis
 # and something that begins like a version.
-MARKER = re.compile(rb"todo[ \t]*\([ \t]*(?:v[0-9]|[0-9]+\.)[^)\r\n]*\)?", re.IGNORECASE)
+MARKER = re.compile(rb"todo\s*\(\s*(?:v[0-9]|[0-9]+\.)[^)\r\n]*\)?", re.IGNORECASE)
 # The one spelling whose version is known.
 EXACT = re.compile(rb"TODO\(([0-9]+)\.([0-9]+)\.([0-9]+)\)")
 TEXT_MAX = 160
@@ -90,14 +91,15 @@ def scan(root: Path) -> tuple[int, list[Found]]:
         except OSError as error:
             raise Unreadable(f"{rel} is tracked and can't be read: {error.strerror}") from error
         read += 1
-        for number, line in enumerate(data.split(b"\n"), 1):
-            for match in MARKER.finditer(line):
-                exact = EXACT.fullmatch(match.group(0))
-                version = (int(exact[1]), int(exact[2]), int(exact[3])) if exact else None
-                text = line[match.start():].decode("utf-8", errors="replace").rstrip()
-                if len(text) > TEXT_MAX:
-                    text = text[:TEXT_MAX] + "…"
-                found.append(Found(rel, number, version, text))
+        # Over the whole file, not line by line: a marker can be wrapped.
+        for match in MARKER.finditer(data):
+            exact = EXACT.fullmatch(match.group(0))
+            version = (int(exact[1]), int(exact[2]), int(exact[3])) if exact else None
+            number = data.count(b"\n", 0, match.start()) + 1
+            text = data[match.start():].split(b"\n", 1)[0].decode("utf-8", errors="replace").rstrip()
+            if len(text) > TEXT_MAX:
+                text = text[:TEXT_MAX] + "…"
+            found.append(Found(rel, number, version, text))
     return read, found
 
 
@@ -215,6 +217,8 @@ def selftest() -> int:
         marker("2.0.0").lower(),
         "TODO " + "(2.0.0)",
         marker("2.0.0")[:-1],
+        "TODO" + "\n(2.0.0)",
+        "TODO(" + "\r\n2.0.0)",
     ):
         case(f"a marker spelled {spelling!r}", "2.0.0", 1, {"a": spelling.encode()}, has=("a:1: ",))
     case("an untracked file is not read", "2.0.0", 0, clean, untracked={"note.md": marker("2.0.0").encode()})
