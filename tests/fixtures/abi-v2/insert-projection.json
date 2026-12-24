@@ -6400,290 +6400,6 @@
    }
   },
   {
-   "id": "equal-where-throw-beside-a-later-refusal",
-   "output_format": "JSONCompactEachRow",
-   "batch": {
-    "outcome": "rejected",
-    "code": 469,
-    "err": "Constraint `positive` is violated",
-    "rows": [
-     {
-      "outcome": "accepted",
-      "code": 0,
-      "err": "",
-      "input_span": {
-       "off": 0,
-       "len": 15
-      },
-      "cols": [],
-      "verdict": "t",
-      "verdict_code": 0,
-      "verdict_err": "",
-      "transformed": []
-     },
-     {
-      "outcome": "accepted",
-      "code": 0,
-      "err": "",
-      "input_span": {
-       "off": 15,
-       "len": 15
-      },
-      "cols": [],
-      "verdict": "e",
-      "verdict_code": 395,
-      "verdict_err": "Value passed to 'throwIf' function is non-zero",
-      "transformed": []
-     },
-     {
-      "outcome": "rejected",
-      "code": 469,
-      "input_span": {
-       "off": 30,
-       "len": 17
-      },
-      "cols": [],
-      "verdict": "t",
-      "verdict_code": 0,
-      "verdict_err": "",
-      "err": "Constraint `positive` is violated",
-      "transformed": []
-     }
-    ],
-    "rows_read": 3,
-    "rows_skipped": 0,
-    "unsupported_settings": [],
-    "unconsumed": [],
-    "framing": {
-     "bom_skipped": false,
-     "container": null,
-     "header": null
-    },
-    "rows_passed": 0,
-    "rows_cut": 0,
-    "refused_at": "row",
-    "refused_row": 2,
-    "export_declined": "batch outcome is 'rejected'",
-    "export_declined_reason": "export-batch-not-accepted",
-    "transformed": []
-   },
-   "batch_export_b64": null,
-   "insert": {
-    "outcome": "rejected",
-    "code": 395,
-    "err": "Value passed to 'throwIf' function is non-zero",
-    "rows_read": 2,
-    "rows_skipped": 0,
-    "unsupported_settings": [],
-    "framing": {
-     "bom_skipped": false,
-     "container": null,
-     "header": null
-    },
-    "refused_at": "where",
-    "rows_passed": 0,
-    "rows_cut": 0,
-    "rows_undecided": 0,
-    "rows_undecided_reasons": {}
-   },
-   "insert_rows_b64": null,
-   "expect": "equal",
-   "facts": {
-    "refused_after_where": true
-   }
-  },
-  {
-   "id": "red-where-throw-beside-a-later-refusal-says-row",
-   "output_format": "JSONCompactEachRow",
-   "batch": {
-    "outcome": "rejected",
-    "code": 469,
-    "err": "Constraint `positive` is violated",
-    "rows": [
-     {
-      "outcome": "accepted",
-      "code": 0,
-      "err": "",
-      "input_span": {
-       "off": 0,
-       "len": 15
-      },
-      "cols": [],
-      "verdict": "t",
-      "verdict_code": 0,
-      "verdict_err": "",
-      "transformed": []
-     },
-     {
-      "outcome": "accepted",
-      "code": 0,
-      "err": "",
-      "input_span": {
-       "off": 15,
-       "len": 15
-      },
-      "cols": [],
-      "verdict": "e",
-      "verdict_code": 395,
-      "verdict_err": "Value passed to 'throwIf' function is non-zero",
-      "transformed": []
-     },
-     {
-      "outcome": "rejected",
-      "code": 469,
-      "input_span": {
-       "off": 30,
-       "len": 17
-      },
-      "cols": [],
-      "verdict": "t",
-      "verdict_code": 0,
-      "verdict_err": "",
-      "err": "Constraint `positive` is violated",
-      "transformed": []
-     }
-    ],
-    "rows_read": 3,
-    "rows_skipped": 0,
-    "unsupported_settings": [],
-    "unconsumed": [],
-    "framing": {
-     "bom_skipped": false,
-     "container": null,
-     "header": null
-    },
-    "rows_passed": 0,
-    "rows_cut": 0,
-    "refused_at": "row",
-    "refused_row": 2,
-    "export_declined": "batch outcome is 'rejected'",
-    "export_declined_reason": "export-batch-not-accepted",
-    "transformed": []
-   },
-   "batch_export_b64": null,
-   "insert": {
-    "outcome": "rejected",
-    "code": 395,
-    "err": "Value passed to 'throwIf' function is non-zero",
-    "rows_read": 2,
-    "rows_skipped": 0,
-    "unsupported_settings": [],
-    "framing": {
-     "bom_skipped": false,
-     "container": null,
-     "header": null
-    },
-    "refused_at": "row",
-    "refused_row": 1,
-    "rows_passed": 0,
-    "rows_cut": 0,
-    "rows_undecided": 0,
-    "rows_undecided_reasons": {}
-   },
-   "insert_rows_b64": null,
-   "expect": {
-    "violates": "where_before_later_steps"
-   },
-   "facts": {
-    "refused_after_where": true
-   }
-  },
-  {
-   "id": "red-where-throw-beside-a-later-refusal-has-the-batchs-code",
-   "output_format": "JSONCompactEachRow",
-   "batch": {
-    "outcome": "rejected",
-    "code": 469,
-    "err": "Constraint `positive` is violated",
-    "rows": [
-     {
-      "outcome": "accepted",
-      "code": 0,
-      "err": "",
-      "input_span": {
-       "off": 0,
-       "len": 15
-      },
-      "cols": [],
-      "verdict": "t",
-      "verdict_code": 0,
-      "verdict_err": "",
-      "transformed": []
-     },
-     {
-      "outcome": "accepted",
-      "code": 0,
-      "err": "",
-      "input_span": {
-       "off": 15,
-       "len": 15
-      },
-      "cols": [],
-      "verdict": "e",
-      "verdict_code": 395,
-      "verdict_err": "Value passed to 'throwIf' function is non-zero",
-      "transformed": []
-     },
-     {
-      "outcome": "rejected",
-      "code": 469,
-      "input_span": {
-       "off": 30,
-       "len": 17
-      },
-      "cols": [],
-      "verdict": "t",
-      "verdict_code": 0,
-      "verdict_err": "",
-      "err": "Constraint `positive` is violated",
-      "transformed": []
-     }
-    ],
-    "rows_read": 3,
-    "rows_skipped": 0,
-    "unsupported_settings": [],
-    "unconsumed": [],
-    "framing": {
-     "bom_skipped": false,
-     "container": null,
-     "header": null
-    },
-    "rows_passed": 0,
-    "rows_cut": 0,
-    "refused_at": "row",
-    "refused_row": 2,
-    "export_declined": "batch outcome is 'rejected'",
-    "export_declined_reason": "export-batch-not-accepted",
-    "transformed": []
-   },
-   "batch_export_b64": null,
-   "insert": {
-    "outcome": "rejected",
-    "code": 469,
-    "err": "Constraint `positive` is violated",
-    "rows_read": 2,
-    "rows_skipped": 0,
-    "unsupported_settings": [],
-    "framing": {
-     "bom_skipped": false,
-     "container": null,
-     "header": null
-    },
-    "refused_at": "where",
-    "rows_passed": 0,
-    "rows_cut": 0,
-    "rows_undecided": 0,
-    "rows_undecided_reasons": {}
-   },
-   "insert_rows_b64": null,
-   "expect": {
-    "violates": "where_before_later_steps"
-   },
-   "facts": {
-    "refused_after_where": true
-   }
-  },
-  {
    "id": "equal-where-block-throw-batch-declines",
    "output_format": "JSONCompactEachRow",
    "batch": {
@@ -7749,6 +7465,195 @@
    "insert_rows_b64": "WzEsImFscGhhIl0KWzQsImRlbHRhIl0K",
    "expect": {
     "violates": "shared_members"
+   }
+  },
+  {
+   "id": "red-refused-row-not-the-batchs",
+   "output_format": "JSONCompactEachRow",
+   "batch": {
+    "outcome": "rejected",
+    "code": 27,
+    "err": "Cannot parse input: expected ',' before: ']'",
+    "rows": [
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 0,
+       "len": 10
+      },
+      "cols": [],
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 10,
+       "len": 10
+      },
+      "cols": [],
+      "transformed": []
+     },
+     {
+      "outcome": "rejected",
+      "code": 27,
+      "input_span": {
+       "off": 20,
+       "len": 6
+      },
+      "err": "Cannot parse input: expected ',' before: ']'",
+      "cols": [],
+      "transformed": []
+     }
+    ],
+    "rows_read": 3,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "unconsumed": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "refused_at": "row",
+    "refused_row": 2,
+    "export_declined": "batch outcome is 'rejected'",
+    "export_declined_reason": "export-batch-not-accepted",
+    "transformed": []
+   },
+   "batch_export_b64": null,
+   "insert": {
+    "outcome": "rejected",
+    "code": 27,
+    "err": "Cannot parse input: expected ',' before: ']': (at row 3)\n",
+    "rows_read": 3,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "refused_at": "row",
+    "refused_row": 1
+   },
+   "insert_rows_b64": null,
+   "expect": {
+    "violates": "shared_members"
+   }
+  },
+  {
+   "id": "red-e-row-refused-row-not-its-own",
+   "output_format": "JSONCompactEachRow",
+   "batch": {
+    "outcome": "accepted",
+    "code": 0,
+    "err": "",
+    "rows": [
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 0,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "t",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 15,
+       "len": 15
+      },
+      "cols": [],
+      "verdict": "e",
+      "verdict_code": 395,
+      "verdict_err": "Value passed to 'throwIf' function is non-zero",
+      "transformed": []
+     },
+     {
+      "outcome": "accepted",
+      "code": 0,
+      "err": "",
+      "input_span": {
+       "off": 30,
+       "len": 17
+      },
+      "cols": [],
+      "verdict": "t",
+      "verdict_code": 0,
+      "verdict_err": "",
+      "transformed": []
+     }
+    ],
+    "rows_read": 3,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "unconsumed": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "row_spans": [
+     {
+      "off": 0,
+      "len": 12
+     },
+     null,
+     {
+      "off": 12,
+      "len": 14
+     }
+    ],
+    "export_columns": [
+     {
+      "name": "n"
+     },
+     {
+      "name": "s"
+     }
+    ],
+    "rows_passed": 2,
+    "rows_cut": 0,
+    "transformed": []
+   },
+   "batch_export_b64": "WzEsImFscGhhIl0KWzMsImNoYXJsaWUiXQo=",
+   "insert": {
+    "outcome": "rejected",
+    "code": 395,
+    "err": "Value passed to 'throwIf' function is non-zero",
+    "rows_read": 3,
+    "rows_skipped": 0,
+    "unsupported_settings": [],
+    "framing": {
+     "bom_skipped": false,
+     "container": null,
+     "header": null
+    },
+    "refused_at": "row",
+    "refused_row": 0,
+    "rows_passed": 0,
+    "rows_cut": 0,
+    "rows_undecided": 0,
+    "rows_undecided_reasons": {}
+   },
+   "insert_rows_b64": null,
+   "expect": {
+    "violates": "e_row_rejects"
+   },
+   "facts": {
+    "site_without_filter": "row"
    }
   }
  ]

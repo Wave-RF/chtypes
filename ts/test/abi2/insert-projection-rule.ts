@@ -23,7 +23,6 @@ import type { BatchResult, InsertResult } from '../../src/documents.js';
 
 export const RULES = [
   'e_row_rejects',
-  'where_before_later_steps',
   'where_block_throw',
   'export_decline_is_call_decline',
   'shared_members',
@@ -40,7 +39,6 @@ export const EXCEPTIONS = ['generator_draw'] as const;
 /** A case's `facts`: one thing about the server that neither document says. */
 export interface ProjectionFacts {
   readonly site_without_filter?: string;
-  readonly refused_after_where?: boolean;
   readonly block_throw?: { readonly code: number; readonly err: string };
 }
 
@@ -100,15 +98,15 @@ export function projectionVerdict(
   const wantPartitions = batch.partitionCount !== undefined && ins.outcome === 'rejected' ? 0 : batch.partitionCount;
   const partitionsOk = ins.partitionCount === wantPartitions;
 
-  // e_row_rejects, where_before_later_steps, where_block_throw: the call is rejected with the throw's own
+  // e_row_rejects, where_block_throw: the call is rejected with the throw's own
   // code and err, and carries no row's result.
   const accepted = batch.outcome === 'accepted';
-  const first = accepted || facts.refused_after_where === true ? rows[verdicts.indexOf('e')] : undefined;
+  const first = accepted ? rows[verdicts.indexOf('e')] : undefined;
   const thrown =
     facts.block_throw !== undefined
       ? { rule: 'where_block_throw' as const, code: facts.block_throw.code, err: Buffer.from(facts.block_throw.err) }
       : first !== undefined
-        ? { rule: accepted ? ('e_row_rejects' as const) : ('where_before_later_steps' as const), code: first.verdictCode, err: first.verdictErr }
+        ? { rule: 'e_row_rejects' as const, code: first.verdictCode, err: first.verdictErr }
         : undefined;
   if (thrown !== undefined) {
     const ok =
@@ -116,6 +114,7 @@ export function projectionVerdict(
       ins.errCode === thrown.code &&
       ins.errMsg.equals(thrown.err ?? Buffer.alloc(0)) &&
       ins.refusedAt === (facts.site_without_filter ?? 'where') &&
+      ins.refusedRow === (ins.refusedAt === 'row' ? verdicts.indexOf('e') : undefined) &&
       ins.rowsPassed === 0 &&
       ins.rowsCut === 0 &&
       ins.rowsUndecided === 0 &&
@@ -153,7 +152,7 @@ export function projectionVerdict(
   const batchCut = filtered ? batch.rowsCut : undefined;
   if (
     !(
-      (declined || (batch.outcome === ins.outcome && batch.errCode === ins.errCode && batch.reason === ins.reason && batch.refusedAt === ins.refusedAt)) &&
+      (declined || (batch.outcome === ins.outcome && batch.errCode === ins.errCode && batch.reason === ins.reason && batch.refusedAt === ins.refusedAt && batch.refusedRow === ins.refusedRow)) &&
       batch.rowsRead === ins.rowsRead &&
       batch.rowsSkipped === ins.rowsSkipped &&
       buffersEqual(batch.unsupportedSettings, ins.unsupportedSettings) &&

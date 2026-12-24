@@ -108,14 +108,14 @@ fn evaluate(
     let partitions_ok =
         ins.partition_count == batch.partition_count.map(|n| if rejected { 0 } else { n });
 
-    // e_row_rejects, where_before_later_steps, where_block_throw: the call is
+    // e_row_rejects, where_block_throw: the call is
     // rejected with the throw's own code and err, and carries no row's result.
     let accepted = batch.outcome == Outcome::Accepted;
     let first = batch
         .rows
         .iter()
         .find(|r| r.verdict == Some(Verdict::Error))
-        .filter(|_| accepted || facts["refused_after_where"] == true);
+        .filter(|_| accepted);
     let throw = match (facts.get("block_throw"), first) {
         (Some(b), _) => Some((
             "where_block_throw",
@@ -123,11 +123,7 @@ fn evaluate(
             b["err"].as_str().expect("block_throw.err").as_bytes(),
         )),
         (None, Some(row)) => Some((
-            if accepted {
-                "e_row_rejects"
-            } else {
-                "where_before_later_steps"
-            },
+            "e_row_rejects",
             i64::from(row.verdict_code),
             row.verdict_err.as_ref(),
         )),
@@ -142,6 +138,13 @@ fn evaluate(
         let ok = rejected
             && i64::from(ins.err_code) == code
             && AsRef::<[u8]>::as_ref(&ins.err_msg) == err
+            && ins.refused_row
+                == batch
+                    .rows
+                    .iter()
+                    .position(|r| r.verdict == Some(Verdict::Error))
+                    .filter(|_| site == RefusalSite::Row)
+                    .map(|n| n as u64)
             && ins.refused_at == Some(site)
             && ins.rows_passed == Some(0)
             && ins.rows_cut == Some(0)
@@ -196,6 +199,7 @@ fn evaluate(
         && replaced(batch.err_code == ins.err_code)
         && replaced(batch.reason == ins.reason)
         && replaced(batch.refused_at == ins.refused_at)
+        && replaced(batch.refused_row == ins.refused_row)
         && batch.rows_read == ins.rows_read
         && batch.rows_skipped == ins.rows_skipped
         && batch.unsupported_settings == ins.unsupported_settings

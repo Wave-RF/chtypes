@@ -35,7 +35,6 @@ needs_fixture = pytest.mark.skipif(
 
 RULES = (
     "e_row_rejects",
-    "where_before_later_steps",
     "where_block_throw",
     "export_decline_is_call_decline",
     "shared_members",
@@ -92,18 +91,17 @@ def first_violation(
     if "block_throw" in facts:
         rule = "where_block_throw"
         throw = (facts["block_throw"]["code"], facts["block_throw"]["err"].encode())
-    elif Verdict.ERROR in verdicts and (
-        batch.outcome == Outcome.ACCEPTED or facts.get("refused_after_where")
-    ):
+    elif Verdict.ERROR in verdicts and batch.outcome == Outcome.ACCEPTED:
         first = rows[verdicts.index(Verdict.ERROR)]
-        accepted = batch.outcome == Outcome.ACCEPTED
-        rule = "e_row_rejects" if accepted else "where_before_later_steps"
+        rule = "e_row_rejects"
         throw = (first.verdict_code, first.verdict_err)
     if rule is not None:
         good = (
             ins.outcome == Outcome.REJECTED
             and (ins.err_code, ins.err_msg) == throw
             and ins.refused_at == RefusalSite(facts.get("site_without_filter", "where"))
+            and ins.refused_row
+            == (verdicts.index(Verdict.ERROR) if ins.refused_at == RefusalSite.ROW else None)
             and (ins.rows_passed, ins.rows_cut, ins.rows_undecided) == (0, 0, 0)
             and _is_empty_map(ins.rows_undecided_reasons)
             and (rule != "e_row_rejects" or ins.rows_read == batch.rows_read)
@@ -156,6 +154,7 @@ def first_violation(
             (batch.err_code, ins.err_code),
             (batch.reason, ins.reason),
             (batch.refused_at, ins.refused_at),
+            (batch.refused_row, ins.refused_row),
             (batch.export_columns, ins_cols),
             (batch.rows_passed if filtered else None, ins.rows_passed),
             (batch.rows_cut if filtered else None, ins.rows_cut),

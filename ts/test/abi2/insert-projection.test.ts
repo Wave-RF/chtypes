@@ -61,17 +61,16 @@ describe.skipIf(!present)('the insert projection gate over the shared fixture', 
   it('reads the fixture it was written for, and refuses a zero-run', () => {
     expect(doc.schema).toBe('chtypes.abi-v2.insert-projection-fixture/1');
     const reds = doc.cases.filter((c) => typeof c.expect === 'object' && 'violates' in c.expect);
-    expect(doc.cases).toHaveLength(74);
-    expect(doc.cases.filter((c) => c.expect === 'equal')).toHaveLength(30);
+    expect(doc.cases).toHaveLength(73);
+    expect(doc.cases.filter((c) => c.expect === 'equal')).toHaveLength(29);
     expect(doc.cases.filter((c) => typeof c.expect === 'object' && 'exception' in c.expect)).toHaveLength(1);
     expect(reds).toHaveLength(43);
     const byRule: Record<string, number> = {};
     for (const c of reds) byRule[(c.expect as { violates: string }).violates] = (byRule[(c.expect as { violates: string }).violates] ?? 0) + 1;
     expect(byRule).toEqual({
-      e_row_rejects: 12,
-      where_before_later_steps: 2,
+      e_row_rejects: 13,
       where_block_throw: 1,
-      shared_members: 6,
+      shared_members: 7,
       counts: 8,
       line_output: 2,
       non_t_row: 2,

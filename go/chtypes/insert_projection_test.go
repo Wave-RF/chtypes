@@ -23,7 +23,7 @@ import (
 	"testing"
 )
 
-var projectionRules = []string{"e_row_rejects", "where_before_later_steps", "where_block_throw", "export_decline_is_call_decline", "shared_members", "counts", "err_prefix", "err_suffix",
+var projectionRules = []string{"e_row_rejects", "where_block_throw", "export_decline_is_call_decline", "shared_members", "counts", "err_prefix", "err_suffix",
 	"output_presence", "non_t_row", "line_output", "native_output"}
 
 var projectionSuffix = regexp.MustCompile(`^: \(at row [0-9]+\)\n$`)
@@ -81,25 +81,27 @@ func projectionVerdict(outFormat string, batch BatchResult, batchExport []byte, 
 	}
 	partitionCountOK := reflect.DeepEqual(wantPartitions, ins.PartitionCount)
 
-	// e_row_rejects, where_before_later_steps, where_block_throw: the call is
+	// e_row_rejects, where_block_throw: the call is
 	// rejected with the throw's own code and err, and carries no row's result.
 	rule, code, msg, site := "", int32(0), "", RefusedAtWhere
+	var row *uint64
 	switch {
 	case facts.BlockThrow != nil:
 		rule, code, msg = "where_block_throw", facts.BlockThrow.Code, facts.BlockThrow.Err
-	case count("e") > 0 && (batch.Outcome == Accepted || facts.RefusedAfterWhere):
+	case count("e") > 0 && batch.Outcome == Accepted:
 		first := batch.Rows[slices.Index(verdicts, "e")]
-		rule, code, msg = "where_before_later_steps", first.VerdictCode, first.VerdictErr
-		if batch.Outcome == Accepted {
-			rule = "e_row_rejects"
-		}
+		rule, code, msg = "e_row_rejects", first.VerdictCode, first.VerdictErr
 	}
 	if facts.SiteWithoutFilter != "" {
 		site = RefusalSite(facts.SiteWithoutFilter)
+		if site == RefusedAtRow {
+			row = new(uint64)
+			*row = uint64(slices.Index(verdicts, "e"))
+		}
 	}
 	if rule != "" {
 		if !(ins.Outcome == Rejected && ins.ErrCode == code && ins.ErrMsg == msg &&
-			ins.RefusedAt == site && isZero(ins.RowsPassed) && isZero(ins.RowsCut) && isZero(ins.RowsUndecided) &&
+			ins.RefusedAt == site && reflect.DeepEqual(ins.RefusedRow, row) && isZero(ins.RowsPassed) && isZero(ins.RowsCut) && isZero(ins.RowsUndecided) &&
 			isEmptyReasons(ins.RowsUndecidedReasons) && (rule != "e_row_rejects" || ins.RowsRead == batch.RowsRead) &&
 			partitionCountOK && output == nil) {
 			return "violates", rule
@@ -138,7 +140,7 @@ func projectionVerdict(outFormat string, batch BatchResult, batchExport []byte, 
 	if !declined {
 		// A declined output replaces these with the insert's own values.
 		if batch.Outcome != ins.Outcome || batch.ErrCode != ins.ErrCode || batch.Reason != ins.Reason ||
-			batch.RefusedAt != ins.RefusedAt ||
+			batch.RefusedAt != ins.RefusedAt || !reflect.DeepEqual(batch.RefusedRow, ins.RefusedRow) ||
 			!eqCount(batch.RowsPassed, ins.RowsPassed) || !eqCount(batch.RowsCut, ins.RowsCut) ||
 			(batch.ExportColumns == nil) != (insRaw["export_columns"] == nil) || !slices.Equal(batch.ExportColumns, ins.ExportColumns) {
 			return "violates", "shared_members"
@@ -255,7 +257,6 @@ func countLines(b []byte) int {
 // document says.
 type projectionFacts struct {
 	SiteWithoutFilter string `json:"site_without_filter"`
-	RefusedAfterWhere bool   `json:"refused_after_where"`
 	BlockThrow        *struct {
 		Code int32  `json:"code"`
 		Err  string `json:"err"`
@@ -386,13 +387,13 @@ func TestInsertProjectionFixture(t *testing.T) {
 			t.Errorf("no planted red for rule %s", r)
 		}
 	}
-	wantReds := map[string]int{"e_row_rejects": 12, "where_before_later_steps": 2, "where_block_throw": 1, "export_decline_is_call_decline": 4, "shared_members": 6, "counts": 8,
+	wantReds := map[string]int{"e_row_rejects": 13, "where_block_throw": 1, "export_decline_is_call_decline": 4, "shared_members": 7, "counts": 8,
 		"line_output": 2, "non_t_row": 2, "output_presence": 2, "err_prefix": 1, "err_suffix": 2, "native_output": 1}
 	if !reflect.DeepEqual(reds, wantReds) {
 		t.Errorf("planted reds per rule = %v, want %v", reds, wantReds)
 	}
-	if exceptions != 1 || equal != 30 {
-		t.Errorf("equal=%d exceptions=%d, want 30 and 1", equal, exceptions)
+	if exceptions != 1 || equal != 29 {
+		t.Errorf("equal=%d exceptions=%d, want 29 and 1", equal, exceptions)
 	}
 }
 
