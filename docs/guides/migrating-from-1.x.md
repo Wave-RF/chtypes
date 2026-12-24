@@ -29,7 +29,7 @@ In each sample, the lines under `1.x` are the 1.1.0 code and the lines under `2.
 
 ## A filter that reads a generated value needs the value
 
-When a row leaves out a column whose `DEFAULT` is `now()`, `today()`, `rand()` or `generateUUIDv4()`, the library makes up a value, and it is not the one the server will store. 1.x compared that value and answered `t` or `f`. 2.0 answers `d`, "not decided", with the reason `drawn-value` on the row. **If the filter is a row filter, the row is cut**, so it is missing from the export. A filter that does not read the column is not affected.
+When a row leaves out a column whose `DEFAULT` is `now()`, `today()`, `rand()` or `generateUUIDv4()`, the library makes up a value, and it is not the one the server will store. 1.x compared that value and answered `t` or `f`. 2.0 answers `d`, "not decided", with the reason `drawn-value` on the row. **If the filter is a row filter, the row is cut**, so it is missing from the export. The new `insert` call does this from 2.0.0: with build `20261109.134249` it can still output such a row ([`limitations.md`](../limitations.md#chs_preview_insert-can-output-a-row-whose-filter-reads-a-value-the-library-computed-itself)). A filter that does not read the column is not affected.
 
 There are two ways to get a verdict:
 
