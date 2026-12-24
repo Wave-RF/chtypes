@@ -775,8 +775,6 @@ A call you cancel, which is new in 2.0, also has an error of its own. You get it
 
 These are different in each language, because 2.0 removed the names that only one binding had.
 
-In all four languages, an option name you pass that the binding sets itself is a usage error.
-
 ### Go
 
 - `ArtifactError.Msg` is `err.Error()`, and `ArtifactError.Err` is `errors.Unwrap(err)`.
