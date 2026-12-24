@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // onInstallStep runs do the first time the install step reaches step.
@@ -263,6 +264,13 @@ func TestASignedBuildAnotherInstallerMovedAwayGoesInAgain(t *testing.T) {
 	quick := make(chan answer, 1)
 	placed, taken, wentOn := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	goOn := sync.OnceFunc(func() { close(wentOn) })
+	wait := func(what string, happened <-chan struct{}) {
+		select {
+		case <-happened:
+		case <-time.After(10 * time.Second):
+			t.Errorf("the interleaving did not happen: %s", what)
+		}
+	}
 	var mu sync.Mutex
 	steps := map[string]int{}
 	installStepObserver = func(step, dest string) {
@@ -278,16 +286,16 @@ func TestASignedBuildAnotherInstallerMovedAwayGoesInAgain(t *testing.T) {
 				quick <- answer{res, err}
 				goOn()
 			}()
-			<-placed
+			wait("the quick call installs", placed)
 		case step == "renamed" && n == 1: // the quick call
 			close(placed)
-			<-taken
+			wait("the slow call puts an entry back", taken)
 		case step == "put-back" && n == 1: // the slow call: the place is free
 			if err := os.Rename(other, dest); err != nil {
 				t.Error(err)
 			}
 			close(taken)
-			<-wentOn
+			wait("the quick call goes on", wentOn)
 		case held: // the quick call has read the unsigned entry, and goes in again
 			goOn()
 		}
