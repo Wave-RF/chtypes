@@ -163,7 +163,7 @@ The `darwin-arm64` lifts are measured: the producer's differential ran those pai
 
 **What the guarantee does not cover.**
 
-- **A setting value under which the server refuses every filter query.** With `max_expanded_ast_elements=1` a server refuses every SELECT that has a `WHERE` with code 36, and so does `page=1` on 26.8 and 26.10. The library does not answer under these two values when one is set on the filter, on the schema, in the server profile or in the process defaults: the table does not compile, or the filter is not created. The values it declines this way are in the committed list, [`spec/abi-v2/where-settings/documented-pathological.tsv`](../spec/abi-v2/where-settings/documented-pathological.tsv), explained in the README section [Settings the server may refuse outright](../spec/abi-v2/where-settings/README.md#settings-the-server-may-refuse-outright). The list grows only by sign-off. A call's own settings belong to the INSERT and never reach the filter, so the library answers under these two values there. If your SELECT runs with one of them, refuse it yourself.
+- **A setting value under which the server refuses every filter query.** With `max_expanded_ast_elements=1` a server refuses every SELECT that has a `WHERE` with code 36, and so does `page=1` on 26.8 and 26.10. The library does not answer under these two values when one is set on the filter, on the schema, in the server profile or in the process defaults: the table does not compile, or the filter is not created. The values it declines this way are in the committed list, [`spec/abi-v2/where-settings/documented-pathological.tsv`](../spec/abi-v2/where-settings/documented-pathological.tsv), explained in the README section [Settings the server may refuse outright](../spec/abi-v2/where-settings/README.md#settings-the-server-may-refuse-outright). The list grows only by sign-off. A call's own settings belong to the INSERT and never reach the filter, so the library answers under these two values there. If your SELECT runs with one of them, refuse it yourself. <!-- no-way-round: a refusal of your own, with nothing to run -->
 - **The 26.3 float platform requirement.** On 26.3, ClickHouse's own float text parse depends on the platform, so run the library on the server's operating system and architecture. See [macOS artifacts match ClickHouse on macOS; on 26.3, match the server's platform](#macos-artifacts-match-clickhouse-on-macos-on-263-match-the-servers-platform), which this page states as a requirement.
 
 The parse-once block twin sits under the same guarantee. For the rule a filter's own result type must follow, see [`guides/filters.md` → Writing a filter's result type](guides/filters.md#writing-a-filters-result-type).
@@ -580,15 +580,21 @@ The values of `settings` and `query_params` must be UTF-8. A value that is not v
 
 ### Zone names outside ClickHouse's embedded table follow the host
 
-Every zone in ClickHouse's own embedded table, the 598 names of `system.time_zones` on 26.3, 26.7, 26.8 and 26.9 (tzdata 2026d), is compiled into the library. It answers the same on every host, with no zoneinfo installed. A name outside that table is looked up the way a ClickHouse server looks it up: in the host's zoneinfo directory, `$TZDIR` if set, else `/usr/share/zoneinfo`. Three kinds of name depend on it:
+<!-- Recheck with the 2.0 library: this section and its cases. -->
+
+Every zone in ClickHouse's own embedded table, the 598 names of `system.time_zones` on 26.3, 26.7, 26.8, 26.9 and 26.10, is compiled into the library. It answers the same on every host, with no zoneinfo installed. <!-- cases: zoneinfo -->
+
+**On 26.10 the host's files play no part.** The server and the library both refuse `posix/<zone>`, `posixrules` and `localtime` with error 36, even where the files exist. Measured on build `20261109.134249` by this repository, through the Python SDK on linux-arm64, against a stock server of 26.10. <!-- cases: zoneinfo -->
+
+**On 26.3, 26.7, 26.8 and 26.9** a name outside that table is looked up the way a ClickHouse server of that line looks it up: in the host's zoneinfo directory, `$TZDIR` if set, else `/usr/share/zoneinfo`. Three kinds of name depend on it:
 
 - `posix/<zone>` loads only where the host has a `posix/` tree. The `clickhouse/clickhouse-server` images (Ubuntu 22.04) and Debian 12 have one. Ubuntu 24.04 has none, even with `tzdata-legacy`.
 - `posixrules` loads only where the host has that file. Ubuntu's and Debian's `tzdata` install it.
 - `localtime` loads only where `<zoneinfo>/localtime` resolves. On Debian and Ubuntu it is a symlink to `/etc/localtime`, so that file must exist too.
 
-Where the host lacks the file, the library refuses the name with ClickHouse's error 36, as a server whose image lacks it does. `right/*` names are refused on every host, even where the files exist, because ClickHouse's loader rejects leap-second data. When both accept a name, the library and the server render values identically. The library needs glibc. On darwin, the host lookup folds case.
+Where the host lacks the file, the library refuses the name with ClickHouse's error 36, as a server whose image lacks it does. `right/*` names are refused on every host, even where the files exist, because ClickHouse's loader rejects leap-second data. When both accept a name, the library and the server render values identically. The library needs glibc. On darwin, the host lookup folds case. <!-- cases: zoneinfo -->
 
-**Workaround:** to answer as the official server image does, give the library host that image's zoneinfo. Copy its `/usr/share/zoneinfo`, or point `TZDIR` at a copy, and copy its `/etc/localtime` for `localtime`. With both in place, the library agreed with the server image on every name tested, on all four lines. <!-- way-round: zoneinfo -->
+**Workaround on those four lines:** to answer as the official server image does, give the library host that image's zoneinfo. Copy its `/usr/share/zoneinfo`, or point `TZDIR` at a copy, and copy its `/etc/localtime` for `localtime`. With both in place, the library agreed with the server image on every name tested. On 26.10 there is nothing to copy: use a name from `system.time_zones`. <!-- way-round: zoneinfo -->
 
 ### `SHOW CREATE` of a Memory table is declined
 
