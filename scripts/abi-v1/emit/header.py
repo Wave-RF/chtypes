@@ -152,6 +152,10 @@ def _function_facts(model, fn) -> str:
             )
         elif p.kind == "handle":
             lines.append(f"- `{p.name}`: " + ("may be NULL." if p.nullable else "required."))
+        elif p.kind == "enum" and model.major > 1:
+            lines.append(f"- `{p.name}`: a `{p.type}` value; any other number is CHS_INVALID_ARGUMENT.")
+        elif p.kind == "scalar" and model.major > 1:
+            lines.append(f"- `{p.name}`: a number, described above.")
         elif p.kind == "out_handle":
             what = (
                 CONTENTS.get(p.content or "", p.content)

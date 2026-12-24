@@ -496,7 +496,9 @@ impl Schema {
     }
 
     /// Preview a whole body (`chs_preview_batch`), with an attached filter, an
-    /// export and the document groups as the options say.
+    /// export and the document groups as the options say. The verdict is a
+    /// synchronous INSERT's, also when the settings name `async_insert = 1`;
+    /// for a queued INSERT, ask [`Schema::insert`].
     pub fn rows(&self, format: Format, body: &[u8], options: &RowsOptions) -> Result<BatchResult> {
         let settings = settings_object(&options.settings, options.session_timezone.as_deref())?;
         let columns = columns_array(&options.columns)?;
@@ -525,7 +527,9 @@ impl Schema {
         decode::batch(&doc, payload)
     }
 
-    /// Model one synchronous INSERT of a whole body (`chs_preview_insert`) and
+    /// Model one INSERT of a whole body (`chs_preview_insert`), synchronous or,
+    /// from 2.0's library on, through the async insert queue, as the call's
+    /// `async_insert` says, and
     /// return the [`InsertResult`]: the body's outcome and counts, and the
     /// output rows in `out_format` (`None` validates only and outputs
     /// nothing). With a filter in the options, only the rows it passes are
@@ -535,7 +539,7 @@ impl Schema {
     /// internal errors are an [`Error`], as with [`Schema::rows`]. The output
     /// exists only if the whole call succeeds, and an `e` row (one the WHERE
     /// throws on) rejects the whole call with ClickHouse's own code and
-    /// message. The call is synchronous; with [`InsertOptions::cancel`] it can
+    /// message. The call blocks its thread; with [`InsertOptions::cancel`] it can
     /// be canceled from another thread ([`Error::Canceled`], no output).
     pub fn insert(
         &self,

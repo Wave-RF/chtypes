@@ -1,0 +1,37 @@
+[
+  {
+    "id": "materialized-deferred-reader",
+    "class": "row-decline",
+    "paths": [
+      "chs_filter_eval_body",
+      "chs_filter_eval_block",
+      "chs_preview_batch",
+      "chs_preview_insert"
+    ],
+    "issue": 811,
+    "why": "a filter reads a MATERIALIZED column whose value this build leaves to the server"
+  },
+  {
+    "id": "materialized-server-may-refuse",
+    "class": "row-decline",
+    "paths": [
+      "chs_preview_row",
+      "chs_preview_batch",
+      "chs_preview_insert",
+      "chs_block_create",
+      "chs_filter_eval_body",
+      "chs_filter_eval_block"
+    ],
+    "issue": 477,
+    "why": "the server may refuse the row for a MATERIALIZED expression that this build does not evaluate"
+  },
+  {
+    "id": "raw-param-reads-null",
+    "class": "create-decline",
+    "paths": [
+      "chs_filter_create"
+    ],
+    "issue": 511,
+    "why": "a `raw` query parameter would read as NULL"
+  }
+]

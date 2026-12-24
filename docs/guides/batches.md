@@ -224,7 +224,13 @@ if batch.outcome == Outcome::Rejected && batch.err_code == 252 {
 
 </details>
 
-The verdict is the one a **synchronous** insert of this body gets. Under `async_insert` the server counts partitions over a coalesced flush of which this body is only a part, so a refusal here means the server refuses too, while an acceptance here does not guarantee the server accepts.
+The verdict is the one a **synchronous** INSERT of this body gets, also when the settings name `async_insert = 1`. From 2.0's library on, the insert call (`Insert` in Go, `insert` in Python, TypeScript and Rust; `chs_preview_insert`) models a synchronous INSERT or one through the async insert queue, as the call's `async_insert` says.
+
+<!-- TODO(2.0.0): confirm this section against the published 2.0.0 build. -->
+
+**With `async_insert = 1` the two calls can then differ, in either direction,** because the queue reads a body and forms its blocks in its own way. If your server queues the INSERT, ask the insert call, with the same `async_insert`. What a build doesn't answer as the queue does yet is in [limitations](../limitations.md#chs_preview_insert-with-async_insert1-can-accept-a-short-body-that-the-servers-queued-insert-refuses).
+
+The queue can also write several bodies in one flush, and the server counts partitions over the whole flush. Each call sees one body, so an accepted body doesn't guarantee that the flush it lands in is accepted.
 
 ## The pairing rule for a gateway and a worker
 

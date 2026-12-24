@@ -57,6 +57,8 @@ Such a limit is not exact. A server does not count small allocations right away 
 
 If you depend on such a limit, handle the server's refusal in your program: a preview cannot tell you about it. With `timeout_overflow_mode = 'break'` there is no refusal to handle, so compare the number of stored rows with the number you sent. The memory limit of a chtypes call (`WithMemoryLimit` in Go, `memory_limit_bytes` in Python and Rust, `memoryLimitBytes` in TypeScript) limits the library's own memory only.
 
+<!-- TODO(2.0.0): check on a published build, then add here: "The library uses the cryptography that ClickHouse compiles in and reads no OpenSSL configuration. A server whose own OpenSSL configuration restricts algorithms (FIPS, for example) can refuse with 454 what the library accepts." -->
+
 ## Declined by design
 
 Each of these is `unsupported` — an `UnsupportedError`, `Error::Unsupported`, or the `unsupported` outcome. None of them is a rejection, and none is a defect.

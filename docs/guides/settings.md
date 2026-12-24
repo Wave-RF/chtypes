@@ -154,6 +154,8 @@ Three are **per-process**, settable only through the `defaults` of `setup`:
 
 On ABI v2 the time budget is CPU time, `chtypes_default_eval_cpu_nanos`. The 1.x name, `chtypes_default_eval_wall_nanos`, counted wall-clock time in the same nanoseconds. On v2 it is refused with `CHS_INVALID_ARGUMENT`, and the message names the new one. `0` disables either budget. A budget is detected, not interrupted: an evaluation that exceeds one is declined, each budget with its own reason id. Both budgets also bound what compiling a schema or a filter evaluates, a `CHECK` or a filter's constant expressions for example: past one, the compile fails as unsupported. They limit neither how long a compile takes nor how many run at once.
 
+<!-- TODO(2.0.0): confirm this section against the published 2.0.0 build. -->
+
 The functions a DEFAULT expression cannot use at all are listed, with the reason for each, in [`declined-functions.md`](../reference/declined-functions.md).
 
 **Sending a per-process key on a per-call map is a decline, never an admission.** It comes back in the result's `unsupported_settings`, and the row is promoted to the `unsupported` outcome (the library applies that promotion itself in 1.0; no binding does). Do not score such a row as agreement: chtypes did not answer it.

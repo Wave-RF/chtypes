@@ -127,7 +127,9 @@ func (s *Schema) RowContext(ctx context.Context, format Format, body []byte, opt
 }
 
 // Rows previews a whole body (chs_preview_batch), optionally with a filter
-// attached and an export of the accepted rows.
+// attached and an export of the accepted rows. The verdict is a synchronous
+// INSERT's, also when the settings name async_insert = 1; for a queued INSERT,
+// ask Insert.
 func (s *Schema) Rows(format Format, body []byte, opts ...RowsOption) (BatchResult, error) {
 	return s.RowsContext(context.Background(), format, body, opts...)
 }
@@ -177,7 +179,9 @@ func (s *Schema) RowsContext(ctx context.Context, format Format, body []byte, op
 	return res, err
 }
 
-// Insert models one synchronous INSERT of a whole body (chs_preview_insert) and
+// Insert models one INSERT of a whole body (chs_preview_insert), synchronous or,
+// from 2.0's library on, through the async insert queue, as the call's
+// async_insert says, and
 // returns its insert_result: the outcome, the counts and, when outFormat is
 // not ExportNone and the outcome is Accepted, the output rows in that format.
 // With WithRowFilter the filter judges each row as the INSERT computes it, with

@@ -1526,7 +1526,9 @@ func section18(lib *chtypes.Library) {
 // ---------------------------------------------------------------------------
 // SECTIONS 19-21 — The insert call
 //
-// WHAT: Schema.Insert models one synchronous INSERT of a whole body and
+// WHAT: Schema.Insert models one INSERT of a whole body, synchronous or,
+// from 2.0's library on, through the async insert queue, as the call's
+// async_insert says, and
 // returns the OUTPUT rows (the rows the table would receive) in the format
 // you ask for. Three facts about it: it agrees with the batch call, Native
 // output reads back as the same rows, and a memory limit declines the call.

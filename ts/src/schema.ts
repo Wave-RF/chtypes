@@ -262,7 +262,10 @@ export class Schema {
     );
   }
 
-  /** A whole body. */
+  /**
+   * A whole body. The verdict is a synchronous INSERT's, also when the settings name `async_insert = 1`; for a queued
+   * INSERT, ask `insert`.
+   */
   rows(format: Format, body: Uint8Array, options: RowsOptions = {}): BatchResult {
     const filter = options.rowFilter === undefined ? null : (filterHandles.get(options.rowFilter) as FilterHandle);
     const exporting = options.exportFormat !== undefined;
@@ -281,11 +284,13 @@ export class Schema {
   }
 
   /**
-   * One synchronous INSERT of a whole body (`chs_preview_insert`), streamed block by block as a server streams it:
-   * the outcome, the counts and the output rows in `outFormat`, with no per-row documents. A refusal or a decline
-   * is the result, never an error; only misuse and internal errors raise. `outFormat` is `EXPORT_NONE` (validate
-   * only: `output` is `undefined`) or a `Format` the build can write. The output exists only if the whole call
-   * succeeded; an `e` verdict from the filter fails the call. Synchronous; `insertAsync` is the cancelable twin.
+   * One INSERT of a whole body (`chs_preview_insert`), synchronous or, from 2.0's library on, through the async
+   * insert queue, as the call's `async_insert` says: the outcome, the counts and the output rows in `outFormat`, with
+   * no per-row documents. A synchronous one is streamed block by block as a server streams it. A refusal or a decline
+   * is the result, never an error; only misuse and
+   * internal errors raise. `outFormat` is `EXPORT_NONE` (validate only: `output` is `undefined`) or a `Format` the
+   * build can write. The output exists only if the whole call succeeded; an `e` verdict from the filter fails the
+   * call. It blocks the thread; `insertAsync` is the cancelable twin.
    */
   insert(format: Format, body: Uint8Array, outFormat: Format | typeof EXPORT_NONE, options: InsertCallOptions = {}): InsertResult {
     const filter = options.rowFilter === undefined ? null : (filterHandles.get(options.rowFilter) as FilterHandle);

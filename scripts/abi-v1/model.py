@@ -100,6 +100,10 @@ class Spec:
         return f"{self.dir}/conditions.json"
 
     @property
+    def presence_read_json(self) -> str:
+        return f"{self.dir}/presence-read.json"
+
+    @property
     def v0_json(self) -> str:
         return f"{self.dir}/v0-symbols.json"
 
@@ -1348,6 +1352,7 @@ def load(root: Path, major: int = 1) -> Model:
                     {n: d.schema for n, d in documents.items() if d.schema is not None},
                     conditions,
                     {n: d.doc for n, d in documents.items()},
+                    docs_text,
                 )
             ]
 

@@ -348,9 +348,12 @@ class Schema(_Handle):
         export: Format | int | None = None,
         doc_flags: DocFlags = _LEAN_DOC_FLAGS,
     ) -> BatchResult:
-        """A whole body. `export` asks for the accepted rows serialized in that
-        format (`payload`, and `spans`); to insert a body whose rows carry a
-        `default_generated` column, insert `payload`, never the original input.
+        """A whole body. The verdict is a synchronous INSERT's, also when the settings
+        name `async_insert = 1`; for a queued INSERT, ask `insert`.
+
+        `export` asks for the accepted rows serialized in that format (`payload`,
+        and `spans`); to insert a body whose rows carry a `default_generated`
+        column, insert `payload`, never the original input.
 
         `doc_flags` chooses the document groups; absent means 0, the lean result
         (no per-value documents). Pass `DocFlags.ALL` for every group."""
@@ -402,9 +405,11 @@ class Schema(_Handle):
         row_filter: Filter | None = None,
         cancel: CancelToken | None = None,
     ) -> InsertResult:
-        """One INSERT of a whole body, streamed block by block as a server's INSERT
-        streams it (`chs_preview_insert`): the `insert_result` document and, when
-        `out_format` names a format, the output rows in it.
+        """One INSERT of a whole body, synchronous or, from 2.0's library on, through
+        the async insert queue, as the call's `async_insert` says
+        (`chs_preview_insert`): the `insert_result` document and, when `out_format`
+        names a format, the output rows in it. A synchronous one is streamed block by
+        block as a server streams it.
 
         `row_filter` judges each row as the INSERT computes it, with its `DEFAULT`
         and `MATERIALIZED` values: only its `t` rows are output, in body order;
