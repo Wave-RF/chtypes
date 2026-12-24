@@ -314,7 +314,7 @@ export class Schema {
       this.#calls,
       this.#calls.filterCreate(
         this.#h,
-        bytesIn(expr),
+        bytesIn(expr, 'the filter expression'),
         encodeParams(options.params),
         encodeSettings(options.settings, options.sessionTimezone),
         encodeFilterOptions(options),

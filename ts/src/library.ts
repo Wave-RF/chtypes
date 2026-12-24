@@ -70,22 +70,22 @@ export class Library {
 
   /** ClickHouse's own canonical spelling of a type expression, or its own refusal. */
   validateType(typeExpr: BytesIn): Buffer {
-    return this.#calls.typeValidate(bytesIn(typeExpr));
+    return this.#calls.typeValidate(bytesIn(typeExpr, 'the type expression'));
   }
 
   /** A name quoted the way ClickHouse's own `backQuote` quotes it: always quoted. */
   quoteIdentifier(name: BytesIn): Buffer {
-    return this.#calls.backQuote(bytesIn(name));
+    return this.#calls.backQuote(bytesIn(name, 'the name'));
   }
 
   /** A name quoted only where this build says it must be. */
   quoteIdentifierIfNeeded(name: BytesIn): Buffer {
-    return this.#calls.backQuoteIfNeeded(bytesIn(name));
+    return this.#calls.backQuoteIfNeeded(bytesIn(name, 'the name'));
   }
 
   /** A string literal quoted the way ClickHouse quotes one. */
   quoteLiteral(text: BytesIn): Buffer {
-    return this.#calls.quoteString(bytesIn(text));
+    return this.#calls.quoteString(bytesIn(text, 'the literal'));
   }
 
   /** This build's error-code table, built on the first call and kept for the library's life on success only. */
@@ -134,7 +134,7 @@ export class Library {
     const server = options.server === undefined || options.server === null ? null : serverHandleOf(options.server);
     return new Schema(
       this.#calls,
-      this.#calls.schemaCreate(server, bytesIn(createTable), encodeSettings(options.settings, options.sessionTimezone), encodeSchemaOptions(options)),
+      this.#calls.schemaCreate(server, bytesIn(createTable, 'the CREATE TABLE statement'), encodeSettings(options.settings, options.sessionTimezone), encodeSchemaOptions(options)),
     );
   }
 
@@ -150,7 +150,7 @@ export class Library {
       handles: [server],
       args: ([srv], cancelId) => [
         srv ?? NULL_EXTERNAL,
-        asBuffer(bytesIn(createTable)),
+        asBuffer(bytesIn(createTable, 'the CREATE TABLE statement')),
         encodeSettings(options.settings, options.sessionTimezone),
         encodeSchemaOptions(options, cancelId),
       ],

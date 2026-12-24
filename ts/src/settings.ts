@@ -34,16 +34,18 @@ export type BytesIn = Uint8Array | string;
 
 const ZONE_KEY = 'session_timezone';
 
-/** The bytes of a `BytesIn`: UTF-8 for a string, the same bytes for a `Uint8Array`. */
-export function bytesIn(value: BytesIn): Buffer {
-  return typeof value === 'string' ? Buffer.from(value, 'utf8') : asBuffer(value);
+/** The bytes of a `BytesIn`: UTF-8 for a string, the same bytes for a `Uint8Array`. A string with a lone surrogate has no UTF-8 bytes (`Buffer.from` writes U+FFFD in its place), so it is a `UsageError` naming `what`. */
+export function bytesIn(value: BytesIn, what: string): Buffer {
+  if (typeof value !== 'string') return asBuffer(value);
+  if (hasLoneSurrogate(value)) throw usageError(`${what} holds a lone surrogate, which has no UTF-8 bytes; pass a Uint8Array for bytes that are not text`);
+  return Buffer.from(value, 'utf8');
 }
 
 const NON_UTF8_HINT =
   'a JSON input cannot carry these bytes here (only a settings or query-parameter value has the {"b64": ...} object form, and a string holding a lone surrogate has no bytes; pass a Uint8Array)';
 
 /** True for a string with a lone surrogate, which no UTF-8 encoding carries: `JSON.stringify` writes it as a `\udXXX` escape and `TextEncoder` as U+FFFD. */
-function hasLoneSurrogate(text: string): boolean {
+export function hasLoneSurrogate(text: string): boolean {
   return /\p{Surrogate}/u.test(text);
 }
 
@@ -130,11 +132,7 @@ export function encodeParams(params: Settings | undefined): Buffer {
 /** The INSERT column list: a JSON array of names, each an object carrying `name` when its bytes are valid UTF-8 and `name_b64` otherwise, or nothing (length 0) when absent. */
 export function encodeColumns(columns: readonly BytesIn[] | undefined): Buffer {
   if (columns === undefined) return Buffer.alloc(0);
-  const names = columns.map((c) => {
-    if (typeof c === 'string') return { name: c };
-    return isValidUtf8(c) ? { name: Buffer.from(c.buffer, c.byteOffset, c.byteLength).toString('utf8') } : { name_b64: asBuffer(c).toString('base64') };
-  });
-  return Buffer.from(JSON.stringify(names), 'utf8');
+  return Buffer.from(JSON.stringify(columns.map((c) => nameObject('columns', c))), 'utf8');
 }
 
 /** The process default settings, as `chs_set_defaults` takes them: the wire form of each value (a value that is not valid UTF-8 is `{"b64": ...}`). */
@@ -295,6 +293,7 @@ class OptionDoc {
       if (this.#members.has(key)) {
         throw usageError(`${this.what}: the key ${JSON.stringify(key)} is given twice: the call sets it itself, and an extra member may not replace it`);
       }
+      if (hasLoneSurrogate(text)) throw usageError(`${this.what}: the value for key ${JSON.stringify(key)} holds a lone surrogate, which has no UTF-8 bytes`);
       try {
         JSON.parse(text);
       } catch {

@@ -219,8 +219,8 @@ describe('the per-call zone is a settings key, verbatim', () => {
 
 describe('bytes in, and the INSERT column list', () => {
   it('encodes a string as UTF-8 and passes bytes through unchanged', () => {
-    expect([...bytesIn('é')]).toEqual([0xc3, 0xa9]);
-    expect([...bytesIn(new Uint8Array([0xff, 0x00]))]).toEqual([0xff, 0x00]);
+    expect([...bytesIn('é', 'the text')]).toEqual([0xc3, 0xa9]);
+    expect([...bytesIn(new Uint8Array([0xff, 0x00]), 'the text')]).toEqual([0xff, 0x00]);
   });
 
   it('writes each column as a name when its bytes are valid UTF-8, and as name_b64 otherwise', () => {
