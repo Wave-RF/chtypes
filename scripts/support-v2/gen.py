@@ -2052,11 +2052,26 @@ def _selftest() -> int:
         all(f"## {h}\n" in page for h in ("Languages", "SDK and ABI", "Platforms", "ClickHouse lines")),
         "the page keeps its sections, the #platforms anchor among them",
     )
+    # The table of lines is the one place a line may stand. Its rows are compared
+    # whole, so a line, a status or a row that moves is a change to this check too.
+    row_re = re.compile(r"^\| `([0-9.]+)` +\| (.*?) +\|$", re.M)
+    rows = [("26.3", "supported"), ("26.8", "supported"), ("26.10", "supported")]
+    rows += [(x, "not yet supported: no build") for x in ("26.11", "26.12")]
     check(
-        not re.search(r"\b26\.[0-9]", page + prod_page)
-        and not BUILD_RE.search(page + prod_page)
+        row_re.findall(page) == rows and row_re.findall(prod_page) == rows,
+        "the page's table of lines: three supported, two not yet",
+    )
+    prose = row_re.sub("", page + prod_page)
+    check(
+        not re.search(r"\b26\.[0-9]", prose)
+        and not BUILD_RE.search(prose)
         and not re.search(r"\b[0-9]{8}\.[0-9]{6}\b|[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+", page + prod_page),
-        "the page states no line, version or build id",
+        "outside that table the page states no line, and nowhere a version or build id",
+    )
+    committed = set(json.loads(LINES_JSON.read_bytes())["lines"])
+    check(
+        set(SUPPORTED_LINES) <= committed and not set(NOT_YET_LINES) & committed,
+        "lines.json has every line the table calls supported, and none it calls not yet supported",
     )
     check(
         "served, and they are unsupported" in page and "upstream's" in page,
