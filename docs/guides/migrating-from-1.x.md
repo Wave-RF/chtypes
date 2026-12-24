@@ -158,7 +158,7 @@ Then, for every binding:
 
 ## Opening an installed build asks the registry
 
-The first time a process opens a build, 2.0 asks the registry whether the build has been revoked. It does this for a build that is already installed, and with autofetch off.
+The first time a process opens a build, 2.0 asks the registry whether the build has been revoked. It does this for a build that is already installed, and with autofetch off. This is new in 2.0.
 
 If the registry cannot be reached, the build still opens, with a warning on standard error. The open can take several seconds longer, because the request has to run into its time limit first. On a machine with no network, set `CHTYPES_OFFLINE=1`, or the fetch option `offline` (`Offline` in Go): then there is no request, no wait and no warning.
 
@@ -767,7 +767,7 @@ match reg.for_version("26.4") {
 
 </details>
 
-<!-- TODO(2.0.0): when the CPU check merges, there are three new codes. Change the heading, the links to it and this table: `CHTYPES_CPU_UNSUPPORTED`, exit status 12, "this machine's processor lacks an instruction the build needs". Say too that `CHTYPES_ALLOW_UNSUPPORTED_CPU=1` skips the check, and that 2.0.0 makes no check on macOS. -->
+<!-- TODO(2.0.0): when the CPU check merges, there are three new codes. Change the heading, the links to it and this table: `CHTYPES_CPU_UNSUPPORTED`, exit status 12, "this machine's processor lacks an instruction the build needs". Say too that `CHTYPES_ALLOW_UNSUPPORTED_CPU=1` skips the check, and that 2.0.0 makes no check on macOS. Name the risk: "With the check skipped, the process can stop with an illegal instruction, when the library loads or later, in a call." -->
 
 A call you cancel, which is new in 2.0, also has an error of its own. You get it only if you pass a context, a token or a signal.
 
