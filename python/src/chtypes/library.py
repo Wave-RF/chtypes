@@ -414,8 +414,9 @@ class Schema(_Handle):
         streams it (`chs_preview_insert`): the `insert_result` document and, when
         `out_format` names a format, the output rows in it.
 
-        `row_filter` is the INSERT's WHERE: only its `t` rows are output, in body
-        order; with none, every accepted row is. `out_format=None` validates only
+        `row_filter` judges each row as the INSERT computes it, with its `DEFAULT`
+        and `MATERIALIZED` values: only its `t` rows are output, in body order;
+        with none, every accepted row is. `out_format=None` validates only
         (`CHS_EXPORT_NONE`): no output and no `export_columns`. The other keywords
         are `rows`'. The output exists only when the whole call is accepted; a
         refusal or a decline (a `rejected` outcome, an `e` row, a memory limit
