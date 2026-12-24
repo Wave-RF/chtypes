@@ -7,6 +7,7 @@
 # no line names (an added or renamed test: the refusal prints the line to add).
 # "[linux] " or "[darwin] " before a test: required on that OS only, because it
 # runs on that OS only. Keep the lines sorted.
+byte-cases.test.ts :: an error shows the bytes of its message: one that is not valid UTF-8 as \xNN, and a backslash as two
 byte-cases.test.ts :: the shared byte cases over the stub library SQL text and the setup zone arrive as the bytes given
 byte-cases.test.ts :: the shared byte cases over the stub library a key arrives as given
 byte-cases.test.ts :: the shared byte cases over the stub library a lone surrogate is a UsageError wherever it is given

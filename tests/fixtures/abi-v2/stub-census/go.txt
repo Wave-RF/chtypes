@@ -10,6 +10,7 @@
 github.com/wave-rf/chtypes/go/v2/chtypes TestAFailedFetchBeforeStep7UnlocksTheSetup
 github.com/wave-rf/chtypes/go/v2/chtypes TestAFailedOpenUnlocksOnlyItsOwnRecordAndNeverALatchedOne
 github.com/wave-rf/chtypes/go/v2/chtypes TestARetiredRepositoryIsTheSourceRetiredCode
+github.com/wave-rf/chtypes/go/v2/chtypes TestAnErrorShowsTheBytesOfItsMessage
 github.com/wave-rf/chtypes/go/v2/chtypes TestBindingDetectedMisuseHasTheInvalidArgumentShape
 github.com/wave-rf/chtypes/go/v2/chtypes TestBuildInfoNeedsEveryMember
 github.com/wave-rf/chtypes/go/v2/chtypes TestCacheRootAndSearchDirsCreateNothing

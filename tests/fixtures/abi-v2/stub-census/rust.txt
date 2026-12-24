@@ -24,6 +24,7 @@ lib abi2::loader::tests::parse_build_info_refuses_bad_json
 lib abi2::loader::tests::parse_build_info_refuses_non_ascii
 lib abi_identity::chtypes_abi_identity
 lib byte_cases_tests::a_setting_value_is_given_as_text_or_bytes_and_reads_back_as_bytes
+lib byte_cases_tests::an_error_shows_the_bytes_of_its_message
 lib byte_cases_tests::the_bytes_given_are_the_bytes_that_arrive_over_the_stub
 lib cancel::tests::a_token_is_clone_send_sync_and_equal_only_to_its_clones
 lib cancel::tests::cancel_is_one_shot_and_idempotent_and_seen_by_every_clone
@@ -262,8 +263,10 @@ lib options::tests::no_member_set_is_no_document
 lib options::tests::posture_and_param_encoding_use_the_wire_spelling_and_keep_an_unknown
 lib options::tests::text_that_is_not_json_is_misuse_before_any_call
 lib options::tests::the_cancel_id_is_merged_into_the_document_the_call_already_builds
+lib raw::tests::debug_of_text_is_a_strs_own
 lib raw::tests::empty_is_no_value_and_a_stored_null_is_not_empty
 lib raw::tests::non_utf8_bytes_survive_and_say_so
+lib raw::tests::two_values_never_print_alike
 lib raw::tests::utf8_bytes_read_as_text
 lib registry::tests::a_library_outside_its_request_is_refused_as_corrupt
 lib registry::tests::a_missing_request_from_a_zero_x_registry_names_it
@@ -292,6 +295,7 @@ lib schema::tests::the_handles_are_clone_send_sync_and_static
 lib schema::tests::the_zone_given_twice_is_misuse_even_when_the_two_agree
 lib schema::tests::the_zone_option_is_written_verbatim_as_the_settings_key
 lib server::tests::a_server_is_clone_send_sync_and_static
+lib server::tests::a_setting_given_twice_is_misuse
 lib server::tests::absent_macros_are_not_empty_macros
 lib server::tests::the_profile_document_for_every_omit_and_empty_case
 lib setup::tests::defaults_compare_as_a_set_and_a_duplicate_key_is_misuse
