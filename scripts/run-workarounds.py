@@ -14,7 +14,8 @@ change that starts answering it turns the case red and the page gets updated.
 
 The library comes from the artifact cache (`chtypes fetch <line>` first). The
 runner creates and drops the table `t` in the database `chtypes_ways` of each
-server, and refuses a server whose version is not the line it was given as.
+server, and refuses a server whose version is not the line it was given as; a
+server that does not answer fails its line.
 --zoneinfo DIR is the server image's /usr/share/zoneinfo, for the cases that
 need it. A line with no server or no library, and a case with no zoneinfo, is
 SKIPPED aloud and fails the run, unless --partial says a part is what was asked
@@ -26,12 +27,16 @@ lines, for each new library build.
 
 import argparse
 import base64
+import http.client
+import http.server
 import json
 import os
 import pathlib
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -46,7 +51,7 @@ class Skip(Exception):
 
 
 class WrongServer(Exception):
-    pass
+    """A server this run cannot use: another line's, or one that does not answer."""
 
 
 def must_serve(line, version):
@@ -66,8 +71,17 @@ class Env:
             self.library = chtypes.Registry(autofetch=False).for_version(line)
         except chtypes.ArtifactMissingError as e:
             raise Skip(f"no library for {line}: {e}") from None
-        must_serve(line, self.sql("SELECT version()"))
-        self._post(f"CREATE DATABASE IF NOT EXISTS {DB}", b"", {}, database="default")
+        self.connect()
+
+    def connect(self):
+        """The server is of this line and holds the run's database. A fresh server
+        has no database of ours, so both statements run in `default`."""
+        try:
+            version = self._post("SELECT version()", b"", {}, database="default")
+            must_serve(self.line, version.decode().strip())
+            self._post(f"CREATE DATABASE IF NOT EXISTS {DB}", b"", {}, database="default")
+        except (OSError, http.client.HTTPException) as e:
+            raise WrongServer(f"the server given for {self.line} did not answer: {e}") from None
 
     def _post(self, sql, data, settings, database=DB):
         query = {"query": sql, "database": database, "async_insert": "0", **settings}
@@ -559,8 +573,84 @@ def selftest():
         ok = got == want and (want not in (3, 4) or not cases or any(s.startswith("SKIP:") for s in said))
         wrong += not ok
         print(f"{'ok' if ok else 'FAILED'}: {name} (exit {got}, wanted {want})")
-    print(f"selftest: {len(plants)} plants, {wrong} wrong")
+    servers = connect_plants(good)
+    for name, got, want in servers:
+        wrong += got != want
+        print(f"{'ok' if got == want else 'FAILED'}: {name} (got {got}, wanted {want})")
+    print(f"selftest: {len(plants) + len(servers)} plants, {wrong} wrong")
     return 1 if wrong else 0
+
+
+class _FreshServer(http.server.BaseHTTPRequestHandler):
+    """A new ClickHouse server, as far as `Env` asks: it has `default` only, and
+    a request that names a database it does not have is error 81."""
+
+    def do_POST(self):
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        sql, database = query["query"][0], query["database"][0]
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        known = database in self.server.databases
+        body = b""
+        if known and sql.startswith("CREATE DATABASE IF NOT EXISTS "):
+            self.server.databases.add(sql.split()[-1])
+        elif known:
+            body = b"26.3.60.2\n" if sql == "SELECT version()" else b"1\n"
+        self.send_response(200 if known else 404)
+        if not known:
+            self.send_header("X-ClickHouse-Exception-Code", "81")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+def connect_plants(good):
+    """`Env`'s own requests against a fresh server, and against a port nothing
+    listens on. Each plant is (name, what happened, what should)."""
+
+    def env_at(url):
+        def open_env(line):
+            env = Env.__new__(Env)  # no library: only what `Env` asks a server
+            env.line, env.url, env.zoneinfo = line, url, None
+            env.connect()
+            return env
+
+        return open_env
+
+    def asks(env, case):
+        return {"server": env.sql("SELECT 1"), "library": "1"}
+
+    case = {**good, "expect": {"server": "1", "library": "1"}}
+
+    def outcome_of(line, url):
+        said = []
+        try:
+            status = run([case], [line], env_at(url), {"k": asks}, say=said.append)
+        except Exception as e:
+            return f"raised {type(e).__name__}"
+        return f"exit {status}" + (", a FAIL line" if any(s.startswith("FAIL:") for s in said) else "")
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        closed = s.getsockname()[1]
+    seen = []
+    for name, line, want in (
+        ("a fresh server is used", "26.3", "exit 0"),
+        ("a fresh server of another line is refused", "26.8", "exit 1, a FAIL line"),
+    ):
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _FreshServer)
+        server.databases = {"default"}
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            seen.append((name, outcome_of(line, f"http://127.0.0.1:{server.server_port}"), want))
+        finally:
+            server.shutdown()
+            server.server_close()
+    seen.append(("a server nobody can reach fails its line",
+                 outcome_of("26.3", f"http://127.0.0.1:{closed}"), "exit 1, a FAIL line"))
+    return seen
 
 
 def _no_server(line):
