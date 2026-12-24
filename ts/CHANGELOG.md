@@ -160,6 +160,7 @@ In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. 
 - A signature bundle whose JSON repeats a key in any object (the bundle, its DSSE envelope or a signature) is skipped like any other unreadable bundle, and the next referrer is tried, as the Go and Rust bindings do. It was read keeping the last value, so it verified when a trusted key had signed its payload. A revocation bundle that repeats a key is ignored in the same way. A repeated key in a statement a trusted key signed is still `CHTYPES_ARTIFACT_CORRUPT`.
 - A malformed `export_columns` or `row_spans` is an `InternalError` even where the result drops it (a declined export, an insert that was not accepted), as in the other bindings.
 - A string holding a lone surrogate (`'\ud800'`) is a `UsageError` wherever the library takes its bytes: a `CREATE TABLE` statement, a filter expression, a type, a name, a literal, a column name, an extra option's JSON text and the setup time zone. Before, all but the column name were sent with U+FFFD in its place and no error, so a filter on `a = '\ud800'` matched the rows holding U+FFFD. Pass a `Uint8Array` for bytes that are not text.
+- A result document whose strings are not valid UTF-8, or that escapes half of a surrogate pair, is an `InternalError`, as in Python and Rust. The parser read either as U+FFFD with no error. No library writes one: bytes that are not text have their own form.
 
 ## [1.1.0] — 2026-10-06
 

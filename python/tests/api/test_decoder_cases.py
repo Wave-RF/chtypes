@@ -47,6 +47,7 @@ def test_the_decoder_cases_are_present_where_they_are_required() -> None:
 def test_the_decoder_cases_are_the_ones_this_test_reads() -> None:
     assert DATA["schema"] == "chtypes.abi-v2.decoder-cases/1"
     assert len(DATA["cases"]) >= 30 and len(DATA["memory_limits"]) >= 5
+    assert len(DATA["raw"]) >= 10
 
 
 @pytest.mark.parametrize("case", DATA.get("cases", []), ids=lambda c: c["id"])
@@ -73,6 +74,18 @@ def test_decoder_case(case: dict[str, Any]) -> None:
         assert (buffer is not None) == want["payload"]
     if "spans" in want:
         assert (got.spans is not None) == want["spans"]
+
+
+@pytest.mark.parametrize("case", DATA.get("raw", []), ids=lambda c: c["id"])
+def test_a_document_string_that_is_not_text_is_refused(case: dict[str, Any]) -> None:
+    raw = base64.b64decode(case["b64"])
+    if case["want"] == "internal":
+        with pytest.raises(InternalError):
+            DECODERS[case["document"]](raw)
+        return
+    got = DECODERS[case["document"]](raw)
+    row = got if case["document"] == "row" else got.rows[0]
+    assert row.err_msg == base64.b64decode(case["want"]["err_msg"])
 
 
 @pytest.mark.parametrize("digits", DATA.get("memory_limits", []))

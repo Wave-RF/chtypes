@@ -22,13 +22,14 @@ interface Case {
 interface Fixture {
   readonly schema: string;
   readonly cases: readonly Case[];
+  readonly raw: readonly { readonly id: string; readonly document: string; readonly b64: string; readonly want: 'internal' | { readonly err_msg: string } }[];
   readonly memory_limits: readonly string[];
   readonly build_info: Readonly<Record<string, unknown>>;
 }
 
 const FIXTURE = path.resolve(import.meta.dirname, '../../tests/fixtures/abi-v2/decoder-cases.json');
 const present = existsSync(FIXTURE);
-const data: Fixture = present ? (JSON.parse(readFileSync(FIXTURE, 'utf8')) as Fixture) : { schema: '', cases: [], memory_limits: [], build_info: {} };
+const data: Fixture = present ? (JSON.parse(readFileSync(FIXTURE, 'utf8')) as Fixture) : { schema: '', cases: [], raw: [], memory_limits: [], build_info: {} };
 
 interface Answer {
   readonly exportColumns?: readonly Buffer[] | undefined;
@@ -53,6 +54,7 @@ describe.skipIf(!present)('the shared decoder cases', () => {
   it('are the ones this test reads', () => {
     expect(data.schema).toBe('chtypes.abi-v2.decoder-cases/1');
     expect(data.cases.length).toBeGreaterThanOrEqual(30);
+    expect(data.raw.length).toBeGreaterThanOrEqual(10);
     expect(data.memory_limits.length).toBeGreaterThanOrEqual(5);
   });
 
@@ -73,6 +75,15 @@ describe.skipIf(!present)('the shared decoder cases', () => {
       }
       if (c.want.payload !== undefined) expect(got.payload !== undefined).toBe(c.want.payload);
       if (c.want.spans !== undefined) expect(got.spans !== undefined).toBe(c.want.spans);
+    });
+  }
+
+  for (const c of data.raw) {
+    it(`a document whose strings are not text is refused: ${c.id}`, () => {
+      const raw = Buffer.from(c.b64, 'base64');
+      const message = () => (c.document === 'row' ? decodeRow(raw).errMsg : decodeBatch(raw, undefined).rows[0]?.errMsg);
+      if (c.want === 'internal') expect(message).toThrow(InternalError);
+      else expect(message()?.toString('base64')).toBe(c.want.err_msg);
     });
   }
 

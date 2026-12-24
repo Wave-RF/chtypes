@@ -47,8 +47,10 @@ import (
 var errDeclined = errors.New("chtypes: batch fast path declined")
 
 func decodeBatch(raw []byte, payload []byte) (BatchResult, error) {
-	if res, ok := decodeBatchFast(raw, payload); ok {
-		return res, nil
+	if isDocumentText(raw) {
+		if res, ok := decodeBatchFast(raw, payload); ok {
+			return res, nil
+		}
 	}
 	return decodeBatchGeneric(raw, payload)
 }

@@ -151,6 +151,7 @@ In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. 
 - A signature referrer is one layer of the bundle media type (`application/vnd.dev.sigstore.bundle.v0.3+json`): a referrer of the signature artifact type whose one layer has another media type is skipped and the next referrer is tried, as the Python and Rust bindings do. Its layer was read as a bundle whatever its media type. The same holds for the signature of a goldens document and for a pre-seeded layout's referrers.
 - A result document without a member it always has is an internal error, never a default: a column entry or an engine row's cell without `null` no longer reads as not NULL, and a span needs `off` and `len`, an error-code entry `code` and `name`, and `build_info` every member (`*ArtifactError`). An engine row that is `null` is refused too, as in the other bindings. No published build leaves one out.
 - `BatchResult.ExportColumns` is absent when the export was declined, like the payload and the spans, in all four bindings.
+- A result document whose strings are not valid UTF-8, or that escapes half of a surrogate pair, is an `*InternalError`, as in Python and Rust. The parser read either as U+FFFD with no error. No library writes one: bytes that are not text have their own form.
 
 ### Security
 

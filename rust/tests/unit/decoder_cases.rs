@@ -21,6 +21,7 @@ fn fixture() -> Option<Json> {
             let doc: Json = serde_json::from_slice(&bytes).expect("the decoder cases are JSON");
             assert_eq!(doc["schema"], "chtypes.abi-v2.decoder-cases/1");
             assert!(doc["cases"].as_array().unwrap().len() >= 30);
+            assert!(doc["raw"].as_array().unwrap().len() >= 10);
             assert!(doc["memory_limits"].as_array().unwrap().len() >= 5);
             Some(doc)
         }
@@ -107,6 +108,32 @@ fn every_decoder_case_has_the_shared_answer() {
         }
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// A document's strings are text: one that is not is refused, and never read as
+/// U+FFFD.
+#[test]
+fn a_document_string_that_is_not_text_is_refused() {
+    let Some(data) = fixture() else { return };
+    let decode64 = |v: &Json| {
+        base64::engine::general_purpose::STANDARD
+            .decode(v.as_str().unwrap())
+            .unwrap()
+    };
+    for c in data["raw"].as_array().unwrap() {
+        let raw = decode64(&c["b64"]);
+        let got = match c["document"].as_str().unwrap() {
+            "row" => decode::row(&raw).map(|r| r.err_msg),
+            _ => decode::batch(&raw, None).map(|b| b.rows[0].err_msg.clone()),
+        };
+        match got {
+            Err(Error::Internal(_)) if c["want"] == "internal" => {}
+            Ok(m) if c["want"] != "internal" => {
+                assert_eq!(m.as_bytes(), decode64(&c["want"]["err_msg"]), "{c}");
+            }
+            other => panic!("{}: {other:?}, want {}", c["id"], c["want"]),
+        }
+    }
 }
 
 #[test]

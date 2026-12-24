@@ -7,6 +7,7 @@ package chtypes
 // needs no library.
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -27,6 +28,12 @@ type decoderCases struct {
 		Want     any             `json:"want"`
 		Names    string          `json:"names"`
 	} `json:"cases"`
+	Raw []struct {
+		ID       string `json:"id"`
+		Document string `json:"document"`
+		Doc      []byte `json:"b64"`
+		Want     any    `json:"want"`
+	} `json:"raw"`
 	MemoryLimits []string       `json:"memory_limits"`
 	BuildInfo    map[string]any `json:"build_info"`
 }
@@ -48,7 +55,7 @@ func loadDecoderCases(t *testing.T) decoderCases {
 	if err := json.Unmarshal(raw, &f); err != nil {
 		t.Fatal(err)
 	}
-	if f.Schema != "chtypes.abi-v2.decoder-cases/1" || len(f.Cases) < 30 || len(f.MemoryLimits) < 5 || len(f.BuildInfo) != 14 {
+	if f.Schema != "chtypes.abi-v2.decoder-cases/1" || len(f.Cases) < 30 || len(f.Raw) < 10 || len(f.MemoryLimits) < 5 || len(f.BuildInfo) != 14 {
 		t.Fatalf("the decoder cases are not the ones this test was written for: %q, %d cases", f.Schema, len(f.Cases))
 	}
 	return f
@@ -122,6 +129,42 @@ func TestDecoderCases(t *testing.T) {
 		doc, err := insertConfig([]InsertCallOption{WithMemoryLimit(n)}).insertOpts.json("insert options")
 		if want := `{"memory_limit_bytes":"` + digits + `"}`; err != nil || string(doc) != want {
 			t.Errorf("memory limit %s: %s, %v, want %s", digits, doc, err, want)
+		}
+	}
+}
+
+// A document's strings are text. encoding/json reads a string that is not as
+// U+FFFD, with no error.
+func TestDecoderRefusesAStringThatIsNotText(t *testing.T) {
+	for _, c := range loadDecoderCases(t).Raw {
+		messages := map[string]func() (string, error){
+			"row": func() (string, error) { r, err := decodeRow(c.Doc); return r.ErrMsg, err },
+		}
+		if c.Document == "batch" {
+			message := func(b BatchResult, err error) (string, error) {
+				if err != nil || len(b.Rows) != 1 {
+					return "", err
+				}
+				return b.Rows[0].ErrMsg, nil
+			}
+			messages = map[string]func() (string, error){
+				"batch":         func() (string, error) { return message(decodeBatch(c.Doc, nil)) },
+				"generic batch": func() (string, error) { return message(decodeBatchGeneric(c.Doc, nil)) },
+			}
+		}
+		for by, message := range messages {
+			got, err := message()
+			if c.Want == "internal" {
+				var internal *InternalError
+				if !errors.As(err, &internal) {
+					t.Errorf("%s: %s: %q, %v, want an *InternalError", by, c.ID, got, err)
+				}
+				continue
+			}
+			want, _ := base64.StdEncoding.DecodeString(c.Want.(map[string]any)["err_msg"].(string))
+			if err != nil || got != string(want) {
+				t.Errorf("%s: %s: %q, %v, want %q", by, c.ID, got, err, want)
+			}
 		}
 	}
 }

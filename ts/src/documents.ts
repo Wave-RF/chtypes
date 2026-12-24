@@ -420,10 +420,26 @@ function bad(doc: string, key: string, want: string, got: unknown): never {
   throw internalError(`the ${doc} document: ${key}: want ${want}, got ${kindOf(got)}`);
 }
 
+const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+/**
+ * A document's text. Bytes that are not UTF-8, and a `\u` escape of a surrogate without its other half, are refused:
+ * both would read as U+FFFD, which is another value.
+ */
+function documentText(bytes: Uint8Array): string {
+  const text = utf8.decode(bytes);
+  if (/\\u[dD][89a-fA-F]/.test(text)) {
+    for (const [, lone] of text.matchAll(/\\(?:u[dD][89abAB]..\\u[dD][c-fC-F]..|(u[dD][89a-fA-F]..)|.)/gs)) {
+      if (lone !== undefined) throw new Error(`the escape \\${lone} is half of a surrogate pair`);
+    }
+  }
+  return text;
+}
+
 /** Parse one document: stock JSON after the duplicate-key scan; any failure is an `InternalError` naming the document. */
 function parseDoc(doc: string, bytes: Uint8Array): unknown {
-  const text = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('utf8');
   try {
+    const text = documentText(bytes);
     return parseStrictJson(text);
   } catch (err) {
     throw internalError(`the ${doc} document does not decode: ${err instanceof Error ? err.message : String(err)}`);

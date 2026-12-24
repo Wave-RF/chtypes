@@ -11,11 +11,13 @@ package chtypes
 // the document, the row or the batch. Nothing is computed.
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"math"
 	"strconv"
+	"unicode/utf8"
 
 	"github.com/wave-rf/chtypes/go/v2/internal/abi2"
 )
@@ -36,11 +38,50 @@ func (r *reader) fail(path, format string, args ...any) {
 }
 
 func parseDocument(doc string, raw []byte) (any, error) {
+	if !isDocumentText(raw) {
+		return nil, internalError("the %s document does not decode: a string in it is not valid UTF-8", doc)
+	}
 	v, err := abi2.DecodeStrictJSON(raw)
 	if err != nil {
 		return nil, internalError("the %s document does not decode: %v", doc, err)
 	}
 	return v, nil
+}
+
+// isDocumentText reports whether every string of a document is text: valid
+// UTF-8, and no \u escape of a surrogate without its other half. encoding/json
+// reads either as U+FFFD with no error, which would be another value.
+func isDocumentText(raw []byte) bool {
+	if !utf8.Valid(raw) {
+		return false
+	}
+	if !bytes.Contains(raw, []byte(`\ud`)) && !bytes.Contains(raw, []byte(`\uD`)) {
+		return true
+	}
+	surrogate := func(i int) (high, low bool) {
+		if i+6 > len(raw) || raw[i] != '\\' || raw[i+1] != 'u' || raw[i+2]|0x20 != 'd' {
+			return false, false
+		}
+		digit := raw[i+3] | 0x20
+		return digit == '8' || digit == '9' || digit == 'a' || digit == 'b', digit >= 'c' && digit <= 'f'
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] != '\\' {
+			continue
+		}
+		switch high, low := surrogate(i); {
+		case low:
+			return false
+		case high:
+			if _, paired := surrogate(i + 6); !paired {
+				return false
+			}
+			i += 11
+		default:
+			i++ // the escaped character, a backslash included
+		}
+	}
+	return true
 }
 
 func (r *reader) object(v any, path string) map[string]any {
