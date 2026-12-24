@@ -40,8 +40,6 @@ import {
   declinedTierOf,
   type DefaultKind,
   defaultKindOf,
-  type DefaultSupport,
-  defaultSupportOf,
   filterOutcomeOf,
   type FilterOutcome,
   type Outcome,
@@ -282,12 +280,6 @@ export interface Column {
   readonly type: Buffer;
   readonly defaultKind: DefaultKind;
   readonly defaultExpr: Buffer;
-  /** What this build does with the column's DEFAULT, from `default_support` (reserved: `undefined` when the build reports none). */
-  readonly defaultSupport: DefaultSupport | undefined;
-  /** The catalog id behind a `declined` `defaultSupport`, from `default_support_reason`; `undefined` when absent. */
-  readonly defaultSupportReason: string | undefined;
-  /** The columns the column's expression reads, from `reads` (name objects; reserved: `undefined` when the build reports none). */
-  readonly reads: readonly Buffer[] | undefined;
 }
 
 /** One setting the schema compiles under that this build's filters do not honor in a WHERE: an entry of the schema description's `filter_declined_settings` (ABI v2). */
@@ -769,16 +761,11 @@ export function decodeSchemaDescription(bytes: Uint8Array): SchemaDescription {
       const co = asObject(doc, 'columns[]', c);
       // An unlisted default_kind is its unknown(n): kept, never a failure (r3).
       const defaultKind = defaultKindOf(strOr(doc, co, 'default_kind', ''));
-      // default_support is reserved: absent is not reported, and an unlisted value is its unknown(n) (r3).
-      const support = optStr(doc, co, 'default_support');
       return {
         name: nameOf(doc, co, 'name'),
         type: bytesOr(doc, co, 'type'),
         defaultKind,
         defaultExpr: bytesOr(doc, co, 'default_expression'),
-        defaultSupport: support === undefined ? undefined : defaultSupportOf(support),
-        defaultSupportReason: optStr(doc, co, 'default_support_reason'),
-        reads: co.reads === undefined || co.reads === null ? undefined : bytesListOf(doc, co, 'reads'),
       };
     }),
   };

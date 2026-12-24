@@ -9,7 +9,6 @@ import pytest
 
 from chtypes import (
     DefaultKind,
-    DefaultSupport,
     FilterOutcome,
     InternalError,
     Outcome,
@@ -509,7 +508,7 @@ def test_the_export_members_and_the_null_row_span() -> None:
     assert decode_batch(dumps({}), None).export_columns is None
 
 
-def test_a_schema_description_decodes_posture_default_support_reads_and_b64_settings() -> None:
+def test_a_schema_description_decodes_posture_and_b64_settings() -> None:
     desc = decode_schema_description(
         dumps(
             {
@@ -519,9 +518,6 @@ def test_a_schema_description_decodes_posture_default_support_reads_and_b64_sett
                         "name": "a",
                         "type": "UInt8",
                         "default_kind": "DEFAULT",
-                        "default_support": "declined",
-                        "default_support_reason": "drawn-value",
-                        "reads": [{"name": "b"}, {"name_b64": b64(b"\xff")}],
                     },
                     {"name": "b", "type": "UInt8", "default_kind": ""},
                 ],
@@ -533,12 +529,6 @@ def test_a_schema_description_decodes_posture_default_support_reads_and_b64_sett
         )
     )
     assert desc.posture is Posture.LOAD
-    a, b = desc.columns
-    assert (
-        a.default_support is DefaultSupport.DECLINED and a.default_support_reason == "drawn-value"
-    )
-    assert a.reads == (b"b", b"\xff")
-    assert b.default_support is None and b.default_support_reason is None and b.reads is None
     assert desc.server is not None
     assert desc.server.settings == {"plain": "1", "raw": "\udcff\x00"}
     assert desc.server.settings["raw"].encode("utf-8", "surrogateescape") == b"\xff\x00"

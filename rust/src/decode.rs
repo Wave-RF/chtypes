@@ -26,8 +26,8 @@ use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value as Json};
 
 use crate::abi2::vocab_gen::{
-    BYTES_SUFFIX, DeclinedLayer, DeclinedTier, DefaultKind, DefaultSupport, FilterOutcome, Outcome,
-    Posture, Reason, RefusalSite, Source, VALUE_BYTES, Verdict,
+    BYTES_SUFFIX, DeclinedLayer, DeclinedTier, DefaultKind, FilterOutcome, Outcome, Posture,
+    Reason, RefusalSite, Source, VALUE_BYTES, Verdict,
 };
 use crate::error::{Error, Result};
 use crate::raw::RawText;
@@ -786,15 +786,6 @@ pub(crate) fn schema_description(bytes: &[u8]) -> Result<SchemaDescription> {
             r#type: c.bytes("type")?,
             default_kind,
             default_expr: c.bytes("default_expression")?,
-            // Reserved members: absent while the library does not write them.
-            default_support: c
-                .opt_string("default_support")?
-                .map(|v| DefaultSupport::from_wire(&v)),
-            default_support_reason: c.opt_string("default_support_reason")?,
-            reads: match c.opt_array("reads")? {
-                None => None,
-                Some(_) => Some(c.name_objects("reads")?),
-            },
         });
     }
     // Both are absent on a schema compiled without a server, so that document
@@ -1508,33 +1499,16 @@ mod tests {
     }
 
     #[test]
-    fn a_schema_description_carries_posture_support_reads_and_b64_server_settings() {
+    fn a_schema_description_carries_posture_and_b64_server_settings() {
         let d = schema_description(
             br#"{"posture":"load",
                 "columns":[
                   {"name":"a","type":"UInt8","default_kind":"","default_expression":""},
-                  {"name":"b","type":"UInt8","default_kind":"DEFAULT","default_expression":"a",
-                   "default_support":"deferred","default_support_reason":"why-id",
-                   "reads":[{"name":"a"},{"name_b64":"AP8="}]}],
+                  {"name":"b","type":"UInt8","default_kind":"DEFAULT","default_expression":"a"}],
                 "server":{"timezone":"UTC","settings":{"s":"v","raw":{"b64":"AP8="}}}}"#,
         )
         .unwrap();
         assert_eq!(d.posture, Some(Posture::Load));
-        assert_eq!(d.columns[0].default_support, None);
-        assert_eq!(d.columns[0].reads, None);
-        assert_eq!(d.columns[1].default_support, Some(DefaultSupport::Deferred));
-        assert_eq!(
-            d.columns[1].default_support_reason.as_deref(),
-            Some("why-id")
-        );
-        let reads: Vec<&[u8]> = d.columns[1]
-            .reads
-            .as_ref()
-            .unwrap()
-            .iter()
-            .map(RawText::as_bytes)
-            .collect();
-        assert_eq!(reads, vec![&b"a"[..], &[0x00, 0xff][..]]);
         let s = d.server.unwrap().settings;
         assert_eq!(s["s"].as_bytes(), b"v");
         assert_eq!(s["raw"].as_bytes(), &[0x00, 0xff]);

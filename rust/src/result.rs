@@ -20,8 +20,8 @@
 use std::collections::BTreeMap;
 
 use crate::abi2::vocab_gen::{
-    DeclinedLayer, DeclinedTier, DefaultKind, DefaultSupport, FilterOutcome, Outcome, Posture,
-    Reason, RefusalSite, Source, Verdict,
+    DeclinedLayer, DeclinedTier, DefaultKind, FilterOutcome, Outcome, Posture, Reason, RefusalSite,
+    Source, Verdict,
 };
 use crate::raw::RawText;
 
@@ -390,15 +390,6 @@ pub struct Column {
     pub default_kind: DefaultKind,
     /// The DEFAULT expression; empty when there is none.
     pub default_expr: RawText,
-    /// What a build does with the column's DEFAULT (`default_support`).
-    /// Reserved: `None` while the library does not write it.
-    pub default_support: Option<DefaultSupport>,
-    /// The catalog id behind [`Column::default_support`]
-    /// (`default_support_reason`). ASCII. Reserved.
-    pub default_support_reason: Option<String>,
-    /// The columns the DEFAULT expression reads (`reads`, name objects).
-    /// Reserved: `None` while the library does not write it.
-    pub reads: Option<Vec<RawText>>,
 }
 
 /// A schema's columns, from `chs_schema_describe`.

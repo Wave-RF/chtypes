@@ -800,11 +800,6 @@ func decodeSchemaDescription(raw []byte) (SchemaDescription, error) {
 				Type:        r.bytes(cm, "type", p),
 				DefaultKind: kind,
 				DefaultExpr: r.bytes(cm, "default_expression", p),
-				// Reserved members: absent until a build reports them. An unlisted
-				// default_support is its unknown(n), kept (r3).
-				DefaultSupport:       DefaultSupport(r.text(cm, "default_support", p)),
-				DefaultSupportReason: r.text(cm, "default_support_reason", p),
-				Reads:                r.nameList(cm, "reads", p),
 			})
 		}
 	}

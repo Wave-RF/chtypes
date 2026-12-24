@@ -27,8 +27,6 @@ export {
   declinedTierKnown,
   DefaultKind,
   defaultKindKnown,
-  DefaultSupport,
-  defaultSupportKnown,
   DiscoverQueryParam,
   discoverQueryParamKnown,
   CODE_DECLINED,

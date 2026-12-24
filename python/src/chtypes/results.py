@@ -18,7 +18,6 @@ from ._abi2._vocab import (
     DeclinedLayer,
     DeclinedTier,
     DefaultKind,
-    DefaultSupport,
     FilterOutcome,
     Outcome,
     Posture,
@@ -320,20 +319,12 @@ class FilterResult:
 class Column:
     """One column of a compiled schema. `type` is the canonical type; it can
     differ between ClickHouse lines, so a cross-line hash is taken over the
-    caller's own statement, never over `columns`.
-
-    `default_support` is what this build does with the column's DEFAULT and
-    `default_support_reason` the catalog id behind a `DECLINED` one; `reads` is
-    the columns the column's expression reads. All three are reserved: None when
-    the build reports none."""
+    caller's own statement, never over `columns`."""
 
     name: bytes
     type: bytes
     default_kind: DefaultKind
     default_expr: bytes
-    default_support: DefaultSupport | None = None
-    default_support_reason: str | None = None
-    reads: tuple[bytes, ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)

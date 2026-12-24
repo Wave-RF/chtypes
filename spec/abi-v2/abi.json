@@ -455,23 +455,6 @@
         }
       ]
     },
-    "default_support": {
-      "repr": "string",
-      "values": [
-        {
-          "value": "computed"
-        },
-        {
-          "value": "generated"
-        },
-        {
-          "value": "deferred"
-        },
-        {
-          "value": "declined"
-        }
-      ]
-    },
     "declined_tier": {
       "repr": "string",
       "values": [
@@ -588,7 +571,6 @@
         "columns[].name",
         "columns[].type",
         "columns[].default_expression",
-        "columns[].reads[].name",
         "filter_declined_settings[].name",
         "replicated.zookeeper_path",
         "replicated.replica_name"
@@ -680,25 +662,6 @@
               "default_expression_b64": {
                 "type": "string",
                 "pattern": "^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
-              },
-              "default_support": {
-                "vocabulary": "default_support",
-                "enum": [
-                  "computed",
-                  "generated",
-                  "deferred",
-                  "declined"
-                ]
-              },
-              "default_support_reason": {
-                "type": "string",
-                "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
-              },
-              "reads": {
-                "type": "array",
-                "items": {
-                  "$ref": "#/$defs/named"
-                }
               }
             },
             "allOf": [
@@ -772,34 +735,6 @@
                 "pattern": "^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
               }
             }
-          },
-          "named": {
-            "type": "object",
-            "properties": {
-              "name": {
-                "type": "string"
-              },
-              "name_b64": {
-                "type": "string",
-                "pattern": "^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
-              }
-            },
-            "allOf": [
-              {
-                "oneOf": [
-                  {
-                    "required": [
-                      "name"
-                    ]
-                  },
-                  {
-                    "required": [
-                      "name_b64"
-                    ]
-                  }
-                ]
-              }
-            ]
           }
         },
         "type": "object",

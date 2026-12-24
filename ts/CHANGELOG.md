@@ -53,7 +53,7 @@ In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. 
 - Docs: `docs/guides/batches.md` shows how a `column_defaults` value is read, in the body format's own field encoding (CSV quoting, TSV escapes, a JSON string or number), with a value that doesn't read refused at the call before any body byte.
 - Spec batch 2, a value that is not UTF-8 (ABI v2): a settings value, a query-parameter value, a `setup` default and a server profile's settings value may be a `Uint8Array` (`SettingValue` is `string | Uint8Array`), and bytes that are not valid UTF-8 are sent as `{"b64": ...}` (the content `json_object_byte_values`), where the binding used to refuse the value; so may `sessionTimezone`. `SchemaServer.settings` decodes the same form back to a `Buffer`.
 - Spec batch 2, the decline and refusal members (ABI v2): `RowResult`, `BatchResult` and `FilterResult` carry `reason` (the catalog id, present where the code is -2, `CHS_CODE_DECLINED`), `refusedAt` (a `RefusalSite`: `Call`, `BodyRead`, `Row`, `BodyStep`) and `refusedRow`; `RowResult.verdictReason`; `FilterRowError.reason`; `BatchResult.exportColumns` and `BatchResult.exportDeclinedReason`. All are `undefined` when the document carries none.
-- Spec batch 2, the schema description (ABI v2): `SchemaDescription.posture`, and `Column.defaultSupport` (a `DefaultSupport`), `Column.defaultSupportReason` and `Column.reads`, reserved members a build reports when it implements them. `Source.DefaultDeferred`, `Source.DefaultOverride` (stored) and `DeclinedTier.ServerRefuses` join the vocabularies.
+- Spec batch 2, the schema description (ABI v2): `SchemaDescription.posture`. `Source.DefaultDeferred`, `Source.DefaultOverride` (stored) and `DeclinedTier.ServerRefuses` join the vocabularies.
 
 ### Changed
 
@@ -133,6 +133,7 @@ In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. 
 
 ### Removed
 
+- **Breaking (ABI v2 dev; moves the dev fingerprint):** `Column.defaultSupport`, `Column.defaultSupportReason`, `Column.reads`, `DefaultSupport` and `defaultSupportKnown`. No library ever wrote `schema_description`'s `default_support`, `default_support_reason` or `reads`, so every one was always absent and no answer is lost. Whether a DEFAULT can be computed is still answered per row or body: a declined one names its catalog id in `reason`.
 - **Breaking (ABI v2 dev; moves the dev fingerprint):** `BatchResult.atMerge`, `AtMergeEntry`, `MergeReason` and `mergeReasonKnown`. No library ever wrote the batch document's `at_merge`, so the list was always empty and no answer is lost. The document's `storage_transforms`, which no binding read, leaves the description with it. A result describes the part the `INSERT` writes; a later merge can delete rows or reset columns by TTL, and the library does not report that ([`docs/limitations.md`](../docs/limitations.md#a-result-describes-what-the-insert-writes-not-what-a-later-merge-does)).
 - `SchemaServer.filterDeclinedSettings` (a breaking change inside v2 dev, #588): the server member no longer carries the list. Read `SchemaDescription.filterDeclinedSettings`, whose `server`-layer entries are the profile's.
 - **`RowResult.unsupportedSettings`** (ABI v2 dev): the row document no longer carries `unsupported_settings`; the batch's and the filter result's lists stay.

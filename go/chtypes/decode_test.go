@@ -507,8 +507,8 @@ func TestDecodeFilterResultRefusalMembers(t *testing.T) {
 
 func TestDecodeSchemaDescriptionBatch2(t *testing.T) {
 	d, err := decodeSchemaDescription([]byte(`{"columns":[
-	  {"name":"a","type":"Int32","default_kind":"","default_support":"deferred","default_support_reason":"r-x","reads":[{"name":"b"},{"name_b64":"/w=="}]},
-	  {"name":"b","type":"Int32","default_kind":"DEFAULT","default_support":"a_support_nobody_listed"}],
+	  {"name":"a","type":"Int32","default_kind":""},
+	  {"name":"b","type":"Int32","default_kind":"DEFAULT"}],
 	  "filter_declined_settings":[],"posture":"load",
 	  "server":{"timezone":"UTC","settings":{"s":"v","t":{"b64":"/w=="}}}}`))
 	if err != nil {
@@ -517,19 +517,13 @@ func TestDecodeSchemaDescriptionBatch2(t *testing.T) {
 	if d.Posture != PostureLoad || len(d.Columns) != 2 {
 		t.Fatalf("description = %+v", d)
 	}
-	if c := d.Columns[0]; c.DefaultSupport != DefaultSupportDeferred || c.DefaultSupportReason != "r-x" || len(c.Reads) != 2 || c.Reads[1] != "\xff" {
-		t.Errorf("column 0 = %+v", c)
-	}
-	if c := d.Columns[1]; c.DefaultSupport != "a_support_nobody_listed" || c.DefaultSupport.Known() || c.Reads != nil {
-		t.Errorf("column 1 = %+v: an unlisted support is its unknown(n), an absent reads is nil", c)
-	}
 	if d.Server == nil || d.Server.Settings["s"] != "v" || d.Server.Settings["t"] != "\xff" {
 		t.Errorf("server = %+v: a settings value in the b64 form is its bytes", d.Server)
 	}
-	// Absent members: a create-posture schema, and a build that reports no default_support.
+	// A create-posture schema carries no posture.
 	d, err = decodeSchemaDescription([]byte(`{"columns":[{"name":"a","type":"Int32","default_kind":""}],"filter_declined_settings":[]}`))
-	if err != nil || d.Posture != "" || d.Columns[0].DefaultSupport != "" || d.Columns[0].Reads != nil {
-		t.Errorf("absent members = %+v, %v", d, err)
+	if err != nil || d.Posture != "" {
+		t.Errorf("an absent posture = %+v, %v", d, err)
 	}
 	// A b64 settings value that is not the one-member object form is an InternalError.
 	_, err = decodeSchemaDescription([]byte(`{"columns":[],"server":{"settings":{"t":{"b64":"/w==","x":1}}}}`))

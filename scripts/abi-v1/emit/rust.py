@@ -1439,7 +1439,6 @@ _RUST_VOCAB = {
     "declined_layer": ("DeclinedLayer", "string"),
     "posture": ("Posture", "string"),
     "refusal_site": ("RefusalSite", "string"),
-    "default_support": ("DefaultSupport", "string"),
 }
 
 _UNKNOWN_STRING_DOC = (
@@ -1848,17 +1847,6 @@ def render_vocab_v2(model) -> str:
             "row (`refused_row`), a whole-body step or, on an insert result only, the INSERT's WHERE, which threw\n"
             "on a row (`where`). A site the description does not list is `Unknown`, and the document decodes on\n"
             "(rule r3)."
-        ),
-    )
-
-    out += _string_enum_v2(
-        model,
-        "default_support",
-        "DefaultSupport",
-        variant=_words,
-        doc=(
-            "What this build does with a column's DEFAULT, as a schema description reports it per column. A value\n"
-            "the description does not list is `Unknown`, and the column decodes on (rule r3)."
         ),
     )
 

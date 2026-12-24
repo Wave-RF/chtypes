@@ -282,14 +282,6 @@ type Column struct {
 	Type        string
 	DefaultKind DefaultKind
 	DefaultExpr string
-	// DefaultSupport is what this build does with the column's DEFAULT, from
-	// default_support (reserved: "" when the build reports none), and
-	// DefaultSupportReason the catalog id behind a DefaultSupportDeclined one.
-	DefaultSupport       DefaultSupport
-	DefaultSupportReason string
-	// Reads is the columns the column's expression reads, from reads (reserved:
-	// nil when the build reports none).
-	Reads []string
 }
 
 // SchemaDescription is a schema's columns, in declared order, the settings

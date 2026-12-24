@@ -12,8 +12,6 @@ import {
   batchOutcomeKnown,
   DefaultKind,
   defaultKindKnown,
-  DefaultSupport,
-  defaultSupportKnown,
   filterOutcomeKnown,
   Outcome,
   outcomeKnown,
@@ -554,8 +552,8 @@ describe('spec batch 2: the schema description members', () => {
   const described = decodeSchemaDescription(
     enc({
       columns: [
-        { name: 'a', type: 'Int32', default_kind: '', default_support: 'deferred', default_support_reason: 'r-x', reads: [{ name: 'b' }, { name_b64: b64([0xff]) }] },
-        { name: 'b', type: 'Int32', default_kind: 'DEFAULT', default_support: 'a_support_nobody_listed' },
+        { name: 'a', type: 'Int32', default_kind: '' },
+        { name: 'b', type: 'Int32', default_kind: 'DEFAULT' },
       ],
       filter_declined_settings: [],
       posture: 'load',
@@ -563,19 +561,8 @@ describe('spec batch 2: the schema description members', () => {
     }),
   );
 
-  it('reads the posture, and each column\'s default support, its reason and the columns it reads', () => {
+  it('reads the posture', () => {
     expect(described.posture).toBe(Posture.Load);
-    expect(described.columns[0]?.defaultSupport).toBe(DefaultSupport.Deferred);
-    expect(described.columns[0]?.defaultSupportReason).toBe('r-x');
-    expect(described.columns[0]?.reads?.map((n) => [...n])).toEqual([[0x62], [0xff]]);
-  });
-
-  it('keeps an unlisted default support as its unknown(n); an absent reads is undefined', () => {
-    const c = described.columns[1];
-    expect(c?.defaultSupport).toBe('a_support_nobody_listed');
-    expect(defaultSupportKnown(c?.defaultSupport ?? '')).toBe(false);
-    expect(c?.reads).toBeUndefined();
-    expect(c?.defaultSupportReason).toBeUndefined();
   });
 
   it('reads a server settings value in the {"b64": ...} form as its bytes', () => {
@@ -583,11 +570,9 @@ describe('spec batch 2: the schema description members', () => {
     expect([...((described.server?.settings?.t as Buffer | undefined) ?? [])]).toEqual([0xff]);
   });
 
-  it('a create-posture schema and a build that reports no default support carry none of the members', () => {
+  it('a create-posture schema carries no posture', () => {
     const d = decodeSchemaDescription(enc({ columns: [{ name: 'a', type: 'Int32', default_kind: '' }], filter_declined_settings: [] }));
     expect(d.posture).toBeUndefined();
-    expect(d.columns[0]?.defaultSupport).toBeUndefined();
-    expect(d.columns[0]?.reads).toBeUndefined();
   });
 
   it('a b64 value that is not the one-member object form is an InternalError', () => {
