@@ -17,6 +17,7 @@ import (
 
 	"github.com/wave-rf/chtypes/go/v2/internal/abi2"
 	"github.com/wave-rf/chtypes/go/v2/internal/ocifetch"
+	"github.com/wave-rf/chtypes/go/v2/internal/printed"
 )
 
 // Resolved is the fetch layer's record of one installed build, re-exported
@@ -327,10 +328,11 @@ func (r *Registry) lead(ctx context.Context, f *flight, request string, mayFetch
 }
 
 // printWarnings prints what a load has to say, once: an open the memo answers
-// loads nothing and prints nothing.
+// loads nothing and prints nothing. A warning can name a path or quote a
+// registry, so it prints as printed.Text gives it.
 func printWarnings(warnings []string) {
 	for _, w := range warnings {
-		fmt.Fprintln(openWarnings, w)
+		fmt.Fprintln(openWarnings, printed.Text(w))
 	}
 }
 

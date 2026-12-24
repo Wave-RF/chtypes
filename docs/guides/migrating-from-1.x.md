@@ -775,8 +775,6 @@ A call you cancel, which is new in 2.0, also has an error of its own. You get it
 
 These are different in each language, because 2.0 removed the names that only one binding had.
 
-<!-- TODO(2.0.0): when it merges, add for all four: "An option name you pass that the binding sets itself is a usage error." -->
-
 ### Go
 
 - `ArtifactError.Msg` is `err.Error()`, and `ArtifactError.Err` is `errors.Unwrap(err)`.
@@ -837,8 +835,7 @@ options = FetchOptions(trusted_keys=[key_hex])
 - A value in `Settings` can be a `Uint8Array` as well as a string. Code that reads one back must allow for both.
 - `Outcome`, `Verdict`, `Format` and the other value types also allow a value this version does not know. An exhaustive `switch` needs a `default` branch.
 - `sourceIsStored`, `reasonLossy` and `verdictAnswered` return `false` for an unknown value. They returned `undefined`.
-
-<!-- TODO(2.0.0): when it merges, add: "SQL text with a lone surrogate, half of a UTF-16 pair, is a usage error." -->
+- SQL text with a lone surrogate, half of a UTF-16 pair, is a usage error.
 
 <!-- TODO(2.0.0): when it merges, add: "`CHTYPES_AUTOFETCH` turns autofetch on only when it is exactly `1`. 1.x also took `true`, `yes` and `on`." -->
 
@@ -876,8 +873,7 @@ try {
 - `Format` is `#[non_exhaustive]`, so a `match` needs a `_` arm. `format as i32` is `format.code()`, and `Format::ch_name()` returns `Option<&'static str>`.
 - `source::is_stored(s)` returns `bool`. It was `Option<bool>`, and an unknown value is now `false`.
 - `Value` no longer implements `Default`.
-
-<!-- TODO(2.0.0): when it merges, add: "Settings and query-parameter values are bytes and need not be UTF-8", with the new field type, and re-run every Rust sample that has a settings literal. Also check here that `ch_type` is gone from the results. -->
+- Settings and query-parameter values are bytes and need not be UTF-8. `settings`, `FilterOptions::params` and `SetupOptions::defaults` are `Vec<(String, RawText)>`; they were `Vec<(String, String)>`. `"1".into()` compiles as before. A value that is a `String` needs `.into()`.
 
 ```rust
 // 1.x

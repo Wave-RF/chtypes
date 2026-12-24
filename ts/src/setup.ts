@@ -27,7 +27,7 @@
  */
 
 import { usageError } from './abi2/index.js';
-import { type Settings, validateDefaults, type WireValue } from './settings.js';
+import { hasLoneSurrogate, type Settings, validateDefaults, type WireValue } from './settings.js';
 
 /** What `setup` takes: the image zone (an IANA name) and the default settings every call starts from. */
 export interface SetupOptions {
@@ -67,6 +67,7 @@ function same(a: ProcessSetup, b: ProcessSetup): boolean {
 export function setup(options: SetupOptions = {}): void {
   const timezone = options.timezone ?? '';
   if (typeof timezone !== 'string') throw new TypeError(`chtypes: setup timezone must be a string, got ${typeof timezone}`);
+  if (hasLoneSurrogate(timezone)) throw usageError('the setup timezone holds a lone surrogate, which has no UTF-8 bytes');
   const defaults = validateDefaults(options.defaults ?? {});
   const next: ProcessSetup = { timezone, defaults: { ...defaults } };
   if (recorded !== undefined && same(recorded, next)) return;

@@ -17,7 +17,7 @@ from __future__ import annotations
 import threading
 from dataclasses import dataclass
 
-from ._input import Settings, string_map_json
+from ._input import Settings, string_map_json, text_bytes
 from .errors import _misuse as misuse
 
 __all__ = ["setup"]
@@ -124,10 +124,15 @@ def setup(*, timezone: str | None = None, defaults: Settings | None = None) -> N
     """
     if timezone is not None and not isinstance(timezone, str):
         raise TypeError(f"timezone must be str, not {type(timezone).__name__}")
+    # Kept as text, so one value is one record however it was given.
     mapping: dict[str, str] = {}
     if defaults:
         string_map_json(defaults, "defaults")  # the type check, once
-        mapping = dict(defaults)
+        mapping = {
+            k: v if isinstance(v, str) else bytes(v).decode("utf-8", "surrogateescape")
+            for k, v in defaults.items()
+        }
+    text_bytes(timezone or "", "timezone")  # refused here, not at the first open
     wanted = SetupState(timezone or "", mapping)
     global _state, _replaceable, _generation
     with LOCK:

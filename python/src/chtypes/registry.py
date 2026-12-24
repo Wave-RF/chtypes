@@ -60,6 +60,7 @@ from ._ocifetch._errors import FetchError
 from ._ocifetch._hold import VANISHED, hold, removed_while_held
 from ._ocifetch._layout import resolve_cache_root, search_roots
 from ._ocifetch._oci import version_within_request
+from ._printed import printed
 from .library import Library, open_image
 
 __all__ = ["FetchOptions", "Registry", "Resolved", "cache_root", "search_dirs"]
@@ -504,10 +505,11 @@ def _check_installed(resolved: Resolved, options: Options) -> None:
 
 def _print_warnings(warnings: Sequence[str]) -> None:
     """Print what a load's lookup, fetch or check warned of, one line each on
-    stderr, every line starting `chtypes: `. A memoized open gets here never."""
+    stderr, every line starting `chtypes: `. A memoized open gets here never. A
+    warning can name a path or quote a registry: it prints as `printed` gives it."""
     for warning in warnings:
         line = warning if warning.startswith("chtypes: ") else f"chtypes: {warning}"
-        sys.stderr.write(line + "\n")
+        sys.stderr.write(printed(line) + "\n")
 
 
 def _refuse_pinning(options: Options) -> None:

@@ -377,7 +377,7 @@ type insertMember struct {
 }
 
 func (o insertMember) apply(c *callConfig) {
-	if o.key != "" { // the zero insertMember is an option that sets nothing
+	if o.v != nil { // the zero insertMember is an option that sets nothing
 		c.insertOpts.set(o.key, o.v)
 	}
 }
@@ -441,8 +441,10 @@ func WithMemoryLimit(bytes uint64) InsertOption {
 
 // WithInsertOption sets a member of insert_options this binding has no name
 // for, with its value as JSON text, passed through as given. The library
-// refuses a key it does not know (CHS_INVALID_ARGUMENT, naming it); a value that
-// is not valid JSON is a *UsageError raised before any call.
+// refuses a key it does not know (CHS_INVALID_ARGUMENT, naming it). A value that
+// is not valid JSON, and a key the call also sets itself (by the member's own
+// option, or "cancel" by a context that can be canceled), are a *UsageError: the
+// call is not made.
 func WithInsertOption(key string, valueJSON []byte) InsertOption {
 	return insertMember{key, rawMember(valueJSON)}
 }

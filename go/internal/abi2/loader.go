@@ -20,6 +20,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/wave-rf/chtypes/go/v2/internal/printed"
 )
 
 // LoadInput is the loader's own input: the three things the fetch layer's
@@ -107,6 +109,8 @@ const unverifiedEnv = "CHTYPES_ALLOW_UNVERIFIED_LIBRARY"
 var (
 	unverifiedWarnedMu sync.Mutex
 	unverifiedWarned   = map[string]bool{}
+	// unverifiedOut is where the warning goes; a test may redirect it.
+	unverifiedOut io.Writer = os.Stderr
 )
 
 func warnUnverifiedOnce(path string) {
@@ -116,9 +120,9 @@ func warnUnverifiedOnce(path string) {
 		return
 	}
 	unverifiedWarned[path] = true
-	fmt.Fprintf(os.Stderr,
+	fmt.Fprintf(unverifiedOut,
 		"chtypes/abi2: loading %s UNVERIFIED (no predicate, no signature) -- never the default; "+
-			"only for a local build or the linked smoke path\n", path)
+			"only for a local build or the linked smoke path\n", printed.Text(path))
 }
 
 // crossCheckFields is spec/abi-v2/sdk.json's cross_check table (step 5):

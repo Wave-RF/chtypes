@@ -108,8 +108,8 @@ impl From<RawCallError> for CallError {
     }
 }
 
-/// The one lossy display form each error has: invalid UTF-8 is replaced for
-/// printing only.
+/// The message and the column print as [`RawText`] does: text as it is, and
+/// bytes that are not all valid UTF-8 with each that is not as `\xNN`.
 impl fmt::Display for CallError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.ch_name.is_empty() {
@@ -117,9 +117,9 @@ impl fmt::Display for CallError {
         } else {
             write!(f, "{} ({})", self.ch_name, self.ch_code)?;
         }
-        write!(f, ": {}", self.message.to_lossy())?;
+        write!(f, ": {}", self.message)?;
         if !self.column.is_empty() {
-            write!(f, " [column {}]", self.column.to_lossy())?;
+            write!(f, " [column {}]", self.column)?;
         }
         Ok(())
     }
@@ -248,10 +248,11 @@ impl Error {
         let read = Status::from_code(e.status);
         if !read.is_known() || read == Status::Ok {
             let mut call = CallError::from(e);
-            let original = call.message.to_lossy().into_owned();
-            call.message = RawText::from(format!(
-                "call status {read} is outside the closed set of call statuses; {original}"
-            ));
+            let mut message =
+                format!("call status {read} is outside the closed set of call statuses; ")
+                    .into_bytes();
+            message.extend_from_slice(call.message.as_bytes());
+            call.message = RawText::from(message);
             return Error::Internal(call);
         }
         let class = status_class(e.status);

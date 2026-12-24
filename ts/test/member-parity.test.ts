@@ -13,6 +13,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { decodeBuildInfo } from '../src/abi2/buildinfo.js';
+import { UsageError } from '../src/abi2/index.js';
 import {
   decodeBatch,
   decodeDiscovery,
@@ -154,5 +155,27 @@ describe.skipIf(!present)('member parity over the shared fixture', () => {
       const got = builders[name]?.(given, cancel as string | undefined);
       expect(JSON.parse(String(got)), name).toEqual(want);
     }
+  });
+
+  it('refuses an extra member under a key the call sets itself, over every member', () => {
+    const builders: Readonly<Record<string, readonly [(o: Record<string, unknown>, cancel: string | undefined) => Buffer, string]>> = {
+      insert_options: [encodeInsertOptions, 'insertOptionsExtra'],
+      schema_options: [encodeSchemaOptions, 'schemaOptionsExtra'],
+      filter_options: [encodeFilterOptions, 'filterOptionsExtra'],
+    };
+    let members = 0;
+    for (const [name, [build, extra]] of Object.entries(builders)) {
+      for (const [key, value] of Object.entries(data.inputs[name] ?? {})) {
+        members++;
+        const given = key === 'cancel' ? {} : { [camel(key)]: (CALLER[key] ?? ((x: Json): unknown => x))(value) };
+        const both = { ...given, [extra]: { [key]: JSON.stringify(value) } };
+        const cancel = key === 'cancel' ? String(value) : undefined;
+        expect(() => build(both, cancel), `${name}.${key}`).toThrow(UsageError);
+        expect(() => build(both, cancel), `${name}.${key}`).toThrow(key);
+        // Alone it goes through: the call sets no such member.
+        expect(JSON.parse(String(build({ [extra]: { [key]: JSON.stringify(value) } }, undefined)))).toEqual({ [key]: value });
+      }
+    }
+    expect(members).toBeGreaterThanOrEqual(9);
   });
 });

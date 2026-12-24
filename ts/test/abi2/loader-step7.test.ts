@@ -12,7 +12,8 @@
 
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { Calls } from '../../src/abi2/calls.gen.js';
 import { ArtifactCorruptError, ArtifactIncompatibleError, SchemaError, UsageError } from '../../src/abi2/errors.js';
 import { type LoadInput, openAbi2, type Predicate } from '../../src/abi2/loader.js';
 
@@ -42,6 +43,22 @@ describe.skipIf(!stubsAvailable)('loader step 7 and the re-check of an open imag
     expect((caught as UsageError).message).toContain('!S:CHS_INVALID_ARGUMENT');
     expect((caught as UsageError).message).toContain('a different zone');
     expect(caught).not.toBeInstanceOf(ArtifactIncompatibleError);
+  });
+
+  it("keeps the library's bytes when it refuses a second zone", () => {
+    const refuse = vi.spyOn(Calls.prototype, 'initialize').mockImplementation(() => {
+      throw new UsageError({ status: 3, chCode: 0, chName: '', messageBytes: Buffer.from([0x7a, 0xff]), column: Buffer.alloc(0), reason: '' });
+    });
+    let caught: unknown;
+    try {
+      openAbi2(input('ok-b', { timezone: 'UTC' }));
+    } catch (err) {
+      caught = err;
+    } finally {
+      refuse.mockRestore();
+    }
+    expect((caught as UsageError).messageBytes.subarray(-2)).toEqual(Buffer.from([0x7a, 0xff]));
+    expect((caught as UsageError).message).toContain('z\\xff');
   });
 
   it('opens once the setup is acceptable, with defaults seeded after the zone', () => {

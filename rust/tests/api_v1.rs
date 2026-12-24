@@ -264,7 +264,7 @@ fn the_public_api_over_the_stub() {
         let every = lib
             .new_server(&ServerProfile {
                 timezone: Some("Asia/Tokyo".into()),
-                settings: Some(BTreeMap::from([("max_threads".into(), "8".into())])),
+                settings: Some(vec![("max_threads".into(), "8".into())]),
                 macros: Some(BTreeMap::new()),
             })
             .expect("a profile with every member");
@@ -295,7 +295,7 @@ fn the_public_api_over_the_stub() {
             .compile_table(
                 STMT,
                 &CompileOptions {
-                    settings: vec![("a".to_string(), "b".to_string())],
+                    settings: vec![("a".to_string(), "b".into())],
                     server: Some(srv.clone()),
                     ..Default::default()
                 },
