@@ -19,15 +19,24 @@
  * itself says it reads an explicit cache: `<cache>/v2-dev` (rule r5). The last
  * case switches to the dev channel exactly and proves the trust option is
  * ignored there, with its warning (rule r6).
+ *
+ * The network is loopback only. Opening an installed build asks the base for
+ * its revocations, so every registry here is given a base served from this
+ * process (`FakeRegistry`), which holds no build and lists no signature. The
+ * dev channel exactly ignores that too, but its case finds nothing installed
+ * and does not fetch, so it asks nobody. `loopbackOnly` refuses any connection
+ * beyond loopback before it starts, and each test ends by requiring that it
+ * refused none.
  */
 
 import { createHash, createPrivateKey, sign } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { zstdCompress } from 'node:zlib';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { Predicate } from '../../src/abi2/loader.js';
 import {
   ArtifactCorruptError,
@@ -53,6 +62,8 @@ import {
   ignoredSettingsWarned,
 } from '../../src/ocifetch/channel.js';
 import { allowOverridesForTests, captureIgnoredForTests, useDevChannelForTests } from '../support/active.js';
+import { type LoopbackGuard, loopbackOnly } from '../support/loopback-only.js';
+import { FakeRegistry } from '../support/trust-fixtures.js';
 import { cacheRoot } from '../../src/ocifetch/layout.js';
 import { resetSetupForTests } from '../../src/setup.js';
 
@@ -210,6 +221,8 @@ describe.skipIf(!stubsAvailable)('the registry over the real fetch derivation, o
   let work: string;
   let good: Built;
   let mismatched: Built;
+  let server: FakeRegistry;
+  let network: LoopbackGuard;
 
   beforeAll(async () => {
     work = mkdtempSync(path.join(tmpdir(), 'ts-registry-adapter-'));
@@ -218,14 +231,29 @@ describe.skipIf(!stubsAvailable)('the registry over the real fetch derivation, o
     // A statement that is genuinely signed but disagrees with the library's own build info.
     mismatched = await buildLayout(path.join(work, 'mismatched'), { build: '19990101.000000' });
     resetSetupForTests();
+    server = await FakeRegistry.start();
+    network = loopbackOnly();
+    // The guard sees and stops a connection to elsewhere (a documentation address), or the tests below prove nothing.
+    await expect(
+      new Promise((resolve, reject) => {
+        connect({ host: '192.0.2.1', port: 443 }).once('connect', resolve).once('error', reject);
+      }),
+    ).rejects.toThrow('refused a connection to 192.0.2.1:443');
+    expect(network.takeRefused()).toEqual(['192.0.2.1:443']);
   });
 
-  afterAll(() => {
+  afterEach(() => {
+    expect(network.takeRefused(), 'connections beyond loopback').toEqual([]);
+  });
+
+  afterAll(async () => {
+    network?.restore();
+    await server?.stop();
     rmSync(work, { recursive: true, force: true });
   });
 
   it('opens a request through resolve, the adapter and loader steps 1 to 7, and keeps the fetch record', async () => {
-    const registry = await Registry.open({ fetch: { cacheDir: good.cacheDir, systemDirs: [], trustedKeys: trustTest } });
+    const registry = await Registry.open({ fetch: { cacheDir: good.cacheDir, bases: [server.base], systemDirs: [], trustedKeys: trustTest } });
     expect(registry.libraries()).toEqual([]); // construction opens nothing
     const library = await registry.for('26.8');
     expect(library.version).toBe('26.8.15.10');
@@ -235,10 +263,13 @@ describe.skipIf(!stubsAvailable)('the registry over the real fetch derivation, o
     // The predicate went through exactly as the signed statement carried it, unknown fields included.
     expect(library.resolved?.predicate).toEqual(good.predicate);
     expect(library.compileTable('CREATE TABLE t (x Int32) ENGINE = Memory').describe().columns).toEqual([]);
+    // The one question the open asked went to the loopback registry, through the guard.
+    expect(server.count(`referrers/${library.resolved?.digests.manifest}`)).toBe(1);
+    expect(network.loopbackConnections).toBeGreaterThan(0);
   });
 
   it('memoizes per request for the registry life, shares one Library per image, and lists what is installed and open', async () => {
-    const registry = await Registry.open({ fetch: { cacheDir: good.cacheDir, systemDirs: [], trustedKeys: trustTest } });
+    const registry = await Registry.open({ fetch: { cacheDir: good.cacheDir, bases: [server.base], systemDirs: [], trustedKeys: trustTest } });
     const first = await registry.for('26.8');
     expect(await registry.for('26.8')).toBe(first);
     expect(await registry.for('26.8.15.10')).toBe(first); // another spelling, the same image, the same object
@@ -247,20 +278,20 @@ describe.skipIf(!stubsAvailable)('the registry over the real fetch derivation, o
     expect(installed).toHaveLength(1);
     expect(installed[0]?.libraryPath).toBe(first.path);
     // A second registry shares the image.
-    const other = await Registry.open({ fetch: { cacheDir: good.cacheDir, systemDirs: [], trustedKeys: trustTest } });
+    const other = await Registry.open({ fetch: { cacheDir: good.cacheDir, bases: [server.base], systemDirs: [], trustedKeys: trustTest } });
     expect(await other.for('26.8')).toBe(first);
   });
 
   it('opens each preload request at construction, in order, and a preload that nothing installed answers is the ordinary missing error', async () => {
-    const registry = await Registry.open({ fetch: { cacheDir: good.cacheDir, systemDirs: [], trustedKeys: trustTest }, preload: ['26.8'] });
+    const registry = await Registry.open({ fetch: { cacheDir: good.cacheDir, bases: [server.base], systemDirs: [], trustedKeys: trustTest }, preload: ['26.8'] });
     expect(registry.libraries()).toHaveLength(1);
     await expect(
-      Registry.open({ fetch: { cacheDir: good.cacheDir, systemDirs: [], trustedKeys: trustTest }, preload: ['25.8'] }),
+      Registry.open({ fetch: { cacheDir: good.cacheDir, bases: [server.base], systemDirs: [], trustedKeys: trustTest }, preload: ['25.8'] }),
     ).rejects.toBeInstanceOf(ArtifactMissingError);
   });
 
   it('names the request and the platform when nothing installed answers and autofetch is off', async () => {
-    const registry = await Registry.open({ fetch: { cacheDir: good.cacheDir, systemDirs: [], trustedKeys: trustTest }, autofetch: false });
+    const registry = await Registry.open({ fetch: { cacheDir: good.cacheDir, bases: [server.base], systemDirs: [], trustedKeys: trustTest }, autofetch: false });
     const err = await registry.for('25.8').then(
       () => undefined,
       (e: unknown) => e,
@@ -272,7 +303,7 @@ describe.skipIf(!stubsAvailable)('the registry over the real fetch derivation, o
   });
 
   it('refuses a version spelling the fetch layer would refuse as a UsageError, before touching the network or the cache', async () => {
-    const registry = await Registry.open({ fetch: { cacheDir: good.cacheDir, systemDirs: [], trustedKeys: trustTest } });
+    const registry = await Registry.open({ fetch: { cacheDir: good.cacheDir, bases: [server.base], systemDirs: [], trustedKeys: trustTest } });
     for (const bad of ['v26.8', '26.8-lts', '26', '', '26.8.x']) {
       await expect(registry.for(bad)).rejects.toBeInstanceOf(UsageError);
     }
@@ -281,7 +312,7 @@ describe.skipIf(!stubsAvailable)('the registry over the real fetch derivation, o
   it('never trusts the test key by default: under the default trust list the same layout is simply not installed', async () => {
     // A layout nothing has installed yet: an install made under the test key is a verified record that later requests may read.
     const fresh = await buildLayout(path.join(work, 'untrusted'));
-    const registry = await Registry.open({ fetch: { cacheDir: fresh.cacheDir, systemDirs: [] } });
+    const registry = await Registry.open({ fetch: { cacheDir: fresh.cacheDir, bases: [server.base], systemDirs: [] } });
     await expect(registry.for('26.8')).rejects.toBeInstanceOf(ArtifactMissingError);
   });
 
@@ -303,15 +334,15 @@ describe.skipIf(!stubsAvailable)('the registry over the real fetch derivation, o
 
   it('refuses a pinning fetch option at construction, as a UsageError, before anything is read (rule r6)', async () => {
     for (const fetch of [{ frozen: true }, { lockPath: 'chtypes.lock' }, { lockWrite: true }, { update: true }]) {
-      await expect(Registry.open({ fetch: { cacheDir: good.cacheDir, systemDirs: [], ...fetch } })).rejects.toThrow(
+      await expect(Registry.open({ fetch: { cacheDir: good.cacheDir, bases: [server.base], systemDirs: [], ...fetch } })).rejects.toThrow(
         /refused by a 2\.0\.0-dev SDK/,
       );
-      await expect(Registry.open({ fetch: { cacheDir: good.cacheDir, systemDirs: [], ...fetch } })).rejects.toBeInstanceOf(UsageError);
+      await expect(Registry.open({ fetch: { cacheDir: good.cacheDir, bases: [server.base], systemDirs: [], ...fetch } })).rejects.toBeInstanceOf(UsageError);
     }
   });
 
   it('turns a signed statement that disagrees with the library into the artifact-corrupt class: one family with the fetch layer', async () => {
-    const registry = await Registry.open({ fetch: { cacheDir: mismatched.cacheDir, systemDirs: [], trustedKeys: trustTest } });
+    const registry = await Registry.open({ fetch: { cacheDir: mismatched.cacheDir, bases: [server.base], systemDirs: [], trustedKeys: trustTest } });
     const err = await registry.for('26.8').then(
       () => undefined,
       (e: unknown) => e,
