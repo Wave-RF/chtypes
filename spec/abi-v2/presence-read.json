@@ -107,7 +107,7 @@
   "580b8618092e41df": "document:row: In a batch that is not `accepted` every verdict is `d`, and `verdict_code` says",
   "ae1c175b6d489973": "document:row: `CHS_CODE_DECLINED` with a `verdict_reason` for an accepted or an `unsupported`",
   "61bb3e4d0b5e925f": "document:row: On `chs_preview_row`'s document, which stands for the whole call, `refused_at`",
-  "a53936d60258c617": "document:row: Every entry of `cols` carries its name, `null` (for a stored value, whether it",
+  "2596484c7c562060": "document:row: Every entry of `cols` carries its name, `null` (for a stored value, whether it",
   "562a16cb8a1cd9f8": "document:row: Without the `CHS_DOC_TRANSFORMS` flag `ref` and `ref_type` are empty, and `ref`",
   "ced11dccc0f9290e": "document:row: An entry whose `is_stored` is false has no stored value:",
   "202227d258826904": "document:row: it carries no `stored` and no `value_b64`, and its `null` is false and says",

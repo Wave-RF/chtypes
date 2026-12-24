@@ -823,7 +823,9 @@ typedef int32_t chs_status;
  * chs_format: The input and export formats, numbered as they have been since the first release; the
  * numbers are frozen and a binding passes the integer. `ch_name` is ClickHouse's own name for the
  * format, which is how `chs_build_info` lists the formats a build supports. Being in this enum
- * never proves a build supports a format: the build says so in its `capabilities`.
+ * never proves a build supports a format: the build says so in its `capabilities`. A value the
+ * build's `capabilities.input_formats` lacks is answered in the document, as a server without the
+ * format answers.
  *
  * Closed for this generation (rule r9) and frozen: no value is added, renumbered or removed.
  */
