@@ -204,9 +204,11 @@ def problems(root: Path) -> list[str]:
         if not isinstance(exceptions, dict):
             raise Bad(f"{EXCEPTIONS}: not an object")
         for item, x in exceptions.items():
-            ok = isinstance(x, dict) and set(x) == {"state", "owner", "issue"} and x["state"] in STATES
-            if not ok or not isinstance(x["owner"], str) or not x["owner"].strip() or type(x["issue"]) is not int or x["issue"] < 1:
-                raise Bad(f"{EXCEPTIONS}: {item}: not a `state` of {list(STATES)}, an `owner` and a public `issue` number")
+            words = {"owner", "why"} if isinstance(x, dict) and x.get("state") == "input-only" else {"owner", "why", "until"}
+            ok = isinstance(x, dict) and set(x) == {"state", "issue"} | words and x["state"] in STATES
+            if not ok or not all(isinstance(x[w], str) and x[w].strip() for w in words) or type(x["issue"]) is not int or x["issue"] < 1:
+                raise Bad(f"{EXCEPTIONS}: {item}: not a `state` of {list(STATES)}, an `owner`, a public `issue` number, `why` it is open and, "
+                          "but for `input-only`, `until` what")
             if x["state"] == "removing" and item in items["document"] | items["option"] | items["value"] | items["status"]:
                 raise Bad(f"{EXCEPTIONS}: {item}: `removing`, and {ABI} still names it")
             if item in cases and x["state"] != "planned":
@@ -301,6 +303,9 @@ def check(root: Path) -> int:
     return 1 if bad else 0
 
 
+OPEN = {"why": "not written yet", "until": "a library writes it"}
+
+
 def selftest() -> int:
     """Each rule on a planted tree, through this file's own entry point."""
     abi = {
@@ -342,8 +347,8 @@ def selftest() -> int:
         good[key] = {item: f"run case-{n}" for n, item in enumerate(good[key])}
     presence = dict(good["presence"])
     exc = {
-        "posture=create": {"state": "input-only", "owner": "library", "issue": 1},
-        "reason=later": {"state": "planned", "owner": "library", "issue": 1},
+        "posture=create": {"state": "input-only", "owner": "library", "issue": 1, "why": "asked for"},
+        "reason=later": {"state": "planned", "owner": "library", "issue": 1, **OPEN},
     }
 
     def drop(key, item):
@@ -376,6 +381,12 @@ def selftest() -> int:
     def no_issue(a, g, x):
         del x["reason=later"]["issue"]
 
+    def no_reason(a, g, x):
+        x["posture=create"]["why"] = ""
+
+    def no_end(a, g, x):
+        del x["reason=later"]["until"]
+
     def gone(a, g, x):
         x["reason=older"] = dict(x["reason=later"])
 
@@ -384,7 +395,7 @@ def selftest() -> int:
 
     def planned_case(answer, state="planned"):
         def plant(a, g, x):
-            x["batch.kind: a case"] = {"state": state, "owner": "library", "issue": 1}
+            x["batch.kind: a case"] = {"state": state, "owner": "library", "issue": 1, **OPEN}
             if answer is None:
                 del g["presence"]["batch.kind: a case"]
             else:
@@ -394,7 +405,7 @@ def selftest() -> int:
 
     def removed(key, item, still):
         def plant(a, g, x):
-            x[item] = {"state": "removing", "owner": "library", "issue": 1}
+            x[item] = {"state": "removing", "owner": "library", "issue": 1, **OPEN}
             if still:
                 g[key][item] = "run case-x"
 
@@ -402,7 +413,7 @@ def selftest() -> int:
 
     def leaving_id(a, g, x):
         del g["written"]["decline=no-raw"]
-        x["decline=no-raw"] = {"state": "removing", "owner": "library", "issue": 1}
+        x["decline=no-raw"] = {"state": "removing", "owner": "library", "issue": 1, **OPEN}
 
     def removed_at_the_lock(a, g, x):
         removed("written", "batch.old", True)(a, g, x)
@@ -449,6 +460,8 @@ def selftest() -> int:
         ("planned at the lock", lambda a, g, x: a.update(stability="locked"), "locked: reason=later"),
         ("no owner", no_owner, "data: "),
         ("no issue", no_issue, "data: "),
+        ("no reason", no_reason, "data: "),
+        ("no condition that ends it", no_end, "data: "),
         ("no commit", lambda a, g, x: g.update(library_commit="main"), "data: "),
         ("an empty list", lambda a, g, x: g.update(written={}), "data: "),
         ("a bare list of items", lambda a, g, x: g.update(written=list(g["written"])), "data: "),

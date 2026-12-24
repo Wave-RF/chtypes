@@ -2,161 +2,224 @@
   "batch.engine_rows: a merging engine and a filter, a row skipped under the error allowance and no undecided row": {
     "state": "planned",
     "owner": "library",
-    "issue": 724
+    "issue": 724,
+    "why": "A library still counts the rows a filter drops, or answers nothing for this case yet.",
+    "until": "A library answers this case as presence.json says."
   },
   "batch.engine_rows: a merging engine and a filter, an accepted batch with an undecided row": {
     "state": "planned",
     "owner": "library",
-    "issue": 724
+    "issue": 724,
+    "why": "A library still counts the rows a filter drops, or answers nothing for this case yet.",
+    "until": "A library answers this case as presence.json says."
   },
   "batch.engine_rows: the number of rows it lists when a filter keeps one of two": {
     "state": "planned",
     "owner": "library",
-    "issue": 724
+    "issue": 724,
+    "why": "A library still counts the rows a filter drops, or answers nothing for this case yet.",
+    "until": "A library answers this case as presence.json says."
   },
   "batch.partition_count: a filter that keeps the rows of one of two partitions": {
     "state": "planned",
     "owner": "library",
-    "issue": 724
+    "issue": 724,
+    "why": "A library still counts the rows a filter drops, or answers nothing for this case yet.",
+    "until": "A library answers this case as presence.json says."
   },
   "batch.partition_count: a filter, a row skipped under the error allowance and no undecided row": {
     "state": "planned",
     "owner": "library",
-    "issue": 724
+    "issue": 724,
+    "why": "A library still counts the rows a filter drops, or answers nothing for this case yet.",
+    "until": "A library answers this case as presence.json says."
   },
   "batch.partition_count: a filter, an accepted batch with an undecided row": {
     "state": "planned",
     "owner": "library",
-    "issue": 724
+    "issue": 724,
+    "why": "A library still counts the rows a filter drops, or answers nothing for this case yet.",
+    "until": "A library answers this case as presence.json says."
   },
   "batch.partition_count: a partition key that throws on a row": {
     "state": "planned",
     "owner": "library",
-    "issue": 724
+    "issue": 724,
+    "why": "A library still counts the rows a filter drops, or answers nothing for this case yet.",
+    "until": "A library answers this case as presence.json says."
   },
   "batch.partition_count: a partition key, refused over too many partitions (252)": {
     "state": "planned",
     "owner": "library",
-    "issue": 724
+    "issue": 724,
+    "why": "A library still counts the rows a filter drops, or answers nothing for this case yet.",
+    "until": "A library answers this case as presence.json says."
   },
   "batch.partition_count: the partition step declines without a count": {
     "state": "planned",
     "owner": "library",
-    "issue": 724
+    "issue": 724,
+    "why": "A library still counts the rows a filter drops, or answers nothing for this case yet.",
+    "until": "A library answers this case as presence.json says."
   },
   "batch.rows[].cols[].stored: an entry whose is_stored is false": {
     "state": "planned",
     "owner": "library",
-    "issue": 811
+    "issue": 811,
+    "why": "Libraries write a value or NULL there today.",
+    "until": "A library leaves the member out for an entry that is not stored."
   },
   "batch.rows[].partition_id: a row the filter cuts": {
     "state": "planned",
     "owner": "library",
-    "issue": 724
+    "issue": 724,
+    "why": "A library still counts the rows a filter drops, or answers nothing for this case yet.",
+    "until": "A library answers this case as presence.json says."
   },
   "batch.rows[].partition_id: a row the filter does not decide": {
     "state": "planned",
     "owner": "library",
-    "issue": 724
+    "issue": 724,
+    "why": "A library still counts the rows a filter drops, or answers nothing for this case yet.",
+    "until": "A library answers this case as presence.json says."
   },
   "batch.rows[].partition_id: a row the filter keeps": {
     "state": "planned",
     "owner": "library",
-    "issue": 724
+    "issue": 724,
+    "why": "No library has answered this case yet.",
+    "until": "A library answers this case as presence.json says."
   },
   "decline=ttl-merge-throws": {
     "state": "removing",
     "owner": "library",
-    "issue": 809
+    "issue": 809,
+    "why": "No call returns this id any more, and the catalog still lists it.",
+    "until": "The catalog's next copy marks the entry retired."
   },
   "default_support=computed": {
     "state": "planned",
     "owner": "library",
-    "issue": 477
+    "issue": 477,
+    "why": "No library reports yet what it does with a column's expression.",
+    "until": "A library reports it for every column with an expression."
   },
   "default_support=declined": {
     "state": "planned",
     "owner": "library",
-    "issue": 477
+    "issue": 477,
+    "why": "No library reports yet what it does with a column's expression.",
+    "until": "A library reports it for every column with an expression."
   },
   "default_support=deferred": {
     "state": "planned",
     "owner": "library",
-    "issue": 477
+    "issue": 477,
+    "why": "No library reports yet what it does with a column's expression.",
+    "until": "A library reports it for every column with an expression."
   },
   "default_support=generated": {
     "state": "planned",
     "owner": "library",
-    "issue": 477
+    "issue": 477,
+    "why": "No library reports yet what it does with a column's expression.",
+    "until": "A library reports it for every column with an expression."
   },
   "filter_options.param_encoding=raw": {
     "state": "planned",
     "owner": "library",
-    "issue": 810
+    "issue": 810,
+    "why": "Every library declines the value today.",
+    "until": "A library reads a raw parameter as the description says."
   },
   "insert_result.partition_count: a partition key that throws on a row": {
     "state": "planned",
     "owner": "library",
-    "issue": 724
+    "issue": 724,
+    "why": "A library still counts the rows a filter drops, or answers nothing for this case yet.",
+    "until": "A library answers this case as presence.json says."
   },
   "insert_result.partition_count: an accepted insert with an undecided row": {
     "state": "planned",
     "owner": "library",
-    "issue": 724
+    "issue": 724,
+    "why": "A library still counts the rows a filter drops, or answers nothing for this case yet.",
+    "until": "A library answers this case as presence.json says."
   },
   "insert_result.partition_count: refused over too many partitions (252)": {
     "state": "planned",
     "owner": "library",
-    "issue": 724
+    "issue": 724,
+    "why": "A library still counts the rows a filter drops, or answers nothing for this case yet.",
+    "until": "A library answers this case as presence.json says."
   },
   "posture=create": {
     "state": "input-only",
     "owner": "library",
-    "issue": 477
+    "issue": 477,
+    "why": "It is asked for and never written: a schema compiled so carries no `posture`."
   },
   "refusal_site=where": {
     "state": "planned",
     "owner": "library",
-    "issue": 726
+    "issue": 726,
+    "why": "Libraries give another site today when the INSERT's WHERE throws.",
+    "until": "A library writes it for a throw of the WHERE's own expression."
   },
   "schema_description.columns[].default_support": {
     "state": "planned",
     "owner": "library",
-    "issue": 477
+    "issue": 477,
+    "why": "No library reports yet what it does with a column's expression.",
+    "until": "A library reports it for every column with an expression."
   },
   "schema_description.columns[].default_support: a column with a DEFAULT, MATERIALIZED, ALIAS or EPHEMERAL expression": {
     "state": "planned",
     "owner": "library",
-    "issue": 477
+    "issue": 477,
+    "why": "No library reports yet what it does with a column's expression.",
+    "until": "A library reports it for every column with an expression."
   },
   "schema_description.columns[].default_support: a column without an expression": {
     "state": "planned",
     "owner": "library",
-    "issue": 477
+    "issue": 477,
+    "why": "No library reports yet what it does with a column's expression.",
+    "until": "A library reports it for every column with an expression."
   },
   "schema_description.columns[].default_support_reason": {
     "state": "planned",
     "owner": "library",
-    "issue": 477
+    "issue": 477,
+    "why": "No library reports yet what it does with a column's expression.",
+    "until": "A library reports it for every column with an expression."
   },
   "schema_description.columns[].default_support_reason: default_support is computed or generated": {
     "state": "planned",
     "owner": "library",
-    "issue": 477
+    "issue": 477,
+    "why": "No library reports yet what it does with a column's expression.",
+    "until": "A library reports it for every column with an expression."
   },
   "schema_description.columns[].default_support_reason: default_support is deferred or declined": {
     "state": "planned",
     "owner": "library",
-    "issue": 477
+    "issue": 477,
+    "why": "No library reports yet what it does with a column's expression.",
+    "until": "A library reports it for every column with an expression."
   },
   "schema_description.server.macros": {
     "state": "removing",
     "owner": "library",
-    "issue": 419
+    "issue": 419,
+    "why": "The member left the description, and libraries still write it.",
+    "until": "A library stops writing it."
   },
   "value_src=materialized_deferred": {
     "state": "planned",
     "owner": "library",
-    "issue": 811
+    "issue": 811,
+    "why": "Libraries decline a row of a table with such a column today.",
+    "until": "A library answers the row and marks the column with this source."
   }
 }
