@@ -11,6 +11,7 @@ github.com/wave-rf/chtypes/go/v2/chtypes TestAFailedFetchBeforeStep7UnlocksTheSe
 github.com/wave-rf/chtypes/go/v2/chtypes TestAFailedOpenUnlocksOnlyItsOwnRecordAndNeverALatchedOne
 github.com/wave-rf/chtypes/go/v2/chtypes TestARetiredRepositoryIsTheSourceRetiredCode
 github.com/wave-rf/chtypes/go/v2/chtypes TestAnErrorShowsTheBytesOfItsMessage
+github.com/wave-rf/chtypes/go/v2/chtypes TestAnOpensWarningPrintsNoControlCharacter
 github.com/wave-rf/chtypes/go/v2/chtypes TestBindingDetectedMisuseHasTheInvalidArgumentShape
 github.com/wave-rf/chtypes/go/v2/chtypes TestBuildInfoNeedsEveryMember
 github.com/wave-rf/chtypes/go/v2/chtypes TestCacheRootAndSearchDirsCreateNothing
@@ -464,6 +465,7 @@ github.com/wave-rf/chtypes/go/v2/internal/abi2 TestFreeOnceDispatcherFree/chs_fi
 github.com/wave-rf/chtypes/go/v2/internal/abi2 TestFreeOnceDispatcherFree/chs_schema
 github.com/wave-rf/chtypes/go/v2/internal/abi2 TestFreeOnceDispatcherFree/chs_server
 github.com/wave-rf/chtypes/go/v2/internal/abi2 TestFreeOnceErrorPerCall
+github.com/wave-rf/chtypes/go/v2/internal/abi2 TestTheUnverifiedLinePrintsNoControlCharacter
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestAFailedWriteIsCacheUnusable
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestAFetchLeavesAnUntrustedEntryItCannotReplace
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestAFetchReplacesAnUntrustedEntry
