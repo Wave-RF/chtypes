@@ -379,7 +379,7 @@ def selftest() -> int:
     expect("--check-wiring, `checks` without its `if:`", (rc, out.getvalue()), 1, "ci.yml: job checks: its `if:` is None")
     for what, change, text in (
         ("no `if:`", lambda steps, s: s.pop("if"), "`if:` is None"),
-        ("`if: !cancelled()`", lambda steps, s: s.update({"if": "!cancelled()"}), "`if:` is '!cancelled()'"),
+        (f"`if: !{gh_canceled}()`", lambda steps, s: s.update({"if": f"!{gh_canceled}()"}), f"`if:` is '!{gh_canceled}()'"),
         ("a further condition", lambda steps, s: s.update({"if": "always() && success()"}), "&& success()', not"),
         ("continue-on-error", lambda steps, s: s.update({"continue-on-error": True}), "names continue-on-error"),
         ("the step is gone", lambda steps, s: steps.remove(s), f"0 steps run {PACKAGE_GATE}"),
