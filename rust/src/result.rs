@@ -20,8 +20,8 @@
 use std::collections::BTreeMap;
 
 use crate::abi2::vocab_gen::{
-    DeclinedLayer, DeclinedTier, DefaultKind, FilterOutcome, Outcome, Posture, Reason, RefusalSite,
-    Source, Verdict,
+    DeclinedLayer, DeclinedTier, DefaultKind, DefaultSupport, FilterOutcome, Outcome, Posture,
+    Reason, RefusalSite, Source, Verdict,
 };
 use crate::raw::RawText;
 
@@ -395,6 +395,15 @@ pub struct Column {
     pub default_kind: DefaultKind,
     /// The DEFAULT expression; empty when there is none.
     pub default_expr: RawText,
+    /// What this build does with the column's expression (`default_support`):
+    /// `None` on a column without one, and from a library that reports none. It
+    /// describes the column, not every body: a `Computed` column can still make
+    /// a row fail or be declined.
+    pub default_support: Option<DefaultSupport>,
+    /// The catalog id of why the expression is not evaluated
+    /// (`default_support_reason`), beside `Deferred` and `Declined`; `None`
+    /// otherwise. A declined body may carry a different id. ASCII.
+    pub default_support_reason: Option<String>,
 }
 
 /// A schema's columns, from `chs_schema_describe`.

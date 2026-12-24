@@ -144,9 +144,9 @@ mod server;
 mod setup;
 
 pub use abi2::vocab_gen::{
-    CODE_DECLINED, DeclinedLayer, DeclinedTier, DefaultKind, DiscoverQueryParam, DocFlags,
-    FilterOutcome, Format, Outcome, Posture, Reason, RefusalSite, Source, Status, Verdict, reason,
-    source, status,
+    CODE_DECLINED, DeclinedLayer, DeclinedTier, DefaultKind, DefaultSupport, DiscoverQueryParam,
+    DocFlags, FilterOutcome, Format, Outcome, Posture, Reason, RefusalSite, Source, Status,
+    Verdict, reason, source, status,
 };
 pub use cancel::CancelToken;
 pub use error::{Advisory, CacheFault, CallError, Error, Refusal, Result, Revocation};

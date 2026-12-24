@@ -33,6 +33,7 @@ from ._abi2._vocab import (
     DeclinedLayer,
     DeclinedTier,
     DefaultKind,
+    DefaultSupport,
     FilterOutcome,
     Outcome,
     Posture,
@@ -559,12 +560,16 @@ def decode_filter_result(raw: bytes) -> FilterResult:
 
 
 def _column(obj: dict[str, Any], where: str) -> Column:
-    # An unlisted default_kind is its unknown(n): kept, never a failure (rule r3).
+    # An unlisted default_kind or default_support is its unknown(n): kept, never a
+    # failure (rule r3).
+    support = _opt_text(obj, "default_support", where)
     return Column(
         name=_name(obj, "name", where),
         type=_bytes(obj, "type", where),
         default_kind=DefaultKind.of(_text(obj, "default_kind", where)),
         default_expr=_bytes(obj, "default_expression", where),
+        default_support=None if support is None else DefaultSupport.of(support),
+        default_support_reason=_opt_text(obj, "default_support_reason", where),
     )
 
 

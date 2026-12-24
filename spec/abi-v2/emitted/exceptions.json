@@ -69,6 +69,26 @@
     "owner": "library",
     "issue": 809
   },
+  "default_support=computed": {
+    "state": "planned",
+    "owner": "library",
+    "issue": 477
+  },
+  "default_support=declined": {
+    "state": "planned",
+    "owner": "library",
+    "issue": 477
+  },
+  "default_support=deferred": {
+    "state": "planned",
+    "owner": "library",
+    "issue": 477
+  },
+  "default_support=generated": {
+    "state": "planned",
+    "owner": "library",
+    "issue": 477
+  },
   "filter_options.param_encoding=raw": {
     "state": "planned",
     "owner": "library",
@@ -98,6 +118,36 @@
     "state": "planned",
     "owner": "library",
     "issue": 726
+  },
+  "schema_description.columns[].default_support": {
+    "state": "planned",
+    "owner": "library",
+    "issue": 477
+  },
+  "schema_description.columns[].default_support: a column with a DEFAULT, MATERIALIZED, ALIAS or EPHEMERAL expression": {
+    "state": "planned",
+    "owner": "library",
+    "issue": 477
+  },
+  "schema_description.columns[].default_support: a column without an expression": {
+    "state": "planned",
+    "owner": "library",
+    "issue": 477
+  },
+  "schema_description.columns[].default_support_reason": {
+    "state": "planned",
+    "owner": "library",
+    "issue": 477
+  },
+  "schema_description.columns[].default_support_reason: default_support is computed or generated": {
+    "state": "planned",
+    "owner": "library",
+    "issue": 477
+  },
+  "schema_description.columns[].default_support_reason: default_support is deferred or declined": {
+    "state": "planned",
+    "owner": "library",
+    "issue": 477
   },
   "schema_description.server.macros": {
     "state": "removing",

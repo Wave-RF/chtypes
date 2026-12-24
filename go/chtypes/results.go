@@ -288,6 +288,15 @@ type Column struct {
 	Type        string
 	DefaultKind DefaultKind
 	DefaultExpr string
+	// DefaultSupport is what this build does with the column's expression, from
+	// default_support: "" on a column without one, and from a library that
+	// reports none. It describes the column, not every body: a computed column
+	// can still make a row fail or be declined.
+	DefaultSupport DefaultSupport
+	// DefaultSupportReason is the catalog id of why the expression is not
+	// evaluated, beside DefaultSupportDeferred and DefaultSupportDeclined; ""
+	// otherwise. A declined body may carry a different id.
+	DefaultSupportReason string
 }
 
 // SchemaDescription is a schema's columns, in declared order, the settings

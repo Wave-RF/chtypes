@@ -12,6 +12,8 @@ import {
   batchOutcomeKnown,
   DefaultKind,
   defaultKindKnown,
+  DefaultSupport,
+  defaultSupportKnown,
   filterOutcomeKnown,
   Outcome,
   outcomeKnown,
@@ -553,8 +555,8 @@ describe('spec batch 2: the schema description members', () => {
   const described = decodeSchemaDescription(
     enc({
       columns: [
-        { name: 'a', type: 'Int32', default_kind: '' },
-        { name: 'b', type: 'Int32', default_kind: 'DEFAULT' },
+        { name: 'a', type: 'Int32', default_kind: 'MATERIALIZED', default_support: 'deferred', default_support_reason: 'r-x' },
+        { name: 'b', type: 'Int32', default_kind: 'DEFAULT', default_support: 'a_support_nobody_listed' },
       ],
       filter_declined_settings: [],
       posture: 'load',
@@ -562,8 +564,17 @@ describe('spec batch 2: the schema description members', () => {
     }),
   );
 
-  it('reads the posture', () => {
+  it('reads the posture, and each column\'s default support and its reason', () => {
     expect(described.posture).toBe(Posture.Load);
+    expect(described.columns[0]?.defaultSupport).toBe(DefaultSupport.Deferred);
+    expect(described.columns[0]?.defaultSupportReason).toBe('r-x');
+  });
+
+  it('keeps an unlisted default support as its unknown(n)', () => {
+    const c = described.columns[1];
+    expect(c?.defaultSupport).toBe('a_support_nobody_listed');
+    expect(defaultSupportKnown(c?.defaultSupport ?? '')).toBe(false);
+    expect(c?.defaultSupportReason).toBeUndefined();
   });
 
   it('reads a server settings value in the {"b64": ...} form as its bytes', () => {
@@ -571,9 +582,10 @@ describe('spec batch 2: the schema description members', () => {
     expect([...((described.server?.settings?.t as Buffer | undefined) ?? [])]).toEqual([0xff]);
   });
 
-  it('a create-posture schema carries no posture', () => {
+  it('a create-posture schema and a build that reports no default support carry none of the members', () => {
     const d = decodeSchemaDescription(enc({ columns: [{ name: 'a', type: 'Int32', default_kind: '' }], filter_declined_settings: [] }));
     expect(d.posture).toBeUndefined();
+    expect(d.columns[0]?.defaultSupport).toBeUndefined();
   });
 
   it('a b64 value that is not the one-member object form is an InternalError', () => {

@@ -23,8 +23,9 @@ use crate::raw::RawText;
 use crate::result::*;
 use crate::server::server_profile_json;
 use crate::{
-    ColumnDefault, DeclinedLayer, DeclinedTier, DefaultKind, DeferDefaults, FilterOutcome, Outcome,
-    ParamEncoding, Posture, Reason, RefusalSite, ServerProfile, Source, Verdict, decode,
+    ColumnDefault, DeclinedLayer, DeclinedTier, DefaultKind, DefaultSupport, DeferDefaults,
+    FilterOutcome, Outcome, ParamEncoding, Posture, Reason, RefusalSite, ServerProfile, Source,
+    Verdict, decode,
 };
 
 /// The key a record's tree carries its type's name under.
@@ -48,6 +49,7 @@ word!(
     DeclinedLayer,
     DeclinedTier,
     DefaultKind,
+    DefaultSupport,
     FilterOutcome,
     Outcome,
     Posture,
@@ -156,7 +158,7 @@ record! {
         outcome, err_code, err_msg, reason, refused_at, refused_row, rows_read,
         unsupported_settings, verdicts, errors,
     }
-    Column { name, r#type, default_kind, default_expr }
+    Column { name, r#type, default_kind, default_expr, default_support, default_support_reason }
     SchemaDescription { columns, posture, filter_declined_settings, server, replicated }
     SchemaServer { timezone, settings }
     DeclinedSetting { name, tier, layer }

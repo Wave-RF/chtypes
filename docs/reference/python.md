@@ -62,7 +62,7 @@ A library is never unloaded and never closed: there is no `Registry.close` or `L
 
 `Value.is_stored` and `Transform.lossy` are the description's own facts, read from the generated tables. `BatchResult.engine_rows` is `None` or a tuple of rows, each a tuple of `EngineCell`; `RowResult.partition_id` and `BatchResult.partition_count` are `None` unless the statement declared a partition key.
 
-**Vocabularies**, generated from the description ([§3](bindings-v1.md)): `Format` (an `IntEnum`, with `.ch_name`), `Status`, `Outcome` and `FilterOutcome` (`StrEnum`), `Verdict` (with `.answered`), `DefaultKind`, `RefusalSite`, `Posture`, `DocFlags`, and the plain-string vocabularies `Reason` and `Source` (a `Source` of `DEFAULT_GENERATED` means insert the library's export, never the original body). `Reason.lossy(reason)` and `Source.is_stored(source)` are the same facts the result fields read.
+**Vocabularies**, generated from the description ([§3](bindings-v1.md)): `Format` (an `IntEnum`, with `.ch_name`), `Status`, `Outcome` and `FilterOutcome` (`StrEnum`), `Verdict` (with `.answered`), `DefaultKind`, `RefusalSite`, `Posture`, `DefaultSupport`, `DocFlags`, and the plain-string vocabularies `Reason` and `Source` (a `Source` of `DEFAULT_GENERATED` means insert the library's export, never the original body). `Reason.lossy(reason)` and `Source.is_stored(source)` are the same facts the result fields read.
 
 ## Errors
 

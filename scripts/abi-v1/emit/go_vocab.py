@@ -265,6 +265,7 @@ _PREFIX = {
     "declined_layer": "Layer",
     "posture": "Posture",
     "refusal_site": "RefusedAt",
+    "default_support": "DefaultSupport",
 }
 
 
@@ -529,6 +530,20 @@ def _refusal_site(model) -> list[str]:
     return out
 
 
+def _default_support(model) -> list[str]:
+    """ABI v2: default_support, what this build does with a column's expression (r3: its unknown(n) too)."""
+    enum = model.enums["default_support"]
+    values = [(f"DefaultSupport{_value_ident(enum.name, v.value)}", v.value) for v in enum.values]
+    out = _string_type(
+        "DefaultSupport",
+        "DefaultSupport is default_support: what this build does with a column's expression, as a schema\n"
+        "description reports it per column. The spelling is the description's.",
+        values,
+    )
+    out += _known_method("DefaultSupport", [i for i, _ in values], "support")
+    return out
+
+
 def _discover_query_param(model) -> list[str]:
     """ABI v2: discover_query_param's type (r3: every enum has its unknown(n))."""
     enum = model.enums["discover_query_param"]
@@ -560,6 +575,7 @@ _GO_VOCAB = {
     "declined_layer": ("DeclinedLayer", "string"),
     "posture": ("Posture", "string"),
     "refusal_site": ("RefusalSite", "string"),
+    "default_support": ("DefaultSupport", "string"),
 }
 
 
@@ -617,7 +633,7 @@ def render_vocab_gen(model) -> str:
         _default_kind,
     ]
     if model.major >= 2:
-        parts += [_discover_query_param, _declined_tier, _declined_layer, _posture, _refusal_site, _described]
+        parts += [_discover_query_param, _declined_tier, _declined_layer, _posture, _refusal_site, _default_support, _described]
     for part in parts:
         out += part(model)
     while out and out[-1] == "":

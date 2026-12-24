@@ -26,5 +26,9 @@
   "insert_result.partition_count: a partition key that throws on a row": "absent",
   "insert_result.partition_count: an accepted insert with an undecided row": "absent",
   "insert_result.partition_count: refused over too many partitions (252)": 0,
-  "insert_result.partition_count: rejected at the partition step": 0
+  "insert_result.partition_count: rejected at the partition step": 0,
+  "schema_description.columns[].default_support: a column with a DEFAULT, MATERIALIZED, ALIAS or EPHEMERAL expression": "present",
+  "schema_description.columns[].default_support: a column without an expression": "absent",
+  "schema_description.columns[].default_support_reason: default_support is computed or generated": "absent",
+  "schema_description.columns[].default_support_reason: default_support is deferred or declined": "present"
 }

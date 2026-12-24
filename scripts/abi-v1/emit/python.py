@@ -1138,6 +1138,7 @@ _PY_VOCAB = {
     "declined_layer": "DeclinedLayer",
     "posture": "Posture",
     "refusal_site": "RefusalSite",
+    "default_support": "DefaultSupport",
 }
 
 _KNOWN_PROPERTY = (
@@ -1405,6 +1406,17 @@ def render_vocab_v2(model: Model) -> str:
             "    `body_read` (the body outside any row: a header, the framing), `row` (one row,\n"
             "    `refused_row`), `body_step` (a whole-body step) or, on an insert result only, `where`\n"
             "    (the INSERT's WHERE threw).",
+        )
+    )
+    parts.append("")
+    parts.append("")
+    parts.append(
+        _str_enum_v2(
+            model,
+            "DefaultSupport",
+            "default_support",
+            "What this build does with a column's expression, as `schema_description` reports it per\n"
+            "    column: `computed`, `generated`, `deferred` or `declined`.",
         )
     )
     parts.append("")

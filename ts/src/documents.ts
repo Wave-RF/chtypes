@@ -40,6 +40,8 @@ import {
   declinedTierOf,
   type DefaultKind,
   defaultKindOf,
+  type DefaultSupport,
+  defaultSupportOf,
   filterOutcomeOf,
   type FilterOutcome,
   type Outcome,
@@ -284,6 +286,10 @@ export interface Column {
   readonly type: Buffer;
   readonly defaultKind: DefaultKind;
   readonly defaultExpr: Buffer;
+  /** What this build does with the column's expression, from `default_support`: `undefined` on a column without one, and from a library that reports none. It describes the column, not every body: a `computed` column can still make a row fail or be declined. */
+  readonly defaultSupport: DefaultSupport | undefined;
+  /** The catalog id of why the expression is not evaluated, from `default_support_reason`, beside `deferred` and `declined`; `undefined` otherwise. A declined body may carry a different id. */
+  readonly defaultSupportReason: string | undefined;
 }
 
 /** One setting the schema compiles under that this build's filters do not honor in a WHERE: an entry of the schema description's `filter_declined_settings` (ABI v2). */
@@ -767,11 +773,15 @@ export function decodeSchemaDescription(bytes: Uint8Array): SchemaDescription {
       const co = asObject(doc, 'columns[]', c);
       // An unlisted default_kind is its unknown(n): kept, never a failure (r3).
       const defaultKind = defaultKindOf(strOr(doc, co, 'default_kind', ''));
+      // An unlisted default_support is its unknown(n) (r3).
+      const support = optStr(doc, co, 'default_support');
       return {
         name: nameOf(doc, co, 'name'),
         type: bytesOr(doc, co, 'type'),
         defaultKind,
         defaultExpr: bytesOr(doc, co, 'default_expression'),
+        defaultSupport: support === undefined ? undefined : defaultSupportOf(support),
+        defaultSupportReason: optStr(doc, co, 'default_support_reason'),
       };
     }),
   };

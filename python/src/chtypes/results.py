@@ -18,6 +18,7 @@ from ._abi2._vocab import (
     DeclinedLayer,
     DeclinedTier,
     DefaultKind,
+    DefaultSupport,
     FilterOutcome,
     Outcome,
     Posture,
@@ -327,12 +328,21 @@ class FilterResult:
 class Column:
     """One column of a compiled schema. `type` is the canonical type; it can
     differ between ClickHouse lines, so a cross-line hash is taken over the
-    caller's own statement, never over `columns`."""
+    caller's own statement, never over `columns`.
+
+    `default_support` is what this build does with the column's expression: None on
+    a column without one, and from a library that reports none. It describes the
+    column, not every body: a `COMPUTED` column can still make a row fail or be
+    declined. `default_support_reason` is the catalog id of why the expression is
+    not evaluated, beside `DEFERRED` and `DECLINED`, else None; a declined body may
+    carry a different id."""
 
     name: bytes
     type: bytes
     default_kind: DefaultKind
     default_expr: bytes
+    default_support: DefaultSupport | None = None
+    default_support_reason: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
