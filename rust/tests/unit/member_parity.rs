@@ -1,0 +1,379 @@
+//! Every member of the ABI's documents reaches a caller under the name
+//! `docs/reference/bindings-v1.md` gives it, and every option builds the member
+//! it is named for. The shared fixture `tests/fixtures/abi-v2/members.json` is
+//! generated from the description and that page by
+//! `scripts/abi-v2/check-member-parity.py`, and the four bindings read the same
+//! file.
+//!
+//! Rust has no reflection, so [`record!`] names each result type's fields in a
+//! destructuring pattern with no `..`: a field added to or removed from a type
+//! stops this file from compiling until the list here follows it, and the test
+//! then compares the list with the reference's.
+//!
+//! This is a unit test of the crate (src/lib.rs declares it with `#[path]`)
+//! because the decoders are crate-internal. It needs no library.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use base64::Engine as _;
+use serde_json::{Map, Value as Json, json};
+
+use crate::options::{InsertMembers, filter_options, schema_options};
+use crate::raw::RawText;
+use crate::result::*;
+use crate::server::server_profile_json;
+use crate::{
+    ColumnDefault, DeclinedLayer, DeclinedTier, DefaultKind, DefaultSupport, DeferDefaults,
+    FilterOutcome, MergeReason, Outcome, ParamEncoding, Posture, Reason, RefusalSite,
+    ServerProfile, Source, Verdict, VerdictBasis, decode,
+};
+
+/// The key a record's tree carries its type's name under.
+const TYPE: &str = "$type";
+
+/// A decoded result as JSON, in the fixture's own terms: text that is not
+/// UTF-8 is `{"b64"}`, and what is absent is null.
+trait Tree {
+    fn tree(&self) -> Json;
+}
+
+macro_rules! plain {
+    ($($t:ty),*) => { $(impl Tree for $t { fn tree(&self) -> Json { json!(self) } })* };
+}
+plain!(bool, i32, i64, u64, String, Json);
+
+macro_rules! word {
+    ($($t:ty),*) => { $(impl Tree for $t { fn tree(&self) -> Json { json!(self.as_str()) } })* };
+}
+word!(
+    DeclinedLayer,
+    DeclinedTier,
+    DefaultKind,
+    DefaultSupport,
+    FilterOutcome,
+    MergeReason,
+    Outcome,
+    Posture,
+    Reason,
+    RefusalSite,
+    Source,
+    Verdict
+);
+
+fn bytes_tree(bytes: &[u8]) -> Json {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => json!(s),
+        Err(_) => json!({"b64": base64::engine::general_purpose::STANDARD.encode(bytes)}),
+    }
+}
+
+impl Tree for RawText {
+    fn tree(&self) -> Json {
+        bytes_tree(self.as_bytes())
+    }
+}
+
+/// `payload`, `output` and `raw`: whole buffers, which the document only
+/// accompanies.
+impl Tree for Vec<u8> {
+    fn tree(&self) -> Json {
+        bytes_tree(self)
+    }
+}
+
+impl<T: Tree> Tree for Option<T> {
+    fn tree(&self) -> Json {
+        self.as_ref().map_or(Json::Null, Tree::tree)
+    }
+}
+
+impl<T: Tree> Tree for BTreeMap<String, T> {
+    fn tree(&self) -> Json {
+        self.iter().map(|(k, v)| (k.clone(), v.tree())).collect()
+    }
+}
+
+macro_rules! list {
+    ($($t:ty),*) => { $(impl Tree for Vec<$t> {
+        fn tree(&self) -> Json { self.iter().map(Tree::tree).collect() }
+    })* };
+}
+
+macro_rules! record {
+    ($($t:ident { $($f:ident),* $(,)? })*) => { $(impl Tree for $t {
+        fn tree(&self) -> Json {
+            let $t { $($f),* } = self;
+            let mut o = Map::new();
+            o.insert(TYPE.to_string(), json!(stringify!($t)));
+            $(o.insert(stringify!($f).trim_start_matches("r#").to_string(), $f.tree());)*
+            Json::Object(o)
+        }
+    })* };
+}
+
+list!(
+    String,
+    RawText,
+    u64,
+    Value,
+    Transform,
+    Computed,
+    EngineCell,
+    Vec<EngineCell>,
+    AtMergeEntry,
+    RowResult,
+    Span,
+    Option<Span>,
+    Verdict,
+    FilterRowError,
+    Column,
+    DeclinedSetting,
+    DiscoveredColumn
+);
+
+record! {
+    Span { off, len }
+    Value { column, text, null, source, is_stored, value, null_input, poison, dup_dropped }
+    Transform { column, input, stored, reason, lossy, row }
+    Computed { column, kind, text, value }
+    EngineCell { column, text, null, value }
+    AtMergeEntry { part_row, reason, column, stored, input_rows }
+    RowResult {
+        outcome, err_code, err_msg, reason, refused_at, refused_row, columns, values, transformed,
+        unknown_fields, computed, verdict, verdict_code, verdict_reason, verdict_err, partition_id,
+        input_span,
+    }
+    Header { consumed, lines, names }
+    Framing { bom_skipped, container, header }
+    BatchResult {
+        outcome, err_code, err_msg, reason, refused_at, refused_row, rows, rows_read, rows_skipped,
+        transformed, unsupported_settings, engine_rows, at_merge, payload, spans, export_columns,
+        export_declined, export_declined_reason, rows_passed, rows_cut, partition_count, unconsumed,
+        framing,
+    }
+    InsertResult {
+        outcome, err_code, err_msg, reason, refused_at, rows_read, rows_skipped, rows_passed,
+        rows_cut, rows_undecided, unsupported_settings, framing, partition_count, export_columns,
+        output,
+    }
+    FilterRowError { row, code, reason, msg }
+    FilterResult {
+        outcome, err_code, err_msg, reason, refused_at, refused_row, rows_read,
+        unsupported_settings, verdicts, errors,
+    }
+    Column { name, r#type, default_kind, default_expr, default_support, default_support_reason, reads }
+    SchemaDescription { columns, posture, filter_declined_settings, server, replicated }
+    SchemaServer { timezone, settings, macros }
+    DeclinedSetting { name, tier, layer }
+    SchemaReplicated { zookeeper_path, replica_name }
+    DiscoveredColumn { name, declaration }
+    Discovery { columns, columns_sql }
+    Capabilities { input_formats, export_formats, doc_flags, features }
+    BuildInfo {
+        schema, abi, abi_fingerprint, clickhouse_version, channel, clickhouse_minor,
+        clickhouse_commit, core_commit, build, inputs_sha256, os, arch, toolchain, capabilities, raw,
+    }
+    ErrorCodeEntry { code, name }
+}
+
+fn fixture() -> Option<Json> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../tests/fixtures/abi-v2/members.json");
+    match std::fs::read(&path) {
+        Ok(bytes) => {
+            let doc: Json = serde_json::from_slice(&bytes).expect("the member fixture is JSON");
+            assert_eq!(doc["schema"], "chtypes.abi-v2.members-fixture/1");
+            Some(doc)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            assert!(
+                std::env::var("CHTYPES_REQUIRE_FIXTURES").as_deref() != Ok("1"),
+                "CHTYPES_REQUIRE_FIXTURES=1 and the member fixture is absent: {}",
+                path.display()
+            );
+            eprintln!(
+                "SKIP: member fixture absent ({}): the shared fixture is not in this tree",
+                path.display()
+            );
+            None
+        }
+        Err(e) => panic!("{}: {e}", path.display()),
+    }
+}
+
+/// Decoded results against the fixture's, field by field.
+struct Check<'a> {
+    types: &'a Json,
+    bad: Vec<String>,
+    seen: BTreeSet<String>,
+    values: usize,
+}
+
+impl Check<'_> {
+    fn compare(&mut self, at: &str, want: &Json, got: &Json) {
+        match (want, got) {
+            (Json::Null, Json::Null | Json::Bool(false)) => {}
+            (Json::Null, Json::Number(n)) if n.as_u64() == Some(0) => {}
+            (Json::Null, Json::String(s)) if s.is_empty() => {}
+            (Json::Null, Json::Array(a)) if a.is_empty() => {}
+            (Json::Null, _) => self.bad.push(format!("{at}: {got}, want nothing")),
+            (_, Json::Object(o)) if o.contains_key(TYPE) => self.record(at, want, o),
+            (Json::Array(w), Json::Array(g)) if w.len() == g.len() => {
+                for (i, (w, g)) in w.iter().zip(g).enumerate() {
+                    self.compare(&format!("{at}[{i}]"), w, g);
+                }
+            }
+            _ => {
+                self.values += 1;
+                if want != got {
+                    self.bad.push(format!("{at}: {got}, want {want}"));
+                }
+            }
+        }
+    }
+
+    fn record(&mut self, at: &str, want: &Json, got: &Map<String, Json>) {
+        let name = got[TYPE].as_str().unwrap_or_default();
+        let Some(fields) = self.types[name].as_array() else {
+            self.bad.push(format!(
+                "{at}: {name} is not a result type of the reference"
+            ));
+            return;
+        };
+        if self.seen.insert(name.to_string()) {
+            let listed: BTreeSet<&str> = fields.iter().filter_map(|f| f["rust"].as_str()).collect();
+            let have: BTreeSet<&str> = got
+                .keys()
+                .map(String::as_str)
+                .filter(|k| *k != TYPE)
+                .collect();
+            for f in listed.difference(&have) {
+                self.bad.push(format!(
+                    "{name} has no field {f}, which the reference gives it"
+                ));
+            }
+            for f in have.difference(&listed) {
+                self.bad
+                    .push(format!("{name}.{f} is not a field the reference gives it"));
+            }
+        }
+        for f in fields {
+            let (key, rust) = (f["field"].as_str().unwrap(), f["rust"].as_str().unwrap());
+            let derived = f["from"].is_null() && want.get(key).is_none();
+            if let (Some(g), false) = (got.get(rust), derived) {
+                self.compare(&format!("{at}.{rust}"), &want[key], g);
+            }
+        }
+    }
+}
+
+#[test]
+fn every_document_member_is_the_field_the_reference_names() {
+    let Some(data) = fixture() else { return };
+    let mut check = Check {
+        types: &data["types"],
+        bad: Vec::new(),
+        seen: BTreeSet::new(),
+        values: 0,
+    };
+    for s in data["documents"].as_array().unwrap() {
+        let id = s["id"].as_str().unwrap();
+        let raw = serde_json::to_vec(&s["doc"]).unwrap();
+        let got = match s["document"].as_str().unwrap() {
+            "row" => decode::row(&raw).map(|v| v.tree()),
+            "batch" => decode::batch(&raw, None).map(|v| v.tree()),
+            "insert_result" => decode::insert_result(&raw, None).map(|v| v.tree()),
+            "filter_result" => decode::filter_result(&raw).map(|v| v.tree()),
+            "schema_description" => decode::schema_description(&raw).map(|v| v.tree()),
+            "discovery" => decode::discovery(&raw).map(|v| v.tree()),
+            "error_code_table" => {
+                decode::error_code_table(&raw).map(|v| v.iter().map(Tree::tree).collect())
+            }
+            "build_info" => Ok(decode::build_info(s["doc"].as_object().unwrap(), &raw)
+                .unwrap_or_else(|e| panic!("{id}: {e}"))
+                .tree()),
+            other => panic!("{id}: this test reads no {other} document"),
+        };
+        let got = got.unwrap_or_else(|e| panic!("{id}: {e}"));
+        check.compare(id, &s["want"], &got);
+    }
+    for t in data["types"].as_object().unwrap().keys() {
+        if !check.seen.contains(t) {
+            check.bad.push(format!("no sample reached {t}"));
+        }
+    }
+    assert!(check.bad.is_empty(), "{}", check.bad.join("\n"));
+    assert!(check.values >= 1000, "only {} values", check.values);
+}
+
+fn bytes_of(entry: &Json, key: &str) -> Vec<u8> {
+    match entry[key].as_str() {
+        Some(s) => s.as_bytes().to_vec(),
+        None => base64::engine::general_purpose::STANDARD
+            .decode(entry[format!("{key}_b64")].as_str().unwrap())
+            .unwrap(),
+    }
+}
+
+fn string_map(v: &Json) -> Option<BTreeMap<String, String>> {
+    serde_json::from_value(v.clone()).unwrap()
+}
+
+#[test]
+fn every_option_builds_the_member_it_is_named_for() {
+    let Some(data) = fixture() else { return };
+    let inputs = data["inputs"].as_object().unwrap();
+    let text = |v: &Json| v.as_str().unwrap().to_string();
+    for (name, want) in inputs {
+        let got = match name.as_str() {
+            "insert_options" => {
+                let entries = |key: &str| want[key].as_array().unwrap().clone();
+                let names: Vec<Vec<u8>> = entries("insertable_columns")
+                    .iter()
+                    .map(|e| bytes_of(e, "name"))
+                    .collect();
+                let defaults: Vec<ColumnDefault> = entries("column_defaults")
+                    .iter()
+                    .map(|e| ColumnDefault {
+                        name: bytes_of(e, "name"),
+                        value: bytes_of(e, "value"),
+                    })
+                    .collect();
+                InsertMembers {
+                    insertable_columns: Some(&names),
+                    column_defaults: Some(&defaults),
+                    verdict_basis: [VerdictBasis::Input, VerdictBasis::Export]
+                        .into_iter()
+                        .find(|b| want["verdict_basis"] == b.as_str()),
+                    defer_defaults: [DeferDefaults::None, DeferDefaults::Server]
+                        .into_iter()
+                        .find(|b| want["defer_defaults"] == b.as_str()),
+                    memory_limit_bytes: text(&want["memory_limit_bytes"]).parse().ok(),
+                    cancel: want["cancel"].as_str(),
+                    extra: &[],
+                }
+                .document()
+            }
+            "schema_options" => schema_options(
+                Some(&Posture::from_wire(want["posture"].as_str().unwrap())),
+                want["cancel"].as_str(),
+                &[],
+            ),
+            "filter_options" => filter_options(
+                [ParamEncoding::Escaped, ParamEncoding::Raw]
+                    .into_iter()
+                    .find(|e| want["param_encoding"] == e.as_str()),
+                &[],
+            ),
+            "server_profile" => server_profile_json(&ServerProfile {
+                timezone: Some(text(&want["timezone"])),
+                settings: string_map(&want["settings"]),
+                macros: string_map(&want["macros"]),
+            }),
+            other => panic!("this test builds no {other} document"),
+        };
+        let got: Json = serde_json::from_slice(&got.unwrap()).unwrap();
+        assert_eq!(&got, want, "{name}");
+    }
+    assert_eq!(inputs.len(), 4);
+}
