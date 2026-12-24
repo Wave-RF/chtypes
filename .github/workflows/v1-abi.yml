@@ -200,6 +200,11 @@ jobs:
         run: uv run --no-project --python 3.11 scripts/abi-v2/check-documented-platform.py --selftest
       - name: the documented platform differences agree with their README
         run: uv run --no-project --python 3.11 scripts/abi-v2/check-documented-platform.py --check
+      # What the description names against what the library writes and honors
+      # (spec/abi-v2/emitted/). The comparison itself joins with the first
+      # list read from the library.
+      - name: what the library writes and honors — every rule fires on planted trees
+        run: uv run --no-project --python 3.11 scripts/abi-v2/check-emitted.py --selftest
       - name: ABI v2's fingerprint and canonical forms, recomputed by an independent RFC 8785 implementation
         run: |
           ours="$(uv run --no-project --python 3.11 scripts/abi-v1/gen.py --major 2 --fingerprint)"

@@ -1,0 +1,8 @@
+# What the library writes and honors
+
+The ABI v2 description names only what the library writes or honors. `scripts/abi-v2/check-emitted.py` compares the whole of [`abi.json`](../abi.json) with the list here: every member of every document, every value of every vocabulary, and every option with its values. These files are outside `abi.json`, so the fingerprint never moves with them.
+
+- `emitted.json` is the list, read from the library at the commit it names in `library_commit`. `written` holds what documents carry; `honored` holds the options and values the library accepts and acts on. An option value it declines is not honored. The file arrives with the first list read from the library; the comparison runs from then on.
+- `exceptions.json` holds what is described and not in the list, each with a `state` (`planned`, `undecided` or `input-only`), an owner and a public issue. Once the description is locked, only `input-only` is left.
+
+`check-emitted.py --print-items` prints every item the description names, in the spelling both files use.
