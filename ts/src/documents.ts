@@ -231,6 +231,8 @@ export interface BatchResult {
   readonly payload: Buffer | undefined;
   /** Each row's place in `payload`, from `row_spans`: one entry per `rows` entry, index-aligned, `null` for a row not exported (a skipped row, or a row a filter cut). `undefined` when absent, and always `undefined` when the export was declined. */
   readonly spans: readonly (Span | null)[] | undefined;
+  /** Each row's number in a `Native` export, from `row_positions`, where no byte range of `payload` holds one row: one entry per `rows` entry, index-aligned, the row's index from 0 in the export's one block, `null` for a row not exported (a skipped row, or a row a filter cut). `undefined` when absent (any other format, which has `spans`), and always `undefined` when the export was declined. */
+  readonly rowPositions: readonly (number | null)[] | undefined;
   /** The export's one column list, in the order every line carries its columns, from `export_columns` (name objects); `undefined` when the document carries none (no export ran). */
   readonly exportColumns: readonly Buffer[] | undefined;
   /** Why an asked-for export was declined, as bytes (`export_declined` or `export_declined_b64`); empty when none was. */
@@ -699,8 +701,11 @@ export function decodeBatch(bytes: Uint8Array, payload: Buffer | undefined): Bat
   const exportDeclined = bytesOr(doc, o, 'export_declined');
   const exportColumnsRaw = o.export_columns;
   const spans = spansRaw === undefined ? undefined : asArray(doc, 'row_spans', spansRaw).map((s) => (s === null ? null : spanOf(doc, 'row_spans[]', s)));
+  const positionsRaw = o.row_positions;
+  const rowPositions =
+    positionsRaw === undefined ? undefined : asArray(doc, 'row_positions', positionsRaw).map((n) => (n === null ? null : intOf(doc, 'row_positions[]', n)));
   const exportColumns = exportColumnsRaw === undefined ? undefined : bytesListOf(doc, o, 'export_columns');
-  // A declined export has no payload, no spans and no columns, whatever the call returned: the library
+  // A declined export has no payload, no row map and no columns, whatever the call returned: the library
   // returns a NULL out_export for it (builds up to 20261011.105019 returned a zero-length buffer), and
   // the document's export_declined decides, never the buffer.
   const declined = exportDeclined.length > 0;
@@ -720,6 +725,7 @@ export function decodeBatch(bytes: Uint8Array, payload: Buffer | undefined): Bat
         : asArray(doc, 'engine_rows', engineRaw).map((row) => asArray(doc, 'engine_rows[]', row).map((c) => engineCellOf(doc, c))),
     payload: declined ? undefined : payload,
     spans: declined ? undefined : spans,
+    rowPositions: declined ? undefined : rowPositions,
     exportColumns: declined ? undefined : exportColumns,
     exportDeclined,
     exportDeclinedReason: optStr(doc, o, 'export_declined_reason'),

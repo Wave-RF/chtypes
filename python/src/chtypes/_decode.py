@@ -313,6 +313,13 @@ def _row_spans(obj: Mapping[str, Any], key: str, where: str) -> tuple[Span | Non
     return tuple(out)
 
 
+def _row_positions(obj: Mapping[str, Any], key: str, where: str) -> tuple[int | None, ...]:
+    """`row_positions`: one entry per row, its number in the export's block, or null."""
+    return tuple(
+        None if item is None else _u64({key: item}, key, where) for item in _list(obj, key, where)
+    )
+
+
 def _refused_at(obj: Mapping[str, Any], where: str) -> RefusalSite | None:
     # An unlisted site is its unknown(n): kept, never a failure (rule r3).
     value = _opt_text(obj, "refused_at", where)
@@ -468,13 +475,16 @@ def decode_batch(raw: bytes, export: bytes | None) -> BatchResult:
     export_columns = (
         None if obj.get("export_columns") is None else _name_list(obj, "export_columns", where)
     )
+    row_positions = (
+        None if obj.get("row_positions") is None else _row_positions(obj, "row_positions", where)
+    )
     export_declined = _bytes(obj, "export_declined", where)
     if export_declined:
-        # A declined export has no payload, no spans and no columns, whatever the call
+        # A declined export has no payload, no row map and no columns, whatever the call
         # returned: the library returns a NULL out_export for it (builds up to
         # 20261011.105019 returned a zero-length buffer), and the document's
         # export_declined decides, never the buffer.
-        export, spans, export_columns = None, None, None
+        export, spans, row_positions, export_columns = None, None, None, None
     return BatchResult(
         outcome=Outcome.of(_text(obj, "outcome", where)),
         err_code=_int(obj, "code", where),
@@ -489,6 +499,7 @@ def decode_batch(raw: bytes, export: bytes | None) -> BatchResult:
         engine_rows=engine_rows,
         payload=export,
         spans=spans,
+        row_positions=row_positions,
         export_columns=export_columns,
         export_declined=export_declined,
         export_declined_reason=_opt_text(obj, "export_declined_reason", where),

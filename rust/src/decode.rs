@@ -574,6 +574,17 @@ pub(crate) fn batch(bytes: &[u8], payload: Option<Vec<u8>>) -> Result<BatchResul
         None => None,
         Some(_) => Some(nullable_spans(&o, "row_spans")?),
     };
+    let row_positions = o
+        .opt_array("row_positions")?
+        .map(|list| {
+            list.iter()
+                .map(|n| match n {
+                    Json::Null => Ok(None),
+                    n => o.uint64_of("row_positions", n).map(Some),
+                })
+                .collect::<Result<Vec<_>>>()
+        })
+        .transpose()?;
     let export_columns = match o.opt_array("export_columns")? {
         None => None,
         Some(_) => Some(o.name_objects("export_columns")?),
@@ -591,15 +602,16 @@ pub(crate) fn batch(bytes: &[u8], payload: Option<Vec<u8>>) -> Result<BatchResul
         )?)?);
     }
     let export_declined = o.bytes("export_declined")?;
-    // A declined export has no payload, no spans and no columns, whatever the
+    // A declined export has no payload, no row map and no columns, whatever the
     // call returned: the library returns a NULL out_export for it (builds up to
     // 20261011.105019 returned a zero-length buffer), and the document's
     // export_declined decides, never the buffer.
-    let (payload, row_spans, export_columns) = if export_declined.as_bytes().is_empty() {
-        (payload, row_spans, export_columns)
-    } else {
-        (None, None, None)
-    };
+    let (payload, row_spans, row_positions, export_columns) =
+        if export_declined.as_bytes().is_empty() {
+            (payload, row_spans, row_positions, export_columns)
+        } else {
+            (None, None, None, None)
+        };
     Ok(BatchResult {
         outcome: Outcome::from_wire(&o.string("outcome")?),
         err_code: o.int32("code")?,
@@ -618,6 +630,7 @@ pub(crate) fn batch(bytes: &[u8], payload: Option<Vec<u8>>) -> Result<BatchResul
         at_merge,
         payload,
         spans: row_spans,
+        row_positions,
         export_columns,
         export_declined,
         export_declined_reason: o.opt_string("export_declined_reason")?,
@@ -1170,6 +1183,36 @@ mod tests {
             batch(br#"{"outcome":"accepted"}"#, None).unwrap().payload,
             None
         );
+    }
+
+    /// The cases all four bindings read: one entry per row, counted from 0.
+    #[test]
+    fn row_positions_are_decoded() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../tests/fixtures/abi-v2/row-positions.json"
+        );
+        let Ok(raw) = std::fs::read(path) else {
+            eprintln!("SKIP: no shared fixtures here (a copy of rust/ alone)");
+            return;
+        };
+        let data: Json = serde_json::from_slice(&raw).unwrap();
+        let cases = data["cases"].as_array().unwrap();
+        assert!(cases.len() >= 10);
+        for c in cases {
+            let b = batch(c["document"].to_string().as_bytes(), None).unwrap();
+            let want: Option<Vec<Option<u64>>> =
+                serde_json::from_value(c["row_positions"].clone()).unwrap();
+            assert_eq!(b.row_positions, want, "{}", c["id"]);
+            assert_eq!(b.spans, None, "{}", c["id"]);
+            assert!(want.is_none_or(|w| w.len() == b.rows.len()), "{}", c["id"]);
+        }
+        let declined =
+            br#"{"outcome":"rejected","code":27,"row_positions":[0],"export_declined":"refused"}"#;
+        assert_eq!(batch(declined, None).unwrap().row_positions, None);
+        let span =
+            br#"{"outcome":"accepted","code":0,"row_positions":[{"off":0,"len":1}],"rows":[]}"#;
+        assert!(matches!(batch(span, None), Err(Error::Internal(_))));
     }
 
     #[test]

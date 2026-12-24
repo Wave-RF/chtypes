@@ -53,6 +53,7 @@ In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. 
 - Spec batch 2, the schema description (ABI v2): `SchemaDescription.Posture`, and `Column.DefaultSupport` (a `DefaultSupport`), `Column.DefaultSupportReason` and `Column.Reads`, reserved members a build reports when it implements them. `SourceDefaultDeferred`, `SourceDefaultOverride` (stored) and `TierServerRefuses` join the vocabularies.
 - Tests: every member of the ABI's documents and options is read through the real decoders and encoders from one generated fixture (`tests/fixtures/abi-v2/members.json`) and compared, by name and value, with the reference's tables, so a member this binding does not expose, or exposes under another name, fails. The members no binding exposes are listed, with the reason for each, in [`docs/reference/bindings-v1.md`](../docs/reference/bindings-v1.md#what-no-result-carries). No behavior changed.
 - Tests: the shared byte cases (`tests/fixtures/abi-v2/byte-cases.json`), every byte value and more through every input a caller gives, with what the library received compared with what was given.
+- **`BatchResult.RowPositions`: each row's number in a `Native` export.** A Native block stores each column whole, so no byte range of it holds one row and there are no spans; the document's `row_positions` numbers the exported rows from 0 instead, one entry per row and nil for a row not exported. No binding read it.
 
 ### Changed
 

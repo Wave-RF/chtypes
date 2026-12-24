@@ -128,7 +128,8 @@ list!(
     FilterRowError,
     Column,
     DeclinedSetting,
-    DiscoveredColumn
+    DiscoveredColumn,
+    Option<u64>
 );
 
 record! {
@@ -147,7 +148,7 @@ record! {
     Framing { bom_skipped, container, header }
     BatchResult {
         outcome, err_code, err_msg, reason, refused_at, refused_row, rows, rows_read, rows_skipped,
-        transformed, unsupported_settings, engine_rows, at_merge, payload, spans, export_columns,
+        transformed, unsupported_settings, engine_rows, at_merge, payload, spans, row_positions, export_columns,
         export_declined, export_declined_reason, rows_passed, rows_cut, partition_count, unconsumed,
         framing,
     }

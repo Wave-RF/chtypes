@@ -855,6 +855,45 @@ func decodeRowSpans(dec *json.Decoder, hint int) ([]*Span, error) {
 	return list, nil
 }
 
+// decodeRowPositions reads row_positions: a row's number, or null for a row not
+// exported (a nil entry). The entries share chunks, as decodeRowSpans' do.
+func decodeRowPositions(dec *json.Decoder, hint int) ([]*uint64, error) {
+	t, err := dec.Token()
+	if err != nil {
+		return nil, errDeclined
+	}
+	if t == nil {
+		return nil, nil
+	}
+	if t != json.Delim('[') {
+		return nil, errDeclined
+	}
+	list := make([]*uint64, 0, hint)
+	var chunk []uint64
+	slot := new(fU64)
+	for dec.More() {
+		*slot = fU64{}
+		if err := dec.Decode(slot); err != nil {
+			return nil, errDeclined
+		}
+		if slot.null {
+			list = append(list, nil)
+			continue
+		}
+		if len(chunk) == 0 {
+			chunk = make([]uint64, slabChunk)
+		}
+		p := &chunk[0]
+		chunk = chunk[1:]
+		*p = slot.v
+		list = append(list, p)
+	}
+	if t, err := dec.Token(); err != nil || t != json.Delim(']') {
+		return nil, errDeclined
+	}
+	return list, nil
+}
+
 // optU64Of is reader.optU64: nil when the member is absent or null.
 func optU64Of(f *fU64) *uint64 {
 	if !f.seen || f.null {
@@ -1043,6 +1082,7 @@ const (
 	kRefusedRow
 	kExportDeclinedReason
 	kExportColumns
+	kRowPositions
 )
 
 // decodeBatchFast reads a batch document; ok is false when the generic reader
@@ -1069,6 +1109,7 @@ func decodeBatchFast(raw, payload []byte) (res BatchResult, ok bool) {
 		partitionCount        fU64
 		transformed           []transformDoc
 		rowSpans              []*Span
+		rowPositions          []*uint64
 		unconsumed            []Span
 		reason, refusedAt     fWord
 		refusedRow            fU64
@@ -1124,6 +1165,9 @@ func decodeBatchFast(raw, payload []byte) (res BatchResult, ok bool) {
 			// One span per row, so rows_read, when it came first, sizes the list.
 			bit = kRowSpans
 			top.rowSpans, err = decodeRowSpans(dec, spanHint(top.rowsRead, len(raw)))
+		case "row_positions":
+			bit = kRowPositions
+			top.rowPositions, err = decodeRowPositions(dec, spanHint(top.rowsRead, len(raw)))
 		case "unconsumed":
 			bit = kUnconsumed
 			top.unconsumed, err = decodeSpanList(dec, 0)
@@ -1185,7 +1229,7 @@ func decodeBatchFast(raw, payload []byte) (res BatchResult, ok bool) {
 	if res.ExportDeclined, good = bytesOf(&top.exportDeclined, &top.exportDeclinedB64); !good {
 		return res, false
 	}
-	// A declined export has no payload, no spans and no columns, whatever the call
+	// A declined export has no payload, no row map and no columns, whatever the call
 	// returned: the library returns a NULL out_export for it (builds up to
 	// 20261011.105019 returned a zero-length buffer), and the document's
 	// export_declined decides, never the buffer.
@@ -1194,7 +1238,7 @@ func decodeBatchFast(raw, payload []byte) (res BatchResult, ok bool) {
 	}
 	if res.ExportDeclined == "" {
 		res.Payload = payload
-		res.Spans = top.rowSpans
+		res.Spans, res.RowPositions = top.rowSpans, top.rowPositions
 	} else {
 		res.ExportColumns = nil
 	}

@@ -455,6 +455,23 @@ func (r *reader) rowSpans(m map[string]any, key, path string) []*Span {
 	return out
 }
 
+// rowPositions reads row_positions: one entry per row, its number in the
+// export's block, and JSON null for a row not exported (nil here).
+func (r *reader) rowPositions(m map[string]any, key, path string) []*uint64 {
+	arr := r.array(r.field(m, key), path+"."+key)
+	if arr == nil {
+		return nil
+	}
+	out := make([]*uint64, len(arr))
+	for i, e := range arr {
+		if e != nil {
+			n := r.u64Of(e, fmt.Sprintf("%s.%s[%d]", path, key, i))
+			out[i] = &n
+		}
+	}
+	return out
+}
+
 func (r *reader) spans(m map[string]any, key, path string) []Span {
 	arr := r.array(r.field(m, key), path+"."+key)
 	if arr == nil {
@@ -679,6 +696,7 @@ func decodeBatchGeneric(raw []byte, payload []byte) (BatchResult, error) {
 		Transformed:          r.transforms(m, "transformed", "$"),
 		Payload:              payload,
 		Spans:                r.rowSpans(m, "row_spans", "$"),
+		RowPositions:         r.rowPositions(m, "row_positions", "$"),
 		ExportColumns:        r.nameList(m, "export_columns", "$"),
 		ExportDeclined:       r.bytes(m, "export_declined", "$"),
 		ExportDeclinedReason: r.text(m, "export_declined_reason", "$"),
@@ -736,10 +754,10 @@ func decodeBatchGeneric(raw []byte, payload []byte) (BatchResult, error) {
 		res.PartitionCount = &n
 	}
 	res.Framing = r.framing(m, "$")
-	// A declined export has no payload, no spans and no columns, whatever the
+	// A declined export has no payload, no row map and no columns, whatever the
 	// call returned (decode_batch.go does the same on the production path).
 	if res.ExportDeclined != "" {
-		res.Payload, res.Spans, res.ExportColumns = nil, nil, nil
+		res.Payload, res.Spans, res.RowPositions, res.ExportColumns = nil, nil, nil, nil
 	}
 	return res, r.err
 }
