@@ -152,6 +152,16 @@ channel_select() {
       RECORD_SCHEMA=2
       ABI=2
       FP_ALIAS=1   # a dev SDK resolves <tag>--fp-<its fingerprint> before <tag> (docs/guides/fetch-v1.md §3)
+      # The platforms this channel has builds for AT THIS TREE'S FINGERPRINT,
+      # so a change that moves the fingerprint looks at this line too. Linux
+      # is always here; darwin-arm64 is here only while macOS builds are.
+      # Publish macOS builds for the two newest lines together, then add the
+      # name: with one line only, v1-cache-interop (darwin-arm64) is red with
+      # either list.
+      # That job reads this line and holds it against the registry both ways
+      # (scripts/fetch-v1/interop_platform.py). It isn't what a release ships:
+      # docs/support-v2.md says that.
+      PLATFORMS="linux-amd64 linux-arm64 darwin-arm64"
       READBACK_WINDOW=0   # the listing is read once, as it always was
       ;;
     stable)
@@ -172,6 +182,7 @@ PY
       DEFAULT_MAJOR=2   # what every registry installs by default once this is published
       GO_LATEST_MODULE="$GO_MODULE"   # `go get .../go/v2` resolves @latest of the /v2 path
       FP_ALIAS=0   # a production channel never resolves an alias
+      PLATFORMS=   # the dev channel's only: nothing reads one here
       READBACK_WINDOW=360   # more than the production repository's 300 s tag cache
       ;;
     *) rc_fail "mode is dev or stable, not '$1'" ;;
@@ -989,7 +1000,7 @@ case "$cmd" in
       *) rc_fail "usage: get <rust|ts|python|go> <tag> <NAME>, or get <NAME> for the dev mode" ;;
     esac
     case "$name" in
-      MODE | CHANNEL | VERSION_RE | VERSION_FORM | PRERELEASE | NPM_DIST_TAG | DEFAULT_MAJOR | ABI | HEADER | REGISTRY_BASE | KEY | KEY_ID | CACHE_SUBROOT | RECORD_SCHEMA | FP_ALIAS | READBACK_WINDOW | GO_MODULE | GO_LATEST_MODULE | GO_DEFAULT_MODULE | NPM_PACKAGE | PYPI_PROJECT | CRATE | LOCKED_FP_VARIABLE)
+      MODE | CHANNEL | VERSION_RE | VERSION_FORM | PRERELEASE | NPM_DIST_TAG | DEFAULT_MAJOR | ABI | HEADER | REGISTRY_BASE | KEY | KEY_ID | CACHE_SUBROOT | RECORD_SCHEMA | FP_ALIAS | PLATFORMS | READBACK_WINDOW | GO_MODULE | GO_LATEST_MODULE | GO_DEFAULT_MODULE | NPM_PACKAGE | PYPI_PROJECT | CRATE | LOCKED_FP_VARIABLE)
         printf '%s\n' "${!name}" ;;
       *) rc_fail "no constant named '$name'" ;;
     esac
