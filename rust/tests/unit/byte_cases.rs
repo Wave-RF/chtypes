@@ -340,3 +340,35 @@ fn a_setting_value_is_given_as_text_or_bytes_and_reads_back_as_bytes() {
         .default_setting("a", b"\xff");
     assert!(matches!(recorded_of(&twice), Err(Error::Usage(_))));
 }
+
+/// An error prints its message's bytes: every byte that is not valid UTF-8 as
+/// `\xNN` and a backslash as two, as the other bindings do.
+#[test]
+fn an_error_shows_the_bytes_of_its_message() {
+    let Some(data) = fixture() else { return };
+    let shown = data["shown"].as_array().unwrap();
+    assert!(shown.len() >= 15);
+    for (c, (id, bytes)) in shown.iter().zip(cases(&data, "shown")) {
+        let want = c["text"].as_str().unwrap();
+        assert_eq!(RawText::from(bytes.as_slice()).to_string(), want, "{id}");
+        for status in [crate::status::REJECTED, 99] {
+            let e = Error::from_call(crate::abi2::calls_gen::RawCallError {
+                status,
+                ch_code: 0,
+                ch_name: String::new(),
+                message: bytes.clone(),
+                column: bytes.clone(),
+                reason: String::new(),
+            });
+            let printed = e.to_string();
+            assert!(
+                printed.ends_with(&format!("{want} [column {want}]")),
+                "{id}: {printed}"
+            );
+            let (Error::Schema(e) | Error::Internal(e)) = e else {
+                panic!("{id}: {printed}")
+            };
+            assert!(e.message.as_bytes().ends_with(&bytes), "{id}");
+        }
+    }
+}

@@ -196,3 +196,12 @@ def test_a_key_that_is_not_utf8_is_a_usage_error(lib, name: str, raw: bytes, utf
         assert list(json.loads(arrived(call))) == [key], (what, name)
     for call in encoded.values():
         call()
+
+
+@needs_fixture
+def test_an_error_shows_the_bytes_of_its_message() -> None:
+    """A byte that is not valid UTF-8 as `\\xNN` and a backslash as two."""
+    assert len(DATA["shown"]) >= 15
+    for case in DATA["shown"]:
+        error = SchemaError(1, message=base64.b64decode(case["b64"]))
+        assert str(error) == case["text"], case["id"]

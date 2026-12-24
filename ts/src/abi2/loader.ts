@@ -298,8 +298,9 @@ function initializeImage(image: LoadedImage, setup: ImageSetup): void {
   } catch (err) {
     if (err instanceof UsageError) {
       // The library names the spelling it already holds; name the one asked for too.
+      const asked = JSON.stringify(timezone === '' ? 'UTC' : timezone);
       throw usageError(
-        `a different image zone was asked for (${JSON.stringify(timezone === '' ? 'UTC' : timezone)}) than the one this image already holds: ${err.messageBytes.toString('utf8')}`,
+        Buffer.concat([Buffer.from(`a different image zone was asked for (${asked}) than the one this image already holds: `, 'utf8'), err.messageBytes]),
       );
     }
     throw err;

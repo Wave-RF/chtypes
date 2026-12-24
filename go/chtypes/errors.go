@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/wave-rf/chtypes/go/v2/internal/abi2"
 	"github.com/wave-rf/chtypes/go/v2/internal/ocifetch"
@@ -28,8 +29,8 @@ type CallError struct {
 	// empty if none.
 	ChName string
 	// Message is ClickHouse's own message for a refusal, the library's
-	// otherwise. It is bytes, and may not be UTF-8; Error() is the one lossy
-	// display form.
+	// otherwise. It is bytes, and may not be UTF-8; Error() prints a byte that
+	// is not as \xNN, and a backslash as two.
 	Message string
 	// Column is the column concerned, empty if none. It is bytes.
 	Column string
@@ -38,9 +39,28 @@ type CallError struct {
 	Reason string
 }
 
-// display is the one lossy display form: invalid UTF-8 replaced, for printing
-// only.
-func display(s string) string { return strings.ToValidUTF8(s, "�") }
+// display is the form Error() prints bytes in: the text as it is, with a byte
+// that is not valid UTF-8 as \xNN and a backslash as two, so that two different
+// messages never print alike.
+func display(s string) string {
+	if utf8.ValidString(s) {
+		return strings.ReplaceAll(s, `\`, `\\`)
+	}
+	var b strings.Builder
+	for len(s) > 0 {
+		r, n := utf8.DecodeRuneInString(s)
+		switch {
+		case r == utf8.RuneError && n == 1:
+			fmt.Fprintf(&b, `\x%02x`, s[0])
+		case r == '\\':
+			b.WriteString(`\\`)
+		default:
+			b.WriteString(s[:n])
+		}
+		s = s[n:]
+	}
+	return b.String()
+}
 
 func (e *CallError) text(class string) string {
 	var b strings.Builder
@@ -52,7 +72,7 @@ func (e *CallError) text(class string) string {
 		fmt.Fprintf(&b, " (ClickHouse code %d %s)", e.ChCode, display(e.ChName))
 	}
 	if e.Column != "" {
-		fmt.Fprintf(&b, " (column %q)", display(e.Column))
+		fmt.Fprintf(&b, " (column %q)", e.Column)
 	}
 	return b.String()
 }

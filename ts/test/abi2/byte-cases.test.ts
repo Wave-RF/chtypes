@@ -8,6 +8,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { Format, type Library, openUnverified, ParamEncoding, type Schema, SchemaError, setup, UsageError } from '../../src/index.js';
+import { errorForStatus } from '../../src/abi2/errmap.gen.js';
 import { encodeServerProfile, validateDefaults } from '../../src/settings.js';
 import { commitSetup, resetSetupForTests } from '../../src/setup.js';
 
@@ -21,12 +22,13 @@ interface Fixture {
   readonly values: readonly ByteCase[];
   readonly sql: readonly ByteCase[];
   readonly keys: readonly ByteCase[];
+  readonly shown: readonly { readonly id: string; readonly b64: string; readonly text: string }[];
   readonly lone_surrogates: readonly (readonly number[])[];
 }
 
 const FIXTURE = path.resolve(import.meta.dirname, '../../../tests/fixtures/abi-v2/byte-cases.json');
 const present = existsSync(FIXTURE);
-const data: Fixture = present ? (JSON.parse(readFileSync(FIXTURE, 'utf8')) as Fixture) : { schema: '', values: [], sql: [], keys: [], lone_surrogates: [] };
+const data: Fixture = present ? (JSON.parse(readFileSync(FIXTURE, 'utf8')) as Fixture) : { schema: '', values: [], sql: [], keys: [], shown: [], lone_surrogates: [] };
 const bytes = (c: ByteCase): Buffer => Buffer.from(c.b64, 'base64');
 const isText = (c: ByteCase): boolean => Buffer.from(bytes(c).toString('utf8'), 'utf8').equals(bytes(c));
 
@@ -200,4 +202,17 @@ describe.skipIf(!present || !stubsAvailable)('the shared byte cases over the stu
       expect(() => encodeServerProfile({ macros: one })).toThrow(UsageError);
     }
   });
+});
+
+it.skipIf(!present)('an error shows the bytes of its message: one that is not valid UTF-8 as \\xNN, and a backslash as two', () => {
+  expect(data.shown.length).toBeGreaterThanOrEqual(15);
+  for (const c of data.shown) {
+    const messageBytes = Buffer.from(c.b64, 'base64');
+    for (const status of [1, 99]) {
+      const err = errorForStatus(status, { status, chCode: 0, chName: '', messageBytes, column: messageBytes, reason: '' });
+      const column = c.text.replaceAll('"', '\\"');
+      expect(err.message.endsWith(`${c.text} (column "${column}")`), `${c.id}: ${err.message}`).toBe(true);
+      expect((err as SchemaError).messageBytes.subarray(-messageBytes.length || Infinity), c.id).toEqual(messageBytes);
+    }
+  }
 });

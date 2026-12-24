@@ -52,10 +52,10 @@ func TestNonUTF8InputIsRefused(t *testing.T) {
 		call func() ([]byte, error)
 		want []string
 	}{
-		{"settings key", func() ([]byte, error) { return callSettings(map[string]string{"k" + bad: "v"}, nil) }, []string{"settings", `the key "k\xff"`}},
-		{"settings key beside a zone", func() ([]byte, error) { return callSettings(map[string]string{"k" + bad: "v"}, &z) }, []string{"settings", `the key "k\xff"`}},
-		{"query parameters key", func() ([]byte, error) { return stringMapJSON("query parameters", map[string]string{bad: "v"}) }, []string{"query parameters", `the key "\xff"`}},
-		{"default settings key", func() ([]byte, error) { return stringMapJSON("default settings", map[string]string{"d" + bad: "1"}) }, []string{"default settings", `"d\xff"`}},
+		{"settings key", func() ([]byte, error) { return callSettings(map[string]string{"k" + bad: "v"}, nil) }, []string{"settings", `the key "k\\xff"`}},
+		{"settings key beside a zone", func() ([]byte, error) { return callSettings(map[string]string{"k" + bad: "v"}, &z) }, []string{"settings", `the key "k\\xff"`}},
+		{"query parameters key", func() ([]byte, error) { return stringMapJSON("query parameters", map[string]string{bad: "v"}) }, []string{"query parameters", `the key "\\xff"`}},
+		{"default settings key", func() ([]byte, error) { return stringMapJSON("default settings", map[string]string{"d" + bad: "1"}) }, []string{"default settings", `"d\\xff"`}},
 		{"server profile macro", func() ([]byte, error) { return serverProfileJSON(ServerProfile{Macros: map[string]string{"m": bad}}) }, []string{"server profile macros", `"m"`}},
 		{"server profile settings key", func() ([]byte, error) { return serverProfileJSON(ServerProfile{Settings: map[string]string{bad: "1"}}) }, []string{"server profile settings", "key"}},
 		{"server profile zone", func() ([]byte, error) { return serverProfileJSON(ServerProfile{Timezone: bad}) }, []string{"timezone"}},

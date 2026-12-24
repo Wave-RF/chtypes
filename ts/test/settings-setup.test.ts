@@ -68,7 +68,7 @@ describe('a value that is not valid UTF-8 is the {"b64": ...} object form (ABI v
       settings: { s: { b64 }, t: 'v' },
       macros: { shard: '01' },
     });
-    expect(() => encodeServerProfile({ settings: { ['\udcff']: 'v' } })).toThrow(/settings: the key "\\udcff" is not valid UTF-8/);
+    expect(() => encodeServerProfile({ settings: { ['\udcff']: 'v' } })).toThrow(/settings: the key "\\\\udcff" is not valid UTF-8/);
     expect(() => encodeServerProfile({ macros: { m: '\udcff' } })).toThrow(UsageError);
     expect(() => encodeServerProfile({ timezone: '\udcff' })).toThrow(UsageError);
   });
@@ -186,11 +186,11 @@ describe('a key or value that is not valid UTF-8 is refused, never replaced', ()
   });
 
   it('refuses a settings key, a query-parameter key or value, and a zone, each naming its input', () => {
-    expect(() => encodeSettings({ [`k${lone}`]: 'v' }, undefined)).toThrow(/settings: the key "k\\udcff" is not valid UTF-8/);
+    expect(() => encodeSettings({ [`k${lone}`]: 'v' }, undefined)).toThrow(/settings: the key "k\\\\udcff" is not valid UTF-8/);
     expect(() => encodeSettings({ k: lone }, 'UTC')).toThrow(UsageError);
     expect(() => encodeSettings(undefined, lone)).toThrow(/the zone: the value is not valid UTF-8/);
     expect(() => encodeParams({ p: lone })).toThrow(/query parameters: the value for key "p" is not valid UTF-8/);
-    expect(() => encodeParams({ [lone]: 'v' })).toThrow(/query parameters: the key "\\udcff" is not valid UTF-8/);
+    expect(() => encodeParams({ [lone]: 'v' })).toThrow(/query parameters: the key "\\\\udcff" is not valid UTF-8/);
     expect(() => encodeParams({ p: lone })).toThrow(UsageError);
   });
 

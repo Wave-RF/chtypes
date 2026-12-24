@@ -129,6 +129,7 @@ In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. 
 - The `CHTYPES_ARTIFACT_UNTRUSTED` message of a fetch that passed over unreadable signature referrers ends with their count: `; unreadable referrers skipped: N`. The count covers the referrers passed over before any signature check (not fetched, not one layer of the bundle media type, or not a bundle with a DSSE envelope this fetcher reads); a readable bundle no trusted key signed is not counted, and with nothing passed over the message is as it was. The code is unchanged.
 - Test-only channel selectors and the fixture test key are no longer compiled into the module; the module's own tests select them with the `chtypes_testseams` build tag.
 - **Breaking (ABI v2 dev): an option without a name in this binding never replaces one the call sets itself.** A `WithInsertOption`, `WithSchemaOption` or `WithFilterOption` under a key that the member's own option also sets, or under `cancel` when the context can be canceled, is now a `*UsageError`, and the call is not made; the last one given won, and the context's own token won over a `cancel` option.
+- `Error()` shows every byte of ClickHouse's message: one that is not valid UTF-8 as `\xff`, where it was replaced by U+FFFD, and a backslash as two, so two different messages never print alike. `Message` still holds the exact bytes; compare that, not the printed text.
 
 ### Removed
 

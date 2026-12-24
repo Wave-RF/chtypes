@@ -13,8 +13,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/wave-rf/chtypes/go/v2/internal/abi2"
 )
 
 type byteCase struct {
@@ -28,6 +31,11 @@ type byteCases struct {
 	Values []byteCase `json:"values"`
 	SQL    []byteCase `json:"sql"`
 	Keys   []byteCase `json:"keys"`
+	Shown  []struct {
+		ID    string `json:"id"`
+		Bytes []byte `json:"b64"`
+		Text  string `json:"text"`
+	} `json:"shown"`
 }
 
 func loadByteCases(t *testing.T) byteCases {
@@ -249,5 +257,29 @@ func TestStubByteCases(t *testing.T) {
 				t.Errorf("%s: the key %s arrived as %v, %v", what, c.ID, got, err)
 			}
 		}
+	}
+}
+
+// An error prints its message's bytes: every byte that is not valid UTF-8 as
+// \xNN and a backslash as two, as the other bindings do.
+func TestAnErrorShowsTheBytesOfItsMessage(t *testing.T) {
+	f := loadByteCases(t)
+	if len(f.Shown) < 15 {
+		t.Fatalf("%d cases", len(f.Shown))
+	}
+	for _, c := range f.Shown {
+		for _, status := range []string{"CHS_REJECTED", "unknown(99)"} {
+			err := callError(&abi2.CallError{Status: status, Message: string(c.Bytes)})
+			if !strings.HasSuffix(err.Error(), ": "+c.Text) {
+				t.Errorf("%s: %q, want it to end in %q", c.ID, err.Error(), c.Text)
+			}
+			if ce, ok := AsCallError(err); !ok || !strings.HasSuffix(ce.Message, string(c.Bytes)) {
+				t.Errorf("%s: the message is not the bytes given", c.ID)
+			}
+		}
+	}
+	// The setup's own message names a zone that is not UTF-8 by its bytes.
+	if s := describeSetup(SetupOptions{Timezone: "a\xff\\"}); !strings.Contains(s, `"a\xff\\"`) {
+		t.Errorf("the setup message: %s", s)
 	}
 }

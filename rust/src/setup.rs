@@ -110,7 +110,7 @@ fn describe(r: &Recorded) -> String {
     let zone = if r.timezone.is_empty() {
         "the empty zone (UTC)".to_string()
     } else {
-        format!("timezone {:?}", String::from_utf8_lossy(&r.timezone))
+        format!("timezone {:?}", RawText::from(r.timezone.as_slice()))
     };
     match &r.defaults {
         None => format!("{zone} and no defaults"),

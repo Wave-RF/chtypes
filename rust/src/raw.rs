@@ -38,11 +38,12 @@ use std::fmt;
 /// # }
 /// ```
 ///
-/// [`Display`](std::fmt::Display) is deliberately the *only* lossy view, and it
-/// exists for diagnostics: it prints U+FFFD for bytes that are not valid UTF-8,
-/// the way `String::from_utf8_lossy` does. Anything that must round-trip — a
-/// value spliced back into an INSERT, a byte-for-byte comparison against a real
-/// server's output — must use [`as_bytes`](RawText::as_bytes).
+/// [`Display`](std::fmt::Display) and [`Debug`](std::fmt::Debug) never lose or
+/// replace a byte: one that is not valid UTF-8 prints as `\xNN`, and a backslash
+/// prints as two, so two different values never print alike.
+/// [`to_lossy`](RawText::to_lossy) is the one lossy view. Anything that must
+/// round-trip — a value spliced back into an INSERT, a byte-for-byte comparison
+/// against a real server's output — must use [`as_bytes`](RawText::as_bytes).
 #[derive(Clone, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct RawText(Vec<u8>);
 
@@ -133,55 +134,42 @@ impl From<&String> for RawText {
     }
 }
 
-/// Lossy, and only for diagnostics — see the type's documentation.
+/// The text as it is, with a byte that is not valid UTF-8 as `\xNN` and a
+/// backslash as two — see the type's documentation.
 impl fmt::Display for RawText {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.to_lossy())
+        write_shown(f, &self.0, |f, text| {
+            f.write_str(&text.replace('\\', "\\\\"))
+        })
     }
 }
 
-/// Never lossy: a byte that is not valid UTF-8 is printed as `\xNN`, so a debug
-/// print of a value can be trusted to show what the value actually is.
-impl fmt::Debug for RawText {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("\"")?;
-        let mut rest: &[u8] = &self.0;
-        while !rest.is_empty() {
-            match std::str::from_utf8(rest) {
-                Ok(s) => {
-                    write_escaped(f, s)?;
-                    break;
-                }
-                Err(e) => {
-                    let good = e.valid_up_to();
-                    // SAFETY-free: from_utf8 already validated this prefix.
-                    if let Ok(s) = std::str::from_utf8(&rest[..good]) {
-                        write_escaped(f, s)?;
-                    }
-                    let bad = e.error_len().unwrap_or(rest.len() - good);
-                    for b in &rest[good..good + bad] {
-                        write!(f, "\\x{b:02x}")?;
-                    }
-                    rest = &rest[good + bad..];
-                }
-            }
-        }
-        f.write_str("\"")
-    }
-}
-
-fn write_escaped(f: &mut fmt::Formatter<'_>, s: &str) -> fmt::Result {
-    for c in s.chars() {
-        match c {
-            '"' => f.write_str("\\\"")?,
-            '\\' => f.write_str("\\\\")?,
-            '\n' => f.write_str("\\n")?,
-            '\r' => f.write_str("\\r")?,
-            '\t' => f.write_str("\\t")?,
-            c => write!(f, "{c}")?,
+/// `text` for each run of valid UTF-8, and `\xNN` for every byte between them.
+fn write_shown(
+    f: &mut fmt::Formatter<'_>,
+    bytes: &[u8],
+    text: impl Fn(&mut fmt::Formatter<'_>, &str) -> fmt::Result,
+) -> fmt::Result {
+    for chunk in bytes.utf8_chunks() {
+        text(f, chunk.valid())?;
+        for b in chunk.invalid() {
+            write!(f, "\\x{b:02x}")?;
         }
     }
     Ok(())
+}
+
+/// A `str`'s own `Debug`, which escapes control characters, with a byte that is
+/// not valid UTF-8 as `\xNN`.
+impl fmt::Debug for RawText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("\"")?;
+        write_shown(f, &self.0, |f, text| {
+            let quoted = format!("{text:?}");
+            f.write_str(&quoted[1..quoted.len() - 1])
+        })?;
+        f.write_str("\"")
+    }
 }
 
 // Comparison against text, so a caller (and a test) can say what it means
@@ -233,9 +221,9 @@ mod tests {
         assert_eq!(v.as_bytes(), [b'"', 0xc3, b'(', b'"']);
         assert_eq!(v.as_str(), None);
         assert!(!v.is_utf8());
-        // The lossy views are lossy, and only where asked for.
+        // The lossy view is lossy, and only where asked for.
         assert_eq!(v.to_lossy(), "\"\u{fffd}(\"");
-        assert_eq!(v.to_string(), "\"\u{fffd}(\"");
+        assert_eq!(v.to_string(), r#""\xc3(""#);
         // Debug never lies about the bytes.
         assert_eq!(format!("{v:?}"), r#""\"\xc3(\"""#);
     }
@@ -258,5 +246,47 @@ mod tests {
         let null = RawText::from("null");
         assert!(!null.is_empty());
         assert_eq!(null, "null");
+    }
+
+    /// Text prints as a `str` prints it, so a control character shows in `Debug`.
+    #[test]
+    fn debug_of_text_is_a_strs_own() {
+        for text in ["", "a\0\u{1b}[31m\u{202e}b", "é \"q\" 'a' \\ \n\r\t"] {
+            assert_eq!(format!("{:?}", RawText::from(text)), format!("{text:?}"));
+        }
+    }
+
+    /// Every string of up to four of these pieces, which between them make up
+    /// escapes, characters and halves of characters: no two print alike.
+    #[test]
+    fn two_values_never_print_alike() {
+        let pieces: [&[u8]; 9] = [
+            b"\\",
+            b"x",
+            b"f",
+            b"\xff",
+            b"\xc3",
+            b"\xa9",
+            b"\"",
+            b"\n",
+            "\u{fffd}".as_bytes(),
+        ];
+        let mut values = vec![Vec::new()];
+        let mut last = values.clone();
+        for _ in 0..4 {
+            last = last
+                .iter()
+                .flat_map(|v: &Vec<u8>| pieces.iter().map(move |p| [v.as_slice(), p].concat()))
+                .collect();
+            values.extend(last.iter().cloned());
+        }
+        values.sort();
+        values.dedup();
+        for show in [|v: &RawText| v.to_string(), |v: &RawText| format!("{v:?}")] {
+            let mut shown: Vec<String> = values.iter().map(|v| show(&v.clone().into())).collect();
+            shown.sort();
+            shown.dedup();
+            assert_eq!(shown.len(), values.len());
+        }
     }
 }
