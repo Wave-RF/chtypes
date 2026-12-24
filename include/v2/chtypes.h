@@ -1061,8 +1061,8 @@ CHS_API chs_buf *chs_error_ch_name(const chs_error *error);
  * message text: the omitted UUID, a 497's user, `chs_preview_batch`'s shorter form, which ends
  * before the server's row-position suffix (`chs_preview_insert` carries the server's message
  * whole), and, inside a reader diagnostic that quotes a nested exception, that exception's
- * `(version …)` label, which names the library's vendored source version rather than the server's
- * official build.
+ * `(version …)` label: it gives the full ClickHouse version the library was built from, the same
+ * number as the server's, and only the server adds the words `(official build)`.
  *
  * Class: api. Thread: shared. Init: any. Returns a new chs_buf the caller owns and frees with
  * chs_buf_free; its content is a ClickHouse message: may quote input bytes, so may carry any byte;
