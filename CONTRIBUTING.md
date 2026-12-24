@@ -161,6 +161,7 @@ gh api graphql -f query='mutation($id:ID!,$oid:GitObjectID!){enqueuePullRequest(
 - `ts/tsconfig.test.json` — configures the required ts job's typecheck step (tsc -p tsconfig.test.json)
 - `tests/fixtures/**` — the test fixtures, which carry the outcomes the suites and gates assert: test signing keys, cases and vectors, recorded registries and responses, the stub census's pinned test lists and the API judge's proof packages
 - `docs/divergences.json` — the machine-checkable register of known divergences the divergences job reads; an allowlist that excuses a result
+- `docs/workarounds.json` — the cases behind the ways round docs/limitations.md prints: the answers expected of the library and of a server, which no required job can check without them
 - `**/.cargo/**` — cargo configuration (source replacement, rustflags) the required rust job would read
 - `**/rust-toolchain*` — selects the Rust toolchain the required rust job resolves
 - `**/.npmrc` — npm registry and token configuration the required ts job would read
