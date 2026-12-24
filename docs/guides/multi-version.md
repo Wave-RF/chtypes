@@ -131,7 +131,7 @@ There is deliberately **no cross-line fallback, ever**, and the reason is worth 
 
 ## Registry per request, with autofetch
 
-A registry is cheap to construct, opens nothing, and is safe to share, so **where it lives is a deployment choice**:
+A registry is cheap to construct and opens nothing, so **where it lives is a deployment choice**:
 
 - **A process-wide registry** with `preload` of the versions you serve and `autofetch` off is the production shape: nothing downloads inside a request, and a missing version fails at startup.
 - **A registry per request or per tenant**, with `autofetch` on, is the development and bring-your-own-ClickHouse shape: the first request for a version fetches and verifies it, and every later one hits the cache. Because a loaded image is process-wide and keyed by file, a second registry over the same cache costs no second load.
@@ -140,13 +140,13 @@ A registry is cheap to construct, opens nothing, and is safe to share, so **wher
 
 ## Thread-safety
 
-**Concurrent calls are safe everywhere the library can make them so, and the library makes every call on a compiled handle safe to run concurrently with any other call on the same or another handle.** 0.x said a single handle was single-threaded; that rule is gone. The public layer takes no lock around a call. It keeps two pieces of synchronization of its own: a close guard per handle, so that `close` waits for the calls already inside that object and refuses later ones, and a setup guard ([`reference/bindings-v1.md` §3](../reference/bindings-v1.md#what-is-safe-to-share-across-threads)).
+**Concurrent calls are safe everywhere the library can make them so, and the library makes every call on a compiled handle safe to run concurrently with any other call on the same or another handle.** The table below says what holds in each language. 0.x said a single handle was single-threaded; that rule is gone. The public layer takes no lock around a call. It keeps two pieces of synchronization of its own: a close guard per handle, so that `close` waits for the calls already inside that object and refuses later ones, and a setup guard ([`reference/bindings-v1.md` §3](../reference/bindings-v1.md#what-is-safe-to-share-across-threads)).
 
 |                | what is safe                                                                                                                                                                                                        |
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Go**         | `Registry`, `Library`, `Schema`, `Filter` and `Block` are safe for concurrent use by any number of goroutines. `Close` waits for in-flight calls on that handle.                                                    |
 | **Python**     | everything is safe across threads. `ctypes` releases the GIL for the duration of each call, so calls on one handle run in parallel. `close` waits for in-flight calls on that object.                               |
-| **TypeScript** | every call is synchronous on one thread, so within an isolate there is nothing to share. A handle cannot cross to another worker: each worker opens its own objects over the shared image.                          |
+| **TypeScript** | every plain call is synchronous on the calling thread. A handle belongs to the thread that opened it and cannot cross to another worker.                                                                            |
 | **Rust**       | `Registry`, `Library` (shared as `Arc<Library>`), `Schema`, `Filter` and `Block` are `Send + Sync`. `&self` methods run concurrently with no lock, and `Drop` cannot race a call because a call borrows the handle. |
 
 **There is no runtime settings setter.** 0.x had `set_default_settings`, which replaced a process-global the row path read by reference, so it needed an exclusive lock and Go's dlopen path could not call it at all. 1.0 deleted it: the default settings and the image time zone are fixed once, at `setup`, before any traffic, and never change ([`settings.md`](settings.md#the-four-channels-and-which-wins)). That is why 0.x's per-image reader-writer locks, mutexes and reentrancy tripwires are deleted too.
@@ -163,11 +163,11 @@ A dated note stood here through 2026-09-29 saying that, on Linux, ClickHouse lin
 
 A downstream consumer's own, independent measurement adds a second, more recent data point: **5.92× at N=8 with its own handles, against a 0.99× process-wide-mutex gate, on revision-6 26.6 artifacts, linux-arm64** (`measured (reporter)`; an OrbStack Linux VM on Apple silicon, ~3.5 host cores busy elsewhere, a process ceiling of ~6× in that environment — amd64 not measured).
 
-Size concurrency inside one process by handles, on every line — there is no longer a reason to size it by process count instead.
+In Go, Python and Rust, size concurrency inside one process by handles, on every line — there is no longer a reason to size it by process count instead.
 
 ### One boundary worth naming: `worker_threads`
 
-In Node, two JS threads share one dlopen'd image and one set of C globals, which no per-isolate counter can see. **`setup` is per isolate, so every worker must call it identically**: a worker whose zone differs from the one the image was set up with is refused by the library at its first open, as a `UsageError` naming both. Do not share a `Schema` across workers.
+In Node, two JS threads share one dlopen'd image and one set of C globals. **`setup` is per isolate, so every worker must call it identically**: a worker whose zone differs from the one the image was set up with is refused by the library at its first open, as a `UsageError` naming both. Do not share a `Schema` across workers.
 
 ### Go: sizing concurrent handles
 

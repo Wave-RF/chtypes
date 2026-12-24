@@ -84,7 +84,7 @@ try {
 }
 ```
 
-**`worker_threads` is the boundary.** Every synchronous call runs on the calling thread, so there is nothing to share inside an isolate. A handle cannot cross to another worker: each worker opens its own objects over the shared image, and every worker must call `setup` identically.
+**`worker_threads` is the boundary.** Every synchronous call runs on the calling thread. A handle cannot cross to another worker, and every worker must call `setup` identically.
 
 ## Tests
 
