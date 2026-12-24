@@ -3,6 +3,7 @@
   "6949f965eacf06e0": "Preamble: One code space serves the error and every document's `code` and `verdict_code`:",
   "cbea71f91be82a1e": "Preamble: A refused or declined row, outcome or verdict never carries 0, and no other",
   "9b379bb2a3fc7489": "Preamble: Every decline and library-side refusal also names its reason, the catalog id, in",
+  "17a2e64767e06437": "Preamble: It also refuses a `code` or `verdict_code` that Codes does not allow beside its",
   "0606d65ef095d0b9": "Preamble: With a filter attached, `refused_at` and `refused_row` still speak of the",
   "d8d56c0f8aee762d": "Preamble: `rows_read` counts every record read, those the filter cuts included, and",
   "d66f3c17972e2177": "Preamble: A filter result's `verdicts` has exactly `rows_read` characters",

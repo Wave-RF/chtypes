@@ -58,8 +58,10 @@
  * forms (Byte strings in JSON). Each condition is a MUST on the library. A binding refuses a
  * document that breaks what the table marks as checked: a member that is always there and is
  * missing, or a condition that the document alone proves both ways (`iff` in
- * `spec/abi-v2/conditions.json`). It reports nothing for the other conditions, and it passes a
- * member it does not know through (rule r2).
+ * `spec/abi-v2/conditions.json`). It also refuses a `code` or `verdict_code` that Codes does not
+ * allow beside its `outcome` or `verdict`, and an export or a row map that breaks the export's
+ * truth table. It reports nothing for the other conditions, and it passes a member it does not know
+ * through (rule r2).
  *
  * Two facts hold for every document. With a filter attached, `refused_at` and `refused_row` still
  * speak of the caller's own records, also where the refusal comes from inserting the kept rows:
