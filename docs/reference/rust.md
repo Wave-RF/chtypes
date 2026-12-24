@@ -15,7 +15,7 @@ Unix only: the loader is `dlopen`. Minimum supported Rust version 1.87. `cargo d
 
 **One family with the artifact errors.** `Error::ArtifactIncompatible` and `Error::ArtifactCorrupt` carry a `Refusal` (`reason`, `path`, `want`, `got`: a one-sided refusal's finding is in `got`, and the fetch layer's own corruption has an empty `reason`); the fetch layer's codes are one variant each (`ArtifactMissing`, `ArtifactUntrusted`, `ArtifactPinned`, `ArtifactUnpublished`, `SourceUnreachable`, `SourceUnauthorized`, `SourceForbidden`, `SourceIncompatible`, `CacheUnusable`, `SourceRetired`), and `Error::code()` names the `CHTYPES_*` code, one of the `chtypes::code` constants generated from `spec/fetch-v1/constants.json`.
 
-**Bytes are bytes.** A column name, a statement, a message and a rendered value come back as `RawText`: `as_bytes()` is authoritative, `as_str()` is `None` for bytes that are not UTF-8, and `Display` and `Debug` print any other byte as `\xNN` and a backslash as two, so two values never print alike; `to_lossy()` is the one lossy form. Inputs are `impl AsRef<[u8]>`, so `&str`, `&[u8]` and `Vec<u8>` all work. An export is a `Vec<u8>`.
+**Bytes are bytes.** A column name, a statement, a message and a rendered value come back as `RawText`: `as_bytes()` is authoritative, `as_str()` is `None` for bytes that are not UTF-8, and `Display` prints text as it is. When the bytes are not all valid UTF-8, it prints each byte that is not as `\xNN` and a backslash as two. Compare the bytes, not the printed text. `to_lossy()` is the one form that replaces a byte. Inputs are `impl AsRef<[u8]>`, so `&str`, `&[u8]` and `Vec<u8>` all work. An export is a `Vec<u8>`.
 
 ## The operations
 

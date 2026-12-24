@@ -175,7 +175,7 @@ In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. 
   let threads = server.settings.as_ref().and_then(|s| s.iter().find(|(name, _)| name == "max_threads"));
   ```
 
-- `Display` of an error and of a `RawText` loses nothing: a byte that is not valid UTF-8 prints as `\xff`, where it was replaced by U+FFFD, and a backslash as two, so two different values never print alike. `Debug` of a `RawText` is that of a `str`, with the same `\xff`. `as_bytes()` still holds the exact bytes; compare that, not the printed text.
+- `Display` of an error and of a `RawText` no longer prints U+FFFD for a byte that is not valid UTF-8. Text prints as it is. When the bytes are not all valid UTF-8, each byte that is not prints as `\xNN` and a backslash as two. `Debug` of a `RawText` is that of a `str`, with the same `\xNN`. Compare the bytes (`as_bytes()`), not the printed text.
 
 ### Removed
 

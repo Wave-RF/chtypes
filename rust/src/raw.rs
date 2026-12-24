@@ -38,10 +38,12 @@ use std::fmt;
 /// # }
 /// ```
 ///
-/// [`Display`](std::fmt::Display) and [`Debug`](std::fmt::Debug) never lose or
-/// replace a byte: one that is not valid UTF-8 prints as `\xNN`, and a backslash
-/// prints as two, so two different values never print alike.
-/// [`to_lossy`](RawText::to_lossy) is the one lossy view. Anything that must
+/// [`Display`](std::fmt::Display) prints text as it is. When the bytes are not all
+/// valid UTF-8, each byte that is not prints as `\xNN` and a backslash as two, so
+/// the text `\xff` and the byte 0xff print alike: compare the bytes, not the
+/// printed text. [`Debug`](std::fmt::Debug) quotes and escapes, and two different
+/// values never print alike in it. [`to_lossy`](RawText::to_lossy) is the one view
+/// that replaces a byte. Anything that must
 /// round-trip — a value spliced back into an INSERT, a byte-for-byte comparison
 /// against a real server's output — must use [`as_bytes`](RawText::as_bytes).
 #[derive(Clone, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -134,13 +136,16 @@ impl From<&String> for RawText {
     }
 }
 
-/// The text as it is, with a byte that is not valid UTF-8 as `\xNN` and a
-/// backslash as two — see the type's documentation.
+/// Text as it is; when the bytes are not all valid UTF-8, each byte that is not as
+/// `\xNN` and a backslash as two — see the type's documentation.
 impl fmt::Display for RawText {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write_shown(f, &self.0, |f, text| {
-            f.write_str(&text.replace('\\', "\\\\"))
-        })
+        match self.as_str() {
+            Some(text) => f.write_str(text),
+            None => write_shown(f, &self.0, |f, text| {
+                f.write_str(&text.replace('\\', "\\\\"))
+            }),
+        }
     }
 }
 
@@ -257,9 +262,10 @@ mod tests {
     }
 
     /// Every string of up to four of these pieces, which between them make up
-    /// escapes, characters and halves of characters: no two print alike.
+    /// escapes, characters and halves of characters: `Debug` prints no two alike,
+    /// and `Display` prints text as it is.
     #[test]
-    fn two_values_never_print_alike() {
+    fn debug_never_prints_two_values_alike() {
         let pieces: [&[u8]; 9] = [
             b"\\",
             b"x",
@@ -282,11 +288,13 @@ mod tests {
         }
         values.sort();
         values.dedup();
-        for show in [|v: &RawText| v.to_string(), |v: &RawText| format!("{v:?}")] {
-            let mut shown: Vec<String> = values.iter().map(|v| show(&v.clone().into())).collect();
-            shown.sort();
-            shown.dedup();
-            assert_eq!(shown.len(), values.len());
+        let raw: Vec<RawText> = values.iter().map(|v| v.clone().into()).collect();
+        let mut shown: Vec<String> = raw.iter().map(|v| format!("{v:?}")).collect();
+        shown.sort();
+        shown.dedup();
+        assert_eq!(shown.len(), values.len());
+        for text in raw.iter().filter_map(RawText::as_str) {
+            assert_eq!(RawText::from(text).to_string(), text);
         }
     }
 }

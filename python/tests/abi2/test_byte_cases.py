@@ -200,7 +200,7 @@ def test_a_key_that_is_not_utf8_is_a_usage_error(lib, name: str, raw: bytes, utf
 
 @needs_fixture
 def test_an_error_shows_the_bytes_of_its_message() -> None:
-    """A byte that is not valid UTF-8 as `\\xNN` and a backslash as two."""
+    """Text as it is, and a byte that is not valid UTF-8 as `\\xNN`."""
     assert len(DATA["shown"]) >= 15
     for case in DATA["shown"]:
         error = SchemaError(1, message=base64.b64decode(case["b64"]))

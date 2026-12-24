@@ -6,7 +6,7 @@
 
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Format, type Library, openUnverified, ParamEncoding, type Schema, SchemaError, setup, UsageError } from '../../src/index.js';
 import { errorForStatus } from '../../src/abi2/errmap.gen.js';
 import { encodeServerProfile, validateDefaults } from '../../src/settings.js';
@@ -204,7 +204,7 @@ describe.skipIf(!present || !stubsAvailable)('the shared byte cases over the stu
   });
 });
 
-it.skipIf(!present)('an error shows the bytes of its message: one that is not valid UTF-8 as \\xNN, and a backslash as two', () => {
+it.skipIf(!present)('an error shows the bytes of its message: text as it is, and one that is not valid UTF-8 as \\xNN', () => {
   expect(data.shown.length).toBeGreaterThanOrEqual(15);
   for (const c of data.shown) {
     const messageBytes = Buffer.from(c.b64, 'base64');
@@ -214,5 +214,17 @@ it.skipIf(!present)('an error shows the bytes of its message: one that is not va
       expect(err.message.endsWith(`${c.text} (column "${column}")`), `${c.id}: ${err.message}`).toBe(true);
       expect((err as SchemaError).messageBytes.subarray(-messageBytes.length || Infinity), c.id).toEqual(messageBytes);
     }
+  }
+});
+
+it('an error of many bytes that are not text is built without an exception for each', () => {
+  const decode = vi.spyOn(TextDecoder.prototype, 'decode');
+  try {
+    const messageBytes = Buffer.alloc(1000, 0xff);
+    const err = errorForStatus(1, { status: 1, chCode: 0, chName: '', messageBytes, column: Buffer.alloc(0), reason: '' });
+    expect(err.message.endsWith('\\xff'.repeat(1000))).toBe(true);
+    expect(decode.mock.calls.length).toBeLessThan(10);
+  } finally {
+    decode.mockRestore();
   }
 });

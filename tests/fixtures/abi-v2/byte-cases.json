@@ -1,6 +1,6 @@
 {
   "schema": "chtypes.abi-v2.byte-cases/1",
-  "about": "Bytes a caller gives, read by one test in each binding: what reaches the library is exactly them, or the call is a usage error, and never U+FFFD in their place. Each case is its bytes in base64. `values` go in as setting values, query parameters, default settings, column names and column defaults; `sql` as a statement, an expression, a type, a name, a literal and the setup time zone; `keys` as the names of settings and parameters, where a JSON object can carry only UTF-8, so the others are a usage error. `shown` is how an error's message prints bytes: a byte that is no part of valid UTF-8 as \\xNN and a backslash as two, so no two messages print alike. `lone_surrogates` are strings that have no UTF-8 bytes, as UTF-16 code units, for the languages whose strings can hold one: a usage error everywhere.",
+  "about": "Bytes a caller gives, read by one test in each binding: what reaches the library is exactly them, or the call is a usage error, and never U+FFFD in their place. Each case is its bytes in base64. `values` go in as setting values, query parameters, default settings, column names and column defaults; `sql` as a statement, an expression, a type, a name, a literal and the setup time zone; `keys` as the names of settings and parameters, where a JSON object can carry only UTF-8, so the others are a usage error. `shown` is how an error's message prints bytes: text as it is, and when the bytes are not all valid UTF-8, each byte that is not as \\xNN and a backslash as two. `lone_surrogates` are strings that have no UTF-8 bytes, as UTF-16 code units, for the languages whose strings can hold one: a usage error everywhere.",
   "values": [
     {"id": "byte-00", "b64": "AA=="},
     {"id": "byte-01", "b64": "AQ=="},
@@ -303,11 +303,12 @@
     {"id": "control-characters-as-they-are", "b64": "YQoJAGI=", "text": "a\n\t\u0000b"},
     {"id": "replacement-character-given", "b64": "77+9", "text": "\ufffd"},
     {"id": "replacement-character-beside-byte-ff", "b64": "77+9/w==", "text": "\ufffd\\xff"},
-    {"id": "backslash", "b64": "YVxi", "text": "a\\\\b"},
+    {"id": "backslash", "b64": "YVxi", "text": "a\\b"},
     {"id": "byte-ff", "b64": "/w==", "text": "\\xff"},
-    {"id": "the-text-of-an-escape", "b64": "XHhmZg==", "text": "\\\\xff"},
+    {"id": "the-text-of-an-escape", "b64": "XHhmZg==", "text": "\\xff"},
     {"id": "backslash-then-byte-ff", "b64": "XP8=", "text": "\\\\\\xff"},
-    {"id": "two-backslashes", "b64": "XFx4ZmY=", "text": "\\\\\\\\xff"},
+    {"id": "two-backslashes", "b64": "XFx4ZmY=", "text": "\\\\xff"},
+    {"id": "a-message-with-escapes-in-it", "b64": "Q2Fubm90IHBhcnNlIGlucHV0OiBleHBlY3RlZCAnXHQnIGJlZm9yZTogJ1xuJw==", "text": "Cannot parse input: expected '\\t' before: '\\n'"},
     {"id": "truncated", "b64": "YeKC", "text": "a\\xe2\\x82"},
     {"id": "truncated-then-text", "b64": "8J+Yeg==", "text": "\\xf0\\x9f\\x98z"},
     {"id": "overlong", "b64": "wIA=", "text": "\\xc0\\x80"},

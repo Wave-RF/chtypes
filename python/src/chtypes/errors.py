@@ -117,9 +117,12 @@ class CallError(ChtypesError):
         column: bytes = b"",
         reason: str = "",
     ) -> None:
-        # What str(error) prints: a byte that is not valid UTF-8 as \xNN and a
-        # backslash as two, so that two different messages never print alike.
-        shown = message.replace(b"\\", b"\\\\").decode("utf-8", "backslashreplace")
+        # What str(error) prints: text as it is; when the bytes are not all valid
+        # UTF-8, each byte that is not as \xNN and a backslash as two.
+        try:
+            shown = message.decode("utf-8")
+        except UnicodeDecodeError:
+            shown = message.replace(b"\\", b"\\\\").decode("utf-8", "backslashreplace")
         super().__init__(shown)
         self.status = status
         self.ch_code = ch_code

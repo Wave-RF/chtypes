@@ -10,7 +10,7 @@ This page lists what the Python binding ships and how each name is spelled. The 
 
 ## How to read this
 
-A bad **row** is a verdict, returned and never raised: a rejected row is a `RowResult` with `outcome == Outcome.REJECTED`. Exceptions are for the call and for the machinery. Names, SQL, messages and renderings come back as `bytes`; nothing here decodes one for you, and `str(error)` prints a message byte that is not valid UTF-8 as `\xNN` and a backslash as two. Settings and query parameters map `str` to `str` or `bytes` and are written verbatim: any other value is a `TypeError`.
+A bad **row** is a verdict, returned and never raised: a rejected row is a `RowResult` with `outcome == Outcome.REJECTED`. Exceptions are for the call and for the machinery. Names, SQL, messages and renderings come back as `bytes`; nothing here decodes one for you, and `str(error)` prints text as it is, and when the message is not all valid UTF-8, each byte that is not as `\xNN` and a backslash as two. Compare the bytes, not the printed text. Settings and query parameters map `str` to `str` or `bytes` and are written verbatim: any other value is a `TypeError`.
 
 ## Setup, registry and opening
 

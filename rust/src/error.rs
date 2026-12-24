@@ -108,8 +108,8 @@ impl From<RawCallError> for CallError {
     }
 }
 
-/// The message and the column print as [`RawText`] does: a byte that is not valid
-/// UTF-8 as `\xNN`, and a backslash as two.
+/// The message and the column print as [`RawText`] does: text as it is, and
+/// bytes that are not all valid UTF-8 with each that is not as `\xNN`.
 impl fmt::Display for CallError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.ch_name.is_empty() {

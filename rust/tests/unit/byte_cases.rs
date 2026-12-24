@@ -341,8 +341,8 @@ fn a_setting_value_is_given_as_text_or_bytes_and_reads_back_as_bytes() {
     assert!(matches!(recorded_of(&twice), Err(Error::Usage(_))));
 }
 
-/// An error prints its message's bytes: every byte that is not valid UTF-8 as
-/// `\xNN` and a backslash as two, as the other bindings do.
+/// An error prints its message as the other bindings do: text as it is, and a byte
+/// that is not valid UTF-8 as `\xNN`.
 #[test]
 fn an_error_shows_the_bytes_of_its_message() {
     let Some(data) = fixture() else { return };

@@ -260,8 +260,8 @@ func TestStubByteCases(t *testing.T) {
 	}
 }
 
-// An error prints its message's bytes: every byte that is not valid UTF-8 as
-// \xNN and a backslash as two, as the other bindings do.
+// An error prints its message as the other bindings do: text as it is, and a byte
+// that is not valid UTF-8 as \xNN.
 func TestAnErrorShowsTheBytesOfItsMessage(t *testing.T) {
 	f := loadByteCases(t)
 	if len(f.Shown) < 15 {
@@ -269,8 +269,8 @@ func TestAnErrorShowsTheBytesOfItsMessage(t *testing.T) {
 	}
 	for _, c := range f.Shown {
 		for _, status := range []string{"CHS_REJECTED", "unknown(99)"} {
-			err := callError(&abi2.CallError{Status: status, Message: string(c.Bytes)})
-			if !strings.HasSuffix(err.Error(), ": "+c.Text) {
+			err := callError(&abi2.CallError{Status: status, Message: string(c.Bytes), Column: "c\xff"})
+			if !strings.HasSuffix(err.Error(), ": "+c.Text+` (column "c\xff")`) {
 				t.Errorf("%s: %q, want it to end in %q", c.ID, err.Error(), c.Text)
 			}
 			if ce, ok := AsCallError(err); !ok || !strings.HasSuffix(ce.Message, string(c.Bytes)) {

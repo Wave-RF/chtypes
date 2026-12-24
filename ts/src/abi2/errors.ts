@@ -20,11 +20,12 @@
  *
  * `messageBytes` and `column` are raw bytes, never assumed UTF-8. `chName` is
  * a plain string: its content is ASCII by the ABI's own promise. `message`
- * (the string every `Error` has) prints them: the text as it is, with a byte
- * that is not valid UTF-8 as `\xNN` and a backslash as two, so that two
- * different messages never print alike.
+ * (the string every `Error` has) prints text as it is. When the bytes are not
+ * all valid UTF-8, each byte that is not prints as `\xNN` and a backslash as
+ * two. Compare the bytes, not the printed text.
  */
 
+import { isUtf8 } from 'node:buffer';
 import { ArtifactCorruptError, ChtypesError, CODE_ARTIFACT_INCOMPATIBLE, FetchV1Error, type RefusalFields } from '../ocifetch/index.js';
 import { ABI_STABILITY } from './decls.gen.js';
 import { Status } from './vocab.gen.js';
@@ -54,26 +55,15 @@ export interface CallErrorFields {
   readonly reason: string;
 }
 
-const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-
-function decoded(bytes: Uint8Array): string | undefined {
-  try {
-    return utf8.decode(bytes);
-  } catch {
-    return undefined;
-  }
-}
-
 /** The form a message prints bytes in; the note at the top of this file says what it is. */
-function shown(bytes: Uint8Array): string {
-  const text = decoded(bytes);
-  if (text !== undefined) return text.replaceAll('\\', '\\\\');
+function shown(bytes: Buffer): string {
+  if (isUtf8(bytes)) return bytes.toString('utf8');
   let out = '';
   for (let i = 0; i < bytes.length; ) {
     let size = 1;
-    while (size <= 4 && decoded(bytes.subarray(i, i + size)) === undefined) size++;
+    while (size <= 4 && !isUtf8(bytes.subarray(i, i + size))) size++;
     if (size > 4) out += `\\x${(bytes[i] as number).toString(16).padStart(2, '0')}`;
-    else out += shown(bytes.subarray(i, i + size));
+    else out += bytes[i] === 0x5c ? '\\\\' : bytes.toString('utf8', i, i + size);
     i += size > 4 ? 1 : size;
   }
   return out;

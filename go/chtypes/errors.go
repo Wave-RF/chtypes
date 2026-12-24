@@ -29,8 +29,8 @@ type CallError struct {
 	// empty if none.
 	ChName string
 	// Message is ClickHouse's own message for a refusal, the library's
-	// otherwise. It is bytes, and may not be UTF-8; Error() prints a byte that
-	// is not as \xNN, and a backslash as two.
+	// otherwise. It is bytes, and may not be UTF-8; Error() prints text as it
+	// is, and bytes that are not as display does.
 	Message string
 	// Column is the column concerned, empty if none. It is bytes.
 	Column string
@@ -39,12 +39,12 @@ type CallError struct {
 	Reason string
 }
 
-// display is the form Error() prints bytes in: the text as it is, with a byte
-// that is not valid UTF-8 as \xNN and a backslash as two, so that two different
-// messages never print alike.
+// display is the form Error() prints bytes in. Text prints as it is. When the
+// bytes are not all valid UTF-8, each byte that is not prints as \xNN and a
+// backslash as two. Compare the bytes, not the printed text.
 func display(s string) string {
 	if utf8.ValidString(s) {
-		return strings.ReplaceAll(s, `\`, `\\`)
+		return s
 	}
 	var b strings.Builder
 	for len(s) > 0 {
