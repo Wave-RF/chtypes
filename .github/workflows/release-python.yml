@@ -90,6 +90,15 @@ jobs:
           fi
           echo "tag python/v$tag is PEP 440 $pep440, as pyproject.toml says"
           echo "pep440=$pep440" >> "$GITHUB_OUTPUT"
+      # A final release is refused while a tracked file still holds a
+      # TODO(x.y.z) marker for it or an earlier version; a dev pre-release only
+      # counts them (scripts/check-release-todos.py). A dry run runs this too.
+      - name: no TODO(x.y.z) marker is left for this release (a dev pre-release only counts them)
+        env:
+          TAG_NAME: ${{ inputs.tag || github.ref_name }}
+        run: |
+          version="$(scripts/release-channel.sh tag python "$TAG_NAME")"
+          scripts/check-release-todos.py "$version"
       - name: build sdist + wheel
         run: cd python && uv build
       - name: the distributions pass twine check
