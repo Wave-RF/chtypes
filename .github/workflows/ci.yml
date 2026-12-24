@@ -244,6 +244,11 @@ jobs:
         run: scripts/release-channel.sh --selftest
       - name: selftest — release-verify's list parser, each of its six checks in both modes, and the stand-in's refusals
         run: scripts/release-verify.sh --selftest
+      # The four release workflows also refuse a final release while a
+      # TODO(x.y.z) marker for it is left in a tracked file. The selftest plants
+      # each fault in a throwaway repository and reads what the check gives.
+      - name: selftest — a marker left for a final release is refused in any tracked file, a dev pre-release counts it, and a run that read no file fails
+        run: scripts/check-release-todos.py --selftest
       # scripts/check-selftests-wired.py is the static check that catches the
       # NEXT unwired selftest before it repeats the three above: every script
       # under scripts/ that declares a --selftest mode must be invoked with it

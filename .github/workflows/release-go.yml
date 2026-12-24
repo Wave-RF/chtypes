@@ -74,6 +74,16 @@ jobs:
           scripts/release-channel.sh tag go "$TAG"
           scripts/release-channel.sh go-module go/go.mod
           scripts/release-channel.sh gate go "$TAG" "$RELEASE_DRY_RUN"
+      # A final release is refused while a tracked file still holds a
+      # TODO(x.y.z) marker for it or an earlier version; a dev pre-release only
+      # counts them (scripts/check-release-todos.py). A dry run runs this too.
+      # Go publishes by the tag existing, so on a tag push this turns the run
+      # red and cannot withdraw the version: the dry run before the tag is
+      # where a Go release is stopped.
+      - name: no TODO(x.y.z) marker is left for this release (a dev pre-release only counts them)
+        run: |
+          version="$(scripts/release-channel.sh tag go "$TAG")"
+          scripts/check-release-todos.py "$version"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: { go-version-file: go/go.mod }
       - run: cd go && go build ./... && go vet -tags chtypes_testseams ./...
