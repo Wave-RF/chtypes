@@ -12,7 +12,7 @@ import base64
 import dataclasses
 import json
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -69,7 +69,7 @@ class Check:
                 return
             for i, (w, g) in enumerate(zip(want, got, strict=True)):
                 self.compare(f"{at}[{i}]", w, g)
-        elif isinstance(got, dict):
+        elif isinstance(got, Mapping):
             if set(want) != set(got):
                 self.bad.append(f"{at}: keys {sorted(got)}, want {sorted(want)}")
                 return

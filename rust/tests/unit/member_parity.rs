@@ -23,9 +23,8 @@ use crate::raw::RawText;
 use crate::result::*;
 use crate::server::server_profile_json;
 use crate::{
-    ColumnDefault, DeclinedLayer, DeclinedTier, DefaultKind, DefaultSupport, DeferDefaults,
-    FilterOutcome, MergeReason, Outcome, ParamEncoding, Posture, Reason, RefusalSite,
-    ServerProfile, Source, Verdict, VerdictBasis, decode,
+    ColumnDefault, DeclinedLayer, DeclinedTier, DefaultKind, DeferDefaults, FilterOutcome, Outcome,
+    ParamEncoding, Posture, Reason, RefusalSite, ServerProfile, Source, Verdict, decode,
 };
 
 /// The key a record's tree carries its type's name under.
@@ -49,9 +48,7 @@ word!(
     DeclinedLayer,
     DeclinedTier,
     DefaultKind,
-    DefaultSupport,
     FilterOutcome,
-    MergeReason,
     Outcome,
     Posture,
     Reason,
@@ -120,7 +117,6 @@ list!(
     Computed,
     EngineCell,
     Vec<EngineCell>,
-    AtMergeEntry,
     RowResult,
     Span,
     Option<Span>,
@@ -137,7 +133,6 @@ record! {
     Transform { column, input, stored, reason, lossy, row }
     Computed { column, kind, text, value }
     EngineCell { column, text, null, value }
-    AtMergeEntry { part_row, reason, column, stored, input_rows }
     RowResult {
         outcome, err_code, err_msg, reason, refused_at, refused_row, columns, values, transformed,
         unknown_fields, computed, verdict, verdict_code, verdict_reason, verdict_err, partition_id,
@@ -147,13 +142,13 @@ record! {
     Framing { bom_skipped, container, header }
     BatchResult {
         outcome, err_code, err_msg, reason, refused_at, refused_row, rows, rows_read, rows_skipped,
-        transformed, unsupported_settings, engine_rows, at_merge, payload, spans, export_columns,
+        transformed, unsupported_settings, engine_rows, payload, spans, export_columns,
         export_declined, export_declined_reason, rows_passed, rows_cut, partition_count, unconsumed,
         framing,
     }
     InsertResult {
         outcome, err_code, err_msg, reason, refused_at, rows_read, rows_skipped, rows_passed,
-        rows_cut, rows_undecided, unsupported_settings, framing, partition_count, export_columns,
+        rows_cut, rows_undecided, rows_undecided_reasons, unsupported_settings, framing, partition_count, export_columns,
         output,
     }
     FilterRowError { row, code, reason, msg }
@@ -161,9 +156,9 @@ record! {
         outcome, err_code, err_msg, reason, refused_at, refused_row, rows_read,
         unsupported_settings, verdicts, errors,
     }
-    Column { name, r#type, default_kind, default_expr, default_support, default_support_reason, reads }
+    Column { name, r#type, default_kind, default_expr }
     SchemaDescription { columns, posture, filter_declined_settings, server, replicated }
-    SchemaServer { timezone, settings, macros }
+    SchemaServer { timezone, settings }
     DeclinedSetting { name, tier, layer }
     SchemaReplicated { zookeeper_path, replica_name }
     DiscoveredColumn { name, declaration }
@@ -342,9 +337,6 @@ fn every_option_builds_the_member_it_is_named_for() {
                 InsertMembers {
                     insertable_columns: Some(&names),
                     column_defaults: Some(&defaults),
-                    verdict_basis: [VerdictBasis::Input, VerdictBasis::Export]
-                        .into_iter()
-                        .find(|b| want["verdict_basis"] == b.as_str()),
                     defer_defaults: [DeferDefaults::None, DeferDefaults::Server]
                         .into_iter()
                         .find(|b| want["defer_defaults"] == b.as_str()),
@@ -368,7 +360,6 @@ fn every_option_builds_the_member_it_is_named_for() {
             "server_profile" => server_profile_json(&ServerProfile {
                 timezone: Some(text(&want["timezone"])),
                 settings: string_map(&want["settings"]),
-                macros: string_map(&want["macros"]),
             }),
             other => panic!("this test builds no {other} document"),
         };

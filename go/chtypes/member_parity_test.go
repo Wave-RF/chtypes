@@ -296,7 +296,6 @@ func TestMemberParityOptions(t *testing.T) {
 			}
 			return WithColumnDefaults(list)
 		},
-		"verdict_basis":  func(v any) InsertCallOption { return WithVerdictBasis(VerdictBasis(text(v))) },
 		"defer_defaults": func(v any) InsertCallOption { return WithDeferDefaults(DeferDefaults(text(v))) },
 		"memory_limit_bytes": func(v any) InsertCallOption {
 			n, err := strconv.ParseUint(text(v), 10, 64)
@@ -344,7 +343,7 @@ func TestMemberParityOptions(t *testing.T) {
 		}
 		return out
 	}
-	doc, err = serverProfileJSON(ServerProfile{Timezone: text(profile["timezone"]), Settings: stringMap("settings"), Macros: stringMap("macros")})
+	doc, err = serverProfileJSON(ServerProfile{Timezone: text(profile["timezone"]), Settings: stringMap("settings")})
 	check("server_profile", doc, err)
 	if n := reflect.TypeFor[ServerProfile]().NumField(); n != len(profile) {
 		t.Errorf("ServerProfile has %d fields, the profile %d members", n, len(profile))

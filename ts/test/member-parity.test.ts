@@ -85,7 +85,7 @@ class Check {
       this.record(at, type, want as Doc, got as Record<string, unknown>);
     } else {
       const map = want as Doc;
-      const o = got as Record<string, unknown>;
+      const o = (got instanceof Map ? Object.fromEntries(got) : got) as Record<string, unknown>;
       if (Object.keys(map).sort().join() !== Object.keys(o).sort().join()) this.bad.push(`${at}: keys ${Object.keys(o).join()}, want ${Object.keys(map).join()}`);
       for (const [k, w] of Object.entries(map)) this.compare(`${at}.${k}`, undefined, w, o[k]);
     }
