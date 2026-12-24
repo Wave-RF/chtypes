@@ -304,8 +304,8 @@ func TestASignedBuildAnotherInstallerMovedAwayGoesInAgain(t *testing.T) {
 		}
 		r.wantLibrary(got.res, p.lib)
 	}
-	if steps["put-back"] != 1 {
-		t.Errorf("%d entries put back, want 1: the interleaving did not happen", steps["put-back"])
+	if steps["put-back"] == 0 { // once both calls go on, there may be another
+		t.Error("no entry was put back: the interleaving did not happen")
 	}
 	if got := r.requests(p.layerKey()); got != 2 {
 		t.Errorf("%d layer requests, want one for each call", got)

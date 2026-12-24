@@ -934,7 +934,11 @@ fn a_signed_build_another_installer_moved_away_goes_in_again() {
                     on_placed.recv().unwrap();
                 }
             });
+            let mut free = true;
             on_step(&layout::BEFORE_PUT_BACK, move |_| {
+                if !std::mem::take(&mut free) {
+                    return; // once both calls go on, there may be another
+                }
                 theirs.plant(&root, "", PLANTED); // the place is free
                 taken.send(()).unwrap();
                 // Until the quick call goes in again, or is over.
