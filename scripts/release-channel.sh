@@ -157,11 +157,12 @@ channel_select() {
       # is always here; darwin-arm64 is here only while macOS builds are.
       # Publish macOS builds for the two newest lines together, then add the
       # name: with one line only, v1-cache-interop (darwin-arm64) is red with
-      # either list.
+      # either list. In the same commit, take out what docs/install.md and
+      # scripts/support-v2/gen.py say about development builds on macOS.
       # That job reads this line and holds it against the registry both ways
       # (scripts/fetch-v1/interop_platform.py). It isn't what a release ships:
       # docs/support-v2.md says that.
-      PLATFORMS="linux-amd64 linux-arm64 darwin-arm64"
+      PLATFORMS="linux-amd64 linux-arm64"
       READBACK_WINDOW=0   # the listing is read once, as it always was
       ;;
     stable)
