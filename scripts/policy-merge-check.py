@@ -260,6 +260,9 @@ design: over-protect rather than under-protect.
                           Unconditional. (The v0 fetch fixtures, which were
                           excused when byte-identical to a release-signed
                           served asset, were deleted with v0, #431.)
+  tests/fixtures/fetch-v2/**
+                          the same for generation 2: the production channel's
+                          cases, and the only revocation cases. Unconditional.
   tests/fixtures/api-surface/**
                           hand-written packages, no served source: the
                           api-surface job's fixture proof runs every pinned
@@ -319,7 +322,8 @@ manifests and lockfiles are the exception, unconditional above: users copy
 and run the tours, so a dependency bump there is reviewed like a binding's.
 Fixtures that decide an outcome by themselves
 are the exception (chtypes#344): tests/fixtures/fetch-v1/**,
-tests/fixtures/api-surface/** and tests/fixtures/abi-v2/stub-census/**, all
+tests/fixtures/fetch-v2/**, tests/fixtures/api-surface/**,
+tests/fixtures/abi-v2/stub-census/** and tests/fixtures/signature-v2/**, all
 unconditional, above.
 
 ================================================================================
@@ -655,6 +659,9 @@ PROTECTED_GLOBS: tuple[ProtectedGlob, ...] = (
     ProtectedGlob("tests/fixtures/fetch-v1/**",
                   "the v1 conformance fixtures: the test and other-key signing keys, the route trees and OCI "
                   "layouts, the scripted HTTP responses, and cases.json's outcome for each"),
+    ProtectedGlob("tests/fixtures/fetch-v2/**",
+                  "the generation-2 conformance fixtures: the production channel's signing keys, route trees, OCI "
+                  "layouts and scripted HTTP responses, the revocation cases, and cases.json's outcome for each"),
     # Hand-written test data with no served source: the packages the
     # api-surface job's fixture proof runs every pinned tool on before it
     # prints any verdict (scripts/api-surface.py's prove(), on the pull
@@ -902,9 +909,10 @@ def is_test_or_fixture_path(path: str) -> bool:
         docs/guides/fetch-v1.md §10). The fixture-reading TEST files
         themselves already match one of the rules above; this entry is for
         the fixture DATA under tests/fixtures/ itself.
-        tests/fixtures/fetch-v1/, tests/fixtures/api-surface/ and
-        tests/fixtures/abi-v2/stub-census/ are unconditionally protected, so
-        none ever reaches it.
+        tests/fixtures/fetch-v1/, tests/fixtures/fetch-v2/,
+        tests/fixtures/api-surface/, tests/fixtures/abi-v2/stub-census/ and
+        tests/fixtures/signature-v2/ are unconditionally protected, so none
+        ever reaches it.
 """
     if path.startswith("go/") and path.endswith("_test.go"):
         return True
@@ -1010,13 +1018,13 @@ def api_surface_job_problems(ci_text: str) -> list[str]:
 # What verification code and trust anchors look like in each binding — never
 # a list of names (a re-export of RELEASE_PUBLIC_KEY is not verification
 # code), always the primitive or the literal that does the work: a hash or
-# signature library, the release key's own 64-hex literal, the trust
-# policy's two environment variable names as whole string literals, and
-# each binding's load-time verification entry points. Measured against the
-# tree when this was written: the needles hit exactly the carve-out entries
-# above and nothing else.
+# signature library, a release key's own hex literal (64 digits for an Ed25519
+# key, 3,968 for a composite one), the trust policy's two environment variable
+# names as whole string literals, and each binding's load-time verification
+# entry points. Measured against the tree when this was written: the needles hit
+# exactly the carve-out entries above and nothing else.
 VERIFICATION_NEEDLES: dict[str, tuple[str, ...]] = {
-    "*": (r"[\"'][0-9a-fA-F]{64}[\"']", r"[\"']CHTYPES_TRUSTED_KEYS[\"']", r"[\"']CHTYPES_ALLOW_UNSIGNED[\"']"),
+    "*": (r"[\"'](?:[0-9a-fA-F]{64}|[0-9a-fA-F]{3968})[\"']", r"[\"']CHTYPES_TRUSTED_KEYS[\"']", r"[\"']CHTYPES_ALLOW_UNSIGNED[\"']"),
     "go": (r'"crypto/ed25519"', r'"crypto/mldsa"', r'"crypto/sha256"', r"\bfileSHA256\(", r"\bverifyArtifactLibrary\(",
            r"\bcheckLibraryBytes\("),
     "python": (r"\bimport hashlib\b", r"\bfrom hashlib import\b", r"\b_ed25519\b", r"\bcryptography\b",
@@ -2817,6 +2825,8 @@ def selftest() -> int:
             failures.append(f"carve_out_problems: an ML-DSA library in the uncovered {path} was not caught")
     if not carve_out_problems({**tree, "ts/src/keys.ts": f"const K = '{'ab' * 32}';"}):
         failures.append("carve_out_problems: a 64-hex key literal in an uncovered TS file was not caught")
+    if not carve_out_problems({**tree, "ts/src/keys.ts": f"const K = '{'ab' * 1984}';"}):
+        failures.append("carve_out_problems: a composite key literal in an uncovered TS file was not caught")
     if carve_out_problems({**tree, "go/chtypes/doc.go": '// we import "crypto/sha256" elsewhere'}):
         failures.append("carve_out_problems: a needle inside a comment only was read as verification code")
     if not carve_out_problems({k: v for k, v in tree.items() if k != "python/src/chtypes/_ed25519.py"}):

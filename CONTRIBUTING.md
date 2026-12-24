@@ -156,6 +156,7 @@ gh api graphql -f query='mutation($id:ID!,$oid:GitObjectID!){enqueuePullRequest(
 - `ts/tsconfig.json` — configures the required ts job's build step (tsc -p tsconfig.json)
 - `ts/tsconfig.test.json` — configures the required ts job's typecheck step (tsc -p tsconfig.test.json)
 - `tests/fixtures/fetch-v1/**` — the v1 conformance fixtures: the test and other-key signing keys, the route trees and OCI layouts, the scripted HTTP responses, and cases.json's outcome for each
+- `tests/fixtures/fetch-v2/**` — the generation-2 conformance fixtures: the production channel's signing keys, route trees, OCI layouts and scripted HTTP responses, the revocation cases, and cases.json's outcome for each
 - `tests/fixtures/api-surface/**` — the api-surface job's fixture proof: the packages each pinned API tool must read as changed or unchanged before any verdict is trusted
 - `tests/fixtures/abi-v2/stub-census/**` — the stub census's pinned lists: every stub-backed test a conformance run must pass, by name; a pull request that adds or removes one updates its list in the same pull request, with the reason
 - `tests/fixtures/signature-v2/**` — the composite signature's test cases and vendored vectors: which signatures every binding must accept and which it must refuse
