@@ -225,6 +225,7 @@ github.com/wave-rf/chtypes/go/v2/cmd/chtypes TestFetchVerifyListAgainstTheFixtur
 github.com/wave-rf/chtypes/go/v2/cmd/chtypes TestHelpIsStdoutAnywhere
 github.com/wave-rf/chtypes/go/v2/cmd/chtypes TestListOfflineIsInstalledOnly
 github.com/wave-rf/chtypes/go/v2/cmd/chtypes TestOfflineMissIsArtifactMissing
+github.com/wave-rf/chtypes/go/v2/cmd/chtypes TestPrintedTextHoldsNoControlCharacter
 github.com/wave-rf/chtypes/go/v2/cmd/chtypes TestPruneAgainstTheFixtureTree
 github.com/wave-rf/chtypes/go/v2/cmd/chtypes TestRealBinarySpeaksTheDevChannel
 github.com/wave-rf/chtypes/go/v2/cmd/chtypes TestResolveAgainstTheFixtureTree
