@@ -159,13 +159,22 @@ Everything that changed since 1.1.0. This SDK speaks ABI generation 2 and loads 
 ### Breaking changes
 
 - The module path is `github.com/wave-rf/chtypes/go/v2`. Import `github.com/wave-rf/chtypes/go/v2/chtypes`; the command is `github.com/wave-rf/chtypes/go/v2/cmd/chtypes`.
-- Libraries, the cache and the lock are 2.0's own. Fetch each line again and write `chtypes.lock` again. 1.x and 2.0 can share a machine ([how](../docs/guides/migrating-from-1.x.md#the-package-the-library-and-the-lock)).
+- Libraries, the cache and the lock are 2.0's own. Fetch each line again, and run `chtypes fetch <line> --lock chtypes.lock` again: it replaces a 1.x lock and says what it pinned, and `chtypes update` refuses one. 1.x and 2.0 can share a machine ([how](../docs/guides/migrating-from-1.x.md#the-package-the-library-and-the-lock)).
+  <!-- TODO(2.0.0): the lock sentence waits for the change that lets `fetch --lock` replace an older lock. -->
+- 2.0 serves the ClickHouse lines 26.3, 26.8 and 26.10.
+- A filter that reads a column whose omitted value the library made up (`DEFAULT now()`, `rand()`, `generateUUIDv4()`) gives `d` with the reason `drawn-value`, and a row filter cuts the row. It compared the made-up value and gave `t` or `f`. Send the value, or give it to the call with `WithColumnDefaults` ([how](../docs/guides/migrating-from-1.x.md#a-filter-that-reads-a-generated-value-needs-the-value)).
+- The first time a process opens an installed build it asks the registry whether the build is revoked, also with autofetch off. If the registry cannot be reached the build opens after a wait, with a warning. `CHTYPES_OFFLINE=1` or `FetchOptions.Offline` makes no request (#625, [how](../docs/guides/migrating-from-1.x.md#opening-an-installed-build-asks-the-registry)).
+- An installed build is used only when a key in the trust list signed it. One installed without a signature needs a call that allows unsigned builds. It was used without asking again.
+- `(*Schema).Row` takes exactly one row. Two rows or none is a usage error, and other bytes after the row make it `rejected`. It read the first row and ignored the rest ([how](../docs/guides/migrating-from-1.x.md#a-one-row-preview-takes-exactly-one-row)).
 - `(*Schema).Rows` returns no per-value documents unless you ask: the default was all of them. Pass `WithDocFlags(DocAll)` ([how](../docs/guides/migrating-from-1.x.md#rows-returns-no-per-value-documents-unless-you-ask)).
 - `BatchResult.Spans` is `[]*Span`, and the entry of a row that was not exported is nil (a skipped row, or one a filter cut). It was `[]Span` with an entry of offset 0 and length 0. **This compiles without a change and panics on a nil entry** ([how](../docs/guides/migrating-from-1.x.md#a-row-that-was-not-exported-has-no-span)).
 - The settings a table was compiled with reach only the reading of an INSERT's body. Its expressions and limits take their settings from the call, the server profile or `setup`, as on a server (#632, [how](../docs/guides/migrating-from-1.x.md#a-tables-settings-no-longer-reach-the-inserts-expressions)).
 - Over a body the server would refuse, `FilterResult.Outcome` is the refusal and every verdict is `d`. It was `ok`, with a verdict for each good row ([how](../docs/guides/migrating-from-1.x.md#a-filter-gives-no-verdict-over-a-body-the-server-would-refuse)).
-- `CompileFilter` is an `*UnsupportedError` when the table's settings, the server profile or the `setup` defaults carry a setting that a filter does not honor, `final` for example. The setting was ignored. `SchemaDescription.FilterDeclinedSettings` lists them (#588, [how](../docs/guides/migrating-from-1.x.md#more-is-declined-when-you-compile)).
-- A table whose expression needs a server, such as a `DEFAULT` that calls `dictGet`, is declined when it is compiled.
+- `CompileFilter` is an `*UnsupportedError` when the table's settings, the server profile or the `setup` defaults carry a setting that a filter does not honor, `final` and `enable_analyzer` for example, for most of them even at the default value. The setting was ignored. `SchemaDescription.FilterDeclinedSettings` lists them (#588, [how](../docs/guides/migrating-from-1.x.md#more-is-declined-when-you-compile)).
+  <!-- TODO(2.0.0): measure this again when a library is published in which a filter ignores the table settings that a server's `SELECT` would not see. -->
+- Declined when the table is compiled: a `DEFAULT` that needs a server (`dictGet`, `joinGet`, `file`, `getMacro` and others), a type that needs a setting you did not give (`LowCardinality(UInt8)` needs `allow_suspicious_low_cardinality_types`), and an `ATTACH TABLE` statement without the `load` posture.
+- A call setting that changes how the server parses the INSERT statement (`dialect`, `implicit_select=1`, a small `max_query_size` or `max_parser_depth`) makes the answer `unsupported`. It was ignored ([how](../docs/guides/migrating-from-1.x.md#more-is-declined-on-a-call)).
+- A declined row, batch or verdict has the code `CodeDeclined` (-2). It was 0 in many cases, so a test for `!= 0` now also finds a decline.
 - `RowResult.UnsupportedSettings` → removed: `BatchResult` and `FilterResult` have the list, and the row has a `Reason` ([how](../docs/guides/migrating-from-1.x.md#a-row-result-has-no-list-of-unsupported-settings)).
 - The setting `chtypes_default_eval_wall_nanos` → `chtypes_default_eval_cpu_nanos`, which counts CPU time. The old name is refused ([how](../docs/guides/migrating-from-1.x.md#the-default-time-budget-has-a-new-name)).
 - A registry that answers `410 Gone` is `CHTYPES_SOURCE_RETIRED` (`ErrSourceRetired`, exit status 10), never retried. It was `CHTYPES_SOURCE_UNREACHABLE` (#571).
@@ -176,14 +185,16 @@ Everything that changed since 1.1.0. This SDK speaks ABI generation 2 and loads 
 - `Format.CHName()` → `Format.ChName()` (#500).
 - `WithRowFilter` returns a `RowFilterOption`, which `Rows` and `Insert` both take. Only code that names its type is affected.
 
+<!-- TODO(2.0.0): when each merges, add its line: An option name that the binding sets itself is a usage error. `row_positions` is a public option. A registry base with a user name or a password in it is refused, and a download token goes over plain `http` only to loopback. -->
+
 ### Added
 
 - `(*Schema).Insert` and `InsertResult`: one whole INSERT, run block by block as a server runs it, with its output and no per-row documents.
 - `(*Library).NewServer`, `ServerProfile` and the compile option `OnServer`: a server's time zone, settings and macros, given once (#419).
 - Every call that can run long has a variant that takes a `context.Context`: `RowContext`, `RowsContext`, `InsertContext`, `ParseBlockContext`, `(*Filter).RowsContext` and `CompileTableContext`. A canceled call returns a `*CanceledError`, and `errors.Is(err, context.Canceled)` holds.
 - `WithMemoryLimit`: a memory bound for one call.
-- `WithInsertableColumns`, `WithColumnDefaults`, `WithVerdictBasis` and `WithDeferDefaults`: what the client may insert, values for omitted columns, which values a verdict reads, and who evaluates the defaults.
-- `CallError.Reason`, and `Reason`, `RefusedAt` and `RefusedRow` on the results: a fixed id for every decline, and where it happened (an insert result has no refused row; its message names it). A declined row, batch or verdict has the code `CodeDeclined` (-2).
+- `WithInsertableColumns`, `WithColumnDefaults` and `WithDeferDefaults`: what the client may insert, values for omitted columns, and who evaluates the defaults.
+- `CallError.Reason`, and `Reason`, `RefusedAt` and `RefusedRow` on the results: a fixed id for every decline, and where it happened (an insert result has no refused row; its message names it).
 - `Value.NullInput`, `Value.Poison` and `Value.DupDropped`.
 - A filter takes settings of its own. Before, every one but `session_timezone` was declined. One it cannot honor gives every row `d`, and the result names it.
 - A Go string that is not valid UTF-8 is accepted as a settings value or a query-parameter value.
@@ -200,7 +211,7 @@ Everything that changed since 1.1.0. This SDK speaks ABI generation 2 and loads 
 
 ### Security
 
-- `github.com/klauspost/compress` is at v1.20.3, past GO-2026-6865 (a panic on some compressed input).
+- `github.com/klauspost/compress` is at v1.20.5, past GO-2026-6865 (a panic on some compressed input).
 
 ## [1.1.0] — 2026-10-06
 
