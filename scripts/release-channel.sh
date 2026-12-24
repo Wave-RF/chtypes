@@ -155,7 +155,10 @@ channel_select() {
       # The platforms this channel has builds for AT THIS TREE'S FINGERPRINT,
       # so a change that moves the fingerprint looks at this line too. Linux
       # is always here; darwin-arm64 is here only while macOS builds are.
-      # v1-cache-interop reads it and holds it against the registry both ways
+      # Publish macOS builds for the two newest lines together, then add the
+      # name: with one line only, v1-cache-interop (darwin-arm64) is red with
+      # either list.
+      # That job reads this line and holds it against the registry both ways
       # (scripts/fetch-v1/interop_platform.py). It isn't what a release ships:
       # docs/support-v2.md says that.
       PLATFORMS="linux-amd64 linux-arm64 darwin-arm64"
