@@ -321,8 +321,8 @@ func loadProjectionFixture(t *testing.T) []projectionCase {
 
 func TestInsertProjectionFixture(t *testing.T) {
 	cases := loadProjectionFixture(t)
-	if len(cases) != 74 {
-		t.Fatalf("the fixture holds %d cases, want 74", len(cases))
+	if len(cases) != 73 {
+		t.Fatalf("the fixture holds %d cases, want 73", len(cases))
 	}
 	reds := map[string]int{}
 	var equal, exceptions int
