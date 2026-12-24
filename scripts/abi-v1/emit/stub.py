@@ -1707,6 +1707,58 @@ def _value_flags(model, fn) -> list[str]:
     return _canned_docs(model, fn, "CHS_STUB_VALUE_FLAGS", "VALUE_FLAGS_DOCS")
 
 
+def _unknown_decline_ids(model, fn) -> list[str]:
+    """Generation 2, a decline id no catalog lists: under
+    CHS_STUB_UNKNOWN_DECLINE_IDS (variant "unknown-decline-ids") a call that may
+    return CHS_DECLINED declines when its first text holds
+    _stubshared.UNKNOWN_DECLINE_KEY, and a call whose output is a document of a
+    kind in _stubshared.UNKNOWN_DECLINE_DOCS answers that document. Emitted
+    after the input checks and the status injection."""
+    if model.abi < 2:
+        return []
+    import json
+
+    macro = "#if defined(CHS_STUB_UNKNOWN_DECLINE_IDS)"
+    first_bytes = next((p for p in fn.params if p.kind == "bytes_in"), None)
+    lines = []
+    if first_bytes is not None and "CHS_DECLINED" in fn.may_return:
+        key, reason = _stubshared.UNKNOWN_DECLINE_KEY, _stubshared.UNKNOWN_DECLINE_CALL
+        msg = _stubshared.unknown_decline_message(reason)
+        b, k = first_bytes.name, len(key)
+        lines += [
+            macro,
+            f"    for (size_t i = 0; {b} != NULL && i + {k} <= {b}_len; i++) {{",
+            f"        if (memcmp({b} + i, {_c_str(key)}, {k}) != 0) continue;",
+            f"        chs_error *e = chs_stub_make_error(CHS_DECLINED, 0, \"\", 0, {_c_str(msg)}, {len(msg)});",
+            "        if (e != NULL) {",
+            f"            e->reason = (char *) malloc({len(reason)});",
+            f"            memcpy(e->reason, {_c_str(reason)}, {len(reason)});",
+            f"            e->reason_len = {len(reason)};",
+            "        }",
+            "        chs_stub_set_err(err, e);",
+            "        return CHS_DECLINED;",
+            "    }",
+            "#endif",
+        ]
+    out, others = _doc_out(fn)
+    kind = None if out is None else out.content[len("document:") :]
+    doc = _stubshared.UNKNOWN_DECLINE_DOCS.get(kind)
+    if doc is not None:
+        problems = abimodel.validate(doc, model.documents[kind].schema)
+        if problems:
+            raise ValueError(f"UNKNOWN_DECLINE_DOCS[{kind!r}] fails documents.{kind}.schema: {problems}")
+        text = json.dumps(doc, separators=(",", ":"), ensure_ascii=True)
+        lines += [
+            macro,
+            "    {",
+            f"        static const char rule_doc[] = {_c_str(text)};",
+            *_answer_doc(out, others, "rule_doc"),
+            "    }",
+            "#endif",
+        ]
+    return lines
+
+
 def _filter_observable(model, fn) -> list[str]:
     """Generation 2, rule r7: under CHS_STUB_FILTER_OBSERVABLE (variant
     "filter-observable", see _stubshared.FILTER_OBSERVABLE_DOCS) a call that
@@ -1896,6 +1948,7 @@ def _gen_generic(model, fn) -> str:
     body += _filter_observable(model, fn)
     body += _null_input(model, fn)
     body += _value_flags(model, fn)
+    body += _unknown_decline_ids(model, fn)
     body += _fill_outputs(model, fn)
     err_param = next((p for p in fn.params if p.kind == "out_error"), None)
     if err_param is not None:
