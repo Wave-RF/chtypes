@@ -213,7 +213,7 @@ The changes since 1.1.0 that a program can notice. This SDK speaks ABI generatio
 - `sourceIsStored`, `reasonLossy` and `verdictAnswered` return `false` for an unknown value. They returned `undefined`.
 - `Reason.TtlExpired` and `Reason.TtlColumnExpired` → removed. A result describes what the INSERT writes, and no later merge (#809, [how](../docs/guides/migrating-from-1.x.md#results-describe-what-the-insert-writes)).
 - A `MATERIALIZED` column that only the server can compute, such as one made from `now()`, is not in `computed`: its entry in `columns` has the source `materialized_deferred` ([how](../docs/guides/migrating-from-1.x.md#results-describe-what-the-insert-writes)).
-- An entry that is not stored has an empty value, and `null` is false. It said that it was null.
+- An entry that is not stored has an empty value, and `null` is false. It said that it was null, or, for an `EPHEMERAL` column that the column list names, had the value.
 - A value that the body alone does not decide, such as a date without a year, has the source `input_substituted`. It was `input` ([how](../docs/guides/migrating-from-1.x.md#results-describe-what-the-insert-writes)).
 - Under a filter, `engineRows` and `partitionCount` speak of the kept rows only, and are absent when a row is not decided. They included the cut rows.
 
