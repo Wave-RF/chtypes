@@ -47,7 +47,7 @@ If you need to know whether the whole insert would succeed, views included, inse
 
 A batch result describes the part the `INSERT` writes. A later merge can merge that part with others under the engine's rules, and can delete rows or reset columns by the table's TTL, in the background or by `OPTIMIZE TABLE ... FINAL`, and the library does not report that: no member names the rows or the columns such a merge would change. A row whose TTL has already expired comes back exactly as the server's `INSERT` writes it, or with a named decline, never missing.
 
-**Workaround:** ask the server after the merge. This is not planned for 2.x.
+**Workaround:** ask the server after the merge. This is not planned for 2.x. <!-- no-way-round: only the server knows its later merges -->
 
 ## Declined by design
 
@@ -99,7 +99,7 @@ Each of these is `unsupported` — an `UnsupportedError`, `Error::Unsupported`, 
 
 ClickHouse's `best_effort` date parser accepts a date with no year, such as `28 Dec 10:00:00`. It then takes the year from the clock of the machine it runs on: this year if that date is today or earlier, else last year. "Today" is the date in the column's time zone, or in the session's if the column names none. A time with no date, such as `10:00:00`, is read as 1 January of this year. chtypes runs the same parser, so **its answer depends on the day you ask, and on the clock of the machine the library runs on.** On 24 December 2026, `20 Dec 10:00:00` is read as 2026 and `28 Dec 10:00:00` as 2025. Ask again on 28 December, and the second one is read as 2026.
 
-- **In a body.** A preview and the real INSERT can store different years when the date changes between them, or when the two machines disagree about the date. `date_time_input_format` is `best_effort` by default on `26.8` and `26.10`. On `26.3` the default refuses such a value (error 27 or 41, depending on the text), and `best_effort` has to be asked for.
+- **In a body.** A preview and the real INSERT can store different years when the date changes between them, or when the two machines disagree about the date. `date_time_input_format` is `best_effort` by default on `26.8` and `26.10`. On `26.3` the default refuses such a value (error 27 or 41, depending on the text), and `best_effort` has to be asked for. From 2.0.0 the result marks such a value: its source is `input_substituted`, and a filter that reads it gives `d`, with the reason `drawn-value`.
 - **In an expression.** The same holds for `parseDateTimeBestEffort('28 Dec')` in a `DEFAULT` or in a filter, and on `26.8` and `26.10` for `toDateTime('28 Dec 10:00:00')` and a `CAST` to `DateTime` too. It holds as well when the function reads the text from a column. A filter that calls `now()` or `today()` is declined. A filter that converts a date with no year in one of these ways is **not** declined, so its verdict can change from one day to the next.
 - **A pinned clock does not help.** `chtypes_now_epoch_nanos` pins `now()` and the other clock functions. It does not change the year chosen here.
 
@@ -334,14 +334,6 @@ Until then: <!-- way-round: drawn-value -->
 - or treat every row `chs_preview_insert` outputs for such a body as undecided: don't rely on its verdict when the filter reads a column the body omits and the server fills itself;
 - or supply the column's value in the body: a row that carries the value gets a verdict on that value. A `MATERIALIZED` column can't be given one.
 
-### `engine_rows` and `partition_count` count the rows a filter dropped
-
-**Wrong answer, through `chs_preview_batch` with a filter, on a table with a merging engine, a TTL or a partition key.** `engine_rows` is the rows the `INSERT` writes, and `partition_count` the number of partitions they span. When the filter drops rows, the library still computes both over the whole body. So `engine_rows` holds rows the filtered `INSERT` does not write, a merge in it can have used them, and `partition_count` can be too high.
-
-**Measured** by the artifact producer on `26.3`, `26.8` and `26.10` against each line's server: with no row dropped, `engine_rows` equals the server's new part in every case; with rows dropped, it is the whole body's. The producer reports the same of `partition_count`; that is not measured case by case yet.
-
-**Workaround:** with a filter attached, take the rows from the export, or from `chs_preview_insert`'s output, and not from `engine_rows`; count the partitions from the `partition_id` of the rows whose verdict is `t`.
-
 ### `chs_preview_insert` can accept a body whose `Nested` arrays differ in size
 
 **Over-accept, in build `20261109.134249`, through `chs_preview_insert` only.** In a table with a `Nested` column, every array of one row's nested structure must have the same length. A real server refuses an `INSERT` that breaks this. In this build, `chs_preview_insert` accepts such a body.
@@ -501,7 +493,7 @@ Until a row is fixed, don't take an accepted preview of a body that spans many p
 
 ### Under a filter, `engine_rows` and `partition_count` include rows the filter cut
 
-**Wrong counts and wrong stored rows in the result, in build `20261109.134249` and in the current code, when a call has a filter attached.** In the cases below the verdicts and the exported rows are right. But `engine_rows` (from `chs_preview_batch`) and `partition_count` (from `chs_preview_batch` and `chs_preview_insert`) are computed over every accepted row, and not only over the rows the filter keeps.
+**Wrong counts and wrong stored rows in the result, in build `20261109.134249` and in the current code, when a call has a filter attached.** In the cases below the verdicts and the exported rows are right. But `engine_rows` (from `chs_preview_batch`) and `partition_count` (from `chs_preview_batch` and `chs_preview_insert`) are computed over every accepted row, and not only over the rows the filter keeps. A merge in `engine_rows` can then have used a cut row. The interface of 2.0 says that both speak of the kept rows only.
 
 With `(g UInt32, v UInt32) … PARTITION BY g ORDER BY g`, the rows `(1, 5)`, `(1, 70)` and `(2, 80)`, and the filter `v < 60`:
 

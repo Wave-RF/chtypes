@@ -14,6 +14,7 @@ The shape of the API is the same: open a registry, ask it for a line, compile a 
 | [A filter gives no verdict over a body the server would refuse](#a-filter-gives-no-verdict-over-a-body-the-server-would-refuse) | yes | yes    | yes        | yes  | **silent**: `d` where there was `t`                                  |
 | [Opening an installed build asks the registry](#opening-an-installed-build-asks-the-registry)                                   | yes | yes    | yes        | yes  | **silent**: a slower open, or a warning                              |
 | [More is declined on a call](#more-is-declined-on-a-call)                                                                       | yes | yes    | yes        | yes  | **silent**: `unsupported` where there was an answer, and the code -2 |
+| [Results describe what the INSERT writes](#results-describe-what-the-insert-writes)                                             | yes | yes    | yes        | yes  | **silent**: a missing entry, another source, or other counts         |
 | [A row that was not exported has no span](#a-row-that-was-not-exported-has-no-span)                                             | yes | yes    | yes        | yes  | a compile error, or a run-time error                                 |
 | [A one-row preview takes exactly one row](#a-one-row-preview-takes-exactly-one-row)                                             | yes | yes    | yes        | yes  | a usage error, or `rejected`                                         |
 | [The package, the library and the lock](#the-package-the-library-and-the-lock)                                                  | yes | yes    | yes        | yes  | a missing artifact, a refused lock                                   |
@@ -546,6 +547,16 @@ match with_final.compile_filter("x = 1", &FilterOptions::default()) {
 - **Settings that change how the server parses the INSERT statement.** `dialect`, `implicit_select=1`, or a small `max_query_size` or `max_parser_depth`, given on a call, make the answer `unsupported`. 1.x ignored them. The defaults and larger limits are accepted.
 - **A declined row or batch has the code -2.** In 1.x the code was 0 in many cases, for a `DEFAULT currentUser()` for example. Test the outcome and not the code: `err_code != 0` is now also true for a decline.
 
+## Results describe what the INSERT writes
+
+A 2.0 result speaks only of what this INSERT stores, and it says so where the library has no value:
+
+- **A `MATERIALIZED` column that only the server can compute has no value.** One made from `now()` or `generateUUIDv4()`, for example, is no longer in `computed`. Its entry in the row's `columns` has the source `materialized_deferred`. So don't expect every `MATERIALIZED` column in `computed`.
+- **A column that is not stored no longer says that it is null.** Its value is empty, and `null` is false. Read whether the value is stored first: `IsStored` in Go, `is_stored` in Python and Rust, `isStored` in TypeScript.
+- **A value that the body alone does not decide has a source of its own**, `input_substituted`. A date written without a year is one: its year comes from the clock. The source was `input`. Insert the exported bytes and not the original body, and expect `d` from a filter that reads the value.
+- **Under a filter, `engine_rows` and `partition_count` speak only of the rows the filter keeps.** They included the rows it cut. Both are absent when a row is not decided.
+- **The reasons `ttl_expired` and `ttl_column_expired` are gone**, and so are their names: `ReasonTTLExpired` and `ReasonTTLColumnExpired` in Go, `TTL_EXPIRED` and `TTL_COLUMN_EXPIRED` in Python and Rust, `TtlExpired` and `TtlColumnExpired` in TypeScript. A later merge can still delete a row or reset a column by the table's TTL, and no result reports that ([`limitations.md`](../limitations.md#a-result-describes-what-the-insert-writes-not-what-a-later-merge-does)).
+
 ## A row result has no list of unsupported settings
 
 A setting the build cannot honor makes the whole call unsupported, so the list belonged to the call and not to a row. It is gone from the row result. The row's outcome is still `unsupported`, its message names the setting, and the new `reason` is a fixed id you can match on. For the names as a list, use `rows`: its batch result has one.
@@ -904,15 +915,12 @@ for t in &row.transformed {
 }
 ```
 
-<!-- TODO(2.0.0): when they merge, add a section on results that changed: the reasons `ttl_expired` and `ttl_column_expired` are gone, because the preview never reports a later merge; a `MATERIALIZED` column that reads a clock or a generator is no longer in `computed`, and its source is `materialized_deferred`; a column that is not stored no longer says it is null; under a filter, `engine_rows` and `partition_count` cover the kept rows only, and can be absent. -->
-
 ## What is new
 
 None of this needs a change in your code:
 
 - **`insert`** previews one whole INSERT as the server runs it, with no per-row documents ([`batches.md`](batches.md)).
 - **A server profile** describes one server's time zone and settings, and a table is compiled on it ([`settings.md`](settings.md)).
-  <!-- TODO(2.0.0): check that `macros` has left the server profile. -->
 - **Canceling a call**, and a **memory limit** for one.
 - **`reason`** on every decline: a fixed id beside the message.
 - **`fetch`** on a registry installs a build and opens nothing. `chtypes resolve` and `chtypes prune` are new commands ([`artifacts.md`](artifacts.md)).

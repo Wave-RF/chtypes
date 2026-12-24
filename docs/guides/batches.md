@@ -238,11 +238,11 @@ Validate with it at the gate, forward only the accepted rows, and the worker's I
 
 `rows` describes the parse. The storage layer can do more: the MergeTree insert-time merge collapses rows under a ReplacingMergeTree or a CollapsingMergeTree.
 
-When the result carries `engine_rows` (`EngineRows` in Go, `engineRows` in TypeScript), **it, not `rows`, is what the `INSERT` writes** (under a filter that drops rows, a library may still make it from the whole body: [known divergences](../limitations.md#known-divergences)).
+When the result carries `engine_rows` (`EngineRows` in Go, `engineRows` in TypeScript), **it, not `rows`, is what the `INSERT` writes**.
 
 The result describes the part the `INSERT` writes. A row whose TTL has already expired comes back exactly as the server's `INSERT` writes it, or with a named decline, never missing. A later merge can delete rows or reset columns by the table's TTL, and the library does not report that.
 
-`engine_rows` is what the table would hold only for a call with no filter. With a filter attached, `engine_rows` and `partition_count` also include the rows the filter cut, in the current builds ([`limitations.md`](../limitations.md#under-a-filter-engine_rows-and-partition_count-include-rows-the-filter-cut)).
+With a filter attached, `engine_rows` and `partition_count` speak of the rows the filter keeps. The current builds don't do that yet: they also include the rows the filter cut ([`limitations.md`](../limitations.md#under-a-filter-engine_rows-and-partition_count-include-rows-the-filter-cut)).
 
 ## Exporting the accepted rows as wire bytes
 
