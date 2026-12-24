@@ -119,10 +119,15 @@
           "type": "object",
           "description": "Ed25519 (RFC 8032) over the DSSE pre-authentication encoding.",
           "additionalProperties": false,
-          "required": ["public_key_bytes", "signature_bytes"],
+          "required": ["public_key_bytes", "signature_bytes", "refused_public_keys_hex"],
           "properties": {
             "public_key_bytes": {"type": "integer", "minimum": 1},
-            "signature_bytes": {"type": "integer", "minimum": 1}
+            "signature_bytes": {"type": "integer", "minimum": 1},
+            "refused_public_keys_hex": {
+              "type": "array",
+              "description": "The public keys no trust list may hold, alone or as the Ed25519 half of a composite key: every 32-byte encoding of a point of small order, as lowercase hex, sorted. Anyone can sign for one. 8 of the 14 are canonical and 6 are not. scripts/fetch-v1/gen-constants.py works the list out from the curve and refuses any other.",
+              "items": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+            }
           }
         },
         "MLDSA65-Ed25519-SHA512": {
@@ -158,13 +163,18 @@
             "mldsa_signature_bytes": {"type": "integer", "minimum": 1},
             "known_answer": {
               "type": "object",
-              "description": "One public key, message and signature that verify under this algorithm with these constants: RFC 10073's own test vector for it, under the empty context. The message stands where the DSSE pre-authentication encoding stands for an artifact. scripts/fetch-v1/gen-constants.py holds the three values to tests/fixtures/signature-v2/vectors/rfc10073-mldsa65-ed25519.json.",
+              "description": "One public key, message and signature that verify under this algorithm with these constants: RFC 10073's own test vector for it, under the empty context. The message stands where the DSSE pre-authentication encoding stands for an artifact. scripts/fetch-v1/gen-constants.py holds the public key, the message and the signature to tests/fixtures/signature-v2/vectors/rfc10073-mldsa65-ed25519.json.",
               "additionalProperties": false,
-              "required": ["public_key_hex", "message_hex", "signature_hex"],
+              "required": ["public_key_hex", "message_hex", "signature_hex", "high_s_hex"],
               "properties": {
                 "public_key_hex": {"type": "string", "pattern": "^([0-9a-f]{2})+$"},
                 "message_hex": {"type": "string", "pattern": "^([0-9a-f]{2})+$"},
-                "signature_hex": {"type": "string", "pattern": "^([0-9a-f]{2})+$"}
+                "signature_hex": {"type": "string", "pattern": "^([0-9a-f]{2})+$"},
+                "high_s_hex": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$",
+                  "description": "The signature's last 32 bytes, its Ed25519 half's S, plus the order of the Ed25519 group, little-endian. The signature with these bytes at its end must not verify."
+                }
               }
             }
           }
