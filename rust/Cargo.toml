@@ -53,6 +53,11 @@ libc = "0.2"
 # ed25519-dalek verifies the signed statements; verification only, so the
 # precomputed tables and zeroize are off.
 ed25519-dalek = { version = "3", default-features = false }
+# ml-dsa verifies the ML-DSA-65 half of the composite signature
+# (src/ocifetch/composite.rs); verification only, so key generation, PKCS#8 and
+# zeroize are off. An exact version: it is young and has had no independent
+# audit, so an update is a change of its own with the signature tests re-run.
+ml-dsa = { version = "=0.1.2", default-features = false, features = ["alloc"] }
 # ureq fetches over HTTPS (rustls + webpki roots, no OpenSSL), with the system
 # certificate store as a root-cert source on top. Its gzip feature is OFF on
 # purpose: a transparently un-gzipped body would hash differently from the

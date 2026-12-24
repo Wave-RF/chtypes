@@ -13,15 +13,21 @@ classifiers = [
     "Programming Language :: Python :: 3",
     "Topic :: Database",
 ]
-# Zero runtime dependencies was the rule through v0: the binding is stdlib
-# `ctypes` over the artifact's C ABI, so installing it needs no compiler, no
-# cffi build step and no wheel per Python version. v1's artifacts are zstd
-# (docs/guides/fetch-v1.md "Bytes"), and CPython's own `compression.zstd`
-# only exists from 3.14 (PEP 784); this binding's floor is 3.11, so 3.11-3.13
-# need a backport of the same stdlib-shaped API. 3.14+ needs nothing extra —
-# the marker below excludes it, so a 3.14 install still carries zero
-# dependencies. See README "Why ctypes".
-dependencies = ["backports.zstd>=1.7; python_version < '3.14'"]
+# The binding itself is stdlib `ctypes` over the artifact's C ABI, so installing
+# it needs no compiler, no cffi build step and no wheel per Python version. See
+# README "Why ctypes". Its dependencies are for the fetch layer:
+#  - v1's artifacts are zstd (docs/guides/fetch-v1.md "Bytes"), and CPython's own
+#    `compression.zstd` only exists from 3.14 (PEP 784); 3.11-3.13 need a backport
+#    of the same stdlib-shaped API.
+#  - cryptography is the ML-DSA-65 half of the composite signature check
+#    (_ocifetch/_composite.py), with published wheels for every platform the
+#    artifacts have. 48.0 is the first whose wheels have ML-DSA, and the wheels
+#    before 48.0.1 bundle an OpenSSL with a known high-severity advisory
+#    (GHSA-537c-gmf6-5ccf).
+dependencies = [
+    "backports.zstd>=1.7; python_version < '3.14'",
+    "cryptography>=48.0.1",
+]
 
 [project.urls]
 Homepage = "https://github.com/wave-rf/chtypes"

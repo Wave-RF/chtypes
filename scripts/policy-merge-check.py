@@ -980,12 +980,12 @@ def api_surface_job_problems(ci_text: str) -> list[str]:
 # above and nothing else.
 VERIFICATION_NEEDLES: dict[str, tuple[str, ...]] = {
     "*": (r"[\"'][0-9a-fA-F]{64}[\"']", r"[\"']CHTYPES_TRUSTED_KEYS[\"']", r"[\"']CHTYPES_ALLOW_UNSIGNED[\"']"),
-    "go": (r'"crypto/ed25519"', r'"crypto/sha256"', r"\bfileSHA256\(", r"\bverifyArtifactLibrary\(",
+    "go": (r'"crypto/ed25519"', r'"crypto/mldsa"', r'"crypto/sha256"', r"\bfileSHA256\(", r"\bverifyArtifactLibrary\(",
            r"\bcheckLibraryBytes\("),
-    "python": (r"\bimport hashlib\b", r"\bfrom hashlib import\b", r"\b_ed25519\b", r"\bverify_library\(",
-               r"\bcheck_library_bytes\("),
-    "ts": (r"['\"]node:crypto['\"]", r"\bverifyChecksum\(", r"\bcheckLibraryBytes\("),
-    "rust": (r"\bsha2::", r"\bed25519_dalek\b", r"\bsha256_file\(", r"\bsha256_hex\(", r"\bverify_signature\("),
+    "python": (r"\bimport hashlib\b", r"\bfrom hashlib import\b", r"\b_ed25519\b", r"\bcryptography\b",
+               r"\bverify_library\(", r"\bcheck_library_bytes\("),
+    "ts": (r"['\"]node:crypto['\"]", r"['\"]@noble/", r"\bverifyChecksum\(", r"\bcheckLibraryBytes\("),
+    "rust": (r"\bsha2::", r"\bed25519_dalek\b", r"\bml_dsa\b", r"\bsha256_file\(", r"\bsha256_hex\(", r"\bverify_signature\("),
 }
 _COMMENT_PREFIXES = {"python": ("#",), "go": ("//", "/*", "*"), "ts": ("//", "/*", "*"), "rust": ("//", "/*", "*")}
 
@@ -2798,6 +2798,12 @@ def selftest() -> int:
         failures.append(f"carve_out_problems: refused a tree that matches the carve-out: {carve_out_problems(tree)}")
     if not carve_out_problems({**tree, "go/chtypes/sneaky.go": 'import "crypto/sha256"'}):
         failures.append("carve_out_problems: a sha256 import in an uncovered Go file was not caught")
+    for path, text in (("go/chtypes/sneaky.go", 'import "crypto/mldsa"'),
+                       ("python/src/chtypes/sneaky.py", "from cryptography.hazmat.primitives.asymmetric import mldsa"),
+                       ("ts/src/sneaky.ts", "import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';"),
+                       ("rust/src/sneaky.rs", "use ml_dsa::MlDsa65;")):
+        if not carve_out_problems({**tree, path: text}):
+            failures.append(f"carve_out_problems: an ML-DSA library in the uncovered {path} was not caught")
     if not carve_out_problems({**tree, "ts/src/keys.ts": f"const K = '{'ab' * 32}';"}):
         failures.append("carve_out_problems: a 64-hex key literal in an uncovered TS file was not caught")
     if carve_out_problems({**tree, "go/chtypes/doc.go": '// we import "crypto/sha256" elsewhere'}):
