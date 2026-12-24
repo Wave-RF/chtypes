@@ -87,11 +87,12 @@ func revocationPredicateFor(art PlatformArtifact, adv fixtureAdvisory) map[strin
 // revocationPredicateFor gives. The zero value (key unset) is the verified one.
 type revocationVariant struct {
 	key           *SigningKey
-	predicateType string                 // "" is the revocation predicateType
-	subjectHex    string                 // "" is art's layer digest
-	mutate        func(p map[string]any) // nil changes nothing
-	rawBundle     []byte                 // non-nil replaces the whole bundle (malformed)
-	payload       []byte                 // non-nil is signed in place of the statement (malformed)
+	sign          func(message []byte) []byte // non-nil replaces the key's signature
+	predicateType string                      // "" is the revocation predicateType
+	subjectHex    string                      // "" is art's layer digest
+	mutate        func(p map[string]any)      // nil changes nothing
+	rawBundle     []byte                      // non-nil replaces the whole bundle (malformed)
+	payload       []byte                      // non-nil is signed in place of the statement (malformed)
 }
 
 // attachRevocation signs a revocation of art and registers it as a referrer
@@ -124,6 +125,9 @@ func attachRevocation(tree *Tree, art PlatformArtifact, adv fixtureAdvisory, v r
 	default:
 		statement := buildStatement(libraryNameFor(art.PlatformKey)+"-"+art.PlatformKey+".tar.zst", subject, predicateType, pred)
 		bundle = signBundle(key.KeyID, key.Private, statement)
+		if v.sign != nil {
+			bundle = bundleSignedBy(v.sign, statement)
+		}
 	}
 	bundleDesc := tree.PutBlob(C.MediaTypes.Bundle, bundle)
 	referrerDesc := buildReferrerManifest(tree, art.ManifestDesc, C.MediaTypes.RevocationArtifactType, bundleDesc)

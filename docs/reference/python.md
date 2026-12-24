@@ -4,7 +4,7 @@
 import chtypes
 ```
 
-Package `chtypes`: pure Python over stdlib `ctypes`, no compiler and no build step. The one runtime dependency is a zstd decompressor for the artifact layer: the standard library's own on Python 3.14 and later, the `backports.zstd` package before that. Every public symbol is in `chtypes.__all__`, and the package ships `py.typed`.
+Package `chtypes`: pure Python over stdlib `ctypes`, no compiler and no build step. Its runtime dependencies are `cryptography` 48.0.1 or later, for the composite (post-quantum) signature check, which no channel uses yet, and a zstd decompressor for the artifact layer: the standard library's own on Python 3.14 and later, the `backports.zstd` package before that. Every public symbol is in `chtypes.__all__`, and the package ships `py.typed`.
 
 This page lists what the Python binding ships and how each name is spelled. The contract (what each operation does, the documents it decodes, the error table, the thread-safety rules) is [`bindings-v1.md`](bindings-v1.md), and this page does not restate it; the fetch wire contract is [`fetch-v1.md`](../guides/fetch-v1.md) and the C layer is [`abi-v1.md`](abi-v1.md). The names follow `bindings-v1.md` §1 mechanically: Python `snake_case`.
 

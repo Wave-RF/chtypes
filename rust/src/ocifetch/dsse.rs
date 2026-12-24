@@ -67,7 +67,26 @@ fn hex32(s: &str) -> Result<[u8; 32]> {
         out[i] = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16)
             .map_err(|e| Error::InvalidInput(format!("key hex {s:?}: {e}")))?;
     }
+    if small_order_key(&out) {
+        return Err(Error::InvalidInput(format!(
+            "key hex {s:?} is an ed25519 public key of small order: anyone can sign for it"
+        )));
+    }
     Ok(out)
+}
+
+/// Whether the Ed25519 key that ends a raw public key, a whole Ed25519 key or a
+/// composite one, names a point of small order. Anyone can sign for such a key,
+/// so no trust list may hold one.
+pub fn small_order_key(public_key: &[u8]) -> bool {
+    let at = public_key
+        .len()
+        .saturating_sub(constants::ED25519_PUBLIC_KEY_BYTES);
+    let hex: String = public_key[at..]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    constants::ED25519_REFUSED_PUBLIC_KEYS_HEX.contains(&hex.as_str())
 }
 
 /// A Sigstore bundle v0.3, reduced to the key-based shape layout-v2 §4.2

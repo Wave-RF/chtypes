@@ -36,7 +36,8 @@ func repoRoot() string {
 
 // fixturesRelPath is the corpus this run generates: tests/fixtures/fetch-v1
 // (the v1 contract's, ABI 1) or, under --abi 2, tests/fixtures/fetch-v2 (the
-// same cases signed for the production generation-2 channel).
+// same cases signed for the production generation-2 channel, with that
+// channel's algorithm: corpusAlgorithm in composite.go).
 var fixturesRelPath = "tests/fixtures/fetch-v1"
 
 // The generation a corpus speaks. The v1 corpus: ABI 1 predicates and locks,
@@ -101,6 +102,7 @@ func main() {
 
 	if selftest {
 		runSelftest(root)
+		selftestComposite(root)
 		fmt.Println("genfixtures --selftest: OK")
 		return
 	}

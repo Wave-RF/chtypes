@@ -162,6 +162,7 @@ In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. 
 ### Security
 
 - `github.com/klauspost/compress` is bumped from v1.20.1 to v1.20.3, past GO-2026-6865 (a panic on two-block frames), which govulncheck reports as reachable through the decoder's pooled buffers. The binding's own code is unchanged.
+- A trust list (`FetchOptions.TrustedKeys`, `CHTYPES_TRUSTED_KEYS`) cannot hold an Ed25519 public key of small order: where a list is honored, such a key is an error before any request. Anyone can make a signature that verifies under such a key. All 14 encodings are refused. The release and dev keys are not among them.
 
 ## [2.0.0]
 

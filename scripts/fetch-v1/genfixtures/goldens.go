@@ -34,6 +34,8 @@ type GoldensSpec struct {
 	// CorruptSignature flips a bit of the bundle's signature, so it verifies
 	// under no trusted key.
 	CorruptSignature bool
+	// Sign, when set, replaces the test key's signature of the message.
+	Sign func(message []byte) []byte
 	// SecondBundle attaches a second, differently hinted bundle of the same
 	// statement (the same document signed twice, never a different one).
 	SecondBundle bool
@@ -63,9 +65,12 @@ func attachGoldensSpec(tree *Tree, subjectManifestDesc Descriptor, spec GoldensS
 	}
 	statement := buildStatement("goldens-"+spec.Seed+".json", digestHexPart(contentDesc.Digest), spec.PredicateType, predicate)
 	var bundle []byte
-	if spec.CorruptSignature {
+	switch {
+	case spec.Sign != nil:
+		bundle = bundleSignedBy(spec.Sign, statement)
+	case spec.CorruptSignature:
 		bundle = signBundleCorruptSignature(testKey.KeyID, testKey.Private, statement)
-	} else {
+	default:
 		bundle = signBundle(testKey.KeyID, testKey.Private, statement)
 	}
 	if spec.Unsigned {
