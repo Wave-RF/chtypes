@@ -88,12 +88,10 @@
         "FilterOutcome.of",
         "Verdict.of",
         "DefaultKind.of",
-        "MergeReason.of",
         "DeclinedTier.of",
         "DeclinedLayer.of",
         "RefusalSite.of",
-        "Posture.of",
-        "DefaultSupport.of"
+        "Posture.of"
       ],
       "reason": "Generated from the description by scripts/abi-v1/gen.py: each string vocabulary's decoder from a document's text, with the description's fallback. The decoders use it; §3 names the vocabularies and their facts, not their decoders."
     },
@@ -209,13 +207,11 @@
         "Verdict.as_str",
         "Verdict.as_char",
         "DefaultKind.as_str",
-        "MergeReason.as_str",
         "DeclinedTier.as_str",
         "DeclinedLayer.as_str",
         "DiscoverQueryParam.as_str",
         "RefusalSite.as_str",
-        "Posture.as_str",
-        "DefaultSupport.as_str"
+        "Posture.as_str"
       ],
       "reason": "A string vocabulary's document spelling. Rust's vocabularies are enums, so the text is a method, where Python's StrEnum member and TypeScript's const-object value are the string itself and Go's type is a string. Generated from the description by scripts/abi-v1/gen.py."
     },
@@ -455,13 +451,11 @@
         "FilterOutcome.Known",
         "Verdict.Known",
         "DefaultKind.Known",
-        "MergeReason.Known",
         "DeclinedTier.Known",
         "DeclinedLayer.Known",
         "DiscoverQueryParam.Known",
         "RefusalSite.Known",
-        "Posture.Known",
-        "DefaultSupport.Known"
+        "Posture.Known"
       ],
       "issue": 511,
       "reason": "The ABI v2 dev binding's rule r3 (spec/abi-v2/docs.md): every vocabulary has an unknown(n) member, an unlisted value kept per field, which Go spells as the raw value plus Known() false. docs/reference/bindings-v1.md is the 1.x surface and names none of them; the v2 surface document lands with the other three dev bindings (public issue #511), and this entry goes with it."
@@ -478,14 +472,12 @@
         "FilterOutcome.known",
         "Verdict.known",
         "DefaultKind.known",
-        "MergeReason.known",
         "DeclinedTier.known",
         "DeclinedLayer.known",
         "DiscoverQueryParam.known",
         "DiscoverQueryParam.of",
         "RefusalSite.known",
-        "Posture.known",
-        "DefaultSupport.known"
+        "Posture.known"
       ],
       "issue": 511,
       "reason": "The ABI v2 dev binding's rule r3 (spec/abi-v2/docs.md), as Python spells it: an unlisted value of an enum class is that class's unknown(n) member (`Outcome(\"x\")`, named `unknown(x)`), and every vocabulary gains `known`, False for exactly that member (a property on the enum classes, a function on the plain-string Reason and Source); DiscoverQueryParam has `of`, as the other document vocabularies have (their own entry). docs/reference/bindings-v1.md is the 1.x surface and names neither; the v2 surface document lands with the other dev bindings (public issue #511), and this entry goes with it."
@@ -503,13 +495,11 @@
         "filterOutcomeKnown",
         "verdictKnown",
         "defaultKindKnown",
-        "mergeReasonKnown",
         "declinedTierKnown",
         "declinedLayerKnown",
         "discoverQueryParamKnown",
         "refusalSiteKnown",
         "postureKnown",
-        "defaultSupportKnown",
         "Unknown"
       ],
       "issue": 511,
@@ -553,9 +543,6 @@
         "DefaultKind.Unknown",
         "DefaultKind.from_wire",
         "DefaultKind.is_known",
-        "MergeReason.Unknown",
-        "MergeReason.from_wire",
-        "MergeReason.is_known",
         "DeclinedTier.Unknown",
         "DeclinedTier.from_wire",
         "DeclinedTier.is_known",
@@ -578,10 +565,7 @@
         "RefusalSite.is_known",
         "Posture.Unknown",
         "Posture.from_wire",
-        "Posture.is_known",
-        "DefaultSupport.Unknown",
-        "DefaultSupport.from_wire",
-        "DefaultSupport.is_known"
+        "Posture.is_known"
       ],
       "issue": 511,
       "reason": "The ABI v2 dev binding's rule r3 (spec/abi-v2/docs.md): every vocabulary has an explicit unknown(n) member, an unlisted value kept per field, which Rust spells as an Unknown variant carrying the raw value, with is_known() false and from_wire/from_code to read one; the call status, the transform reasons and the value sources gain types of their own (Status, Reason, Source; the 1.x status, reason and source modules stay beside them). DiscoverQueryParam.ch_type is the description's ch_type fact of the discovery query's parameters, which Rust alone exposes; the v2 surface document settles it. Refusal.dev_message is rule r6's exact fingerprint message. docs/reference/bindings-v1.md is the 1.x surface and names none of them; the v2 surface document lands with the other dev bindings (public issue #511), and this entry goes with it."

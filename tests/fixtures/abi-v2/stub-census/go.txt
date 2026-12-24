@@ -34,7 +34,7 @@ github.com/wave-rf/chtypes/go/v2/chtypes TestDeclinedExportPayloadIsAbsent
 github.com/wave-rf/chtypes/go/v2/chtypes TestDeclinedExportPayloadIsAbsent/decodeBatch
 github.com/wave-rf/chtypes/go/v2/chtypes TestDeclinedExportPayloadIsAbsent/decodeBatchGeneric
 github.com/wave-rf/chtypes/go/v2/chtypes TestDecodeBatch
-github.com/wave-rf/chtypes/go/v2/chtypes TestDecodeBatchAtMerge
+github.com/wave-rf/chtypes/go/v2/chtypes TestDecodeBatchUnsupportedSettings
 github.com/wave-rf/chtypes/go/v2/chtypes TestDecodeBatchBigIntegerAsString
 github.com/wave-rf/chtypes/go/v2/chtypes TestDecodeBatchConcurrent
 github.com/wave-rf/chtypes/go/v2/chtypes TestDecodeBatchEquivalence

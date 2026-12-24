@@ -344,7 +344,7 @@ public-api.test.ts :: the public API over the stub library treats a document tha
 reader-rules.test.ts :: r2: unknown members are ignored at every level (stub r2-unknown-members) build_info, live_handles and error_code_table decode around their unknown members
 reader-rules.test.ts :: r2: unknown members are ignored at every level (stub r2-unknown-members) schema_description, row, batch, filter_result and discovery decode around their unknown members
 reader-rules.test.ts :: r3: an unlisted value is kept as its unknown(n), for that field alone (stub r3-unknown-values) a call status outside the closed set is unknown(n), and the call still fails as an internal error naming it
-reader-rules.test.ts :: r3: an unlisted value is kept as its unknown(n), for that field alone (stub r3-unknown-values) the batch: its outcome, a row outcome, a column source, a transform reason, a reason it does not read, an at_merge reason, and the framing container
+reader-rules.test.ts :: r3: an unlisted value is kept as its unknown(n), for that field alone (stub r3-unknown-values) the batch: its outcome, a row outcome, a column source, a transform reason, and the framing container
 reader-rules.test.ts :: r3: an unlisted value is kept as its unknown(n), for that field alone (stub r3-unknown-values) the controls: the clean documents decode with every value listed
 reader-rules.test.ts :: r3: an unlisted value is kept as its unknown(n), for that field alone (stub r3-unknown-values) the filter result: its outcome and a verdict character
 reader-rules.test.ts :: r3: an unlisted value is kept as its unknown(n), for that field alone (stub r3-unknown-values) the row: outcome, a column source, a transform reason and the verdict

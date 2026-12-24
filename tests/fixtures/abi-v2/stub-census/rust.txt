@@ -34,7 +34,7 @@ lib cancel_stub_tests::one_token_across_concurrent_calls_cancels_every_one
 lib cancel_stub_tests::racing_cancels_and_returns_never_fire_a_freed_token
 lib decode::tests::a_batch_carries_its_own_unsupported_settings
 lib decode::tests::a_batch_carries_its_payload_spans_and_counts
-lib decode::tests::a_batch_decodes_at_merge_one_to_one
+lib decode::tests::a_schema_description_carries_posture_and_b64_server_settings
 lib decode::tests::a_data_derived_string_surfaces_either_spelling_as_bytes
 lib decode::tests::a_declined_exports_payload_is_absent_whatever_the_buffer
 lib decode::tests::a_discovery_document_carries_its_columns_and_the_joined_sql
@@ -44,13 +44,10 @@ lib decode::tests::a_malformed_filter_declined_settings_is_internal
 lib decode::tests::a_name_arrives_as_bytes_whether_plain_or_base64
 lib decode::tests::a_name_with_both_spellings_or_neither_is_internal
 lib decode::tests::a_refusal_carries_its_site_row_and_reason
-lib decode::tests::a_schema_description_carries_posture_support_reads_and_b64_server_settings
 lib decode::tests::a_schema_description_reads_the_default_kind_vocabulary
 lib decode::tests::a_schema_description_reads_the_server_and_replicated_members
 lib decode::tests::a_transform_reads_its_lossy_fact_from_the_vocabulary
 lib decode::tests::a_wrong_json_type_names_the_document_and_the_key
-lib decode::tests::absent_at_merge_and_unsupported_settings_are_empty
-lib decode::tests::an_at_merge_that_breaks_its_schema_is_internal
 lib decode::tests::an_insert_result_reads_rows_undecided_reasons_one_to_one
 lib decode::tests::an_insert_whose_where_threw_is_refused_at_where
 lib decode::tests::an_unknown_outcome_is_its_unknown_and_unknown_keys_are_ignored
