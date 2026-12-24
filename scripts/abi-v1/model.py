@@ -100,6 +100,10 @@ class Spec:
         return f"{self.dir}/conditions.json"
 
     @property
+    def presence_read_json(self) -> str:
+        return f"{self.dir}/presence-read.json"
+
+    @property
     def v0_json(self) -> str:
         return f"{self.dir}/v0-symbols.json"
 

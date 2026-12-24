@@ -72,6 +72,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -295,7 +296,54 @@ def check(root: Path, major: int = 1) -> list[str]:
         problems += needle_problems(root, want)
     except abimodel.ModelError as e:
         problems += e.problems
-    return problems
+    return problems + unread_prose(root, model)
+
+
+def prose_sentences(model: abimodel.Model) -> dict[str, tuple[str, str, dict]]:
+    """Every sentence of docs.md that says something about a document's member."""
+    schemas = {n: d.schema for n, d in model.documents.items() if d.schema is not None}
+    prose = {"Preamble": model.docs.preamble, "Rules": model.docs.rules, **model.docs.sections}
+    inputs = {n: d.schema for n, d in model.inputs.items()}
+    return conds.sentences(schemas, inputs, model.conditions, prose)
+
+
+def _start(section: str, sentence: str) -> str:
+    return f"{section}: {textwrap.shorten(sentence, 80, placeholder='')}"
+
+
+def unread_prose(root: Path, model: abimodel.Model) -> list[str]:
+    """The sentences nobody has compared with the tables (conditions.py)."""
+    if model.conditions is None:
+        return []
+    path = model.spec.presence_read_json
+    try:
+        read = json.loads((root / path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        return [f"{path}: unreadable ({e})"]
+    now = prose_sentences(model)
+    out = [
+        f"{path}: a sentence about {', '.join(f'`{m}`' for m in about) or 'presence'} is new, or it or the tables "
+        f"changed; compare it with them (gen.py --major {model.major} --read-prose): {_start(section, sentence)}"
+        for digest, (section, sentence, about) in now.items()
+        if read.get(digest) != _start(section, sentence)
+    ]
+    return out + [f"{path}: {d} is no sentence of {model.spec.docs_md} any more: {read[d]}" for d in read if d not in now]
+
+
+def read_prose(root: Path, major: int) -> None:
+    """Print each unread sentence with what the tables say, and record it."""
+    model = abimodel.load(root, major)
+    path = root / model.spec.presence_read_json
+    read = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    now = prose_sentences(model)
+    for digest, (section, sentence, about) in now.items():
+        if digest not in read:
+            print(f"[{section}] {sentence}")
+            for member, says in about.items():
+                for fact, places in says.items():
+                    print(f"    `{member}` {fact} ({', '.join(places)})")
+    text = json.dumps({d: _start(sec, sen) for d, (sec, sen, _) in now.items()}, indent=2, ensure_ascii=False)
+    path.write_text(text + "\n", encoding="utf-8")
 
 
 def write(root: Path, major: int = 1) -> list[str]:
@@ -1083,7 +1131,7 @@ def _selftest_v2() -> list[str]:
             "(r1) the positive control: a function not marked growable takes a document of fixed purpose",
             fixed_purpose,
             None,
-            (("--major", "2", "--write"), ("--major", "2", "--check")),
+            (("--major", "2", "--read-prose"), ("--major", "2", "--write"), ("--major", "2", "--check")),
         )
 
         def orphan(w: Path) -> None:
@@ -1123,7 +1171,7 @@ def _selftest_v2() -> list[str]:
             "checks, beside a growable one that takes exactly one",
             not_growable_takes_none,
             None,
-            (("--major", "2", "--write"), ("--major", "2", "--check")),
+            (("--major", "2", "--read-prose"), ("--major", "2", "--write"), ("--major", "2", "--check")),
         )
 
         # (r2) no result schema closes an object.
@@ -1309,6 +1357,44 @@ def _selftest_v2() -> list[str]:
                 lambda w: _edit(w / docs, "`outcome` is a `row_outcome` value", "`outcome` is always present, a `row_outcome` value"),
                 "say here only what it means",
             ),
+            *(
+                (
+                    f"a sentence on presence that nobody read: {claim!r} in {section or 'the Preamble'}",
+                    lambda w, claim=claim, section=section: _edit(
+                        w / docs, f"### {section}\n\n" if section else "## Preamble\n\n",
+                        (f"### {section}\n\n" if section else "## Preamble\n\n") + claim + " ",
+                    ),
+                    "compare it with them",
+                )
+                for section, claim in (
+                    ("document:batch", "`rows_cut` is there on every batch."),
+                    ("document:batch", "Every batch has `rows_cut`."),
+                    ("document:batch", "`rows_cut` is always written."),
+                    ("document:batch", "`rows_cut` is required."),
+                    ("document:batch", "`rows_cut` is in every document."),
+                    ("document:batch", "A batch without a filter has no `rows_cut`."),
+                    ("document:batch", "`rows_cut` is missing only without a filter."),
+                    ("document:batch", "A reader can count on `rows_cut`."),
+                    ("chs_preview_batch", "The batch document's `rows_cut` is always present."),
+                    ("refusal_site", "`refused_row` is always present."),
+                    ("input:insert_options", "`cancel` is always present."),
+                    ("input:insert_options", "Every options document has `cancel`."),
+                    ("", "`rows_cut` is always present in a batch."),
+                )
+            ),
+            (
+                "a condition changed under a sentence that names its member",
+                in_cond(
+                    lambda d: d["conditions"]["partitions_counted"].update(text="the library counted the partitions")
+                ),
+                "a sentence about `partition_count`",
+            ),
+            (
+                "a read sentence that is gone",
+                lambda w: _json_edit(w / v2.presence_read_json, lambda d: d.update({"0" * 16: "document:batch: gone"})),
+                "is no sentence of",
+            ),
+            ("no presence-read.json", lambda w: (w / v2.presence_read_json).unlink(), "presence-read.json: unreadable"),
             (
                 "a changed condition whose tables were not regenerated",
                 in_cond(lambda d: d["conditions"]["wire"].update(text="the format is a text one")),
@@ -1360,6 +1446,7 @@ def _selftest_v2() -> list[str]:
         work = Path(tmp) / "reworded"
         shutil.copytree(pristine, work)
         reword(work)
+        _run(work, "--major", "2", "--read-prose")
         rc, log = _run(work, "--major", "2", "--write")
         if rc or before not in log or "the format is a text one" not in (work / "docs/reference/abi-v2.md").read_text(encoding="utf-8"):
             fails.append(f"a reworded condition did not reach the tables, or moved the fingerprint:\n{log}")
@@ -1660,6 +1747,11 @@ def main(argv: list[str]) -> int:
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--write", action="store_true", help="regenerate every output")
     mode.add_argument("--check", action="store_true", help="fail on any drift (CI)")
+    mode.add_argument(
+        "--read-prose",
+        action="store_true",
+        help="print each sentence about a document's member that is new or whose tables changed, with what the tables say, and record it as read",
+    )
     mode.add_argument("--fingerprint", action="store_true", help="print CHS_ABI_FINGERPRINT")
     mode.add_argument(
         "--extract-v0",
@@ -1701,6 +1793,16 @@ def main(argv: list[str]) -> int:
         return 0
     if args.extract_v0:
         extract_v0(ROOT, major)
+        return 0
+    if args.read_prose:
+        if major == 1:
+            ap.error("--read-prose needs --major 2: generation 1 has no tables of presence")
+        try:
+            read_prose(ROOT, major)
+        except abimodel.ModelError as e:
+            for p in e.problems:
+                print(f"gen.py --read-prose: {p}", file=sys.stderr)
+            return 1
         return 0
     if args.fingerprint:
         try:

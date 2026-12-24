@@ -34,13 +34,20 @@ library to the conditions of its own release, so for a member that is already
 there a later edit in one generation may not change an `iff`, widen an `only_if`
 or turn a `call` into an `iff`. A new member moves the fingerprint (rule r9).
 
-gen.py writes these facts as tables and refuses a claim of presence in the prose
-of docs.md, so the text and the schema cannot differ. conditions.json is outside
-the fingerprint; `required` and the types are inside it.
+gen.py writes these facts as tables and refuses a claim of presence in a
+document's own prose. No pattern finds every wording of such a claim, so
+presence-read.json holds a digest of each sentence of docs.md that names a
+member of a document or an input document, together with what the tables say of that member. A new or
+changed sentence, and a changed table, fail until somebody has compared the two:
+`gen.py --major 2 --read-prose` prints each with its members' facts and records
+it. conditions.json and presence-read.json are outside the fingerprint;
+`required` and the types are inside it.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from typing import Any
 
@@ -335,4 +342,48 @@ def violations(document: dict, doc: str, schema: dict, facts: dict, *, enforced:
                         walk(props[m], v, f"{path}.{m}" if path else m, f"{at}.{m}")
 
     walk(schema, document, "", "$")
+    return out
+
+
+def _says(schemas: dict[str, dict], inputs: dict[str, dict], facts: dict) -> dict[str, dict[str, list[str]]]:
+    """member -> what the tables say of it -> the places where they say it. An
+    input document has no table: its schema says what a caller must give."""
+    out: dict[str, dict[str, list[str]]] = {}
+    for doc, schema in schemas.items():
+        for path, obj in objects(schema):
+            always, sometimes = split(obj)
+            presence, nulls = _entry(facts, doc, path)
+            for m in always + sometimes:
+                cid = presence.get(m)
+                lines = ["always there" if cid is None else _when(facts, cid)]
+                lines += [f"{k.removeprefix(m)} null {_when(facts, c)}".strip() for k, c in nulls.items() if k in (m, m + "[]")]
+                out.setdefault(m, {}).setdefault("; ".join(lines), []).append(f"{doc} {path}".strip())
+    for doc, schema in inputs.items():
+        for path, obj in objects(schema):
+            for members, must in zip(split(obj), ("required", "optional")):
+                for m in members:
+                    out.setdefault(m, {}).setdefault(must, []).append(f"input:{doc} {path}".strip())
+    return out
+
+
+def _when(facts: dict, cid: str) -> str:
+    c = facts["conditions"][cid]
+    return f"{_LEAD[next(k for k in KINDS if k in c)]} {c['text']}"
+
+
+def sentences(
+    schemas: dict[str, dict], inputs: dict[str, dict], facts: dict, prose: dict[str, str]
+) -> dict[str, tuple[str, str, dict]]:
+    """digest -> (section, sentence, {member: what the tables say}), for every
+    sentence that names a member of a document or claims presence outright."""
+    says, out = _says(schemas, inputs, facts), {}
+    for section, text in prose.items():
+        for line in text.splitlines():
+            for sentence in re.split(r"(?<=[.;:]) +", line.strip()):
+                names = set(re.findall(r"`([a-z0-9_]+)(?:\[\])?`", sentence))
+                names |= {n.removesuffix("_b64") for n in names}
+                about = {n: says[n] for n in sorted(names & set(says))}
+                if about or _CLAIM.search(sentence):
+                    raw = json.dumps([section, sentence, about], ensure_ascii=False).encode()
+                    out[hashlib.sha256(raw).hexdigest()[:16]] = (section, sentence, about)
     return out
