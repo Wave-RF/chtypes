@@ -14,9 +14,14 @@ change that starts answering it turns the case red and the page gets updated.
 
 The library comes from the artifact cache (`chtypes fetch <line>` first). The
 runner creates and drops the table `t` in the database `chtypes_ways` of each
-server. A line with no server, or no library, is SKIPPED aloud; a run in which
-no case ran at all fails. --zoneinfo DIR is the server image's
-/usr/share/zoneinfo, for the cases that need it.
+server, and refuses a server whose version is not the line it was given as.
+--zoneinfo DIR is the server image's /usr/share/zoneinfo, for the cases that
+need it. A line with no server or no library, and a case with no zoneinfo, is
+SKIPPED aloud and fails the run, unless --partial says a part is what was asked
+for; a run in which no case ran at all fails either way.
+
+Public CI has no server and runs no case. Run every case again, on all the
+lines, for each new library build.
 """
 
 import argparse
@@ -40,6 +45,16 @@ class Skip(Exception):
     pass
 
 
+class WrongServer(Exception):
+    pass
+
+
+def must_serve(line, version):
+    """`version` is what the server at this line's URL says it is."""
+    if not str(version).startswith(line + "."):
+        raise WrongServer(f"the server given for {line} says it is {version}")
+
+
 class Env:
     """One line's server and library."""
 
@@ -51,6 +66,7 @@ class Env:
             self.library = chtypes.Registry(autofetch=False).for_version(line)
         except chtypes.ArtifactMissingError as e:
             raise Skip(f"no library for {line}: {e}") from None
+        must_serve(line, self.sql("SELECT version()"))
         self._post(f"CREATE DATABASE IF NOT EXISTS {DB}", b"", {}, database="default")
 
     def _post(self, sql, data, settings, database=DB):
@@ -458,7 +474,7 @@ def check(case, line, seen):
     return bad
 
 
-def run(cases, lines, open_env, kinds, say=print):
+def run(cases, lines, open_env, kinds, say=print, partial=False):
     """Run every case on every line. Returns the process exit status."""
     ran = failed = skipped = 0
     for line in lines:
@@ -468,6 +484,10 @@ def run(cases, lines, open_env, kinds, say=print):
         except Skip as why:
             say(f"SKIP: {line}: {why} — {len(mine)} case(s) NOT run")
             skipped += len(mine)
+            continue
+        except WrongServer as why:
+            say(f"FAIL: {line}: {why} — {len(mine)} case(s) NOT run")
+            failed += len(mine)
             continue
         for case in mine:
             if case.get("needs") == "zoneinfo" and not env.zoneinfo:
@@ -489,10 +509,15 @@ def run(cases, lines, open_env, kinds, say=print):
                 for sentence in bad:
                     say(f"      {sentence}")
     say(f"workarounds: {ran} ran, {failed} failed, {skipped} skipped")
+    if failed:
+        return 1
     if not ran:
         say("workarounds: no case ran, and a zero run is a failure")
         return 3
-    return 1 if failed else 0
+    if skipped and not partial:
+        say("workarounds: part of the cases did not run; --partial asks for that")
+        return 4
+    return 0
 
 
 def selftest():
@@ -501,21 +526,37 @@ def selftest():
 
     good = {"id": "a", "kind": "k", "seen": {"server": "t", "library": "t"},
             "expect": {"server": "t", "library": "t"}, "same": [["server", "library"]]}
+    def only_26_3(line):
+        if line != "26.3":
+            raise Skip("no server given")
+
+    def other_version(line):
+        must_serve(line, "26.8.1.1")
+
+    def its_version(line):
+        must_serve(line, line + ".60.2")
+
+    one, two = ["26.3"], ["26.3", "26.8"]
     plants = [
-        ("a right case passes", [good], lambda line: None, 0),
-        ("a wrong expected answer is caught", [{**good, "expect": {"server": "f", "library": "t"}}], lambda line: None, 1),
+        ("a right case passes", [good], its_version, one, False, 0),
+        ("a wrong expected answer is caught", [{**good, "expect": {"server": "f", "library": "t"}}], its_version, one, False, 1),
         ("a broken claim is caught", [{**good, "seen": {"server": "t", "library": "f"},
-                                       "expect": {"server": "t", "library": "f"}}], lambda line: None, 1),
-        ("an unrecorded answer is caught", [{**good, "seen": {**good["seen"], "extra": 1}}], lambda line: None, 1),
-        ("a missing answer is caught", [{**good, "seen": {"server": "t"}}], lambda line: None, 1),
-        ("no server is a skip and a zero run", [good], _no_server, 3),
-        ("no case is a zero run", [], lambda line: None, 3),
+                                       "expect": {"server": "t", "library": "f"}}], its_version, one, False, 1),
+        ("an unrecorded answer is caught", [{**good, "seen": {**good["seen"], "extra": 1}}], its_version, one, False, 1),
+        ("a missing answer is caught", [{**good, "seen": {"server": "t"}}], its_version, one, False, 1),
+        ("a server of another version is refused", [good], other_version, one, False, 1),
+        ("and refused in a partial run too", [good], other_version, one, True, 1),
+        ("a partial run nobody asked for fails", [good], only_26_3, two, False, 4),
+        ("a partial run asked for passes", [good], only_26_3, two, True, 0),
+        ("no server is a skip and a zero run", [good], _no_server, one, False, 3),
+        ("a zero run fails though a part was asked for", [good], _no_server, one, True, 3),
+        ("no case is a zero run", [], its_version, one, False, 3),
     ]
     wrong = 0
-    for name, cases, open_env, want in plants:
+    for name, cases, open_env, lines, partial, want in plants:
         said = []
-        got = run(cases, ["26.3"], open_env, {"k": kind}, say=said.append)
-        ok = got == want and (want != 3 or not cases or any(s.startswith("SKIP:") for s in said))
+        got = run(cases, lines, open_env, {"k": kind}, say=said.append, partial=partial)
+        ok = got == want and (want not in (3, 4) or not cases or any(s.startswith("SKIP:") for s in said))
         wrong += not ok
         print(f"{'ok' if ok else 'FAILED'}: {name} (exit {got}, wanted {want})")
     print(f"selftest: {len(plants)} plants, {wrong} wrong")
@@ -532,6 +573,7 @@ def main():
     ap.add_argument("--server", action="append", default=[], metavar="LINE=URL")
     ap.add_argument("--zoneinfo", metavar="DIR")
     ap.add_argument("--only", metavar="SUBSTRING")
+    ap.add_argument("--partial", action="store_true", help="a run that skips some cases may still pass")
     args = ap.parse_args()
     if args.selftest:
         return selftest()
@@ -552,7 +594,7 @@ def main():
             open_env.setup = True
         return Env(line, servers[line], args.zoneinfo)
 
-    return run(cases, data["lines"], open_env, KINDS)
+    return run(cases, data["lines"], open_env, KINDS, partial=args.partial)
 
 
 if __name__ == "__main__":

@@ -25,6 +25,10 @@ This repository is public, and two more jobs block on that being true. `scripts/
 
 Run any of these locally with the same command CI uses; each job's step name in `.github/workflows/ci.yml` names the exact invocation.
 
+## Ways round a limit
+
+A way round that `docs/limitations.md` prints is advice a reader follows without checking it, so each one is a case in `docs/workarounds.json`. `scripts/check-workarounds.py`, which CI runs, holds the page and the cases together. CI has no server, so it runs none of them: run `scripts/run-workarounds.py` against a server of each line again for every new library build (its `--help` says how).
+
 ## Changing a public name
 
 `docs/reference/bindings-v1.md` is the one list of every binding's public names, and CI's `parity-surface` job (`scripts/parity-surface.py`, public issue #436) holds all four bindings to it. The job reads the doc's tables (§2's operations and call options, §3's types, objects and vocabularies, §4's errors, §5's documents) and each binding's real exported surface, read by the same pinned tools as `api-surface`. It fails on three things:

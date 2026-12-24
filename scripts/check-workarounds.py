@@ -34,7 +34,8 @@ MARKER = re.compile(r"<!--\s*(way-round|cases|no-way-round):\s*(.*?)\s*-->")
 # The words this page has used to say what to do instead.
 ADVICE = re.compile(
     r"workaround|until then|what to do|way round|\binstead\b|\bwrite\b|\bexport\b|\bname the\b|\bpass (?:it|the)\b"
-    r"|preview such|\bcompile (?:the|such)\b|send only|safe forms|forms that answer|\buse (?:the|a)\b|\btreat\b",
+    r"|preview such|\bcompile (?:the|such)\b|send only|safe forms|forms that answer|\buse (?:the|a)\b|\btreat\b"
+    r"|\brefuse it yourself\b|\bprefer\b|\breplace it\b|\bto avoid\b|\bset `",
     re.IGNORECASE,
 )
 SPAN = re.compile(r"`([^`]+)`")
@@ -95,6 +96,11 @@ def check(page, doc, known_kinds):
             faults.append(f"case {c.get('id')}: the runner has no kind {c.get('kind')!r}")
         if not c.get("expect"):
             faults.append(f"case {c.get('id')}: expects nothing")
+        unknown = set(c.get("lines", [])) - set(doc.get("lines", []))
+        if unknown:
+            faults.append(f"case {c.get('id')}: runs on a line the file does not list: {sorted(unknown)}")
+        if "rewrite" in c and not c.get("same"):
+            faults.append(f"case {c.get('id')}: has a rewrite and claims nothing of it in `same`")
         if not c.get("quotes"):
             faults.append(f"case {c.get('id')}: quotes nothing from the page")
 
@@ -148,6 +154,9 @@ def selftest():
         ("a printed statement nothing runs", page.replace("instead.", "instead of `q = 1`."), good, "no case runs or quotes"),
         ("a kind the runner lacks", page, [{**case, "kind": "z"}, other], "no kind"),
         ("two cases of one name", page, [case, {**other, "id": "one"}], "two cases"),
+        ("a line the file does not list", page, [{**case, "lines": ["9.9"]}, other], "does not list"),
+        ("a rewrite that claims nothing", page, [{**case, "rewrite": "f(x)"}, other], "claims nothing"),
+        ("advice in other words", page + "\nIf you need this, refuse it yourself.\n", good, "has no comment"),
         ("an empty case file", "## T\n", [], "holds no case"),
     )
     wrong = 0
