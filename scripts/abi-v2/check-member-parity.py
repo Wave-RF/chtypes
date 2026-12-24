@@ -115,6 +115,7 @@ class Page:
 
     functions: set[str] = field(default_factory=set)
     symbols: set[str] = field(default_factory=set)  # every code span of a §2 or §3 table
+    wildcards: list[tuple[str, set[str]]] = field(default_factory=list)  # `CHS_DOC_*` -> its row's code spans
     vocabularies: dict[str, str] = field(default_factory=dict)  # vocabulary -> its row's text
     options: dict[str, set[str]] = field(default_factory=dict)  # input -> its members
     roots: dict[str, str] = field(default_factory=dict)  # document -> result type
@@ -169,8 +170,9 @@ def read_page(text: str) -> Page:
             first = b.header[0] if b.header else ""
             if b.h2.startswith(("2.", "3.")):
                 for row in b.rows:
-                    for cell in row:
-                        page.symbols.update(s for s, _, _ in PS.spans_of(cell))
+                    spans = {s for cell in row for s, _, _ in PS.spans_of(cell)}
+                    page.symbols |= spans
+                    page.wildcards += [(s[:-1], spans) for s in spans if re.fullmatch(r"CHS_\w+_\*", s)]
             if "C entry point" in b.header:
                 i = b.header.index("C entry point")
                 for row in b.rows:
@@ -281,14 +283,16 @@ def walk(abi: dict, page: Page):
         stack = [(doc, resolve(schema, defs), root)]
         while stack:
             at, obj, owner = stack.pop(0)
+            # A derived field of a member's own name carries it only when it is a
+            # fact of a vocabulary beside it, which the document repeats (`lossy`,
+            # of `reason`). Any other is a "from" cell that names no key.
+            facts = {f for s in members(obj).values() for f in abi["enums"].get(s.get("vocabulary", ""), {}).get("fields", {})}
             for key, sub in members(obj).items():
                 shape = resolve(sub, defs)
                 path = f"{at}.{key}"
                 base = key.removesuffix(B64)
                 fields = page.types.get(owner, {})
-                # A derived field of the member's own name (`lossy`) carries the
-                # fact the document repeats.
-                got = [f for f, wire in fields.items() if wire in (key, base) or (not wire and f == key)]
+                got = [f for f, wire in fields.items() if wire in (key, base) or (not wire and f == key in facts)]
                 yield path, doc, owner, key, got[0] if got else None
                 if got and members(shape) and not is_name(shape):
                     child = page.child.get((owner, got[0]))
@@ -311,7 +315,10 @@ def check(abi: dict, page: Page) -> tuple[list[str], dict[str, str]]:
         bad.append(f"function {f}: the page names it, the description does not define it")
 
     for c in abi["constants"]:
-        if any(c == s or (s.endswith("*") and c.startswith(s[:-1])) for s in page.symbols):
+        # `CHS_DOC_*` stands for a constant only where its row names the constant's
+        # public form too (`DocValues`), so a new flag is not waved through.
+        public = "".join(w.capitalize() for w in c.split("_")[1:])
+        if c in page.symbols or any(c.startswith(p) and public in row for p, row in page.wildcards):
             at[c] = "§2 or §3"
         else:
             bad.append(f"constant {c}: no §2 or §3 table names it")
@@ -390,8 +397,9 @@ def check(abi: dict, page: Page) -> tuple[list[str], dict[str, str]]:
 
 class Sampler:
     """A sample for a schema, each scalar unlike every other, so a field read
-    from the wrong key cannot match. Booleans have two values only, so an entry
-    list gets one more entry per boolean, true in that member alone."""
+    from the wrong key cannot match. Booleans have two values only: each is
+    sampled as both, and a list whose entries hold several gets one more entry
+    per boolean, true in that member alone."""
 
     def __init__(self, abi: dict, page: Page):
         self.abi, self.page, self.n = abi, page, 0
@@ -409,7 +417,7 @@ class Sampler:
         if isinstance(kind, list):
             kind = next(k for k in kind if k != "null")
         if kind == "boolean":
-            return True, True
+            return not raw, not raw
         if kind == "integer":
             return 100 + self.n, 100 + self.n
         if kind == "object":
@@ -472,6 +480,7 @@ class Sampler:
                 bools = [k for k, v in members(shape).items() if v.get("type") == "boolean"]
                 if len(bools) > 1:
                     pairs += [self.entry(child, shape, defs, only_bool=k, spin=2 + i) for i, k in enumerate(bools)]
+                pairs += [self.entry(child, shape, defs, spin=i) for i in self.other_facts(shape, len(pairs))]
                 nullable = any(s.get("type") == "null" for s in item.get("oneOf", ()))
                 wire, canon = [p[0] for p in pairs], [p[1] for p in pairs]
                 return (wire + [None], canon + [None]) if nullable else (wire, canon)
@@ -489,6 +498,21 @@ class Sampler:
             blob = base64.b64encode(b"\xff" + key.encode()).decode()
             w, c = {**w, "raw": {"b64": blob}}, {**c, "raw": {"b64": blob}}
         return w, c
+
+    def other_facts(self, shape: dict, n: int) -> list[int]:
+        """For each boolean fact of a vocabulary the entries carry, the `spin` of
+        a value whose fact is not the one the first `n` entries all have."""
+        out = []
+        for sub in members(shape).values():
+            vocab = self.abi["enums"].get(sub.get("vocabulary", ""), {})
+            for fact, kind in vocab.get("fields", {}).items():
+                if kind != "boolean":
+                    continue
+                by_value = {v["value"]: v[fact] for v in vocab["values"]}
+                each = [by_value[x] for x in sub["enum"] if x not in ("", None)]
+                sampled = {each[i % len(each)] for i in range(n)}
+                out += [each.index(b) for b in (False, True) if b in each and b not in sampled]
+        return out
 
     def facts(self, owner, obj, doc, want) -> None:
         """A derived field's value: the vocabulary's fact, from the description."""
@@ -668,6 +692,9 @@ def selftest() -> int:
     if objects < 15:
         failures.append(f"only {objects} document objects were planted in")
 
+    # A name a wildcard row covers by its prefix, and does not give.
+    expect("a new document flag", "constant CHS_DOC_PLANTED", planted(lambda a: a["constants"].update(CHS_DOC_PLANTED={"value": 9})))
+
     # A member removed from the description that the page still reads.
     expect("a removed function", "function chs_back_quote: the page names it",
            planted(lambda a: a["functions"].remove(next(f for f in a["functions"] if f["name"] == "chs_back_quote"))))
@@ -686,6 +713,8 @@ def selftest() -> int:
     # The page: a field no longer read, read from another key, an unlisted
     # member, a member listed as uncarried that is carried, one without a reason.
     expect("a field the page drops", "row.cols.null_input: no field of Value", text2=re.sub(r"`null_input` \(bool, .*?\), ", "", text, count=1))
+    expect("a cell that starts with prose", "insert_result.rows_undecided: no field of InsertResult",
+           text2=re.sub(r"(\| `rows_undecided` +\| )`rows_undecided`: ", r"\1", text, count=1))
     expect("a field read from another key", "row.cols.src: no field of Value", text2=text.replace("from `src`)", "from `source`)", 1))
     first = next(iter(read_page(text).uncarried))
     row = next(line for line in text.splitlines() if line.startswith("|") and f"`{first}`" in line)
@@ -703,10 +732,16 @@ def selftest() -> int:
     holes = copy.deepcopy(fixture)
     for d in holes["documents"]:
         d["want"][0].pop("name", None) if isinstance(d["want"], list) else d["want"].pop("rows_read", None)
-    if not fixture_gaps(holes):
+    if not any("no sample carries" in g for g in fixture_gaps(holes)):
         failures.append("a member no sample carries was not reported")
     else:
         fired += 1
+    for t, f in (("Transform", "lossy"), ("Header", "consumed"), ("Framing", "bom_skipped"), ("EngineCell", "null")):
+        always = json.loads(re.sub(rf'"{f}": false', f'"{f}": true', json.dumps(fixture)))
+        if f"every sample of {t}.{f} is true" not in fixture_gaps(always):
+            failures.append(f"{t}.{f} sampled as true only was not reported")
+        else:
+            fired += 1
     if render(fixture) == render(build_fixture(planted(lambda a: a["documents"]["filter_result"]["schema"]["properties"]
                                                        .update(rows_read={"type": "integer", "const": 7})), read_page(text))):
         failures.append("a changed description left the fixture unchanged")
@@ -722,11 +757,17 @@ def selftest() -> int:
 
 
 def fixture_gaps(fixture: dict) -> list[str]:
-    """A field read from a document key that no sample gives a value."""
+    """A field read from a document key that no sample gives a value, and a
+    boolean the samples give one value only: a decoder that always answers it
+    would pass."""
     got: dict[str, set[str]] = {}
+    booleans: dict[tuple[str, str], set[bool]] = {}
 
     def visit(t: str, want: dict) -> None:
         got.setdefault(t, set()).update(want)
+        for f, v in want.items():
+            if isinstance(v, bool):
+                booleans.setdefault((t, f), set()).add(v)
 
     page = read_page(DOC.read_text(encoding="utf-8"))
 
@@ -747,7 +788,7 @@ def fixture_gaps(fixture: dict) -> list[str]:
         for t, fs in fixture["types"].items()
         for f in fs
         if f["from"] and f["field"] not in got.get(t, set())
-    ]
+    ] + [f"every sample of {t}.{f} is {str(min(v)).lower()}" for (t, f), v in sorted(booleans.items()) if len(v) == 1]
 
 
 def main(argv: list[str]) -> int:
