@@ -197,8 +197,13 @@ The changes since 1.1.0 that a program can notice. This SDK speaks ABI generatio
 - `chtypes.errors.misuse` and `chtypes.errors.internal` → removed: catch `UsageError` and `InternalError` (#499).
 - The result classes have new fields. Code that builds one by hand, in a test for example, must name every field.
 - A setting's name that is not valid UTF-8 is a usage error.
+- `Reason.TTL_EXPIRED` and `Reason.TTL_COLUMN_EXPIRED` → removed. A result describes what the INSERT writes, and no later merge (#809, [how](../docs/guides/migrating-from-1.x.md#results-describe-what-the-insert-writes)).
+- A `MATERIALIZED` column that only the server can compute, such as one made from `now()`, is not in `computed`: its entry in `columns` has the source `materialized_deferred` ([how](../docs/guides/migrating-from-1.x.md#results-describe-what-the-insert-writes)).
+- An entry that is not stored has an empty value, and `null` is false. It said that it was null.
+- A value that the body alone does not decide, such as a date without a year, has the source `input_substituted`. It was `input` ([how](../docs/guides/migrating-from-1.x.md#results-describe-what-the-insert-writes)).
+- Under a filter, `engine_rows` and `partition_count` speak of the kept rows only, and are absent when a row is not decided. They included the cut rows.
 
-<!-- TODO(2.0.0): when each merges, add its line: A lock is read only with `--frozen`: a lock path alone, and `--offline` with `--lock`, are configuration errors. `CHTYPES_CPU_UNSUPPORTED`, exit status 12: the processor lacks an instruction the build needs. `CHTYPES_ALLOW_UNSUPPORTED_CPU=1` skips the check, and 2.0.0 makes none on macOS. With the check skipped, the process can stop with an illegal instruction, when the library loads or later, in a call. Under Added: the source value `materialized_deferred` and the reason `materialized-deferred-reader`, for a `MATERIALIZED` column that is not computed. Check that `macros` has left the server profile. An option name that the binding sets itself is a usage error. `row_positions` is a public option. A registry base with a user name or a password in it is refused, and a download token goes over plain `http` only to loopback. Under Breaking changes: the reasons `Reason.TTL_EXPIRED` and `Reason.TTL_COLUMN_EXPIRED` are gone, because the preview never reports a later merge. A `MATERIALIZED` column that reads a clock or a generator is no longer in `computed`: its source is `materialized_deferred`. A column that is not stored no longer says it is null. With `frozen`, opening a library answers only with the build the lock pins. Under a filter, `engine_rows` and `partition_count` cover the kept rows only, and can be absent. `CHTYPES_AUTOFETCH` counts only as exactly `1`; `true`, `yes` and `on` also worked. -->
+<!-- TODO(2.0.0): when each merges, add its line: A lock is read only with `--frozen`: a lock path alone, and `--offline` with `--lock`, are configuration errors. `CHTYPES_CPU_UNSUPPORTED`, exit status 12: the processor lacks an instruction the build needs. `CHTYPES_ALLOW_UNSUPPORTED_CPU=1` skips the check, and 2.0.0 makes none on macOS. With the check skipped, the process can stop with an illegal instruction, when the library loads or later, in a call. An option name that the binding sets itself is a usage error. `row_positions` is a public option. A registry base with a user name or a password in it is refused, and a download token goes over plain `http` only to loopback. Under Breaking changes: with `frozen`, opening a library answers only with the build the lock pins. `CHTYPES_AUTOFETCH` counts only as exactly `1`; `true`, `yes` and `on` also worked. -->
 
 ### Added
 
@@ -207,13 +212,14 @@ The changes since 1.1.0 that a program can notice. This SDK speaks ABI generatio
 - `CancelToken`, and `cancel=` on `row`, `rows`, `insert`, `parse_block`, `Filter.rows` and `compile_table`. A canceled call raises `CallCanceledError`.
 - `memory_limit_bytes=`: a memory bound for one call.
 - `insertable_columns=`, `column_defaults=` and `defer_defaults=`: what the client may insert, values for omitted columns, and who evaluates the defaults.
-- `CallError.reason`, and `reason`, `refused_at` and `refused_row` on the results: a fixed id for every decline, and where it happened (an insert result has no refused row; its message names it).
+- `CallError.reason`, and `reason`, `refused_at` and `refused_row` on the results: a fixed id for every decline, and where it happened (an insert result gives the refused row's place in the body, counted from 0).
 - `Value.null_input`, `Value.poison` and `Value.dup_dropped`.
 - A filter takes settings of its own. Before, every one but `session_timezone` was declined. One it cannot honor gives every row `d`, and the result names it.
 - A `str` that holds undecodable bytes (`surrogateescape`) is accepted as a settings value or a query-parameter value.
 - `Registry.fetch`: install a build and open nothing (#492). `cache_root` and `search_dirs`: where a lookup reads (#530).
 - `chtypes resolve` says which build a line resolves to on each platform (#493). `chtypes prune` removes builds that newer ones replace (#494).
 - The `Native` format can be exported, when the library's `capabilities` list it.
+- `Source.MATERIALIZED_DEFERRED` and `Source.INPUT_SUBSTITUTED`, and the reason `materialized-deferred-reader` for a filter that reads a column the library leaves to the server.
 
 ### Fixed
 
