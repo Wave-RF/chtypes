@@ -43,7 +43,7 @@ lib decode::tests::a_malformed_filter_declined_settings_is_internal
 lib decode::tests::a_name_arrives_as_bytes_whether_plain_or_base64
 lib decode::tests::a_name_with_both_spellings_or_neither_is_internal
 lib decode::tests::a_refusal_carries_its_site_row_and_reason
-lib decode::tests::a_schema_description_carries_posture_and_b64_server_settings
+lib decode::tests::a_schema_description_carries_posture_support_and_b64_server_settings
 lib decode::tests::a_schema_description_reads_the_default_kind_vocabulary
 lib decode::tests::a_schema_description_reads_the_server_and_replicated_members
 lib decode::tests::a_transform_reads_its_lossy_fact_from_the_vocabulary
