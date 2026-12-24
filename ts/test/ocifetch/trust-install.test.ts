@@ -482,6 +482,12 @@ describe('installs of one build at once', () => {
       if (left-- > 0) await replaceWith(bytes('theirs', { signedBy }));
     };
   };
+  const pinnedOr = async (pinned: boolean, options: FetchV1Options): Promise<FetchV1Options> => {
+    if (!pinned) return options;
+    const lockPath = path.join(tmp, 'chtypes.lock');
+    await pinBuild(lockPath);
+    return { ...options, frozen: true, lockPath };
+  };
   const contended = (): object => ({
     code: 'CHTYPES_CACHE_UNUSABLE',
     path: finalDir,
@@ -546,21 +552,22 @@ describe('installs of one build at once', () => {
     }
   });
 
-  it('are not "already installed" once they downloaded a layer, though a trusted copy is there when they go in again', async () => {
-    const theirs = bytes('theirs', { signedBy: trusted });
-    let installs = 0;
-    commitSeam.afterCommit = async () => {
-      installs += 1;
-      await replaceWith(installs === 1 ? bytes('theirs', { signedBy: unknown }) : theirs);
+  it.each([false, true])('are not "already installed" once they downloaded a layer, though a trusted copy is there when they go in again (pinned: %s)', async (pinned) => {
+    const options = await pinnedOr(pinned, from(signed, false));
+    contest(1);
+    commitSeam.beforeMoveAside = async () => {
+      commitSeam.beforeMoveAside = undefined;
+      await replaceWith(bytes('theirs', { signedBy: trusted }));
     };
-    const got = await ensure('26.8', from(signed, false));
+    const got = await ensure('26.8', options);
     expect({ library: (await readFile(got.libraryPath)).toString('utf8'), alreadyInstalled: got.alreadyInstalled }).toEqual({ library: 'theirs', alreadyInstalled: false });
     expect(signed.count(layer)).toBe(1);
   });
 
-  it('answer what is there when the call allows unsigned artifacts: with the warning, whatever it installed itself', async () => {
+  it.each([false, true])('answer what is there when the call allows unsigned artifacts: with the warning, whatever it installed itself (pinned: %s)', async (pinned) => {
+    const options = await pinnedOr(pinned, from(signed, true));
     contest(1);
-    const got = await ensure('26.8', from(signed, true));
+    const got = await ensure('26.8', options);
     expect({ signedBy: got.signedBy, warnings: got.warnings, bundle: got.digests.bundle }).toEqual({ signedBy: '', warnings: [A], bundle: '' });
     expect((await readFile(got.libraryPath)).toString('utf8')).toBe('theirs');
   });
