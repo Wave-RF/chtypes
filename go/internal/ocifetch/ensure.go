@@ -332,6 +332,9 @@ func hexToPublicKey(h string) (ed25519.PublicKey, error) {
 	if len(b) != ed25519.PublicKeySize {
 		return nil, fmt.Errorf("chtypes: %q is %d bytes, an ed25519 public key is %d", h, len(b), ed25519.PublicKeySize)
 	}
+	if smallOrderKey(b) {
+		return nil, fmt.Errorf("chtypes: %q is an ed25519 public key of small order: anyone can sign for it", h)
+	}
 	return ed25519.PublicKey(b), nil
 }
 

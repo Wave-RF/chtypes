@@ -293,7 +293,7 @@ Every one of the checks above runs **in this order**, and a failure at any step 
 
 <!-- BEGIN GENERATED: fetch-v1 constants -->
 
-Generated from `spec/fetch-v1/constants.json` (sha256:`f7ddb3507337ab60436210398ecc7c0eaf4d7eeaf2a104165466c4cf0e905cf1`) by `scripts/fetch-v1/gen-constants.py`; do not hand-edit between the markers. Covers this guide's §7 and §8, plus a quick reference for the media types, predicate types and default trust key introduced in earlier sections.
+Generated from `spec/fetch-v1/constants.json` (sha256:`5d325c371ea247a950850dd6668ebee56fb67dde22cea3db8a27c19e0c6b007e`) by `scripts/fetch-v1/gen-constants.py`; do not hand-edit between the markers. Covers this guide's §7 and §8, plus a quick reference for the media types, predicate types and default trust key introduced in earlier sections.
 
 ## Reference
 
@@ -330,6 +330,8 @@ Generated from `spec/fetch-v1/constants.json` (sha256:`f7ddb3507337ab60436210398
 | `MLDSA65-Ed25519-SHA512` | 1984             | 3373            |
 
 `MLDSA65-Ed25519-SHA512` is built from the prefix `CompositeAlgorithmSignatures2025`, the label `COMPSIG-MLDSA65-Ed25519-SHA512`, the pre-hash `sha512` and the context, which is empty. Its ML-DSA-65 part comes first: 1952 bytes of the public key and 3309 of the signature. Its known answer (`known_answer`) is a public key of 1984 bytes, a message of 44 and a signature of 3373, each equal to RFC 10073's own vector in `tests/fixtures/signature-v2/vectors/rfc10073-mldsa65-ed25519.json`.
+
+No trust list may hold an Ed25519 public key of small order, alone or as the Ed25519 half of a composite key: anyone can sign for one. The source lists the 14 encodings (`refused_public_keys_hex`), the non-canonical ones included.
 
 | default trust (release key)                                        | key id             |
 | ------------------------------------------------------------------ | ------------------ |
