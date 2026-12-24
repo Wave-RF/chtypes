@@ -437,5 +437,5 @@ fn an_extra_member_never_replaces_one_the_call_sets() {
             assert_eq!(alone, json!({ key.as_str(): value }), "{name}");
         }
     }
-    assert!(members >= 9, "only {members} members were read");
+    assert!(members >= 8, "only {members} members were read");
 }

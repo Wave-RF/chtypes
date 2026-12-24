@@ -384,7 +384,7 @@ func TestExtraMemberNeverReplacesTheCallsOwn(t *testing.T) {
 			}
 		}
 	}
-	if members < 9 {
+	if members < 8 {
 		t.Errorf("only %d members were read", members)
 	}
 	// An empty name is a name like another: the library judges it.

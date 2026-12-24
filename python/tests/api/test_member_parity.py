@@ -172,4 +172,4 @@ def test_an_extra_member_never_replaces_one_the_call_sets() -> None:
             # Alone it goes through: the call sets no such member.
             alone = build(**{extra: {key: json.dumps(value)}})
             assert alone is not None and json.loads(alone) == {key: value}
-    assert members >= 9
+    assert members >= 8

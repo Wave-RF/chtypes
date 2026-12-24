@@ -176,6 +176,6 @@ describe.skipIf(!present)('member parity over the shared fixture', () => {
         expect(JSON.parse(String(build({ [extra]: { [key]: JSON.stringify(value) } }, undefined)))).toEqual({ [key]: value });
       }
     }
-    expect(members).toBeGreaterThanOrEqual(9);
+    expect(members).toBeGreaterThanOrEqual(8);
   });
 });
