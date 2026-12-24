@@ -592,7 +592,7 @@ A schema's columns, in declared order, with each column's canonical type, its `d
 Two members report the server a schema was created on. A schema created with `server` NULL has neither, so its document is byte for byte what it was before servers existed.
 
 - `server`, on every schema created on a server, even one described by `{}`: `timezone` is the zone the schema's types bind (the profile's, or else the image zone, exactly as `chs_initialize` spelled it), so a reader never needs the image zone separately; `settings` is the server's settings as the profile gave them, `{}` when it gave none. These are the caller's own values given back, not data-derived, so the rule for byte strings in JSON does not apply to them: the zone is a plain string, and each settings value is a JSON string when its bytes are valid UTF-8 and otherwise the object form `{"b64": …}` (Input values), so a settings value takes the object form only when its bytes are not UTF-8. The member no longer carries `filter_declined_settings`: that list is the top-level one, below, over every layer.
-- `replicated`, on a schema created on a server whose engine is a Replicated one: `zookeeper_path` and `replica_name`, the path and the replica name ClickHouse's own `TableZnodeInfo` resolved, fully expanded. The database and table names expanded into them are DDL bytes, so both follow the rule for byte strings in JSON. A caller can compare them with the server's own `system.replicas`.
+- `replicated`, on a schema created on a server whose engine is a Replicated one and whose path the library resolved (under `posture` `load` it may not, `input:schema_options`): `zookeeper_path` and `replica_name`, the path and the replica name ClickHouse's own `TableZnodeInfo` resolved, fully expanded. The database and table names expanded into them are DDL bytes, so both follow the rule for byte strings in JSON. A caller can compare them with the server's own `system.replicas`.
 
 `filter_declined_settings` is required on every schema description, with or without a server: an array, `[]` when nothing is declined. It lists the settings the schema compiles under that this build's filters do not honor in a WHERE, over every layer known when `chs_schema_create` ran, and `chs_schema_create` computes it. The layers, lowest first, are the `declined_layer` values:
 
@@ -617,12 +617,12 @@ The list holds only the layers known at schema compile. A filter's own `settings
 
 The members of the document:
 
-| member                                | there                                                                              | checked |
-| ------------------------------------- | ---------------------------------------------------------------------------------- | ------- |
-| `columns`, `filter_declined_settings` | always                                                                             | yes     |
-| `server`                              | exactly when the schema was created on a server                                    | no      |
-| `replicated`                          | exactly when the schema was created on a server and its engine is a Replicated one | no      |
-| `posture`                             | exactly when the schema was compiled in a posture other than `create`              | no      |
+| member                                | there                                                                                                             | checked |
+| ------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ------- |
+| `columns`, `filter_declined_settings` | always                                                                                                            | yes     |
+| `server`                              | exactly when the schema was created on a server                                                                   | no      |
+| `replicated`                          | exactly when the schema was created on a server, its engine is a Replicated one and the library resolved its path | no      |
+| `posture`                             | exactly when the schema was compiled in a posture other than `create`                                             | no      |
 
 In `columns[]`:
 
