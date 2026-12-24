@@ -63,9 +63,8 @@ export interface CompileOptions {
   readonly sessionTimezone?: SettingValue | undefined;
   /**
    * Compile on this server (`Library.newServer`): the schema's home zone is the
-   * server's timezone, the server's settings layer under the schema's own, and a
-   * Replicated engine's ZooKeeper path and replica name expand the server's
-   * macros. A closed server is a `UsageError`, raised before any call; a server
+   * server's timezone, and the server's settings layer under the schema's own.
+   * A closed server is a `UsageError`, raised before any call; a server
    * from another library is that library's own refusal, also a `UsageError`.
    * Absent (or `undefined`) is no server: the schema is on the image's own server.
    */

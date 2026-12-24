@@ -145,25 +145,17 @@ export function validateDefaults(defaults: Settings): Readonly<Record<string, Wi
 /**
  * One ClickHouse server, as `chs_server_create` takes it (`input:server_profile`).
  * Every member is optional, and every value is passed through as given: the
- * library validates the zone with DateLUT, each setting with the server's own
- * SET check, and the macros with ClickHouse's own reader.
+ * library validates the zone with DateLUT, and each setting with the server's own
+ * SET check.
  */
 export interface ServerProfile {
   /** The server's zone, the one its `timezone()` returns. Absent or `''` omits it: the server does not describe it, and the image zone applies. */
   readonly timezone?: string | undefined;
   /** What the server's profile applies to every query. Absent omits it (no server settings layer); `{}` is sent as `{}`. A value that is not valid UTF-8 is a `Uint8Array`, sent in the `{"b64": ...}` form. */
   readonly settings?: Settings | undefined;
-  /**
-   * The server's `<macros>`, which a Replicated engine's ZooKeeper path and
-   * replica name expand. ABSENT is not `{}`: absent means the server's macros
-   * are UNKNOWN, and a schema whose engine reads one is declined; present, even
-   * `{}`, is the server's COMPLETE set. A macro's name and value are text: they
-   * have no byte form.
-   */
-  readonly macros?: Readonly<Record<string, string>> | undefined;
 }
 
-/** The profile document: an empty or absent zone, absent settings and absent macros are omitted; a present map is sent as given, `{}` when empty. */
+/** The profile document: an empty or absent zone and absent settings are omitted; present settings are sent as given, `{}` when empty. */
 export function encodeServerProfile(profile: ServerProfile): Buffer {
   const out: Record<string, unknown> = {};
   if (profile.timezone !== undefined && profile.timezone !== '') {
@@ -173,14 +165,6 @@ export function encodeServerProfile(profile: ServerProfile): Buffer {
   }
   if (profile.settings !== undefined) {
     out.settings = wireMap('settings', profile.settings);
-  }
-  if (profile.macros !== undefined) {
-    for (const [k, v] of Object.entries(profile.macros)) {
-      if (typeof v !== 'string') throw new TypeError(`chtypes: macros[${JSON.stringify(k)}] must be a string, got ${typeof v}`);
-      if (hasLoneSurrogate(k)) throw usageError(`macros: ${keyName(k)} is not valid UTF-8, and ${NON_UTF8_HINT}`);
-      if (hasLoneSurrogate(v)) throw usageError(`macros: the value for key ${JSON.stringify(k)} is not valid UTF-8, and ${NON_UTF8_HINT}`);
-    }
-    out.macros = { ...profile.macros };
   }
   return Buffer.from(JSON.stringify(out), 'utf8');
 }

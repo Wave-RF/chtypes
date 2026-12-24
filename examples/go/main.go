@@ -1469,8 +1469,8 @@ func section17(lib *chtypes.Library) {
 // ---------------------------------------------------------------------------
 // SECTION 18 — The server profile
 //
-// WHAT: describe one ClickHouse server (its timezone; its settings and macros
-// can be given too) with lib.NewServer, then compile a table ON it with
+// WHAT: describe one ClickHouse server (its timezone; its settings can be
+// given too) with lib.NewServer, then compile a table ON it with
 // chtypes.OnServer. The schema's home zone is the server's, as on the server.
 // WHY: the same table on a Tokyo server and a UTC server fills a timezone()
 // DEFAULT, and binds a zone-less DateTime, differently. Without a server the
@@ -1484,8 +1484,8 @@ func section18(lib *chtypes.Library) {
 	section(18, "The server profile")
 
 	// Every profile field is optional and passed through as given: the
-	// library validates the zone with DateLUT, the settings with the server's
-	// own SET check and the macros with ClickHouse's own reader.
+	// library validates the zone with DateLUT and the settings with the server's
+	// own SET check.
 	srv, err := lib.NewServer(chtypes.ServerProfile{Timezone: "Asia/Tokyo"})
 	if declined(err) {
 		kv("SKIPPED", "section 18: this build declines a server profile")

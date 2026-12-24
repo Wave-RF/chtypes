@@ -104,15 +104,7 @@ def test_a_non_utf8_value_travels_as_the_b64_object_form() -> None:
         ),
         # a surrogate that is not a surrogateescape byte has no bytes to carry
         (lambda: settings_json({"k": "\ud800"}), ("settings", 'the value for key "k"')),
-        # a macro (name or value) and a server timezone have no object form
-        (
-            lambda: server_profile_json(ServerProfile(macros={"m": _LONE})),
-            ("macros", 'the value for key "m"'),
-        ),
-        (
-            lambda: server_profile_json(ServerProfile(macros={_LONE: "v"})),
-            ("macros", 'the key "\\udcff"'),
-        ),
+        # a server timezone has no object form
         (lambda: server_profile_json(ServerProfile(timezone=_LONE)), ("timezone",)),
     ],
 )

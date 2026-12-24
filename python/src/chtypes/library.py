@@ -619,9 +619,8 @@ class Library:
         a compiled type always takes the image zone, never the profile's.
 
         `server` (from `new_server`) compiles the table on that server: the
-        schema's home zone is the server's timezone, the server's settings layer
-        under the schema's own, and a Replicated engine's ZooKeeper path and
-        replica name expand the server's macros. A closed server is a
+        schema's home zone is the server's timezone, and the server's settings
+        layer under the schema's own. A closed server is a
         `UsageError`, raised before any call; a server from another library is
         that library's own refusal, also a `UsageError`. `None` is no server: the
         schema is on the image's own server.

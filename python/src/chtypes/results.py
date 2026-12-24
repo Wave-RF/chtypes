@@ -102,7 +102,8 @@ class Value:
 class Transform:
     """One change the library made to a value. `reason` is a `transform_reason`
     spelling (`Reason` lists them); `lossy` is the description's fact for it;
-    `row` is the row's index in the body, 0 in a single-row result."""
+    `row` is the row's index in the body, in a `BatchResult`'s own list; 0 in a
+    `RowResult`'s, which is that row's."""
 
     column: bytes
     input: bytes
@@ -348,14 +349,11 @@ class SchemaServer:
     are the caller's own profile values given back, so they are plain text, not
     data-derived. `timezone` is the zone the schema's types bind: the profile's,
     or else the image zone. `settings` is the profile's settings (`{}` when it
-    gave none). `macros` is None exactly when the profile carried no macros
-    (unknown), and a mapping, even an empty one, when it did (the complete set). A
-    setting value that was not UTF-8 comes back as its bytes decoded with
+    gave none). A setting value that was not UTF-8 comes back as its bytes decoded with
     `surrogateescape`, the spelling that goes back in unchanged."""
 
     timezone: str
     settings: Mapping[str, str]
-    macros: Mapping[str, str] | None
 
 
 @dataclass(frozen=True, slots=True)

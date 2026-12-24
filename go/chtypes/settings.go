@@ -85,26 +85,6 @@ func checkUTF8Keys(what string, m map[string]string) error {
 	return usageError("%s: the key %s is not valid UTF-8, and %s", what, strconv.QuoteToASCII(bad[0]), nonUTF8Hint)
 }
 
-// checkUTF8Map refuses the first key or value (in sorted order) that is not
-// valid UTF-8, for an input with no object form for a value (a server's macros).
-func checkUTF8Map(what string, m map[string]string) error {
-	var bad []string
-	for k, v := range m {
-		if !utf8.ValidString(k) || !utf8.ValidString(v) {
-			bad = append(bad, k)
-		}
-	}
-	if len(bad) == 0 {
-		return nil
-	}
-	sort.Strings(bad)
-	k := bad[0]
-	if !utf8.ValidString(k) {
-		return usageError("%s: the key %s is not valid UTF-8, and %s", what, strconv.QuoteToASCII(k), nonUTF8Hint)
-	}
-	return usageError("%s: the value for key %s is not valid UTF-8, and %s", what, strconv.QuoteToASCII(k), nonUTF8Hint)
-}
-
 // jsonEncoder is a stock encoder with HTML escaping off, writing into its own
 // buffer, kept between calls so a call builds neither.
 type jsonEncoder struct {

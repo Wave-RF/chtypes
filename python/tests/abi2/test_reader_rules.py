@@ -146,7 +146,7 @@ def test_r3_unknown_values_are_kept(open_variant) -> None:
     assert reason == "x_future_reason" and not Reason.known(reason)
     assert r.transformed[0].lossy is Reason.lossy(Reason.VALUE_CHANGED)
 
-    r = row("row.verdict")
+    r = batch("batch.rows.verdict").rows[0]
     assert r.verdict == "x" and not r.verdict.known and r.verdict.answered is False
 
     b = batch("batch.outcome")

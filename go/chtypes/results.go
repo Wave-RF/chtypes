@@ -59,7 +59,8 @@ type Transform struct {
 	// lossy fact for it.
 	Reason Reason
 	Lossy  bool
-	// Row is the row's index in the body, 0 in a single-row result.
+	// Row is the row's index in the body, in a BatchResult's own Transformed
+	// list; 0 in a RowResult's, which is that row's.
 	Row int
 }
 
@@ -108,7 +109,7 @@ type RowResult struct {
 	Transformed   []Transform
 	UnknownFields []string
 	Computed      []Computed
-	// Verdict is present only with an attached filter.
+	// Verdict is present only on a batch's rows, with an attached filter.
 	Verdict     *Verdict
 	VerdictCode int32
 	// VerdictReason is the catalog id of a declined verdict (VerdictCode is
@@ -320,10 +321,6 @@ type SchemaServer struct {
 	// was not UTF-8 comes back as its bytes); the library reports {} (an empty
 	// map) when it gave none.
 	Settings map[string]string
-	// Macros is the server's macro set: nil exactly when the profile carried
-	// no macros (unknown), and non-nil, even empty, when it did (the complete
-	// set).
-	Macros map[string]string
 }
 
 // DeclinedSetting is one setting the schema compiles under that this build's

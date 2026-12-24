@@ -588,7 +588,7 @@ static void test_server_profile(lib_t *l) {
         {"length 0", "", CHS_OK, NULL},
         {"an empty object", " { } ", CHS_OK, NULL},
         {"every member, values holding quotes, braces and commas",
-         "{\"settings\":{\"a\":\"x\\\"},{y\",\"b\":\"[1,{\"},\"macros\":{\"shard\":\"01\"},\"timezone\":\"UTC\"}",
+         "{\"settings\":{\"a\":\"x\\\"},{y\",\"b\":\"[1,{\"},\"timezone\":\"UTC\"}",
          CHS_OK, NULL},
         {"an unknown key after the known ones", "{\"timezone\":\"UTC\", \"zz\" : 1}", CHS_INVALID_ARGUMENT,
          "profile: unknown key \"zz\" in the input document server_profile"},

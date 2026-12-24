@@ -122,7 +122,7 @@ export interface Transform {
   readonly reason: string;
   /** Whether this reason loses information: the description's own fact for it. */
   readonly lossy: boolean;
-  /** The row's index in the body; 0 in a single-row result. */
+  /** The row's index in the body, in a `BatchResult`'s own list; 0 in a `RowResult`'s, which is that row's. */
   readonly row: number;
 }
 
@@ -153,7 +153,7 @@ export interface RowResult {
   readonly transformed: readonly Transform[];
   readonly unknownFields: readonly Buffer[];
   readonly computed: readonly Computed[];
-  /** Present only with an attached filter. */
+  /** Present only on a batch's rows, with an attached filter. */
   readonly verdict: Verdict | undefined;
   readonly verdictCode: number;
   /** The catalog id of a declined verdict (`verdictCode` is -2), from `verdict_reason`; `undefined` when the document carries none. */
@@ -302,8 +302,6 @@ export interface SchemaServer {
   readonly timezone: string;
   /** The server's settings as the profile gave them; `{}` when it gave none. A value the document carries as `{"b64": ...}` (bytes that are not UTF-8) is a `Buffer` of those bytes; any other is its text. */
   readonly settings: Readonly<Record<string, string | Buffer>> | undefined;
-  /** The server's macro set: `undefined` exactly when the profile carried no macros (unknown); present, even `{}`, is the complete set. */
-  readonly macros: Readonly<Record<string, string>> | undefined;
 }
 
 /** What ClickHouse's own TableZnodeInfo resolved for a Replicated engine, fully expanded. Both expand DDL bytes, so both are bytes. */
@@ -748,7 +746,6 @@ export function decodeSchemaDescription(bytes: Uint8Array): SchemaDescription {
     server = {
       timezone: strOr(doc, so, 'timezone', ''),
       settings: byteValueMapOf(doc, so, 'settings', '$.server'),
-      macros: stringMapOf(doc, so, 'macros', '$.server'),
     };
   }
   let replicated: SchemaReplicated | undefined;
@@ -789,19 +786,6 @@ function declinedSettingsOf(doc: string, o: Obj): readonly DeclinedSetting[] {
       layer: declinedLayerOf(strOr(doc, eo, 'layer', '')),
     };
   });
-}
-
-/** An object whose values are plain JSON strings: `undefined` when absent, an object (even an empty one) when present, so absent and `{}` stay apart. */
-function stringMapOf(doc: string, o: Obj, key: string, path: string): Readonly<Record<string, string>> | undefined {
-  const v = o[key];
-  if (v === undefined || v === null) return undefined;
-  const m = asObject(doc, `${path}.${key}`, v);
-  const out: Record<string, string> = {};
-  for (const [k, e] of Object.entries(m)) {
-    if (typeof e !== 'string') bad(doc, `${path}.${key}.${k}`, 'a JSON string', e);
-    Object.defineProperty(out, k, { value: e, enumerable: true, writable: true, configurable: true });
-  }
-  return out;
 }
 
 /**

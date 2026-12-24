@@ -30,28 +30,23 @@ func TestServerProfileJSON(t *testing.T) {
 		{"timezone", ServerProfile{Timezone: "Asia/Tokyo"}, `{"timezone":"Asia/Tokyo"}`},
 		{"nil settings omitted", ServerProfile{Timezone: "UTC", Settings: nil}, `{"timezone":"UTC"}`},
 		{"empty settings sent", ServerProfile{Settings: map[string]string{}}, `{"settings":{}}`},
-		{"nil macros omitted (unknown)", ServerProfile{Macros: nil}, `{}`},
-		{"empty macros sent (the complete set is empty)", ServerProfile{Macros: map[string]string{}}, `{"macros":{}}`},
 		{
 			"every member, keys sorted",
 			ServerProfile{
 				Timezone: "Europe/Berlin",
 				Settings: map[string]string{"max_threads": "8", "date_time_input_format": "best_effort"},
-				Macros:   map[string]string{"shard": "01", "replica": "r1"},
 			},
-			`{"timezone":"Europe/Berlin","settings":{"date_time_input_format":"best_effort","max_threads":"8"},"macros":{"replica":"r1","shard":"01"}}`,
+			`{"timezone":"Europe/Berlin","settings":{"date_time_input_format":"best_effort","max_threads":"8"}}`,
 		},
 		// Passed through as given: a zone DateLUT will not load, a setting no
-		// server knows, a value no server parses and a macro name no reader
-		// keeps are the library's to refuse, never the binding's.
+		// server knows and a value no server parses are the library's to refuse, never the binding's.
 		{
 			"never validated",
 			ServerProfile{
 				Timezone: "Not/AZone",
-				Settings: map[string]string{"no_such_setting": "eight"},
-				Macros:   map[string]string{"": "x", "a.b": "<&>"},
+				Settings: map[string]string{"no_such_setting": "<&>"},
 			},
-			`{"timezone":"Not/AZone","settings":{"no_such_setting":"eight"},"macros":{"":"x","a.b":"<&>"}}`,
+			`{"timezone":"Not/AZone","settings":{"no_such_setting":"<&>"}}`,
 		},
 	}
 	for _, c := range cases {
@@ -62,26 +57,6 @@ func TestServerProfileJSON(t *testing.T) {
 		if string(got) != c.want {
 			t.Errorf("%s:\n got %s\nwant %s", c.name, got, c.want)
 		}
-	}
-}
-
-// TestServerProfileMacrosAbsentIsNotEmpty fails if the normative distinction
-// collapses: absent macros mean UNKNOWN, an empty set means the server has
-// none (input:server_profile).
-func TestServerProfileMacrosAbsentIsNotEmpty(t *testing.T) {
-	absent, err := serverProfileJSON(ServerProfile{Timezone: "UTC"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	empty, err := serverProfileJSON(ServerProfile{Timezone: "UTC", Macros: map[string]string{}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(absent) == string(empty) {
-		t.Fatalf("nil and empty macros serialize alike (%s): absent (unknown) and {} (complete) must differ", absent)
-	}
-	if strings.Contains(string(absent), "macros") || !strings.Contains(string(empty), `"macros":{}`) {
-		t.Errorf("absent = %s, empty = %s", absent, empty)
 	}
 }
 
@@ -108,7 +83,6 @@ func TestStubServerProfileIsTheDescriptionsDocument(t *testing.T) {
 	srv, err := lib.NewServer(ServerProfile{
 		Timezone: "Asia/Tokyo",
 		Settings: map[string]string{"max_threads": "8"},
-		Macros:   map[string]string{},
 	})
 	if err != nil {
 		t.Fatalf("a profile with every member: %v", err)
@@ -328,35 +302,26 @@ func TestDecodeSchemaDescriptionServer(t *testing.T) {
 		t.Fatalf("no server = %+v, %v", d, err)
 	}
 
-	// A server described by {}: the image zone, settings {}, macros absent.
+	// A server described by {}: the image zone, settings {}.
 	d, err = decodeSchemaDescription([]byte(`{` + cols + `,"server":{"timezone":"UTC","settings":{}}}`))
 	if err != nil || d.Server == nil {
 		t.Fatalf("server {} = %+v, %v", d, err)
 	}
-	if d.Server.Timezone != "UTC" || d.Server.Settings == nil || len(d.Server.Settings) != 0 || d.Server.Macros != nil {
-		t.Errorf("server {} = %+v: want settings empty (not nil) and macros nil (unknown)", *d.Server)
+	if d.Server.Timezone != "UTC" || d.Server.Settings == nil || len(d.Server.Settings) != 0 {
+		t.Errorf("server {} = %+v: want settings empty (not nil)", *d.Server)
 	}
 
-	// Macros present but empty: the complete set, empty; never read as absent.
-	d, err = decodeSchemaDescription([]byte(`{` + cols + `,"server":{"timezone":"Asia/Tokyo","settings":{"max_threads":"8"},"macros":{}}}`))
-	if err != nil || d.Server == nil {
-		t.Fatalf("macros {} = %+v, %v", d, err)
-	}
-	if d.Server.Timezone != "Asia/Tokyo" || d.Server.Settings["max_threads"] != "8" || d.Server.Macros == nil || len(d.Server.Macros) != 0 {
-		t.Errorf("macros {} = %+v", *d.Server)
-	}
-
-	// Macros and a Replicated engine's resolved path, a name in its _b64 form,
+	// A Replicated engine's resolved path, a name in its _b64 form,
 	// and members no description names (rule r2), all ignored.
 	d, err = decodeSchemaDescription([]byte(`{` + cols + `,
-		"server":{"timezone":"UTC","settings":{},"macros":{"shard":"01","replica":"r1"},"x_future":1},
+		"server":{"timezone":"UTC","settings":{"max_threads":"8"},"x_future":1},
 		"replicated":{"zookeeper_path":"/clickhouse/tables/01/db/t","replica_name_b64":"/3Ix","x_future":{"a":[1]}},
 		"x_future_top":[1]}`))
 	if err != nil || d.Server == nil || d.Replicated == nil {
 		t.Fatalf("replicated = %+v, %v", d, err)
 	}
-	if d.Server.Macros["shard"] != "01" || d.Server.Macros["replica"] != "r1" || len(d.Server.Macros) != 2 {
-		t.Errorf("macros = %v", d.Server.Macros)
+	if d.Server.Settings["max_threads"] != "8" || len(d.Server.Settings) != 1 {
+		t.Errorf("settings = %v", d.Server.Settings)
 	}
 	if d.Replicated.ZooKeeperPath != "/clickhouse/tables/01/db/t" || d.Replicated.ReplicaName != "\xffr1" {
 		t.Errorf("replicated = %+v", *d.Replicated)
@@ -366,7 +331,6 @@ func TestDecodeSchemaDescriptionServer(t *testing.T) {
 	for name, doc := range map[string]string{
 		"server not an object":           `{` + cols + `,"server":"UTC"}`,
 		"a setting that is not a string": `{` + cols + `,"server":{"timezone":"UTC","settings":{"max_threads":8}}}`,
-		"macros not an object":           `{` + cols + `,"server":{"timezone":"UTC","settings":{},"macros":[]}}`,
 		"timezone not a string":          `{` + cols + `,"server":{"timezone":1,"settings":{}}}`,
 		"a path in both forms":           `{` + cols + `,"replicated":{"zookeeper_path":"/a","zookeeper_path_b64":"L2E=","replica_name":"r"}}`,
 		"a replica name not base64":      `{` + cols + `,"replicated":{"zookeeper_path":"/a","replica_name_b64":"*"}}`,

@@ -102,9 +102,8 @@ pub struct CompileOptions {
     /// The `session_timezone` key, written into the settings verbatim.
     pub session_timezone: Option<String>,
     /// The server to compile on (`chs_schema_create`'s `server`, ABI v2): the
-    /// schema's home zone is the server's `timezone`, the server's `settings`
-    /// layer under the schema's own, and a Replicated engine's ZooKeeper path
-    /// and replica name expand its `macros`. `None` compiles on the image's own
+    /// schema's home zone is the server's `timezone`, and the server's
+    /// `settings` layer under the schema's own. `None` compiles on the image's own
     /// server, exactly as before the server profile existed. A server from
     /// another library is that library's own refusal ([`Error::Usage`]).
     pub server: Option<crate::server::Server>,

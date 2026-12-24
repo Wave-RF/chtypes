@@ -569,7 +569,7 @@ def _column(obj: dict[str, Any], where: str) -> Column:
 
 
 def _string_map(obj: Mapping[str, Any], key: str, where: str) -> dict[str, str] | None:
-    """An object of plain JSON strings (a server's settings or macros, the
+    """An object of plain JSON strings (a server's settings, the
     caller's own values given back): None when absent, a dict, even an empty
     one, when present, so absent and `{}` stay apart."""
     value = obj.get(key)
@@ -605,7 +605,6 @@ def _server(obj: dict[str, Any], where: str) -> SchemaServer:
     return SchemaServer(
         timezone=_text(obj, "timezone", where),
         settings=_string_map(obj, "settings", where) or {},
-        macros=_string_map(obj, "macros", where),
     )
 
 

@@ -149,7 +149,7 @@ func byteField(m map[string]any, key, path string) (value string, present bool, 
 }
 
 // stringMap reads an object whose values are plain JSON strings (a server's
-// settings or macros, the caller's own values given back): nil when absent, a
+// settings, the caller's own values given back): nil when absent, a
 // non-nil map, even an empty one, when present, so absent and {} stay apart.
 func (r *reader) stringMap(m map[string]any, key, path string) map[string]string {
 	v := r.field(m, key)
@@ -825,7 +825,6 @@ func decodeSchemaDescription(raw []byte) (SchemaDescription, error) {
 			res.Server = &SchemaServer{
 				Timezone: r.text(sm, "timezone", "$.server"),
 				Settings: r.stringMap(sm, "settings", "$.server"),
-				Macros:   r.stringMap(sm, "macros", "$.server"),
 			}
 		}
 	}

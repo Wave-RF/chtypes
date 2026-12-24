@@ -292,7 +292,8 @@ fn r3_unknown_values_are_kept(dir: &Path, variants: &serde_json::Map<String, Val
         "the fallback's lossy fact"
     );
 
-    let r = row("row.verdict");
+    let b = batch("batch.rows.verdict");
+    let r = &b.rows[0];
     assert_eq!(r.verdict, Some(Verdict::Unknown("x".into())), "{r:?}");
     let v = r.verdict.as_ref().expect("a verdict");
     assert!(

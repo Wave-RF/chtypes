@@ -17,7 +17,7 @@ import (
 // field is optional, and a field left at its zero value is omitted from the
 // document, so the server does not describe it. Every value is passed through
 // as given: the library validates the zone with DateLUT, each setting with the
-// server's own SET check, and the macros with ClickHouse's own reader.
+// server's own SET check.
 type ServerProfile struct {
 	// Timezone is the server's zone, the one its timezone() returns. A schema
 	// compiled on the server binds it: its zone-less DateTime and DateTime64
@@ -28,22 +28,13 @@ type ServerProfile struct {
 	// under a schema's and a call's own settings. nil omits it: no server
 	// settings layer. A non-nil empty map is sent as {}.
 	Settings map[string]string
-	// Macros is the server's <macros>, which a Replicated engine's ZooKeeper
-	// path and replica name expand. nil omits it, and the server's macros are
-	// UNKNOWN: a schema whose engine reads one is declined. A non-nil map, even
-	// an empty one, is sent ({} when empty) and is the server's COMPLETE set
-	// (its whole system.macros): a macro the set lacks is then the server's own
-	// refusal.
-	Macros map[string]string
 }
 
 // serverProfileDoc is the profile's document. omitzero omits a nil map and
-// keeps a non-nil empty one, which is the distinction input:server_profile
-// makes normative for macros ("absent = unknown, present even {} = complete").
+// keeps a non-nil empty one.
 type serverProfileDoc struct {
-	Timezone string            `json:"timezone,omitzero"`
-	Settings map[string]any    `json:"settings,omitzero"`
-	Macros   map[string]string `json:"macros,omitzero"`
+	Timezone string         `json:"timezone,omitzero"`
+	Settings map[string]any `json:"settings,omitzero"`
 }
 
 // serverProfileJSON is the profile document, with the stock encoder settings
@@ -55,7 +46,7 @@ func serverProfileJSON(p ServerProfile) ([]byte, error) {
 		return nil, usageError("server profile: the timezone is not valid UTF-8, and %s", nonUTF8Hint)
 	}
 	// A setting's value that is not valid UTF-8 is the object form {"b64": ...};
-	// a setting's name, and a macro's name or value, cannot be carried.
+	// a setting's name cannot be carried.
 	var settings map[string]any
 	if p.Settings != nil {
 		var err error
@@ -63,10 +54,7 @@ func serverProfileJSON(p ServerProfile) ([]byte, error) {
 			return nil, err
 		}
 	}
-	if err := checkUTF8Map("server profile macros", p.Macros); err != nil {
-		return nil, err
-	}
-	return marshalNoEscape(serverProfileDoc{Timezone: p.Timezone, Settings: settings, Macros: p.Macros})
+	return marshalNoEscape(serverProfileDoc{Timezone: p.Timezone, Settings: settings})
 }
 
 // Server is one ClickHouse server (chs_server), made by Library.NewServer and

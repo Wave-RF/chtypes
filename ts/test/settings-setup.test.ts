@@ -62,14 +62,12 @@ describe('a value that is not valid UTF-8 is the {"b64": ...} object form (ABI v
     expect(() => encodeSettings({ session_timezone: 'UTC' }, bad)).toThrow(UsageError);
   });
 
-  it('writes a server profile setting value in the object form, and still refuses a non-UTF-8 key, macro or zone', () => {
-    expect(JSON.parse(encodeServerProfile({ timezone: 'UTC', settings: { s: bad, t: 'v' }, macros: { shard: '01' } }).toString())).toEqual({
+  it('writes a server profile setting value in the object form, and still refuses a non-UTF-8 key or zone', () => {
+    expect(JSON.parse(encodeServerProfile({ timezone: 'UTC', settings: { s: bad, t: 'v' } }).toString())).toEqual({
       timezone: 'UTC',
       settings: { s: { b64 }, t: 'v' },
-      macros: { shard: '01' },
     });
     expect(() => encodeServerProfile({ settings: { ['\udcff']: 'v' } })).toThrow(/settings: the key "\\udcff" is not valid UTF-8/);
-    expect(() => encodeServerProfile({ macros: { m: '\udcff' } })).toThrow(UsageError);
     expect(() => encodeServerProfile({ timezone: '\udcff' })).toThrow(UsageError);
   });
 

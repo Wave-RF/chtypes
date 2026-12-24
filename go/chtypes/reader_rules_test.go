@@ -127,10 +127,10 @@ func TestR3UnknownValuesAreKept(t *testing.T) {
 		r.Transformed[0].Lossy != ReasonValueChanged.Lossy() {
 		t.Errorf("row.transformed.reason: %+v; want unknown(x_future_reason) with the fallback's lossy fact", r.Transformed[0])
 	}
-	if r := row("row.verdict"); r.Verdict == nil || *r.Verdict != "x" || r.Verdict.Known() || r.Verdict.Answered() {
-		t.Errorf("row.verdict: %v; want unknown(x), never answered", r.Verdict)
-	}
 
+	if v := batch("batch.rows.verdict").Rows[0].Verdict; v == nil || *v != "x" || v.Known() || v.Answered() {
+		t.Errorf("batch.rows.verdict: %v; want unknown(x), never answered", v)
+	}
 	if b := batch("batch.outcome"); b.Outcome != "x_future_outcome" || b.Outcome.Known() || b.Outcome == Accepted || len(b.Rows) != 1 {
 		t.Errorf("batch.outcome: %q; want unknown(x_future_outcome), the rows decoded", b.Outcome)
 	}

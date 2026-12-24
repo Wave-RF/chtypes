@@ -110,24 +110,6 @@ def _string_map(mapping: Mapping[str, str], what: str) -> dict[str, str | dict[s
     return out
 
 
-def _text_map(mapping: Mapping[str, str], what: str) -> dict[str, str]:
-    """A map whose values have no object form (a server's macros): a key or a
-    value that is not valid UTF-8 is refused."""
-    out: dict[str, str] = {}
-    for key, value in mapping.items():
-        if not isinstance(key, str) or not isinstance(value, str):
-            raise TypeError(
-                f"{what} maps strings to strings only; got {type(key).__name__} -> "
-                f"{type(value).__name__} for {key!r} (a value is never rewritten)"
-            )
-        if not _is_utf8(key):
-            raise _refuse_non_utf8(what, "key", key)
-        if not _is_utf8(value):
-            raise _refuse_non_utf8(what, "value", key)
-        out[key] = value
-    return out
-
-
 def _dump(obj: object) -> bytes:
     return json.dumps(obj, separators=(",", ":")).encode("ascii")
 
@@ -352,27 +334,21 @@ def schema_options_json(
 class ServerProfile:
     """One ClickHouse server, as the library's `input:server_profile` describes
     it. Every field is optional and passed through as given: the library
-    validates the zone with DateLUT, each setting with the server's own SET
-    check, and the macros with ClickHouse's own reader. The binding validates
-    nothing in it.
+    validates the zone with DateLUT, and each setting with the server's own SET
+    check. The binding validates nothing in it.
 
     `timezone` is the server's zone, the one its `timezone()` returns; None or
     "" leaves it undescribed (omitted) and the image zone applies. `settings` is
     what the server's profile applies to every query, layered under a schema's
-    and a call's own; None omits it, and `{}` is sent as `{}`. `macros` is the
-    server's `<macros>`: None omits it, and the server's macros are UNKNOWN (a
-    schema whose engine reads one is declined); a mapping, even an empty one, is
-    sent (`{}` when empty) and is the server's COMPLETE set."""
+    and a call's own; None omits it, and `{}` is sent as `{}`."""
 
     timezone: str | None = None
     settings: Settings | None = None
-    macros: Settings | None = None
 
 
 def server_profile_json(profile: ServerProfile) -> bytes:
     """The profile document: an empty or absent zone and an absent map are
-    omitted; a present map is sent as given, `{}` when empty. Absent `macros` is
-    not empty `macros`."""
+    omitted; a present map is sent as given, `{}` when empty."""
     if not isinstance(profile, ServerProfile):
         raise TypeError(f"profile must be a ServerProfile, not {type(profile).__name__}")
     doc: dict[str, object] = {}
@@ -385,6 +361,4 @@ def server_profile_json(profile: ServerProfile) -> bytes:
             doc["timezone"] = profile.timezone
     if profile.settings is not None:
         doc["settings"] = _string_map(profile.settings, "server profile settings")
-    if profile.macros is not None:
-        doc["macros"] = _text_map(profile.macros, "server profile macros")
     return _dump(doc)

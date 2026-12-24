@@ -93,7 +93,8 @@ pub struct Transform {
     /// The description's `lossy` fact for [`Transform::reason`]; an unknown
     /// reason reports its fallback's, lossy.
     pub lossy: bool,
-    /// The row's index in the body; 0 in a single-row result.
+    /// The row's index in the body, in a [`BatchResult`]'s own list; 0 in a
+    /// [`RowResult`]'s, which is that row's.
     pub row: u64,
 }
 
@@ -432,10 +433,6 @@ pub struct SchemaServer {
     /// A value is bytes: one that is not valid UTF-8 comes back from its
     /// `{"b64": ...}` form as exactly those bytes.
     pub settings: BTreeMap<String, RawText>,
-    /// The server's macro set: `None` exactly when the profile carried no
-    /// macros (unknown), and `Some`, even of an empty map, when it did (the
-    /// complete set).
-    pub macros: Option<BTreeMap<String, String>>,
 }
 
 /// One setting the schema compiles under that this build's filters do not

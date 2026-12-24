@@ -1258,8 +1258,8 @@ def section17(lib: chtypes.Library) -> None:
 # ---------------------------------------------------------------------------
 # SECTION 18 - The server profile
 #
-# WHAT: describe one ClickHouse server (its timezone; its settings and macros
-# can be given too) with lib.new_server, then compile a table ON it with
+# WHAT: describe one ClickHouse server (its timezone; its settings can be
+# given too) with lib.new_server, then compile a table ON it with
 # compile_table(server=). The schema's home zone is the server's, as on the
 # server.
 # WHY: the same table on a Tokyo server and a UTC server fills a timezone()
@@ -1274,8 +1274,8 @@ def section18(lib: chtypes.Library) -> None:
     section(18, "The server profile")
 
     # Every profile field is optional and passed through as given: the library
-    # validates the zone with DateLUT, the settings with the server's own SET
-    # check and the macros with ClickHouse's own reader.
+    # validates the zone with DateLUT and the settings with the server's own SET
+    # check.
     try:
         server = lib.new_server(chtypes.ServerProfile(timezone="Asia/Tokyo"))
     except chtypes.UnsupportedError as e:

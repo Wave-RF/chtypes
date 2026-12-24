@@ -162,10 +162,9 @@ _R2_ROW = {
         }
     ],
     "computed": [{"name": "m", "kind": "MATERIALIZED", "stored": "5", **_UNK}],
-    "transformed": [{"column": "s", "input": "1", "stored": "2", "reason": "value_changed", "lossy": True, "row": 0, **_UNK}],
+    "transformed": [{"column": "s", "input": "1", "stored": "2", "reason": "value_changed", "lossy": True, **_UNK}],
     "unknown_fields": [{"name": "u", **_UNK}],
     "partition_id": "all",
-    "verdict_code": 0,
     **_UNK_TOP,
 }
 R2_DOCS = {
@@ -176,7 +175,7 @@ R2_DOCS = {
         "err": "",
         "rows_read": 1,
         "rows_skipped": 0,
-        "rows": [_R2_ROW],
+        "rows": [{**_R2_ROW, "verdict_code": 0}],
         "transformed": [{"column": "s", "input": "1", "stored": "2", "reason": "value_changed", "row": 0, **_UNK}],
         "unsupported_settings": [{"name": "st", **_UNK}],
         "engine_rows": [[{"name": "s", "stored": "abc", "null": False, "value_b64": "YWJj", **_UNK}]],
@@ -650,10 +649,10 @@ R3_MUTATIONS = {
     "row.outcome": ("row", ("outcome",), "x_future_outcome"),
     "row.cols.src": ("row", ("cols", 0, "src"), "x_future_src"),
     "row.transformed.reason": ("row", ("transformed", 0, "reason"), "x_future_reason"),
-    "row.verdict": ("row", ("verdict",), "x"),
     "batch.outcome": ("batch", ("outcome",), "x_future_outcome"),
     "batch.rows.outcome": ("batch", ("rows", 0, "outcome"), "x_future_outcome"),
     "batch.rows.cols.src": ("batch", ("rows", 0, "cols", 0, "src"), "x_future_src"),
+    "batch.rows.verdict": ("batch", ("rows", 0, "verdict"), "x"),
     "batch.transformed.reason": ("batch", ("transformed", 0, "reason"), "x_future_reason"),
     "batch.framing.container": ("batch", ("framing", "container"), "x_future_container"),
     "filter.outcome": ("filter_result", ("outcome",), "x_future_outcome"),

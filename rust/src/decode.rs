@@ -253,26 +253,6 @@ impl<'a> Obj<'a> {
         }
     }
 
-    /// An object whose values are plain JSON strings (a server's settings or
-    /// macros, the caller's own values given back): `None` when absent, `Some`,
-    /// even of an empty map, when present, so absent and `{}` stay apart.
-    fn string_map(&self, key: &str) -> Result<Option<BTreeMap<String, String>>> {
-        let Some(o) = self.object(key)? else {
-            return Ok(None);
-        };
-        o.map
-            .iter()
-            .map(|(k, v)| match v {
-                Json::String(s) => Ok((k.clone(), s.clone())),
-                _ => Err(Error::internal(format!(
-                    "the {} document: {}.{k} is not a string",
-                    o.doc, o.at
-                ))),
-            })
-            .collect::<Result<BTreeMap<_, _>>>()
-            .map(Some)
-    }
-
     /// An object of counts keyed by decline catalog id, each value an integer
     /// of at least 1: `None` when absent, `Some`, even of an empty map, when
     /// present, so absent and `{}` stay apart. Keys are kept verbatim; like
@@ -801,7 +781,6 @@ pub(crate) fn schema_description(bytes: &[u8]) -> Result<SchemaDescription> {
         Some(sm) => Some(SchemaServer {
             timezone: sm.string("timezone")?,
             settings: sm.byte_value_map("settings")?.unwrap_or_default(),
-            macros: sm.string_map("macros")?,
         }),
     };
     let replicated = match o.object("replicated")? {
@@ -1255,28 +1234,20 @@ mod tests {
         const COLS: &str =
             r#""columns":[{"name":"k","type":"UInt8","default_kind":"","default_expression":""}]"#;
         let doc = |extra: &str| schema_description(format!("{{{COLS}{extra}}}").as_bytes());
-        let map = |p: &[(&str, &str)]| -> BTreeMap<String, String> {
-            p.iter()
-                .map(|(k, v)| (k.to_string(), v.to_string()))
-                .collect()
-        };
 
         // Absent: the document is the one from before servers existed.
         let d = doc("").unwrap();
         assert!(d.server.is_none() && d.replicated.is_none() && d.columns.len() == 1);
 
-        // A server described by {}: the image zone, settings {}, macros absent.
+        // A server described by {}: the image zone, settings {}.
         let d = doc(r#","server":{"timezone":"UTC","settings":{}}"#).unwrap();
         let s = d.server.expect("server");
         assert_eq!(s.timezone, "UTC");
         assert!(s.settings.is_empty());
-        assert_eq!(s.macros, None, "absent macros are unknown, not empty");
 
-        // Macros present but empty: the complete set, empty; never read as absent.
-        let d = doc(
-            r#","server":{"timezone":"Asia/Tokyo","settings":{"max_threads":"8"},"macros":{}}"#,
-        )
-        .unwrap();
+        // A setting.
+        let d =
+            doc(r#","server":{"timezone":"Asia/Tokyo","settings":{"max_threads":"8"}}"#).unwrap();
         let s = d.server.expect("server");
         assert_eq!(s.timezone, "Asia/Tokyo");
         assert_eq!(
@@ -1284,20 +1255,16 @@ mod tests {
             Some(&b"8"[..])
         );
         assert_eq!(s.settings.len(), 1);
-        assert_eq!(s.macros, Some(BTreeMap::new()));
 
-        // Macros and a Replicated engine's resolved path, a name in its _b64
+        // A Replicated engine's resolved path, a name in its _b64
         // form, and members no description names (rule r2), all ignored.
         let d = doc(
-            r#","server":{"timezone":"UTC","settings":{},"macros":{"shard":"01","replica":"r1"},"x_future":1},
+            r#","server":{"timezone":"UTC","settings":{},"x_future":1},
             "replicated":{"zookeeper_path":"/clickhouse/tables/01/db/t","replica_name_b64":"/3Ix","x_future":{"a":[1]}},
             "x_future_top":[1]"#,
         )
         .unwrap();
-        assert_eq!(
-            d.server.expect("server").macros,
-            Some(map(&[("shard", "01"), ("replica", "r1")]))
-        );
+        assert_eq!(d.server.expect("server").timezone, "UTC");
         let r = d.replicated.expect("replicated");
         assert_eq!(r.zookeeper_path.as_bytes(), b"/clickhouse/tables/01/db/t");
         assert_eq!(r.replica_name.as_bytes(), b"\xffr1");
@@ -1308,10 +1275,6 @@ mod tests {
             (
                 "a setting that is not a string",
                 r#","server":{"timezone":"UTC","settings":{"max_threads":8}}"#,
-            ),
-            (
-                "macros not an object",
-                r#","server":{"timezone":"UTC","settings":{},"macros":[]}"#,
             ),
             (
                 "timezone not a string",

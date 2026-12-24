@@ -1,4 +1,22 @@
 {
-  "posture=create": { "state": "input-only", "owner": "library", "issue": 477 },
-  "refusal_site=where": { "state": "planned", "owner": "library", "issue": 726 }
+  "filter_options.param_encoding=raw": {
+    "state": "planned",
+    "owner": "library",
+    "issue": 810
+  },
+  "posture=create": {
+    "state": "input-only",
+    "owner": "library",
+    "issue": 477
+  },
+  "refusal_site=where": {
+    "state": "planned",
+    "owner": "library",
+    "issue": 726
+  },
+  "value_src=materialized_deferred": {
+    "state": "planned",
+    "owner": "library",
+    "issue": 811
+  }
 }

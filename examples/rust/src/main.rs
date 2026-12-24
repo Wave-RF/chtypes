@@ -1483,8 +1483,8 @@ fn section17(lib: &Arc<Library>) {
 // ---------------------------------------------------------------------------
 // SECTION 18: The server profile
 //
-// WHAT: describe one ClickHouse server (its timezone; its settings and macros
-// can be given too) with `lib.new_server`, then compile a table ON it with
+// WHAT: describe one ClickHouse server (its timezone; its settings can be
+// given too) with `lib.new_server`, then compile a table ON it with
 // `CompileOptions::server`. The schema's home zone is the server's, as on the
 // server.
 // WHY: the same table on a Tokyo server and a UTC server fills a timezone()
@@ -1499,8 +1499,8 @@ fn section18(lib: &Arc<Library>) {
     section(18, "The server profile");
 
     // Every profile field is optional and passed through as given: the library
-    // validates the zone with DateLUT, the settings with the server's own SET
-    // check and the macros with ClickHouse's own reader.
+    // validates the zone with DateLUT and the settings with the server's own SET
+    // check.
     let srv = match lib.new_server(&ServerProfile {
         timezone: Some("Asia/Tokyo".to_string()),
         ..ServerProfile::default()

@@ -472,8 +472,7 @@ UNKNOWN_INPUT_KEY = "x_unknown"
 # The server profile the cases accept: every member, nested values included,
 # so the stub's reader proves it skips a value whatever it holds.
 FULL_PROFILE = (
-    b'{"timezone":"Asia/Tokyo","settings":{"date_time_input_format":"best_effort"},'
-    b'"macros":{"replica":"r1","shard":"01"}}'
+    b'{"timezone":"Asia/Tokyo","settings":{"date_time_input_format":"best_effort"}}'
 )
 
 

@@ -203,9 +203,7 @@ func WithFilterParams(params map[string]string) FilterOption {
 
 // OnServer compiles the table on a server made by Library.NewServer
 // (chs_schema_create's server): the schema's home zone is the server's
-// timezone, the server's settings layer under the schema's own, and a
-// Replicated engine's ZooKeeper path and replica name expand the server's
-// macros. A closed server is a *UsageError, raised before any call; a server
+// timezone, and the server's settings layer under the schema's own. A closed server is a *UsageError, raised before any call; a server
 // from another Library is that library's own refusal, also a *UsageError.
 // OnServer(nil) is no server, the same as leaving the option out: the
 // schema is on the image's own server.

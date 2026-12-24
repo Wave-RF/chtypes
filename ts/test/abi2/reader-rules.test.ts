@@ -156,7 +156,7 @@ describe.skipIf(!stubsAvailable)('r3: an unlisted value is kept as its unknown(n
     schema.close();
   });
 
-  it('the row: outcome, a column source, a transform reason and the verdict', () => {
+  it('the row: outcome, a column source and a transform reason', () => {
     const lib = openStub('r3-unknown-values');
     const schema = lib.compileTable('CREATE TABLE t (x Int32)');
 
@@ -177,15 +177,10 @@ describe.skipIf(!stubsAvailable)('r3: an unlisted value is kept as its unknown(n
     expect(reason.transformed[0]?.reason).toBe('x_future_reason');
     expect(reasonKnown(reason.transformed[0]?.reason ?? '')).toBe(false);
     expect(reason.transformed[0]?.lossy).toBe(reasonLossy(Reason.ValueChanged)); // the fallback's fact
-
-    const verdict = schema.row(Format.JSONEachRow, planted('row.verdict'));
-    expect(verdict.verdict).toBe('x');
-    expect(verdictKnown(verdict.verdict ?? '')).toBe(false);
-    expect(verdictAnswered(verdict.verdict ?? '')).toBe(false); // never an answer
     schema.close();
   });
 
-  it('the batch: its outcome, a row outcome, a column source, a transform reason, and the framing container', () => {
+  it('the batch: its outcome, a row outcome, a row verdict, a column source, a transform reason, and the framing container', () => {
     const lib = openStub('r3-unknown-values');
     const schema = lib.compileTable('CREATE TABLE t (x Int32)');
     const batch = (id: string) => schema.rows(Format.JSONEachRow, planted(id), { exportFormat: Format.JSONEachRow });
@@ -200,6 +195,11 @@ describe.skipIf(!stubsAvailable)('r3: an unlisted value is kept as its unknown(n
     expect(rowOutcome.rows[0]?.outcome).toBe('x_future_outcome');
     expect(outcomeKnown(rowOutcome.rows[0]?.outcome ?? '')).toBe(false);
     expect(rowOutcome.outcome).toBe(BatchOutcome.Accepted); // the batch's own value untouched
+
+    const verdict = batch('batch.rows.verdict').rows[0];
+    expect(verdict?.verdict).toBe('x');
+    expect(verdictKnown(verdict?.verdict ?? '')).toBe(false);
+    expect(verdictAnswered(verdict?.verdict ?? '')).toBe(false); // never an answer
 
     const src = batch('batch.rows.cols.src');
     expect(src.rows).toHaveLength(1);

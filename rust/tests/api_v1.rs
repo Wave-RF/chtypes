@@ -265,7 +265,6 @@ fn the_public_api_over_the_stub() {
             .new_server(&ServerProfile {
                 timezone: Some("Asia/Tokyo".into()),
                 settings: Some(BTreeMap::from([("max_threads".into(), "8".into())])),
-                macros: Some(BTreeMap::new()),
             })
             .expect("a profile with every member");
         drop(every);
