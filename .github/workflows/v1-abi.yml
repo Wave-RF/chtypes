@@ -194,6 +194,11 @@ jobs:
         run: uv run --no-project --python 3.11 scripts/abi-v2/check-insert-projection.py --selftest
       - name: the insert projection fixture agrees with the rule
         run: uv run --no-project --python 3.11 scripts/abi-v2/check-insert-projection.py
+      # Where a body and its filter both fail, one document speaks of one failure
+      # (docs.md, refusal_site). The cases need published libraries; here only the
+      # comparison is proved.
+      - name: two failures — the comparison refuses every planted mix of the two
+        run: uv run --no-project --python 3.11 scripts/abi-v2/check-two-failures.py --selftest
       # Every member of the description against docs/reference/bindings-v1.md, and
       # the fixture each binding's member test decodes. The bindings are held to
       # both by those tests, in each binding's own job. Selftest first.
