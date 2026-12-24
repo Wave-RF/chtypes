@@ -26,7 +26,7 @@
 
 use std::sync::Arc;
 
-use serde_json::{Map, Value as Json};
+use serde_json::Value as Json;
 
 use crate::abi2::calls_gen::{BlockHandle, FilterHandle, SchemaHandle};
 use crate::abi2::vocab_gen::{DocFlags, EXPORT_NONE, Format, Posture};
@@ -35,38 +35,32 @@ use crate::decode;
 use crate::error::{Error, Result};
 use crate::library::Library;
 use crate::options::{
-    ColumnDefault, DeferDefaults, InsertMembers, ParamEncoding, VerdictBasis, filter_options,
-    name_object,
+    ColumnDefault, DeferDefaults, InsertMembers, ParamEncoding, VerdictBasis, byte_values,
+    filter_options, name_object,
 };
+use crate::raw::RawText;
 use crate::result::{BatchResult, FilterResult, InsertResult, RowResult, SchemaDescription};
 
 /// The settings key a call's zone travels under.
 const SESSION_TIMEZONE: &str = "session_timezone";
 
-/// Serialize settings (and the per-call zone) into the JSON object of string
-/// values that crosses the C boundary. Values are strings, only strings, and
-/// are never rewritten. A zone given both as the option and as a settings key,
-/// or a key given twice, is misuse, raised before any call.
+/// Serialize settings (and the per-call zone) into the JSON object of byte
+/// values that crosses the C boundary. A value is never rewritten. A zone given
+/// both as the option and as a settings key, or a key given twice, is misuse,
+/// raised before any call.
 pub(crate) fn settings_object(
-    settings: &[(String, String)],
+    settings: &[(String, RawText)],
     session_timezone: Option<&str>,
 ) -> Result<Vec<u8>> {
-    string_object(settings, session_timezone, "settings")
+    value_object(settings, session_timezone, "settings")
 }
 
-fn string_object(
-    pairs: &[(String, String)],
+fn value_object(
+    pairs: &[(String, RawText)],
     session_timezone: Option<&str>,
     what: &str,
 ) -> Result<Vec<u8>> {
-    let mut map = Map::new();
-    for (k, v) in pairs {
-        if map.insert(k.clone(), Json::String(v.clone())).is_some() {
-            return Err(Error::usage(format!(
-                "{what}: the key {k:?} is given twice"
-            )));
-        }
-    }
+    let mut map = byte_values(pairs, what)?;
     if let Some(zone) = session_timezone {
         if map.contains_key(SESSION_TIMEZONE) {
             return Err(Error::usage(format!(
@@ -98,8 +92,10 @@ fn columns_array(columns: &[Vec<u8>]) -> Result<Vec<u8>> {
 /// a compiled type always takes the image zone, never the profile's.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CompileOptions {
-    /// The profile settings. Values are strings.
-    pub settings: Vec<(String, String)>,
+    /// The profile settings. A value is any bytes, sent exactly as given;
+    /// [`setting`](Self::setting) takes a `&str`, a `String` or bytes as they
+    /// are.
+    pub settings: Vec<(String, RawText)>,
     /// The `session_timezone` key, written into the settings verbatim.
     pub session_timezone: Option<String>,
     /// The server to compile on (`chs_schema_create`'s `server`, ABI v2): the
@@ -201,7 +197,7 @@ macro_rules! cancel_field_doc {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RowOptions {
     /// The call's settings. Values are strings.
-    pub settings: Vec<(String, String)>,
+    pub settings: Vec<(String, RawText)>,
     /// The `session_timezone` key, written into the settings verbatim: the
     /// zone the body is parsed in.
     pub session_timezone: Option<String>,
@@ -244,7 +240,7 @@ insert_options_document!(RowOptions);
 #[derive(Debug, Clone, Default)]
 pub struct RowsOptions {
     /// The call's settings. Values are strings.
-    pub settings: Vec<(String, String)>,
+    pub settings: Vec<(String, RawText)>,
     /// The `session_timezone` key, written into the settings verbatim.
     pub session_timezone: Option<String>,
     /// The INSERT column list, each name as bytes; empty for none.
@@ -292,10 +288,11 @@ insert_options_document!(RowsOptions);
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FilterOptions {
     /// The expression's query parameters, bound by ClickHouse's own
-    /// substitution. Values are strings.
-    pub params: Vec<(String, String)>,
+    /// substitution. A value is any bytes, sent exactly as given;
+    /// [`param`](Self::param) takes a `&str`, a `String` or bytes as they are.
+    pub params: Vec<(String, RawText)>,
     /// The profile the expression is compiled under.
-    pub settings: Vec<(String, String)>,
+    pub settings: Vec<(String, RawText)>,
     /// The `session_timezone` key: the filter's own zone, fixed at compile.
     pub session_timezone: Option<String>,
     /// `filter_options`' `param_encoding` (ABI v2): how a query parameter's
@@ -312,7 +309,7 @@ pub struct FilterOptions {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EvalOptions {
     /// The body's parse settings. Values are strings.
-    pub settings: Vec<(String, String)>,
+    pub settings: Vec<(String, RawText)>,
     /// The `session_timezone` key: the zone the body is parsed in.
     pub session_timezone: Option<String>,
     /// The INSERT column list, each name as bytes; empty for none.
@@ -357,7 +354,7 @@ insert_options_document!(EvalOptions);
 pub struct InsertOptions {
     /// The call's settings (the `output_format_*` settings among them). Values
     /// are strings.
-    pub settings: Vec<(String, String)>,
+    pub settings: Vec<(String, RawText)>,
     /// The `session_timezone` key, written into the settings verbatim.
     pub session_timezone: Option<String>,
     /// The INSERT column list, each name as bytes; empty for none.
@@ -442,6 +439,31 @@ impl std::fmt::Debug for Block {
 /// never every group.
 fn effective_doc_flags(options: &RowsOptions) -> DocFlags {
     options.doc_flags.unwrap_or(DocFlags::from_bits(0))
+}
+
+/// One more setting (or query parameter), by name: the value is anything that is
+/// a byte string, given as it is.
+macro_rules! value_setter {
+    ($($t:ty: $method:ident -> $field:ident, $what:literal;)*) => {$(
+        impl $t {
+            #[doc = concat!("Add one ", $what, ". The value is any bytes: a `&str`, a `String`, a `&[u8]` or a `Vec<u8>`.")]
+            #[must_use]
+            pub fn $method(mut self, name: impl Into<String>, value: impl Into<RawText>) -> Self {
+                self.$field.push((name.into(), value.into()));
+                self
+            }
+        }
+    )*};
+}
+
+value_setter! {
+    CompileOptions: setting -> settings, "setting";
+    RowOptions: setting -> settings, "setting";
+    RowsOptions: setting -> settings, "setting";
+    InsertOptions: setting -> settings, "setting";
+    EvalOptions: setting -> settings, "setting";
+    FilterOptions: setting -> settings, "setting";
+    FilterOptions: param -> params, "query parameter";
 }
 
 impl Schema {
@@ -573,7 +595,7 @@ impl Schema {
         expr: impl AsRef<[u8]>,
         options: &FilterOptions,
     ) -> Result<Filter> {
-        let params = string_object(&options.params, None, "params")?;
+        let params = value_object(&options.params, None, "params")?;
         let settings = settings_object(&options.settings, options.session_timezone.as_deref())?;
         let document = filter_options(options.param_encoding, &options.filter_options_extra)?;
         let handle = self.library.call(|api| {
@@ -655,9 +677,9 @@ impl Filter {
 mod tests {
     use super::*;
 
-    fn pairs(p: &[(&str, &str)]) -> Vec<(String, String)> {
+    fn pairs(p: &[(&str, &str)]) -> Vec<(String, RawText)> {
         p.iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .map(|(k, v)| (k.to_string(), RawText::from(*v)))
             .collect()
     }
 

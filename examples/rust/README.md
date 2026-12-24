@@ -25,7 +25,7 @@ cargo run           # or, with prerequisite checks: ../chplay.sh rust
 
 Everything in the tour is the same _concept_ in all four SDKs; these are the places where the Rust spelling is its own.
 
-- **Option structs.** Every call takes an options struct with public fields and `Default` (`RowsOptions { export: Some(Format::JsonCompactEachRow), ..Default::default() }`); settings are `Vec<(String, String)>`.
+- **Option structs.** Every call takes an options struct with public fields and `Default` (`RowsOptions { export: Some(Format::JsonCompactEachRow), ..Default::default() }`); settings are `Vec<(String, RawText)>`.
 - **Sibling enum variants.** `Error::Schema` and `Error::Unsupported` are variants of one `#[non_exhaustive]` enum, never a subtype relationship (section 10).
 - **Bytes out are `RawText`.** The bytes are authoritative and the UTF-8 view is fallible; the tour prints the lossy `Display` form.
 - **Drop frees.** Schema handles free on `Drop`; there is no shutdown (section 13).

@@ -65,7 +65,7 @@ The crate ships a `chtypes` binary over the fetch layer (`cargo install chtypes`
 
 ## Options
 
-Every option struct has public fields and `Default`, and is built as `RowOptions { session_timezone: Some(z), ..Default::default() }`. Settings are `Vec<(String, String)>`: values are strings, and only strings, and are never rewritten. The per-call zone is the `session_timezone` key of the settings; passing the option and a settings key of the same name is `Error::Usage`.
+Every option struct has public fields and `Default`, and is built as `RowOptions { session_timezone: Some(z), ..Default::default() }`. Settings and query parameters are `Vec<(String, RawText)>`: a value is any bytes and is never rewritten. `setting(name, value)` and `param(name, value)` add one, and take a `&str`, a `String`, a `&[u8]` or a `Vec<u8>` as it is (`FilterOptions::default().param("p", "1")`); in a literal, `vec![("p".into(), "1".into())]`. `SetupOptions::default_setting` and `ServerProfile::setting` do the same. The per-call zone is the `session_timezone` key of the settings; passing the option and a settings key of the same name is `Error::Usage`.
 
 A filter's zone is its own, fixed when it is compiled (`FilterOptions::session_timezone`); an evaluation's settings (`EvalOptions`, or a block's `RowOptions`) are the body's INSERT settings: they govern its parse and the expressions the INSERT evaluates, never the WHERE.
 

@@ -11,9 +11,12 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde::Serialize;
+use serde_json::Value as Json;
 
 use crate::abi2::calls_gen::ServerHandle;
 use crate::error::{Error, Result};
+use crate::options::byte_value;
+use crate::raw::RawText;
 
 /// One ClickHouse server, as `input:server_profile` describes it. Every field
 /// is optional, and an absent field is omitted from the document, so the
@@ -29,8 +32,10 @@ pub struct ServerProfile {
     pub timezone: Option<String>,
     /// What the server's profile applies to every query, layered under a
     /// schema's and a call's own settings. `None` omits it: no server settings
-    /// layer. `Some` of an empty map is sent as `{}`.
-    pub settings: Option<BTreeMap<String, String>>,
+    /// layer. `Some` of an empty map is sent as `{}`. A value is any bytes, sent
+    /// exactly as given; [`setting`](Self::setting) takes a `&str`, a `String`
+    /// or bytes as they are, and [`RawText::as_str`] is the checked text of one.
+    pub settings: Option<BTreeMap<String, RawText>>,
     /// The server's `<macros>`, which a Replicated engine's ZooKeeper path and
     /// replica name expand. `None` omits it, and the server's macros are
     /// UNKNOWN: a schema whose engine reads one is declined. `Some`, even of an
@@ -40,6 +45,18 @@ pub struct ServerProfile {
     pub macros: Option<BTreeMap<String, String>>,
 }
 
+impl ServerProfile {
+    /// Add one setting, or replace the one of that name. The value is any bytes:
+    /// a `&str`, a `String`, a `&[u8]` or a `Vec<u8>`.
+    #[must_use]
+    pub fn setting(mut self, name: impl Into<String>, value: impl Into<RawText>) -> Self {
+        self.settings
+            .get_or_insert_default()
+            .insert(name.into(), value.into());
+        self
+    }
+}
+
 /// The profile's document, in the description's member order. A `BTreeMap`
 /// serializes its keys sorted, and `serde_json` rewrites no value.
 #[derive(Serialize)]
@@ -47,7 +64,7 @@ struct ProfileDoc<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     timezone: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    settings: Option<&'a BTreeMap<String, String>>,
+    settings: Option<BTreeMap<&'a str, Json>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     macros: Option<&'a BTreeMap<String, String>>,
 }
@@ -57,7 +74,10 @@ struct ProfileDoc<'a> {
 pub(crate) fn server_profile_json(profile: &ServerProfile) -> Result<Vec<u8>> {
     serde_json::to_vec(&ProfileDoc {
         timezone: profile.timezone.as_deref().filter(|z| !z.is_empty()),
-        settings: profile.settings.as_ref(),
+        settings: profile
+            .settings
+            .as_ref()
+            .map(|m| m.iter().map(|(k, v)| (k.as_str(), byte_value(v))).collect()),
         macros: profile.macros.as_ref(),
     })
     .map_err(|e| Error::internal(format!("the server profile does not encode: {e}")))
@@ -111,10 +131,8 @@ impl Eq for Server {}
 mod tests {
     use super::*;
 
-    fn map(p: &[(&str, &str)]) -> BTreeMap<String, String> {
-        p.iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect()
+    fn map<V: From<&'static str>>(p: &[(&str, &'static str)]) -> BTreeMap<String, V> {
+        p.iter().map(|(k, v)| (k.to_string(), V::from(v))).collect()
     }
 
     fn json(p: &ServerProfile) -> String {

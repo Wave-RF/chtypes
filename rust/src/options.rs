@@ -23,6 +23,7 @@ use serde_json::{Map, Value as Json};
 
 use crate::abi2::vocab_gen::Posture;
 use crate::error::{Error, Result};
+use crate::raw::RawText;
 
 /// `insert_options`' `verdict_basis`: what row a filter verdict answers for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -106,6 +107,33 @@ fn put_bytes(o: &mut Map<String, Json>, key: &str, bytes: &[u8]) {
             Json::String(base64::engine::general_purpose::STANDARD.encode(bytes)),
         ),
     };
+}
+
+/// One settings or query-parameter value as it travels: a JSON string for valid
+/// UTF-8, `{"b64": <standard base64, padded>}` for any other bytes.
+pub(crate) fn byte_value(value: &RawText) -> Json {
+    use base64::Engine as _;
+    match value.as_str() {
+        Some(s) => Json::String(s.to_string()),
+        None => {
+            let text = base64::engine::general_purpose::STANDARD.encode(value.as_bytes());
+            Json::Object(Map::from_iter([("b64".to_string(), Json::String(text))]))
+        }
+    }
+}
+
+/// Settings, query parameters or defaults as the JSON object that crosses the C
+/// boundary. A key given twice is misuse, raised before any call.
+pub(crate) fn byte_values(pairs: &[(String, RawText)], what: &str) -> Result<Map<String, Json>> {
+    let mut map = Map::new();
+    for (k, v) in pairs {
+        if map.insert(k.clone(), byte_value(v)).is_some() {
+            return Err(Error::usage(format!(
+                "{what}: the key {k:?} is given twice"
+            )));
+        }
+    }
+    Ok(map)
 }
 
 /// A name as the name object the ABI takes: `{"name"}` or `{"name_b64"}`.

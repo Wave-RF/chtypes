@@ -367,7 +367,8 @@ fn every_option_builds_the_member_it_is_named_for() {
             ),
             "server_profile" => server_profile_json(&ServerProfile {
                 timezone: Some(text(&want["timezone"])),
-                settings: string_map(&want["settings"]),
+                settings: string_map(&want["settings"])
+                    .map(|m| m.into_iter().map(|(k, v)| (k, v.into())).collect()),
                 macros: string_map(&want["macros"]),
             }),
             other => panic!("this test builds no {other} document"),

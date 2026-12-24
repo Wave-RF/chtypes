@@ -295,7 +295,7 @@ fn the_public_api_over_the_stub() {
             .compile_table(
                 STMT,
                 &CompileOptions {
-                    settings: vec![("a".to_string(), "b".to_string())],
+                    settings: vec![("a".to_string(), "b".into())],
                     server: Some(srv.clone()),
                     ..Default::default()
                 },
