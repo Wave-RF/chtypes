@@ -388,6 +388,18 @@ func TestExtraMemberNeverReplacesTheCallsOwn(t *testing.T) {
 	if members < 9 {
 		t.Errorf("only %d members were read", members)
 	}
+	// An empty name is a name like another: the library judges it.
+	one := []byte("1")
+	for name, doc := range map[string]optionDoc{
+		"insert": insertConfig([]InsertCallOption{WithInsertOption("", one)}).insertOpts,
+		"row":    rowConfig([]RowOption{WithInsertOption("", one)}).insertOpts,
+		"schema": compileConfig([]CompileOption{WithSchemaOption("", one)}).schemaOpts,
+		"filter": filterConfig([]FilterOption{WithFilterOption("", one)}).filterOpts,
+	} {
+		if b, err := doc.json(name); err != nil || string(b) != `{"":1}` {
+			t.Errorf("%s options, an empty name: %s, %v", name, b, err)
+		}
+	}
 	// The public options reach that rule.
 	for name, doc := range map[string]optionDoc{
 		"insert": insertConfig([]InsertCallOption{WithInsertOption("verdict_basis", []byte(`"input"`)), WithVerdictBasis(VerdictBasisExport)}).insertOpts,

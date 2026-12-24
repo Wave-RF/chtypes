@@ -376,7 +376,7 @@ type insertMember struct {
 }
 
 func (o insertMember) apply(c *callConfig) {
-	if o.key != "" { // the zero insertMember is an option that sets nothing
+	if o.v != nil { // the zero insertMember is an option that sets nothing
 		c.insertOpts.set(o.key, o.v)
 	}
 }

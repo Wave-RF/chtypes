@@ -154,6 +154,7 @@ In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. 
 - A document that lacks one of these members is an internal error, never a default: `null` on a column entry or an engine row's cell, which read as not NULL, `off` and `len` on a span, `code` and `name` on an error-code entry, and every member of `build_info` (`*ArtifactError`). An engine row that is `null` is refused too, as in the other bindings. No published build leaves one out.
 - `BatchResult.ExportColumns` is absent when the export was declined, like the payload and the spans, in all four bindings.
 - A result document whose strings are not valid UTF-8, or that escapes half of a surrogate pair, is an `*InternalError`, as in Python and Rust. The parser read either as U+FFFD with no error. No library writes one: bytes that are not text have their own form.
+- `WithInsertOption` with an empty name is sent for the library to judge, as in the other bindings. It was dropped without an error.
 
 ### Security
 

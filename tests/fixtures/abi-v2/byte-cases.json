@@ -286,6 +286,7 @@
     {"id": "invalid-inside", "b64": "YYBiAA=="}
   ],
   "keys": [
+    {"id": "empty", "b64": "", "utf8": true},
     {"id": "ascii", "b64": "aw==", "utf8": true},
     {"id": "beyond-ascii", "b64": "a1/DqfCfmIA=", "utf8": true},
     {"id": "quote-nul-backslash", "b64": "ayIAXA==", "utf8": true},
