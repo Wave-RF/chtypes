@@ -79,6 +79,7 @@ ROOT = HERE.parent.parent
 sys.path.insert(0, str(HERE))
 
 import emit  # noqa: E402
+import conditions as conds  # noqa: E402
 import jcs  # noqa: E402
 import majors as bmajors  # noqa: E402
 import model as abimodel  # noqa: E402
@@ -1238,6 +1239,75 @@ def _selftest_v2() -> list[str]:
             "requires 'rows_lost', which no property describes",
         )
 
+        # When a member is there: abi.json's required members, conditions.json
+        # and docs.md cannot disagree, and nothing is left without an answer.
+        cond = v2.conditions_json
+
+        def batch_row(d: dict) -> dict:
+            return d["documents"]["batch"]["schema"]["$defs"]["row"]
+
+        def in_abi(fn):
+            return lambda w: _json_edit(w / abi, fn)
+
+        def in_cond(fn):
+            return lambda w: _json_edit(w / cond, fn)
+
+        def of_row(d: dict) -> dict:
+            return d["objects"]["batch"]["rows[]"]["presence"]
+
+        def loosen_err(d: dict) -> None:
+            rule = next(r for r in batch_row(d)["allOf"] if {"required": ["err"]} in r["oneOf"])
+            rule["oneOf"] = abimodel.byte_rule("err", "_b64", False)["oneOf"]
+
+        for what, mutate, expect in (
+            ("a member required and conditional", in_abi(lambda d: batch_row(d)["required"].append("reason")), "gives it a condition"),
+            ("a required member made optional", in_abi(lambda d: batch_row(d)["required"].remove("input_span")), "does not say when it is there"),
+            ("a byte string's two forms made optional", in_abi(loosen_err), "`err` is not required"),
+            ("a member with no condition", in_cond(lambda d: of_row(d).pop("reason")), "does not say when it is there"),
+            ("a condition for no member", in_cond(lambda d: of_row(d).update(rows_lost="declined")), "which the schema does not have"),
+            ("a member naming no condition", in_cond(lambda d: of_row(d).update(reason="nope")), "`conditions` does not have"),
+            ("a condition nothing uses", in_cond(lambda d: d["conditions"].update(z={"call": "x", "text": "y"})), "nothing uses it"),
+            ("an object that is not there", in_cond(lambda d: d["objects"]["batch"].update({"rowz[]": {}})), "no object is at"),
+            (
+                "a condition on a value the member never holds",
+                in_cond(lambda d: d["conditions"]["refused"]["iff"][0].update({"in": ["refused"]})),
+                "never holds",
+            ),
+            (
+                "a null with no condition",
+                in_cond(lambda d: d["objects"]["batch"]["framing"]["null_when"].pop("container")),
+                "`container` may be null",
+            ),
+            (
+                "a condition for a null the type refuses",
+                in_cond(lambda d: d["objects"]["batch"][""]["null_when"].update(rows="not_observable")),
+                "whose type admits no null",
+            ),
+            ("no conditions.json", lambda w: (w / cond).unlink(), "conditions.json"),
+            (
+                "a claim of presence in the prose",
+                lambda w: _edit(w / docs, "`outcome` is a `row_outcome` value", "`outcome` is always present, a `row_outcome` value"),
+                "say here only what it means",
+            ),
+            (
+                "a changed condition whose tables were not regenerated",
+                in_cond(lambda d: d["conditions"]["declined"].update(text="`code` is negative")),
+                "docs/reference/abi-v2.md: differs",
+            ),
+        ):
+            plant(f"(members) {what}", mutate, expect)
+
+        def reword(w: Path) -> None:
+            in_cond(lambda d: d["conditions"]["declined"].update(text="`code` is negative"))(w)
+
+        before = jcs.fingerprint((pristine / abi).read_bytes())
+        work = Path(tmp) / "reworded"
+        shutil.copytree(pristine, work)
+        reword(work)
+        rc, log = _run(work, "--major", "2", "--write")
+        if rc or before not in log or "`code` is negative" not in (work / "docs/reference/abi-v2.md").read_text(encoding="utf-8"):
+            fails.append(f"a reworded condition did not reach the tables, or moved the fingerprint:\n{log}")
+
         # (r4) generation 1's published codes keep their names and numbers.
         def renumber(d: dict) -> None:
             for v in d["enums"]["chs_status"]["values"]:
@@ -1397,6 +1467,7 @@ def _selftest_v2_export_members(model: abimodel.Model) -> list[str]:
         "rows": [],
         "rows_read": 0,
         "rows_skipped": 0,
+        "transformed": [],
         "unsupported_settings": [],
         "unconsumed": [],
         "framing": {"bom_skipped": None, "container": None, "header": None},
@@ -1432,6 +1503,62 @@ def _selftest_v2_export_members(model: abimodel.Model) -> list[str]:
     return fails
 
 
+def _selftest_v2_conditions(model: abimodel.Model) -> list[str]:
+    """conditions.py's reading of a document: every `iff` condition broken in
+    both directions is found, an `only_if` or `call` one never is, and a value a
+    later library adds suspends the test."""
+    schema, facts = model.documents["batch"].schema, model.conditions
+    fails = []
+
+    def doc() -> dict:
+        row = {"outcome": "accepted", "code": 0, "err": "", "input_span": {"off": 0, "len": 1}}
+        row |= {"verdict": "t", "verdict_code": 0, "verdict_err": "", "partition_id": "1"}
+        row |= {"cols": [], "transformed": []}
+        return {
+            "outcome": "accepted",
+            "code": 0,
+            "err": "",
+            "rows": [row],
+            "rows_read": 1,
+            "rows_skipped": 0,
+            "rows_passed": 1,
+            "rows_cut": 0,
+            "unsupported_settings": [],
+            "unconsumed": [],
+            "transformed": [],
+            "framing": {"bom_skipped": None, "container": None, "header": None},
+        }
+
+    def broken(fn) -> list[str]:
+        d = doc()
+        fn(d, d["rows"][0])
+        return conds.violations(d, "batch", schema, facts)
+
+    if abimodel.validate(doc(), schema):
+        fails.append(f"conditions: the sample document is refused: {abimodel.validate(doc(), schema)}")
+    cases = [
+        ("the sample", lambda d, r: None, None),
+        ("a reason on an accepted row", lambda d, r: r.update(reason="x"), "rows[0].reason: there"),
+        ("a decline without its reason", lambda d, r: r.update(code=-2), "rows[0].reason: absent"),
+        ("a filter and a row without its verdict", lambda d, r: r.pop("verdict"), "rows[0].verdict: absent"),
+        ("a verdict and no filter", lambda d, r: (d.pop("rows_passed"), d.pop("rows_cut")), "rows[0].verdict: there"),
+        ("a refusal without its site", lambda d, r: d.update(outcome="rejected", code=1), "$.refused_at: absent"),
+        ("a site without a refusal", lambda d, r: d.update(refused_at="call"), "$.refused_at: there"),
+        ("a row number without a row", lambda d, r: d.update(refused_row=0), "$.refused_row: there"),
+        ("an export without its columns", lambda d, r: d.update(row_spans=[None]), "$.export_columns: absent"),
+        ("a declined export without its id", lambda d, r: d.update(export_declined_b64="eA=="), "$.export_declined_reason: absent"),
+        ("a `d` with ClickHouse's code and no id", lambda d, r: r.update(verdict="d", verdict_code=27), None),
+        ("a `partition_id` on a row the filter cuts", lambda d, r: r.update(verdict="f"), None),
+        ("a missing `partition_count`", lambda d, r: None, None),
+        ("an outcome a later library adds", lambda d, r: d.update(outcome="later", refused_at="call"), None),
+    ]
+    for what, fn, want in cases:
+        got = broken(fn)
+        if bool(got) != bool(want) or (want and not any(want in g for g in got)):
+            fails.append(f"conditions: {what}: expected {want!r}, found {got}")
+    return fails
+
+
 def selftest() -> int:
     fails = _selftest_jcs() + _selftest_validator()
     if not fails:
@@ -1447,7 +1574,8 @@ def selftest() -> int:
         fails += _selftest_v2()
     if not fails:
         try:
-            fails += _selftest_v2_export_members(abimodel.load(ROOT, 2))
+            m2 = abimodel.load(ROOT, 2)
+            fails += _selftest_v2_export_members(m2) + _selftest_v2_conditions(m2)
         except abimodel.ModelError as e:
             fails += [f"the tree's ABI v2 description does not load: {p}" for p in e.problems]
     for f in fails:
