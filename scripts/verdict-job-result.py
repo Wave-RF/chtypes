@@ -39,6 +39,9 @@ requires:
     `actions/download-artifact@` step of a gate's job, because a record that is
     not there is refused by name, and a judged job's step whose id is in
     Gate.recorded. That such a step's outcome is in the record is not read here;
+  * a judged job reads no `steps.ID.conclusion` of a step in Gate.recorded:
+    under `continue-on-error` the conclusion of a failed step is `success`, and
+    only its `outcome` says that it failed;
   * one step, and no second one, runs the gate's script or names --job-result
     (a `--selftest` call of that script is not counted). A verdict job's step
     is `if: always()`; a parity job's step has no `if:`;
@@ -213,6 +216,18 @@ def judging_steps(gate: Gate, job: dict) -> list[dict]:
             and not selftest.fullmatch(str(s["run"]).strip())]
 
 
+def strings(value: object):
+    """Every string a job holds, at any depth."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from strings(item)
+
+
 def wiring_problems(workflows: dict[str, dict]) -> list[str]:
     problems: list[str] = []
     checks = workflows["ci.yml"]["jobs"].get("checks", {})
@@ -263,6 +278,10 @@ def wiring_problems(workflows: dict[str, dict]) -> list[str]:
             judged = jobs[judged_name]
             if "continue-on-error" in judged:
                 problems.append(f"{here}: names continue-on-error, which lets a leg that failed count as success")
+            text = "\n".join(strings(judged))
+            problems += [f"{here}: reads steps.{i}.conclusion, which is `success` for a failed step that may "
+                         "continue on error; its record needs `outcome`" for i in gate.recorded
+                         if re.search(rf"\bsteps\.{re.escape(i)}\.conclusion\b", text, re.IGNORECASE)]
             for n, step in enumerate(judged.get("steps", []), 1):
                 if "continue-on-error" in step and step.get("id") not in gate.recorded:
                     problems.append(f"{here}: step {step.get('id') or n} names continue-on-error, and no record "
@@ -406,6 +425,13 @@ def selftest() -> int:
         plant("another action of the gate continues on error", name,
               lambda w, g, s, j: g["steps"].insert(0, {"uses": "actions/checkout@v7", "continue-on-error": "${{ true }}"}),
               "names continue-on-error, and is no download")
+        plant("output sent elsewhere", name, run_(lambda r: r + " > /dev/null"), more)
+        plant("input taken from a file", name, run_(lambda r: r + " < x"), more)
+        plant("`exec` before", name, before("exec true"), keeps)
+        plant("`shopt` before", name, before("shopt -s expand_aliases"), keeps)
+        plant("a function that stands in for the command", name, before("python3() { :; }; uv() { :; }"), keeps)
+        plant("a `working-directory` of the step's own", name, lambda w, g, s, j: s.update({"working-directory": "x"}),
+              "carries ['working-directory']")
         plant("a comment behind the command", name, run_(lambda r: r + " # note"), more)
         plant("no needs", name, lambda w, g, s, j: g.update(needs=[n for n in gate.judged if n != job]),
               f"does not need {job}")
@@ -454,6 +480,20 @@ def selftest() -> int:
             plant(f"a judged step {what} continues on error", name, judged_step(**step), "no record carries")
         if "fetch" not in gate.recorded:
             plant("a judged step under another gate's recorded id", name, judged_step(id="fetch"), "no record carries")
+
+    # Each recorded step, read by its conclusion where its record is written.
+    for name, gate in GATES.items():
+        for step_id in gate.recorded:
+            ran += 1
+            w = copy.deepcopy(real)
+            steps = w[gate.workflow]["jobs"][gate.judged[0]]["steps"]
+            read = f"steps.{step_id}.outcome"
+            hit = [s for s in steps if read in str(s.get("run", ""))]
+            for s in hit:
+                s["run"] = s["run"].replace(read, f"steps.{step_id}.conclusion")
+            got = wiring_problems(w)
+            if not hit or len(got) != 1 or f"reads steps.{step_id}.conclusion" not in got[0]:
+                fails.append(f"{name}: {step_id} read by its conclusion: want one problem, got {got}")
 
     for name, gate in GATES.items():
         for missing in (name, *gate.judged):

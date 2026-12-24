@@ -748,6 +748,8 @@ def selftest() -> int:
             ("with required_legs that is no list", '{"required_legs": {}}'),
             ("with a leg that has no os", '{"required_legs": [{"toolchain": "go.mod"}]}'),
             ("with a leg that is no object", '{"required_legs": ["go.mod"]}'),
+            ("with a good leg and one that is no object",
+             '{"required_legs": [{"toolchain": "go.mod", "os": "linux-amd64"}, "go.mod"]}'),
             ("nested too deeply to read", "[" * 200000),
         ):
             (root / ENROLLED_DIR / "go").write_text(body, encoding="utf-8")
