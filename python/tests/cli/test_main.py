@@ -309,7 +309,7 @@ def test_a_retired_repository_exits_10_with_the_registry_message(tmp_path, monke
 
 def test_printed_text_holds_no_control_character(env, tmp_path, monkeypatch, capsys) -> None:
     """Text from outside prints with its control characters escaped, the same in
-    all four CLIs; a directory alone on its line is the directory."""
+    all four CLIs; a directory that a script reads is always on one line."""
     fixture = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "cli"
     if not fixture.exists() and os.environ.get("CHTYPES_REQUIRE_FIXTURES") != "1":
         pytest.skip(f"the shared cases are not in this tree ({fixture})")
@@ -322,16 +322,30 @@ def test_printed_text_holds_no_control_character(env, tmp_path, monkeypatch, cap
         code, _, err = run(capsys, "verify", "--strict", "--cache", given)
         assert code == 1 and f"no build is installed under {want}" in err, (case["id"], err)
         code, out, _ = run(capsys, "where", "--cache", given)
-        assert code == 0 and out.startswith(given), (case["id"], out)
+        assert (code, out) == (0, f"{tmp_path}/{case['one_line']}\n"), case["id"]
         line = cli._json_line([case["text"]])
         assert not re.search("[\x00-\x1f\x7f-\x9f]", line), case["id"]
         assert json.loads(line) == [case["text"]], case["id"]
-    # Standard output: fetch prints the directory alone, list prints it in a row.
-    case = next(c for c in data["cases"] if c["id"] == "escape-sequence")
-    given, want = f"{tmp_path}/{case['text']}", f"{tmp_path}/{case['printed']}"
-    code, directory, err = run(capsys, "fetch", "26.8", "--cache", given)
-    assert code == 0 and directory.startswith(f"{given}/"), (directory, err)
-    code, out, err = run(capsys, "list", "--offline", "--cache", given)
-    assert code == 0 and out.endswith(f" {want}{directory.removeprefix(given)}"), (out, err)
+    # With a build installed: fetch prints its directory, list and prune a row.
+    fetch_v1 = fixture.parent / "fetch-v1"
+    key = (fetch_v1 / "test-key" / "public.hex").read_text().strip()
+    monkeypatch.setenv("CHTYPES_ARTIFACTS_URL", (fetch_v1 / "trees/basic/v2/chtypes/v1").as_uri())
+    monkeypatch.setenv("CHTYPES_TRUSTED_KEYS", key)
+    installing = {"escape-sequence", "line-feed-and-tab", "line-and-paragraph-separator"}
+    chosen = [case for case in data["cases"] if case["id"] in installing]
+    assert len(chosen) == len(installing)
+    for case in chosen:
+        given, want = f"{tmp_path}/{case['text']}", f"{tmp_path}/{case['one_line']}"
+        rows = []
+        for spelling in ("26.7.10.3", "26.7"):
+            code, out, err = run(capsys, "fetch", spelling, "--cache", given)
+            assert code == 0 and out.startswith(f"{want}/") and out.count("\n") == 1, (out, err)
+            assert Path(given + out.removeprefix(want).rstrip("\n")).is_dir(), case["id"]
+            rows.append(out)
+        code, out, err = run(capsys, "list", "--offline", "--cache", given)
+        assert code == 0 and out.count("\n") == 2, (out, err)
+        assert all(f" {row}" in out for row in rows), (out, rows)
+        code, out, err = run(capsys, "prune", "--dry-run", "--cache", given)
+        assert (code, out) == (0, f"would-prune 26.7.10.3 linux-arm64 {rows[0]}"), err
     # How a str holds the byte 0xff, and half a surrogate pair.
     assert cli.printed("a\udcff\x1b\\\ud800") == "a\\xff\\u{1b}\\\\u{d800}"

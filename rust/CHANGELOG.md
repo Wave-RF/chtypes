@@ -177,7 +177,7 @@ In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. 
   ```
 
 - `Display` of an error and of a `RawText` prints text as it is. When the bytes are not all valid UTF-8, each byte that is not prints as `\xNN` and a backslash as two. `Debug` of a `RawText` is that of a `str`, with the same `\xNN`. Compare the bytes (`as_bytes()`), not the printed text.
-- The `chtypes` command prints a control character other than a line feed and a tab as `\u{…}`, in every message, name and path it prints. So do the warnings an open writes on standard error. A directory alone on its line (`fetch`, `where`) stays as it is, for a script to read. `--json` escapes U+007F to U+009F as JSON does the others.
+- The `chtypes` command prints a control character other than a line feed and a tab as `\u{…}`, in every message, name and path it prints. So do the warnings an open writes on standard error. A directory that a script reads (`fetch`, `where`, `list`, `prune`) is always on one line: a line feed, a tab, U+2028 and U+2029 in it print as `\u{…}` too. `--json` escapes U+007F to U+009F as JSON does the others.
 
 ### Removed
 

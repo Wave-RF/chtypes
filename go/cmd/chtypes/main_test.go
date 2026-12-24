@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"unicode"
@@ -307,12 +306,15 @@ func TestVerifyOfNothingSaysSo(t *testing.T) {
 }
 
 // Text from outside prints with its control characters escaped, the same in all
-// four CLIs (tests/fixtures/cli/printed-text.json); a directory alone on its
-// line is the directory.
+// four CLIs (tests/fixtures/cli/printed-text.json); a directory that a script
+// reads is always on one line.
 func TestPrintedTextHoldsNoControlCharacter(t *testing.T) {
 	var f struct {
 		Schema string
-		Cases  []struct{ ID, Text, Printed string }
+		Cases  []struct {
+			ID, Text, Printed string
+			OneLine           string `json:"one_line"`
+		}
 	}
 	path := filepath.Join("..", "..", "..", "tests", "fixtures", "cli", "printed-text.json")
 	if _, err := os.Stat(path); err != nil && os.Getenv("CHTYPES_REQUIRE_FIXTURES") != "1" {
@@ -333,8 +335,8 @@ func TestPrintedTextHoldsNoControlCharacter(t *testing.T) {
 		if code, _, errText := runCLI(t, nil, "verify", "--strict", "--cache", dir); code != 1 || !strings.Contains(errText, "no build is installed under "+want) {
 			t.Errorf("%s: verify --strict = %d %q, want it to name %q", c.ID, code, errText, want)
 		}
-		if code, out, _ := runCLI(t, nil, "where", "--cache", dir); code != 0 || !strings.HasPrefix(out, dir) {
-			t.Errorf("%s: where = %d %q, want %q", c.ID, code, out, dir)
+		if code, out, _ := runCLI(t, nil, "where", "--cache", dir); code != 0 || out != filepath.Join(root, c.OneLine)+"\n" {
+			t.Errorf("%s: where = %d %q, want %q alone on one line", c.ID, code, out, c.OneLine)
 		}
 		line, err := jsonLine([]string{c.Text})
 		var back []string
@@ -342,17 +344,32 @@ func TestPrintedTextHoldsNoControlCharacter(t *testing.T) {
 			t.Errorf("%s: jsonLine = %q, %v", c.ID, line, err)
 		}
 	}
-	// Standard output: fetch prints the directory alone, list prints it in a row.
+	// With a build installed: fetch prints its directory, list and prune a row.
 	base, key := fixtureBase(t)
-	at := slices.IndexFunc(f.Cases, func(c struct{ ID, Text, Printed string }) bool { return c.ID == "escape-sequence" })
-	given, want := filepath.Join(root, f.Cases[at].Text), filepath.Join(root, f.Cases[at].Printed)
-	env := map[string]string{"CHTYPES_ARTIFACTS_URL": base, "CHTYPES_TRUSTED_KEYS": key, "CHTYPES_CACHE": given, "CHTYPES_TARGET": "linux-arm64"}
-	code, dir, errText := runCLI(t, env, "fetch", "26.8")
-	if code != 0 || !strings.HasPrefix(dir, given+"/") {
-		t.Fatalf("fetch = %d %q %q, want a directory under %q", code, dir, errText, given)
-	}
-	if code, list, errText := runCLI(t, env, "list", "--offline"); code != 0 || !strings.HasSuffix(list, " "+want+strings.TrimPrefix(dir, given)) {
-		t.Errorf("list = %d %q %q, want it to name %q", code, list, errText, want)
+	for _, c := range f.Cases {
+		if c.ID != "escape-sequence" && c.ID != "line-feed-and-tab" && c.ID != "line-and-paragraph-separator" {
+			continue
+		}
+		given, want := filepath.Join(root, c.Text), filepath.Join(root, c.OneLine)
+		env := map[string]string{"CHTYPES_ARTIFACTS_URL": base, "CHTYPES_TRUSTED_KEYS": key, "CHTYPES_CACHE": given, "CHTYPES_TARGET": "linux-arm64"}
+		var dirs []string
+		for _, spelling := range []string{"26.7.10.3", "26.7"} {
+			code, out, errText := runCLI(t, env, "fetch", spelling)
+			dir, under := strings.CutPrefix(strings.TrimSuffix(out, "\n"), want+"/")
+			if code != 0 || !under || strings.Contains(dir, "\n") {
+				t.Fatalf("%s: fetch = %d %q %q, want one line under %q", c.ID, code, out, errText, want)
+			}
+			if _, err := os.Stat(filepath.Join(given, dir)); err != nil {
+				t.Errorf("%s: %v", c.ID, err)
+			}
+			dirs = append(dirs, want+"/"+dir)
+		}
+		if code, out, errText := runCLI(t, env, "list", "--offline"); code != 0 || strings.Count(out, "\n") != 2 || !strings.Contains(out, " "+dirs[0]+"\n") || !strings.Contains(out, " "+dirs[1]+"\n") {
+			t.Errorf("%s: list = %d %q %q, want rows ending in %q", c.ID, code, out, errText, dirs)
+		}
+		if code, out, errText := runCLI(t, env, "prune", "--dry-run"); code != 0 || out != "would-prune 26.7.10.3 linux-arm64 "+dirs[0]+"\n" {
+			t.Errorf("%s: prune = %d %q %q, want a row ending in %q", c.ID, code, out, errText, dirs[0])
+		}
 	}
 	var out bytes.Buffer
 	fmt.Fprint(printer{&out}, "a\xff\x1b\\")

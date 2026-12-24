@@ -106,13 +106,13 @@ func (p printer) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
-// printDir prints a directory alone on its line, byte for byte: a script opens
-// what it reads there, and the caller gave the cache's root.
+// printDir prints a directory alone on its line, for a script to read, as
+// printed.OneLine gives it.
 func printDir(w io.Writer, dir string) {
 	if p, ok := w.(printer); ok {
 		w = p.w
 	}
-	fmt.Fprintln(w, dir)
+	fmt.Fprintln(w, printed.OneLine(dir))
 }
 
 // jsonLine is v as one line of JSON. encoding/json writes U+007F to U+009F as
@@ -522,7 +522,7 @@ func cmdList(ctx context.Context, args []string, stdout, stderr io.Writer) error
 		return err
 	}
 	for _, r := range installed {
-		fmt.Fprintf(stdout, "installed %s %s %s\n", r.Version, r.Platform, r.Dir)
+		fmt.Fprintf(stdout, "installed %s %s %s\n", r.Version, r.Platform, printed.OneLine(r.Dir))
 	}
 	printNotes(stderr, opts)
 	if cf.offlineMode() {
@@ -657,7 +657,7 @@ func cmdPrune(args []string, stdout, stderr io.Writer) error {
 		if !r.InUse {
 			removed++
 		}
-		fmt.Fprintf(stdout, "%s %s %s %s\n", word, r.Version, r.Platform, r.Dir)
+		fmt.Fprintf(stdout, "%s %s %s %s\n", word, r.Version, r.Platform, printed.OneLine(r.Dir))
 	}
 	printNotes(stderr, opts)
 	root, _ := ocifetch.CacheRoot(opts)

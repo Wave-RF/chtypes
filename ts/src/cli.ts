@@ -79,7 +79,7 @@ import {
   verifyInstalled,
   withNotes,
 } from './ocifetch/index.js';
-import { printed } from './printed.js';
+import { oneLine, printed } from './printed.js';
 
 /** The exit status of a usage error: the one status the error table does not own. */
 export const EXIT_USAGE = 2;
@@ -134,7 +134,7 @@ environment: CHTYPES_ARTIFACTS_URL, CHTYPES_CACHE, CHTYPES_DOWNLOAD_TOKEN, CHTYP
              CHTYPES_ALLOW_UNSIGNED, CHTYPES_TARGET, CHTYPES_CACHE_STRICT
 `;
 
-/** What the commands write to: both outputs through `printed`, and `directory` for a directory alone on its line, as it is: a script opens what it reads there, and the caller gave the cache's root. */
+/** What the commands write to: both outputs through `printed`, and `directory` for a directory alone on its line, for a script to read. */
 interface PrintIo extends CliIo {
   readonly directory: (dir: string) => void;
 }
@@ -193,7 +193,7 @@ export async function runCli(argv: readonly string[], given: CliIo = defaultIo):
   const io: PrintIo = {
     stdout: (text) => given.stdout(printed(text)),
     stderr: (text) => given.stderr(printed(text)),
-    directory: (dir) => given.stdout(`${dir}\n`),
+    directory: (dir) => given.stdout(`${oneLine(dir)}\n`),
   };
   // -h and --help print the usage to stdout and exit 0 wherever they appear.
   const dashDash = argv.indexOf('--');
@@ -395,7 +395,7 @@ async function cmdList(rest: readonly string[], values: Values, io: PrintIo): Pr
   noArguments('list', rest);
   const options = fetchOptions(values, false);
   const installed = await listInstalled(options);
-  for (const r of installed) io.stdout(`installed ${r.version} ${r.platform} ${r.dir}\n`);
+  for (const r of installed) io.stdout(`installed ${r.version} ${r.platform} ${oneLine(r.dir)}\n`);
   await sayNotes(io, options);
   if (offlineMode(values.offline === true ? true : undefined)) return EXIT_OK;
   for (const t of await listTags(options)) io.stdout(`published ${t} support unknown\n`);
@@ -451,7 +451,7 @@ async function cmdPrune(rest: readonly string[], values: Values, io: PrintIo): P
   for (const r of results) {
     const word = r.inUse ? 'in-use' : dryRun ? 'would-prune' : 'pruned';
     if (!r.inUse) removed += 1;
-    io.stdout(`${word} ${r.version} ${r.platform} ${r.dir}\n`);
+    io.stdout(`${word} ${r.version} ${r.platform} ${oneLine(r.dir)}\n`);
   }
   await sayNotes(io, options);
   const root = cacheRoot(options.cacheDir);
