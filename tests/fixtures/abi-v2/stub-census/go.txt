@@ -103,7 +103,6 @@ github.com/wave-rf/chtypes/go/v2/chtypes TestInsertProjectionFixture/equal-undec
 github.com/wave-rf/chtypes/go/v2/chtypes TestInsertProjectionFixture/equal-undecided-row-no-partition-count
 github.com/wave-rf/chtypes/go/v2/chtypes TestInsertProjectionFixture/equal-where-block-throw-batch-accepted
 github.com/wave-rf/chtypes/go/v2/chtypes TestInsertProjectionFixture/equal-where-block-throw-batch-declines
-github.com/wave-rf/chtypes/go/v2/chtypes TestInsertProjectionFixture/equal-where-throw-beside-a-later-refusal
 github.com/wave-rf/chtypes/go/v2/chtypes TestInsertProjectionFixture/exception-generator-draw-bytes-differ
 github.com/wave-rf/chtypes/go/v2/chtypes TestInsertProjectionFixture/red-count-cut-wrong-in-both
 github.com/wave-rf/chtypes/go/v2/chtypes TestInsertProjectionFixture/red-count-undecided-wrong
@@ -146,8 +145,6 @@ github.com/wave-rf/chtypes/go/v2/chtypes TestInsertProjectionFixture/red-undecid
 github.com/wave-rf/chtypes/go/v2/chtypes TestInsertProjectionFixture/red-undecided-reasons-wrong-count
 github.com/wave-rf/chtypes/go/v2/chtypes TestInsertProjectionFixture/red-undecided-row-partition-count-is-zero
 github.com/wave-rf/chtypes/go/v2/chtypes TestInsertProjectionFixture/red-where-block-throw-is-the-batchs-decline
-github.com/wave-rf/chtypes/go/v2/chtypes TestInsertProjectionFixture/red-where-throw-beside-a-later-refusal-has-the-batchs-code
-github.com/wave-rf/chtypes/go/v2/chtypes TestInsertProjectionFixture/red-where-throw-beside-a-later-refusal-says-row
 github.com/wave-rf/chtypes/go/v2/chtypes TestInternWordBounded
 github.com/wave-rf/chtypes/go/v2/chtypes TestJSONStringMatchesStdlib
 github.com/wave-rf/chtypes/go/v2/chtypes TestLoaderRefusalsAreOneFamilyWithFetch
@@ -402,8 +399,6 @@ github.com/wave-rf/chtypes/go/v2/internal/abi2 TestConformance/input_document.ch
 github.com/wave-rf/chtypes/go/v2/internal/abi2 TestConformance/input_document.chs_preview_row.options.unknown_key_refused
 github.com/wave-rf/chtypes/go/v2/internal/abi2 TestConformance/input_document.chs_schema_create.options.not_an_object_refused
 github.com/wave-rf/chtypes/go/v2/internal/abi2 TestConformance/input_document.chs_schema_create.options.unknown_key_refused
-github.com/wave-rf/chtypes/go/v2/internal/abi2 TestConformance/input_document.chs_server_create.options.not_an_object_refused
-github.com/wave-rf/chtypes/go/v2/internal/abi2 TestConformance/input_document.chs_server_create.options.unknown_key_refused
 github.com/wave-rf/chtypes/go/v2/internal/abi2 TestConformance/input_document.chs_server_create.profile.not_an_object_refused
 github.com/wave-rf/chtypes/go/v2/internal/abi2 TestConformance/input_document.chs_server_create.profile.unknown_key_refused
 github.com/wave-rf/chtypes/go/v2/internal/abi2 TestConformance/lifecycle.block_and_filter_hold_schema
@@ -717,3 +712,5 @@ github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestWriteCappedRejectsMidStre
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestWriteVerifiedRecordAndReuse
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestWriteVerifiedRecordConcurrentInstallsKeepTheFirst
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestWriteVerifiedRecordReplacesAnUnreadableRecord
+github.com/wave-rf/chtypes/go/v2/chtypes TestInsertProjectionFixture/red-e-row-refused-row-not-its-own
+github.com/wave-rf/chtypes/go/v2/chtypes TestInsertProjectionFixture/red-refused-row-not-the-batchs

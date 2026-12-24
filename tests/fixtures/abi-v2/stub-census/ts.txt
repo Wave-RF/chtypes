@@ -232,8 +232,6 @@ conformance.test.ts :: abi v2 conformance (ts) status input_document.chs_preview
 conformance.test.ts :: abi v2 conformance (ts) status input_document.chs_preview_row.options.unknown_key_refused
 conformance.test.ts :: abi v2 conformance (ts) status input_document.chs_schema_create.options.not_an_object_refused
 conformance.test.ts :: abi v2 conformance (ts) status input_document.chs_schema_create.options.unknown_key_refused
-conformance.test.ts :: abi v2 conformance (ts) status input_document.chs_server_create.options.not_an_object_refused
-conformance.test.ts :: abi v2 conformance (ts) status input_document.chs_server_create.options.unknown_key_refused
 conformance.test.ts :: abi v2 conformance (ts) status input_document.chs_server_create.profile.not_an_object_refused
 conformance.test.ts :: abi v2 conformance (ts) status input_document.chs_server_create.profile.unknown_key_refused
 conformance.test.ts :: abi v2 conformance (ts) status one_create.second_statement_refused
@@ -283,7 +281,6 @@ insert-projection.test.ts :: the insert projection gate over the shared fixture 
 insert-projection.test.ts :: the insert projection gate over the shared fixture equal-undecided-row-no-partition-count: "equal"
 insert-projection.test.ts :: the insert projection gate over the shared fixture equal-where-block-throw-batch-accepted: "equal"
 insert-projection.test.ts :: the insert projection gate over the shared fixture equal-where-block-throw-batch-declines: "equal"
-insert-projection.test.ts :: the insert projection gate over the shared fixture equal-where-throw-beside-a-later-refusal: "equal"
 insert-projection.test.ts :: the insert projection gate over the shared fixture every case decodes the fixture's rows_undecided_reasons map exactly (the cross-binding check)
 insert-projection.test.ts :: the insert projection gate over the shared fixture exception-generator-draw-bytes-differ: {"exception":"generator_draw"}
 insert-projection.test.ts :: the insert projection gate over the shared fixture output is absent unless accepted
@@ -330,8 +327,6 @@ insert-projection.test.ts :: the insert projection gate over the shared fixture 
 insert-projection.test.ts :: the insert projection gate over the shared fixture red-undecided-reasons-wrong-count: {"violates":"counts"}
 insert-projection.test.ts :: the insert projection gate over the shared fixture red-undecided-row-partition-count-is-zero: {"violates":"shared_members"}
 insert-projection.test.ts :: the insert projection gate over the shared fixture red-where-block-throw-is-the-batchs-decline: {"violates":"where_block_throw"}
-insert-projection.test.ts :: the insert projection gate over the shared fixture red-where-throw-beside-a-later-refusal-has-the-batchs-code: {"violates":"where_before_later_steps"}
-insert-projection.test.ts :: the insert projection gate over the shared fixture red-where-throw-beside-a-later-refusal-says-row: {"violates":"where_before_later_steps"}
 insert.test.ts :: Schema.insert over the stub library a filter reaches the ABI as a handle, settings, columns and memory_limit_bytes as documents
 insert.test.ts :: Schema.insert over the stub library hands the output to the result only for an accepted call, and EXPORT_NONE validates only
 insert.test.ts :: Schema.insert over the stub library memory_limit_bytes reaches every insert-options call: row, rows, parseBlock and the filter rows
@@ -436,3 +431,5 @@ setup-cases.test.ts :: the shared setup cases, through the public API schema.fil
 setup-cases.test.ts :: the shared setup cases, through the public API server.a_closed_server_is_never_passed_as_null
 setup-cases.test.ts :: the shared setup cases, through the public API setup.a_retry_after_a_failed_open_keeps_the_recorded_setup
 setup-cases.test.ts :: the shared setup cases, through the public API setup.latches_only_on_success
+insert-projection.test.ts :: the insert projection gate over the shared fixture red-e-row-refused-row-not-its-own: {"violates":"e_row_rejects"}
+insert-projection.test.ts :: the insert projection gate over the shared fixture red-refused-row-not-the-batchs: {"violates":"shared_members"}

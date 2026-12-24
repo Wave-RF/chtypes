@@ -176,8 +176,6 @@ tests.abi2.test_conformance::test_case[input_document.chs_preview_row.options.no
 tests.abi2.test_conformance::test_case[input_document.chs_preview_row.options.unknown_key_refused]
 tests.abi2.test_conformance::test_case[input_document.chs_schema_create.options.not_an_object_refused]
 tests.abi2.test_conformance::test_case[input_document.chs_schema_create.options.unknown_key_refused]
-tests.abi2.test_conformance::test_case[input_document.chs_server_create.options.not_an_object_refused]
-tests.abi2.test_conformance::test_case[input_document.chs_server_create.options.unknown_key_refused]
 tests.abi2.test_conformance::test_case[input_document.chs_server_create.profile.not_an_object_refused]
 tests.abi2.test_conformance::test_case[input_document.chs_server_create.profile.unknown_key_refused]
 tests.abi2.test_conformance::test_case[lifecycle.block_and_filter_hold_schema]
