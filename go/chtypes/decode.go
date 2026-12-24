@@ -205,6 +205,15 @@ func (r *reader) nameList(m map[string]any, key, path string) []string {
 	return out
 }
 
+// dropUnstored clears what a document carries as the value of an entry whose
+// source the description lists as not stored: such an entry has no value and
+// is not NULL, and an earlier library writes "null" there.
+func (v *Value) dropUnstored() {
+	if v.Source.Known() && !v.IsStored {
+		v.Text, v.Value, v.Null = "", nil, false
+	}
+}
+
 // rawValue reads value_b64: the raw bytes of a scalar String or FixedString
 // value, nil when absent.
 func (r *reader) rawValue(m map[string]any, path string) *string {
@@ -526,6 +535,7 @@ func (r *reader) row(m map[string]any, path string) RowResult {
 				Poison:     r.boolean(cm, "poison", p),
 				DupDropped: r.boolean(cm, "dup_dropped", p),
 			}
+			v.dropUnstored()
 			res.Columns = append(res.Columns, v)
 			if v.IsStored {
 				res.Values = append(res.Values, v)

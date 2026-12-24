@@ -2,6 +2,7 @@ package chtypes
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -31,7 +32,7 @@ const rowDoc = `{
   ],
   "unknown_fields": [{"name": "u1"}, {"name_b64": "/v8="}],
   "unsupported_settings": [{"name": "s1"}],
-  "computed": [{"name": "m", "kind": "materialized", "stored": "5"}],
+  "computed": [{"name": "m", "kind": "MATERIALIZED", "stored": "5"}],
   "verdict": "t",
   "verdict_code": 0,
   "partition_id": "all"
@@ -530,5 +531,52 @@ func TestDecodeSchemaDescriptionBatch2(t *testing.T) {
 	var ie *InternalError
 	if !errors.As(err, &ie) {
 		t.Errorf("a malformed b64 value = %v, want an *InternalError", err)
+	}
+}
+
+// TestAnEntryThatIsNotStoredShowsNoValue: both shapes a library writes for a
+// source that is not stored, through both readers, show no value, no NULL and
+// no Computed entry; and is_stored in the document is the fact of its src.
+func TestAnEntryThatIsNotStoredShowsNoValue(t *testing.T) {
+	facts := map[Source]bool{
+		SourceInput: true, SourceDefault: true, SourceDefaultSubstituted: true, SourceDefaultGenerated: true,
+		SourceAbsent: true, SourceMaterializedInput: true, SourceDefaultOverride: true,
+		SourceSkipped: false, SourceEphemeralInput: false, SourceDefaultExprUnsupported: false,
+		SourceDefaultVolatileUnresolved: false, SourceDefaultPending: false, SourceDefaultDeferred: false,
+		SourceMaterializedDeferred: false,
+	}
+	shapes := map[string]string{
+		"no stored, null false":  `"null":false`,
+		"stored null, null true": `"stored":"null","value_b64":"bnVsbA==","null":true`,
+	}
+	for src, stored := range facts {
+		for shape, members := range shapes {
+			row := fmt.Sprintf(`{"outcome":"accepted","code":0,"computed":[],"cols":[{"name":"id","src":%q,"is_stored":%v,%s}]}`, src, stored, members)
+			single, err := decodeRow([]byte(row))
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc := []byte(`{"outcome":"accepted","code":0,"rows_read":1,"rows_skipped":0,"rows":[` + row + `]}`)
+			fast, ok := decodeBatchFast(doc, nil)
+			if !ok {
+				t.Fatalf("%s, %s: the fast reader declined the document", src, shape)
+			}
+			slow, err := decodeBatchGeneric(doc, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for reader, r := range map[string]RowResult{"row": single, "fast": fast.Rows[0], "generic": slow.Rows[0]} {
+				v := r.Columns[0]
+				if v.IsStored != stored || (len(r.Values) == 1) != stored {
+					t.Errorf("%s, %s, %s: IsStored = %v with %d Values, the document says %v", src, shape, reader, v.IsStored, len(r.Values), stored)
+				}
+				if !stored && (v.Text != "" || v.Value != nil || v.Null || len(r.Computed) != 0) {
+					t.Errorf("%s, %s, %s: %+v, want no value and no NULL", src, shape, reader, v)
+				}
+				if stored && v.Null != (shape == "stored null, null true") {
+					t.Errorf("%s, %s, %s: Null = %v", src, shape, reader, v.Null)
+				}
+			}
+		}
 	}
 }

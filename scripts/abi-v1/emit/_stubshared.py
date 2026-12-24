@@ -161,7 +161,7 @@ _R2_ROW = {
             "x_future_obj": {"k": [1]},
         }
     ],
-    "computed": [{"name": "m", "kind": "materialized", "stored": "5", **_UNK}],
+    "computed": [{"name": "m", "kind": "MATERIALIZED", "stored": "5", **_UNK}],
     "transformed": [{"column": "s", "input": "1", "stored": "2", "reason": "value_changed", "lossy": True, "row": 0, **_UNK}],
     "unknown_fields": [{"name": "u", **_UNK}],
     "partition_id": "all",

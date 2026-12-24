@@ -54,7 +54,7 @@ describe('the row document', () => {
     ],
     transformed: [{ column: 'a', input: '300', stored: '44', reason: 'overflow_wrap', row: 0 }],
     unknown_fields: [{ name: 'zz' }],
-    computed: [{ name: 'm', kind: 'materialized', stored: '9', value_b64: b64([0x39]) }],
+    computed: [{ name: 'm', kind: 'MATERIALIZED', stored: '9', value_b64: b64([0x39]) }],
     verdict: 't',
     verdict_code: 0,
     partition_id: '202601',
@@ -68,7 +68,8 @@ describe('the row document', () => {
     expect(r.columns.map((c) => c.isStored)).toEqual([true, true, false, false]);
     expect(r.values.map((c) => c.column.toString())).toEqual(['a', 'b']);
     expect(r.columns[0]?.text.toString()).toBe('1');
-    expect(r.columns[3]?.null).toBe(true);
+    // A source that is not stored is not NULL, whatever the document carries.
+    expect(r.columns[3]?.null).toBe(false);
     expect(r.columns[1]?.source).toBe(Source.Default);
   });
 
@@ -621,6 +622,42 @@ describe('the insert_result document: rows_undecided_reasons', () => {
   it('a wrong type, a wrong value type and a count below 1 are an InternalError', () => {
     for (const bad of [[1], 'x', { 'drawn-value': 'x' }, { 'drawn-value': 1.5 }, { 'drawn-value': 0 }, { 'drawn-value': -1 }, { 'drawn-value': null }]) {
       expect(() => decodeInsert(body({ rows_undecided_reasons: bad }), undefined)).toThrow(InternalError);
+    }
+  });
+});
+
+describe('an entry whose source is not stored', () => {
+  const facts: Readonly<Record<string, boolean>> = {
+    input: true,
+    default: true,
+    default_substituted: true,
+    default_generated: true,
+    absent: true,
+    materialized_input: true,
+    default_override: true,
+    skipped: false,
+    ephemeral_input: false,
+    default_expr_unsupported: false,
+    default_volatile_unresolved: false,
+    default_pending: false,
+    default_deferred: false,
+    materialized_deferred: false,
+  };
+
+  it('shows no value and no NULL in both shapes a library writes, and is_stored is the fact of its src', () => {
+    for (const [src, stored] of Object.entries(facts)) {
+      for (const isNull of [false, true]) {
+        const col = { name: 'id', src, is_stored: stored, null: isNull, ...(isNull ? { stored: 'null', value_b64: b64([0x6e, 0x75, 0x6c, 0x6c]) } : {}) };
+        const r = decodeRow(enc({ outcome: 'accepted', code: 0, computed: [], cols: [col] }));
+        const v = r.columns[0];
+        expect(v?.isStored, src).toBe(stored);
+        expect(r.values.length, src).toBe(stored ? 1 : 0);
+        expect(v?.null, src).toBe(stored && isNull);
+        if (stored) continue;
+        expect(v?.text.length, src).toBe(0);
+        expect(v?.value, src).toBeUndefined();
+        expect(r.computed.length, src).toBe(0);
+      }
     }
   });
 });

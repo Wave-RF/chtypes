@@ -133,6 +133,8 @@ An alternative removes the literal, and the quoting question, entirely: `tenant 
 
 `computed` carries what each MATERIALIZED column evaluated to. It is deliberately kept out of `values`, because `SELECT *` does not return a MATERIALIZED column and a preview that mixed it in would disagree with what a subscriber reading the table actually sees.
 
+A MATERIALIZED column that only the server can compute, such as `generateUUIDv4()` or `now()`, has no `computed` entry when the library defers it. Its entry in `columns` has the source `materialized_deferred` and no value.
+
 ALIAS columns are never reported at all. An `ALTER … MODIFY COLUMN a ALIAS <expr>` retroactively changes what already-inserted rows read back as, so an ALIAS is a fact about the schema at read time, not a fact about the row.
 
 ## Where the batch differs from the row

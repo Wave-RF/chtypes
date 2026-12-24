@@ -472,13 +472,19 @@ fn value_of(o: &Obj<'_>) -> Result<Value> {
     }
     let source = Source::from_wire(&o.string("src")?);
     let is_stored = source.is_stored();
+    let (mut text, mut null, mut value) = (o.bytes("stored")?, o.boolean("null")?, o.value()?);
+    if !is_stored && source.is_known() {
+        // A source listed as not stored has no value and is not NULL, whatever
+        // the document carries there: an earlier library writes "null".
+        (text, null, value) = (RawText::default(), false, None);
+    }
     Ok(Value {
         column: o.name("name")?,
-        text: o.bytes("stored")?,
-        null: o.boolean("null")?,
+        text,
+        null,
         source,
         is_stored,
-        value: o.value()?,
+        value,
         null_input: o.boolean("null_input")?,
         poison: o.boolean("poison")?,
         dup_dropped: o.boolean("dup_dropped")?,
@@ -997,6 +1003,53 @@ mod tests {
         let stored: Vec<&[u8]> = r.values.iter().map(|v| v.column.as_bytes()).collect();
         assert_eq!(stored, vec![&b"a"[..], &b"c"[..]]);
         assert!(r.columns[2].is_stored && !r.columns[1].is_stored);
+    }
+
+    /// Both shapes a library writes for a source that is not stored show no
+    /// value, no NULL and no `Computed` entry; `is_stored` in the document is
+    /// the fact of its `src`.
+    #[test]
+    fn an_entry_that_is_not_stored_shows_no_value() {
+        for (src, stored) in [
+            ("input", true),
+            ("default", true),
+            ("default_substituted", true),
+            ("default_generated", true),
+            ("absent", true),
+            ("materialized_input", true),
+            ("default_override", true),
+            ("skipped", false),
+            ("ephemeral_input", false),
+            ("default_expr_unsupported", false),
+            ("default_volatile_unresolved", false),
+            ("default_pending", false),
+            ("default_deferred", false),
+            ("materialized_deferred", false),
+        ] {
+            for (null, members) in [
+                (false, r#""null":false"#),
+                (
+                    true,
+                    r#""stored":"null","value_b64":"bnVsbA==","null":true"#,
+                ),
+            ] {
+                let doc = format!(
+                    r#"{{"outcome":"accepted","computed":[],"cols":[{{"name":"id","src":"{src}","is_stored":{stored},{members}}}]}}"#
+                );
+                let r = row(doc.as_bytes()).unwrap();
+                let v = &r.columns[0];
+                assert!(v.source.is_known(), "{src}");
+                assert_eq!(v.is_stored, stored, "{src}");
+                assert_eq!(r.values.len(), usize::from(stored), "{src}");
+                if stored {
+                    assert_eq!(v.null, null, "{src}");
+                } else {
+                    assert!(v.text.as_bytes().is_empty(), "{src}: {v:?}");
+                    assert!(v.value.is_none() && !v.null, "{src}: {v:?}");
+                    assert!(r.computed.is_empty(), "{src}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -1530,7 +1583,7 @@ mod tests {
         let r = row(br#"{"outcome":"accepted","cols":[
                 {"name":"s","null":false,"src":"input","stored":"\"a\"","value_b64":"YQ=="},
                 {"name":"t","null":false,"src":"input","stored":"1"}],
-              "computed":[{"name":"m","kind":"materialized","stored":"2","value_b64":"Mg=="}]}"#)
+              "computed":[{"name":"m","kind":"MATERIALIZED","stored":"2","value_b64":"Mg=="}]}"#)
         .unwrap();
         assert_eq!(
             r.columns[0].value.as_ref().map(RawText::as_bytes),

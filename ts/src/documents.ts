@@ -53,6 +53,7 @@ import {
   refusalSiteOf,
   type Source,
   sourceIsStored,
+  sourceKnown,
   sourceOf,
   type Verdict,
   verdictOf,
@@ -543,13 +544,18 @@ function decodeValue(doc: string, v: unknown): Value {
   const isStored = sourceIsStored(source);
   const nullFlag = o.null;
   if (typeof nullFlag !== 'boolean') bad(doc, 'cols[].null', 'a boolean', nullFlag);
+  const text = bytesOr(doc, o, 'stored');
+  const value = bytesField(doc, o, 'value');
+  // A source listed as not stored has no value and is not NULL, whatever the document carries there: an
+  // earlier library writes "null".
+  const none = !isStored && sourceKnown(source);
   return {
     column: nameOf(doc, o, 'name'),
-    text: bytesOr(doc, o, 'stored'),
-    null: nullFlag,
+    text: none ? Buffer.alloc(0) : text,
+    null: none ? false : nullFlag,
     source,
     isStored,
-    value: bytesField(doc, o, 'value'),
+    value: none ? undefined : value,
     nullInput: boolOr(doc, o, 'null_input', false),
     poison: boolOr(doc, o, 'poison', false),
     dupDropped: boolOr(doc, o, 'dup_dropped', false),

@@ -10,6 +10,7 @@
 github.com/wave-rf/chtypes/go/v2/chtypes TestAFailedFetchBeforeStep7UnlocksTheSetup
 github.com/wave-rf/chtypes/go/v2/chtypes TestAFailedOpenUnlocksOnlyItsOwnRecordAndNeverALatchedOne
 github.com/wave-rf/chtypes/go/v2/chtypes TestARetiredRepositoryIsTheSourceRetiredCode
+github.com/wave-rf/chtypes/go/v2/chtypes TestAnEntryThatIsNotStoredShowsNoValue
 github.com/wave-rf/chtypes/go/v2/chtypes TestBindingDetectedMisuseHasTheInvalidArgumentShape
 github.com/wave-rf/chtypes/go/v2/chtypes TestCacheRootAndSearchDirsCreateNothing
 github.com/wave-rf/chtypes/go/v2/chtypes TestCacheRootPrecedence
@@ -34,7 +35,6 @@ github.com/wave-rf/chtypes/go/v2/chtypes TestDeclinedExportPayloadIsAbsent
 github.com/wave-rf/chtypes/go/v2/chtypes TestDeclinedExportPayloadIsAbsent/decodeBatch
 github.com/wave-rf/chtypes/go/v2/chtypes TestDeclinedExportPayloadIsAbsent/decodeBatchGeneric
 github.com/wave-rf/chtypes/go/v2/chtypes TestDecodeBatch
-github.com/wave-rf/chtypes/go/v2/chtypes TestDecodeBatchUnsupportedSettings
 github.com/wave-rf/chtypes/go/v2/chtypes TestDecodeBatchBigIntegerAsString
 github.com/wave-rf/chtypes/go/v2/chtypes TestDecodeBatchConcurrent
 github.com/wave-rf/chtypes/go/v2/chtypes TestDecodeBatchEquivalence
@@ -46,6 +46,7 @@ github.com/wave-rf/chtypes/go/v2/chtypes TestDecodeBatchFramingKnown
 github.com/wave-rf/chtypes/go/v2/chtypes TestDecodeBatchOwnsItsMemory
 github.com/wave-rf/chtypes/go/v2/chtypes TestDecodeBatchPointersAreSeparate
 github.com/wave-rf/chtypes/go/v2/chtypes TestDecodeBatchRefusalMembers
+github.com/wave-rf/chtypes/go/v2/chtypes TestDecodeBatchUnsupportedSettings
 github.com/wave-rf/chtypes/go/v2/chtypes TestDecodeBuildInfo
 github.com/wave-rf/chtypes/go/v2/chtypes TestDecodeErrorCodesAndLiveHandles
 github.com/wave-rf/chtypes/go/v2/chtypes TestDecodeFilterResult

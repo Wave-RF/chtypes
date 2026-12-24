@@ -334,13 +334,20 @@ def _value(obj: dict[str, Any], where: str) -> Value:
     source = obj.get("src")
     if not isinstance(source, str):
         raise _wrong(where, "src", "a string", source)
+    text, null = _bytes(obj, "stored", where), _bool(obj, "null", where)
+    value = _opt_b64(obj, "value_b64", where)
+    is_stored = Source.is_stored(source)
+    if not is_stored and Source.known(source):
+        # A source listed as not stored has no value and is not NULL, whatever
+        # the document carries there: an earlier library writes "null".
+        text, null, value = b"", False, None
     return Value(
         column=_name(obj, "name", where),
-        text=_bytes(obj, "stored", where),
-        null=_bool(obj, "null", where),
+        text=text,
+        null=null,
         source=source,
-        is_stored=Source.is_stored(source),
-        value=_opt_b64(obj, "value_b64", where),
+        is_stored=is_stored,
+        value=value,
         null_input=_bool(obj, "null_input", where),
         poison=_bool(obj, "poison", where),
         dup_dropped=_bool(obj, "dup_dropped", where),

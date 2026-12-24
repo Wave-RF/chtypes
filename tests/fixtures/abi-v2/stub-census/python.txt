@@ -7,8 +7,6 @@
 # no line names (an added or renamed test: the refusal prints the line to add).
 # "[linux] " or "[darwin] " before a test: required on that OS only, because it
 # runs on that OS only. Keep the lines sorted.
-[darwin] tests.abi2.test_loader::test_case[loader.ctor-marker.darwin]
-[linux] tests.abi2.test_loader::test_case[loader.ctor-marker.linux]
 tests.abi2.test_cancel::test_a_fire_registered_after_cancel_runs_at_once
 tests.abi2.test_cancel::test_a_token_fired_before_the_call_cancels_it_at_entry[compile_table]
 tests.abi2.test_cancel::test_a_token_fired_before_the_call_cancels_it_at_entry[filter_rows]
@@ -218,6 +216,8 @@ tests.abi2.test_loader::test_case[loader.build-info-bad-json]
 tests.abi2.test_loader::test_case[loader.build-info-dup-key]
 tests.abi2.test_loader::test_case[loader.build-info-non-ascii]
 tests.abi2.test_loader::test_case[loader.build-info-null]
+[darwin] tests.abi2.test_loader::test_case[loader.ctor-marker.darwin]
+[linux] tests.abi2.test_loader::test_case[loader.ctor-marker.linux]
 tests.abi2.test_loader::test_case[loader.declined-settings]
 tests.abi2.test_loader::test_case[loader.filter-observable]
 tests.abi2.test_loader::test_case[loader.fingerprint-other-missing-symbol]

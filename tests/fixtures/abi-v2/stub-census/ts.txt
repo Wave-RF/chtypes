@@ -7,7 +7,6 @@
 # no line names (an added or renamed test: the refusal prints the line to add).
 # "[linux] " or "[darwin] " before a test: required on that OS only, because it
 # runs on that OS only. Keep the lines sorted.
-[linux] loader-step7.test.ts :: loader step 7 and the re-check of an open image re-checks the glibc floor on an open image too
 cancel.test.ts :: cancelable async calls over the stub library a call queued behind a full threadpool rejects at once on abort, and the library answers it at entry
 cancel.test.ts :: cancelable async calls over the stub library a soak of racing aborts and returns: live handles back at baseline, and no fire ever reaches a freed token
 cancel.test.ts :: cancelable async calls over the stub library an abort during the call: each of the six blocks in the stub, the abort rejects it, and the library answers CHS_CANCELED
@@ -337,6 +336,7 @@ insert.test.ts :: Schema.insert over the stub library refuses a closed schema an
 insert.test.ts :: Schema.insert over the stub library the stub saw the format, the out format, a NULL filter, and the body, in the ABI order
 loader-step7.test.ts :: loader step 7 and the re-check of an open image maps a zone the library refuses to a SchemaError, and a conflicting spelling to a UsageError naming the zone asked for
 loader-step7.test.ts :: loader step 7 and the re-check of an open image opens once the setup is acceptable, with defaults seeded after the zone
+[linux] loader-step7.test.ts :: loader step 7 and the re-check of an open image re-checks the glibc floor on an open image too
 loader-step7.test.ts :: loader step 7 and the re-check of an open image refuses a new request whose signed statement disagrees with the open image, and leaves the image open for the requests it matches
 null-input.test.ts :: null_input: a NULL literal into a non-Nullable column (stub null-input) every row and batch entry exposes nullInput, false where the member is false or absent
 null-input.test.ts :: poison and dup_dropped: an Enum8 NULL read, a canned dup_dropped entry (stub value-flags) every row and batch entry exposes both members, each false where it is false or absent

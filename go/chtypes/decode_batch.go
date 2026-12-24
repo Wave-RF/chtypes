@@ -855,6 +855,7 @@ func (d *batchRowDoc) result(slabs *rowSlabs) (RowResult, bool) {
 				return res, false
 			}
 			v.Value = rawValueOf(&c.ValueB64, &slab)
+			v.dropUnstored()
 			res.Columns = append(res.Columns, v)
 			if v.IsStored {
 				res.Values = append(res.Values, v)
