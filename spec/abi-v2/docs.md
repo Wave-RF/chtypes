@@ -205,7 +205,7 @@ Where a column's value came from. `is_stored` says whether this entry's `stored`
 - `default_substituted`: a DEFAULT that reads the clock, resolved once for the whole call from the library's clock.
 - `absent`: the record didn't supply the column and no DEFAULT is declared, so it holds its type's default value.
 - `skipped`: a MATERIALIZED, ALIAS or EPHEMERAL column that the column list doesn't name; it is never read from the record.
-- `ephemeral_input`: an EPHEMERAL column that the column list names. The entry has the value it had for this row, from the record or its own default, which the other expressions can read and which isn't stored.
+- `ephemeral_input`: an EPHEMERAL column that the column list names. The other expressions can read the value it had for this row, from the record or its own default. It isn't stored, so the entry has no `stored`; what the record supplied is in `input`.
 - `materialized_input`: a MATERIALIZED column that the column list names under `insert_allow_materialized_columns` 1. The value it had for this row is in `computed`.
 - `default_volatile_unresolved`: a DEFAULT that reads the clock and couldn't be resolved for this call. The row is refused or declined, and the entry has no usable value.
 - `default_pending`: a DEFAULT without a value, because the row's refusal or decline came before or during its evaluation.

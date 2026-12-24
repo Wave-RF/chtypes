@@ -56,6 +56,8 @@
   "529c3824102867b8": "value_src: A MATERIALIZED column that the column list doesn't name has its value, when the",
   "f4f155e2f37aa27b": "value_src: `is_stored` false (rule r3).",
   "8a2439afedb9abf2": "value_src: - `input`:",
+  "30ac1529ea06a043": "value_src: It isn't stored, so the entry has no `stored`;",
+  "323c3d8fd4ef5a97": "value_src: what the record supplied is in `input`.",
   "ee1f10f4091d0ee3": "value_src: The value it had for this row is in `computed`.",
   "801874f2c7f1a1fa": "value_src: `default_override` marks a column whose value came from `insert_options`'",
   "b3c13b6409820247": "value_src: A build that does not implement `column_defaults` never writes it.",
