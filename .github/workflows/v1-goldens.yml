@@ -11,7 +11,8 @@ name: v1-goldens
 # returned; it never compares. The verdict job then runs
 # scripts/goldens-v1/compare.py over the four reports. A binding whose runner
 # does not exist yet FAILS its leg by name, never skips: the verdict job cannot
-# go green without all four reports.
+# go green without all four reports, and it requires the runner job's own result
+# to be success.
 #
 # The runner contract (the environment it receives, the files it writes) is in
 # docs/guides/goldens-v1.md. The paths below are the table runner lanes land
@@ -234,3 +235,8 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$rc"
+      # The reports above say what each leg recorded; the job's result says whether
+      # everything each leg ran passed (scripts/verdict-job-result.py).
+      - name: the v1-goldens-run job's own result is success
+        if: always()
+        run: python3 scripts/verdict-job-result.py --verdict v1-goldens-verdict --job-result v1-goldens-run=${{ needs.v1-goldens-run.result }}

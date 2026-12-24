@@ -363,26 +363,28 @@ def check(
     return problems, len(enrolled)
 
 
-def parse_job_results(items: list[str]) -> dict[str, str]:
+def parse_job_results(items: list[str], jobs: tuple[str, ...] = REQUIRED_JOBS) -> dict[str, str]:
     """--job-result's NAME=RESULT values, by name. Raises ValueError on one
-    that is not NAME=RESULT, names no job this gate judges, or repeats a name."""
+    that is not NAME=RESULT, names none of `jobs`, or repeats a name.
+    scripts/verdict-job-result.py judges its results with this and
+    check_job_results."""
     out: dict[str, str] = {}
     for item in items:
         name, sep, result = item.partition("=")
         if not sep or not name:
             raise ValueError(f"--job-result {item!r} is not NAME=RESULT")
-        if name not in REQUIRED_JOBS:
-            raise ValueError(f"--job-result names {name!r}, not one of {list(REQUIRED_JOBS)}")
+        if name not in jobs:
+            raise ValueError(f"--job-result names {name!r}, not one of {list(jobs)}")
         if name in out:
             raise ValueError(f"--job-result {name!r} is given twice; a later one must not replace the first")
         out[name] = result
     return out
 
 
-def check_job_results(job_results: dict[str, str]) -> list[str]:
+def check_job_results(job_results: dict[str, str], jobs: tuple[str, ...] = REQUIRED_JOBS) -> list[str]:
     """One problem per required job whose own result is not `success`."""
     problems = []
-    for name in REQUIRED_JOBS:
+    for name in jobs:
         result = job_results.get(name)
         if result != "success":
             shown = "(not given)" if result is None else result or "(empty)"
