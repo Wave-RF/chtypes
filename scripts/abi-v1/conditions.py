@@ -37,10 +37,15 @@ or turn a `call` into an `iff`. A new member moves the fingerprint (rule r9).
 gen.py writes these facts as tables and refuses a claim of presence in a
 document's own prose. No pattern finds every wording of such a claim, so
 presence-read.json holds a digest of each sentence of docs.md that names a
-member of a document or an input document, together with what the tables say of that member. A new or
-changed sentence, and a changed table, fail until somebody has compared the two:
-`gen.py --major 2 --read-prose` prints each with its members' facts and records
-it. conditions.json and presence-read.json are outside the fingerprint;
+member of a document or an input document, together with what the tables say of
+that member. A new or changed sentence, and a changed table, fail until
+`gen.py --major 2 --read-prose` has run: it prints each with its members' facts
+and records it, for somebody to compare the two. Green means that the command
+ran, not that anyone compared them. A sentence counts only where it names the
+member itself, in backticks: a clause that says "it", "one" or "neither", a path
+such as `rows[].partition_id`, and docs.md before the Preamble are not read.
+
+conditions.json and presence-read.json are outside the fingerprint;
 `required` and the types are inside it.
 """
 
