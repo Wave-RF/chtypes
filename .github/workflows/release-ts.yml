@@ -95,6 +95,15 @@ jobs:
         run: |
           name="${TAG_NAME#ts/v}"; tag="$name"; ver="$(node -p "require('./ts/package.json').version")"
           [ "$tag" = "$ver" ] || { echo "::error::tag ts/v$tag but package.json says $ver"; exit 1; }
+      # A final release is refused while a tracked file still holds a
+      # TODO(x.y.z) marker for it or an earlier version; a dev pre-release only
+      # counts them (scripts/check-release-todos.py). A dry run runs this too.
+      - name: no TODO(x.y.z) marker is left for this release (a dev pre-release only counts them)
+        env:
+          TAG_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          version="$(scripts/release-channel.sh tag ts "$TAG_NAME")"
+          scripts/check-release-todos.py "$version"
       - run: cd ts && pnpm install --frozen-lockfile && pnpm build && pnpm typecheck
       # The User-Agent assertion: pack the package, unpack the TARBALL (what
       # npm would serve) and read the constant from its dist, so it proves the
