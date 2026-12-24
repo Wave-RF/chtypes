@@ -50,8 +50,8 @@ fn the_rfc_vector() {
     let v = &doc["tests"][0];
     let (key, message, context) = (b64(&v["pk"]), b64(&doc["m"]), b64(&doc["ctx"]));
     let with_context = b64(&v["sWithContext"]);
-    assert!(verify_composite(&key, &message, &b64(&v["s"])).unwrap());
-    assert!(!verify_composite(&key, &message, &with_context).unwrap());
+    assert!(COMPOSITE.verify(&key, &message, &b64(&v["s"])).unwrap());
+    assert!(!COMPOSITE.verify(&key, &message, &with_context).unwrap());
     // The control: that second signature is a real one, under its own context.
     let label = c::MLDSA65_ED25519_SHA512_LABEL.as_bytes();
     let framed = [
@@ -82,12 +82,13 @@ fn the_shared_cases() {
     );
     let (mut accepted, mut refused, mut wrong) = (0, 0, Vec::new());
     for case in doc["cases"].as_array().unwrap() {
-        let ok = verify_composite(
-            &b64(&case["public_key"]),
-            &b64(&case["message"]),
-            &b64(&case["signature"]),
-        )
-        .unwrap();
+        let ok = COMPOSITE
+            .verify(
+                &b64(&case["public_key"]),
+                &b64(&case["message"]),
+                &b64(&case["signature"]),
+            )
+            .unwrap();
         if ok != case["verifies"].as_bool().unwrap() {
             wrong.push(case["name"].as_str().unwrap());
         }
@@ -125,27 +126,60 @@ fn wycheproof_mldsa65() {
     );
 }
 
+/// The known signature, then the two changed copies the capability check makes.
+fn known_signatures() -> [Vec<u8>; 3] {
+    let known = known_answer(c::MLDSA65_ED25519_SHA512_KNOWN_ANSWER_SIGNATURE_HEX);
+    let mut one_bit = known.clone();
+    one_bit[0] ^= 1;
+    let high_s = known_answer(c::MLDSA65_ED25519_SHA512_KNOWN_ANSWER_HIGH_S_HEX);
+    let high_s = [&known[..3341], &high_s].concat();
+    [known, one_bit, high_s]
+}
+
+static CALLS: AtomicUsize = AtomicUsize::new(0);
+
+/// A verifier that accepts what `accepted` marks of [`known_signatures`].
+fn accepting(accepted: [bool; 3], key: &[u8], signature: &[u8]) -> bool {
+    CALLS.fetch_add(1, Ordering::SeqCst);
+    let known = known_signatures();
+    key.len() == 1984 && (0..3).any(|i| accepted[i] && known[i] == signature)
+}
+
+/// A verifier that gets the known answer or a changed copy wrong is a
+/// configuration error every time, from the check and from every verification,
+/// and only a pass is remembered.
 #[test]
-fn the_capability_check_remembers_only_a_pass() {
-    static CALLS: AtomicUsize = AtomicUsize::new(0);
-    fn refuse(_: &[u8], _: &[u8], _: &[u8]) -> bool {
-        CALLS.fetch_add(1, Ordering::SeqCst);
-        false
-    }
-    fn accept(key: &[u8], message: &[u8], signature: &[u8]) -> bool {
-        CALLS.fetch_add(1, Ordering::SeqCst);
-        (key.len(), message.len(), signature.len()) == (1984, 44, 3373)
-    }
-    let check = CompositeCheck::new();
-    for _ in 0..2 {
-        match check.require(refuse) {
-            Err(Error::InvalidInput(m)) => {
-                assert!(m.contains("known answer does not verify"), "{m}")
+fn the_capability_check() {
+    let nothing: Composite = Composite::new(|k, _, s| accepting([false, false, false], k, s));
+    let one_bit = Composite::new(|k, _, s| accepting([true, true, false], k, s));
+    let high_s = Composite::new(|k, _, s| accepting([true, false, true], k, s));
+    let everything = Composite::new(|_, _, _| true);
+    let changed = "a changed copy of its known answer verifies";
+    let known = &known_signatures()[0];
+    for (broken, want) in [
+        (&nothing, "its known answer does not verify"),
+        (&one_bit, changed),
+        (&high_s, changed),
+        (&everything, changed),
+    ] {
+        for _ in 0..2 {
+            // An empty signature has a length none has, so only the check can
+            // refuse it.
+            for got in [
+                broken.require().map(|()| true),
+                broken.verify(&[0; 1984], &[], &[]),
+                broken.verify(&[0; 1984], &[], known),
+            ] {
+                match got {
+                    Err(Error::InvalidInput(m)) => assert!(m.contains(want), "{m}"),
+                    other => panic!("want InvalidInput with {want:?}, got {other:?}"),
+                }
             }
-            other => panic!("want InvalidInput, got {other:?}"),
         }
     }
-    check.require(accept).unwrap();
-    check.require(accept).unwrap();
-    assert_eq!(CALLS.load(Ordering::SeqCst), 3);
+    assert_eq!(CALLS.load(Ordering::SeqCst), 6 * (1 + 2 + 3));
+    let good = Composite::new(|k, _, s| accepting([true, false, false], k, s));
+    good.require().unwrap();
+    good.require().unwrap();
+    assert_eq!(CALLS.load(Ordering::SeqCst), 36 + 3);
 }

@@ -43,19 +43,26 @@ _checked = False
 
 
 def require_composite() -> None:
-    """The capability check: the known answer in the constants must verify
-    through the code that verifies artifacts. A caller runs it before any
-    request. Only a pass is remembered; a failure is raised every time."""
+    """The capability check: the code that verifies artifacts must accept the
+    known answer in the constants and refuse two changed copies of it. A caller
+    runs it before any request. Only a pass is remembered; a failure is raised
+    every time."""
     global _checked
     with _lock:
         if _checked:
             return
-        if not _verify_parts(
-            bytes.fromhex(C.MLDSA65_ED25519_SHA512_KNOWN_ANSWER_PUBLIC_KEY_HEX),
-            bytes.fromhex(C.MLDSA65_ED25519_SHA512_KNOWN_ANSWER_MESSAGE_HEX),
-            bytes.fromhex(C.MLDSA65_ED25519_SHA512_KNOWN_ANSWER_SIGNATURE_HEX),
-        ):
+        public_key = bytes.fromhex(C.MLDSA65_ED25519_SHA512_KNOWN_ANSWER_PUBLIC_KEY_HEX)
+        message = bytes.fromhex(C.MLDSA65_ED25519_SHA512_KNOWN_ANSWER_MESSAGE_HEX)
+        signature = bytes.fromhex(C.MLDSA65_ED25519_SHA512_KNOWN_ANSWER_SIGNATURE_HEX)
+        high_s = bytes.fromhex(C.MLDSA65_ED25519_SHA512_KNOWN_ANSWER_HIGH_S_HEX)
+        if not _verify_parts(public_key, message, signature):
             raise CompositeUnavailableError("its known answer does not verify")
+        # One bit of the ML-DSA half, then the Ed25519 half with the group's
+        # order added to its S, which RFC 8032 refuses.
+        one_bit = bytes([signature[0] ^ 1]) + signature[1:]
+        for changed in (one_bit, signature[: -len(high_s)] + high_s):
+            if _verify_parts(public_key, message, changed):
+                raise CompositeUnavailableError("a changed copy of its known answer verifies")
         _checked = True
 
 

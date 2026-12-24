@@ -11,7 +11,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { CompositeCheck, CompositeUnavailableError, requireComposite, verifyComposite, verifyMlDsa65 } from '../../src/ocifetch/composite.js';
-import { MLDSA65_ED25519_SHA512_LABEL, MLDSA65_ED25519_SHA512_PREFIX, SIGNATURE_ALGORITHM_MLDSA65_ED25519_SHA512 } from '../../src/ocifetch/constants.gen.js';
+import {
+  MLDSA65_ED25519_SHA512_KNOWN_ANSWER_HIGH_S_HEX,
+  MLDSA65_ED25519_SHA512_KNOWN_ANSWER_SIGNATURE_HEX,
+  MLDSA65_ED25519_SHA512_LABEL,
+  MLDSA65_ED25519_SHA512_PREFIX,
+  SIGNATURE_ALGORITHM_MLDSA65_ED25519_SHA512,
+} from '../../src/ocifetch/constants.gen.js';
 import { verifyEd25519 } from '../../src/ocifetch/dsse.js';
 
 interface RfcFile {
@@ -95,24 +101,34 @@ describe.skipIf(!present)('the composite signature MLDSA65-Ed25519-SHA512', () =
 });
 
 describe('the capability check', () => {
-  it('verifies the known answer, and remembers only a pass', () => {
+  const known = hex(MLDSA65_ED25519_SHA512_KNOWN_ANSWER_SIGNATURE_HEX);
+  const oneBit = Buffer.from(known);
+  oneBit[0]! ^= 1;
+  const highS = Buffer.concat([known.subarray(0, 3341), hex(MLDSA65_ED25519_SHA512_KNOWN_ANSWER_HIGH_S_HEX)]);
+
+  it('needs the known answer accepted and both changed copies refused, and remembers only a pass', () => {
     const check = new CompositeCheck();
     let calls = 0;
-    const unsupported = new Error('not supported here');
+    const accepting =
+      (...accepted: readonly Buffer[]) =>
+      (key: Buffer, _message: Buffer, signature: Buffer): boolean =>
+        ++calls > 0 && key.length === 1984 && accepted.some((a) => a.equals(signature));
+    const throwing = (): boolean => {
+      calls++;
+      throw new Error('not supported here');
+    };
     for (let i = 0; i < 2; i++) {
-      const throwing = (): boolean => {
-        calls++;
-        throw unsupported;
-      };
       expect(() => check.require(throwing)).toThrow(CompositeUnavailableError);
       expect(() => check.require(throwing)).toThrow(/not supported here/);
-      expect(() => check.require(() => ++calls < 0)).toThrow(/known answer does not verify/);
+      expect(() => check.require(accepting())).toThrow(/its known answer does not verify/);
+      expect(() => check.require(accepting(known, oneBit))).toThrow(CompositeUnavailableError);
+      expect(() => check.require(accepting(known, oneBit))).toThrow(/a changed copy of its known answer verifies/);
+      expect(() => check.require(accepting(known, highS))).toThrow(/a changed copy of its known answer verifies/);
     }
-    expect(calls).toBe(6);
-    const accept = (key: Buffer): boolean => ++calls > 0 && key.length === 1984;
-    check.require(accept);
-    check.require(accept);
-    expect(calls).toBe(7);
+    expect(calls).toBe(20);
+    check.require(accepting(known));
+    check.require(accepting(known));
+    expect(calls).toBe(23);
   });
 
   it('passes with the installed library', () => {

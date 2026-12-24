@@ -16,50 +16,72 @@ use super::constants as c;
 use super::dsse::small_order_key;
 use super::error::{Error, Result};
 
-/// Remembers a known answer that verified. A failure is not remembered, so
-/// every call reports it.
-pub struct CompositeCheck(AtomicBool);
+/// A composite verifier and whether it has passed the capability check. A
+/// failure is not remembered, so every call reports it.
+pub struct Composite {
+    parts: fn(&[u8], &[u8], &[u8]) -> bool,
+    passed: AtomicBool,
+}
 
-impl CompositeCheck {
-    pub const fn new() -> CompositeCheck {
-        CompositeCheck(AtomicBool::new(false))
+/// The verifier every channel that requires this algorithm uses.
+pub static COMPOSITE: Composite = Composite::new(verify_parts);
+
+impl Composite {
+    const fn new(parts: fn(&[u8], &[u8], &[u8]) -> bool) -> Composite {
+        Composite {
+            parts,
+            passed: AtomicBool::new(false),
+        }
     }
 
-    pub fn require(&self, verify: fn(&[u8], &[u8], &[u8]) -> bool) -> Result<()> {
-        if self.0.load(Ordering::Acquire) {
+    /// The capability check: the code that verifies artifacts must accept the
+    /// known answer in the constants and refuse two changed copies of it. A
+    /// caller runs it before any request.
+    pub fn require(&self) -> Result<()> {
+        if self.passed.load(Ordering::Acquire) {
             return Ok(());
         }
-        if !verify(
-            &known_answer(c::MLDSA65_ED25519_SHA512_KNOWN_ANSWER_PUBLIC_KEY_HEX),
-            &known_answer(c::MLDSA65_ED25519_SHA512_KNOWN_ANSWER_MESSAGE_HEX),
-            &known_answer(c::MLDSA65_ED25519_SHA512_KNOWN_ANSWER_SIGNATURE_HEX),
-        ) {
-            // A configuration error, never "this signature does not verify".
-            return Err(Error::InvalidInput(format!(
-                "chtypes: cannot verify {} signatures: its known answer does not verify; build \
-                 chtypes with the exact ml-dsa version its Cargo.toml names",
-                c::SIGNATURE_ALGORITHM_MLDSA65_ED25519_SHA512
-            )));
+        let public_key = known_answer(c::MLDSA65_ED25519_SHA512_KNOWN_ANSWER_PUBLIC_KEY_HEX);
+        let message = known_answer(c::MLDSA65_ED25519_SHA512_KNOWN_ANSWER_MESSAGE_HEX);
+        let signature = known_answer(c::MLDSA65_ED25519_SHA512_KNOWN_ANSWER_SIGNATURE_HEX);
+        if !(self.parts)(&public_key, &message, &signature) {
+            return Err(unavailable("its known answer does not verify"));
         }
-        self.0.store(true, Ordering::Release);
+        // One bit of the ML-DSA half, then the Ed25519 half with the group's
+        // order added to its S, which RFC 8032 refuses.
+        let mut one_bit = signature.clone();
+        one_bit[0] ^= 1;
+        let mut high_s = signature;
+        high_s.truncate(high_s.len() - 32);
+        high_s.extend(known_answer(
+            c::MLDSA65_ED25519_SHA512_KNOWN_ANSWER_HIGH_S_HEX,
+        ));
+        for changed in [one_bit, high_s] {
+            if (self.parts)(&public_key, &message, &changed) {
+                return Err(unavailable("a changed copy of its known answer verifies"));
+            }
+        }
+        self.passed.store(true, Ordering::Release);
         Ok(())
+    }
+
+    /// Whether `signature` is a composite signature of `message` by
+    /// `public_key`. A key or signature of the wrong length, and a key whose
+    /// Ed25519 half has small order, do not verify. The one error is
+    /// [`Composite::require`]'s.
+    pub fn verify(&self, public_key: &[u8], message: &[u8], signature: &[u8]) -> Result<bool> {
+        self.require()?;
+        Ok((self.parts)(public_key, message, signature))
     }
 }
 
-static CHECKED: CompositeCheck = CompositeCheck::new();
-
-/// The capability check: the known answer in the constants must verify through
-/// the code that verifies artifacts. A caller runs it before any request.
-pub fn require_composite() -> Result<()> {
-    CHECKED.require(verify_parts)
-}
-
-/// Whether `signature` is a composite signature of `message` by `public_key`.
-/// A key or signature of the wrong length, and a key whose Ed25519 half has
-/// small order, do not verify. The one error is [`require_composite`]'s.
-pub fn verify_composite(public_key: &[u8], message: &[u8], signature: &[u8]) -> Result<bool> {
-    require_composite()?;
-    Ok(verify_parts(public_key, message, signature))
+/// A configuration error, never "this signature does not verify".
+fn unavailable(why: &str) -> Error {
+    Error::InvalidInput(format!(
+        "chtypes: cannot verify {} signatures: {why}; build chtypes with the exact ml-dsa version \
+         its Cargo.toml names, and without ed25519-dalek's legacy_compatibility feature",
+        c::SIGNATURE_ALGORITHM_MLDSA65_ED25519_SHA512
+    ))
 }
 
 fn verify_parts(public_key: &[u8], message: &[u8], signature: &[u8]) -> bool {

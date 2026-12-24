@@ -131,7 +131,7 @@ def test_a_library_without_mldsa65_is_a_configuration_error(
                 verify_composite(b"", b"", b"")
         monkeypatch.setattr(_composite, "_checked", True)
         with pytest.raises(CompositeUnavailableError):  # after a pass too
-            verify_composite(bytes(1984), b"", bytes(3373))
+            verify_composite(b"\x02" * 1984, b"", bytes(3373))
     monkeypatch.setattr(_composite, "_checked", False)
     require_composite()
     assert _composite._checked is True
@@ -153,6 +153,25 @@ def test_a_known_answer_that_does_not_verify_is_a_configuration_error(
     for _ in range(2):
         with pytest.raises(CompositeUnavailableError, match="known answer does not verify"):
             require_composite()
+
+
+@pytest.mark.parametrize("let_through", ["one bit of the ML-DSA half", "an S past the order"])
+def test_a_library_that_accepts_a_changed_signature_is_a_configuration_error(
+    unchecked: None, monkeypatch: pytest.MonkeyPatch, let_through: str
+) -> None:
+    signature = bytes.fromhex(C.MLDSA65_ED25519_SHA512_KNOWN_ANSWER_SIGNATURE_HEX)
+    high_s = bytes.fromhex(C.MLDSA65_ED25519_SHA512_KNOWN_ANSWER_HIGH_S_HEX)
+    changed = {
+        "one bit of the ML-DSA half": bytes([signature[0] ^ 1]) + signature[1:],
+        "an S past the order": signature[:3341] + high_s,
+    }[let_through]
+    real = _composite._verify_parts
+    monkeypatch.setattr(
+        _composite, "_verify_parts", lambda key, message, s: s == changed or real(key, message, s)
+    )
+    for _ in range(2):
+        with pytest.raises(CompositeUnavailableError, match="a changed copy of its known answer"):
+            verify_composite(b"", b"", b"")
 
 
 def test_importing_chtypes_does_not_import_cryptography() -> None:
