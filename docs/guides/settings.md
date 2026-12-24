@@ -152,7 +152,7 @@ Three are **per-process**, settable only through the `defaults` of `setup`:
 | `chtypes_default_eval_cpu_nanos`    | DEFAULT-expression admission time budget, the evaluating thread's CPU time | 1 s     |
 | `chtypes_custom_settings_prefixes`  | mirror the server's own                                                    | `SQL_`  |
 
-On ABI v2 the time budget is CPU time, `chtypes_default_eval_cpu_nanos`. The 1.x name, `chtypes_default_eval_wall_nanos`, counted wall-clock time in the same nanoseconds. On v2 it is refused with `CHS_INVALID_ARGUMENT`, and the message names the new one. `0` disables either budget. A budget is detected, not interrupted: an evaluation that exceeds one is declined, each budget with its own reason id.
+On ABI v2 the time budget is CPU time, `chtypes_default_eval_cpu_nanos`. The 1.x name, `chtypes_default_eval_wall_nanos`, counted wall-clock time in the same nanoseconds. On v2 it is refused with `CHS_INVALID_ARGUMENT`, and the message names the new one. `0` disables either budget. A budget is detected, not interrupted: an evaluation that exceeds one is declined, each budget with its own reason id. Both budgets also bound what compiling a schema or a filter evaluates, a `CHECK` or a filter's constant expressions for example: past one, the compile fails as unsupported. They limit neither how long a compile takes nor how many run at once.
 
 The functions a DEFAULT expression cannot use at all are listed, with the reason for each, in [`declined-functions.md`](../reference/declined-functions.md).
 

@@ -26,6 +26,8 @@ A bad **row** is a verdict, returned and never raised: a rejected row is a `RowR
 | `Resolved`                                                                                                                         | The fetch layer's record of an installed build (`Library.resolved` is the one that first opened an image)                                                                                                                                                   |
 | `open_unverified(path, *, allow=False)`                                                                                            | A local, unpublished build for the artifact producer's own suites. It needs `allow=True` and `CHTYPES_ALLOW_UNVERIFIED_LIBRARY=1`, and its `Library` has no `resolved`                                                                                      |
 
+The setup's `defaults` also set the evaluation budgets for the whole process: `chtypes_default_eval_memory_bytes` and `chtypes_default_eval_cpu_nanos`. Past one, a schema or a filter isn't created: the compile fails as unsupported ([settings](../guides/settings.md)).
+
 A library is never unloaded and never closed: there is no `Registry.close` or `Library.close`, and a loaded image lives until the process exits. Two registries, two spellings or a hardlink of one artifact share one image.
 
 ## Library

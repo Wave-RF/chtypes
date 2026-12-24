@@ -33,6 +33,8 @@ Unix only: the loader is `dlopen`. Minimum supported Rust version 1.87. `cargo d
 | use a schema                    | `schema.describe()`, `row`, `rows`, `compile_filter`, `parse_block`                                                                                     |
 | use a filter                    | `filter.rows(format, body, &EvalOptions)`, `filter.eval(&block)`                                                                                        |
 
+The setup's `defaults` also set the evaluation budgets for the whole process: `chtypes_default_eval_memory_bytes` and `chtypes_default_eval_cpu_nanos`. Past one, a schema or a filter isn't created: the compile fails as unsupported ([settings](../guides/settings.md)).
+
 `filter.eval` over a parsed block: each row's evaluation has its own time and memory limit, the call has no limit on its total time and can't be canceled, so a caller that needs a bound passes fewer rows per block.
 
 ## The fetch options

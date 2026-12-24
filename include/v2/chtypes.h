@@ -1205,13 +1205,14 @@ CHS_API chs_status chs_initialize(const uint8_t *timezone, size_t timezone_len, 
  * `chtypes_clock_offset_nanos` (per call, int64, default 0: shifts the instant);
  * `chtypes_max_clock_skew_nanos` (per call, int64, default 0: the skew budget a clock-reading
  * expression may resolve under); `chtypes_default_eval_memory_bytes` (process, int64 bytes, default
- * 268435456, 0 disables: the admission memory budget one DEFAULT, CHECK, TTL or filter evaluation
- * may use); `chtypes_default_eval_cpu_nanos` (process, int64, default 1000000000, 0 disables: the
- * admission time budget, the evaluating thread's CPU time, detected not interrupted; the earlier
- * name `chtypes_default_eval_wall_nanos` is refused on v2 with `CHS_INVALID_ARGUMENT` naming this
- * one); `chtypes_custom_settings_prefixes` (process, string, default this version's shipped server
- * config value, `SQL_` on every supported line, and no prefix for a version whose shipped config
- * names none: the server's `custom_settings_prefixes`, comma-separated). A process knob in a call's
+ * 268435456, 0 disables: the memory budget for evaluating a DEFAULT, a CHECK, a TTL or a filter, a
+ * create call's evaluations included); `chtypes_default_eval_cpu_nanos` (process, int64, default
+ * 1000000000, 0 disables: the time budget for the same evaluations, the evaluating thread's CPU
+ * time, checked after an evaluation, which it doesn't interrupt; the earlier name
+ * `chtypes_default_eval_wall_nanos` is refused on v2 with `CHS_INVALID_ARGUMENT` naming this one);
+ * `chtypes_custom_settings_prefixes` (process, string, default this version's shipped server config
+ * value, `SQL_` on every supported line, and no prefix for a version whose shipped config names
+ * none: the server's `custom_settings_prefixes`, comma-separated). A process knob in a call's
  * settings is declined, named in `unsupported_settings` (`call-setting-process-only-key`), and a
  * clock knob whose value is not an integer likewise (`call-setting-clock-value`). An evaluation
  * that exceeds a budget is declined with that budget's own reason id, never answered:
@@ -1222,9 +1223,10 @@ CHS_API chs_status chs_initialize(const uint8_t *timezone, size_t timezone_len, 
  * to x2.0 on linux-amd64 when two busy hardware threads share a core, so a time-budget decline is
  * retry-stable when the evaluation costs more than the budget on an idle core and never happens
  * under about half of it; between half and one times the budget the host's load can decide. Normal
- * evaluations cost about 1000 times less than the 1 s default. a schema whose DEFAULT exceeds a
- * budget at admission is declined at compile. The defaults are this description's, not a build's: a
- * build reports nothing about them.
+ * evaluations cost about 1000 times less than the 1 s default. A create call declines when what it
+ * evaluates passes a budget: `chs_schema_create` for a DEFAULT or a CHECK, for example, and
+ * `chs_filter_create` for the filter's constant expressions. The defaults are this description's,
+ * not a build's: a build reports nothing about them.
  *
  * Setup only. The defaults are immutable once this image has created its first `chs_schema` (a
  * filter or a block needs one): from then on the call changes nothing and answers
@@ -1447,6 +1449,15 @@ CHS_API void chs_server_free(chs_server *server);
  * column-list compile and its engine, TTL and partition-key setters, and any number of threads may
  * use it at once. Its types bind its home zone, never the `session_timezone` in its settings, which
  * is the zone of this call and of the later calls on the schema that name none of their own.
+ *
+ * Everything the call evaluates, a `DEFAULT` or a `CHECK` for example, runs under the library's
+ * evaluation budgets for memory and CPU time. Past one, the call declines with
+ * `admission-memory-budget` or `admission-time-budget`. To lower them, set
+ * `chtypes_default_eval_memory_bytes` and `chtypes_default_eval_cpu_nanos` with `chs_set_defaults`;
+ * they hold for the whole process. Time is checked after an evaluation: the call promises the
+ * decline, not a maximum duration, and one long function call runs to its end. A caller that takes
+ * expressions from strangers needs its own limit on the length of the text and on how many creates
+ * run at once.
  *
  * Class: api. Thread: shared. Init: required. Returns one of: CHS_OK, CHS_REJECTED, CHS_DECLINED,
  * CHS_CANCELED, CHS_INVALID_ARGUMENT, CHS_INTERNAL. Growable (rule r1): an input it gains is a new
@@ -1867,10 +1878,14 @@ CHS_API chs_status chs_preview_insert(
  * the filter was compiled under. Until a path is measured to match a server it declines, which is
  * never a wrong answer. The filter holds a counted reference to the schema.
  *
- * Constant expressions in the filter are evaluated when it is created, each under the library's own
- * time and memory limits; the call has no limit on its total time, which grows with the number of
- * such expressions. ClickHouse's own limits on a filter's text and nesting apply. The call can't be
- * canceled.
+ * Everything the call evaluates, here the filter's constant expressions, runs under the library's
+ * evaluation budgets for memory and CPU time, one budget of each kind for the whole create. Past
+ * one, the call declines with `admission-memory-budget` or `admission-time-budget`. To lower them,
+ * set `chtypes_default_eval_memory_bytes` and `chtypes_default_eval_cpu_nanos` with
+ * `chs_set_defaults`; they hold for the whole process. Time is checked after an evaluation: the
+ * call promises the decline, not a maximum duration, and one long function call runs to its end. A
+ * caller that takes expressions from strangers needs its own limit on the length of the text and on
+ * how many creates run at once. The call can't be canceled.
  *
  * Class: api. Thread: shared. Init: required. Returns one of: CHS_OK, CHS_REJECTED, CHS_DECLINED,
  * CHS_INVALID_ARGUMENT, CHS_INTERNAL. Growable (rule r1): an input it gains is a new member of its
