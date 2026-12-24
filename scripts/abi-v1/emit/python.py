@@ -1134,7 +1134,6 @@ _PY_VOCAB = {
     "filter_verdict": "Verdict",
     "discover_query_param": "DiscoverQueryParam",
     "default_kind": "DefaultKind",
-    "merge_reason": "MergeReason",
     "declined_tier": "DeclinedTier",
     "declined_layer": "DeclinedLayer",
     "posture": "Posture",
@@ -1244,7 +1243,7 @@ def render_vocab_v2(model: Model) -> str:
     parts.append(
         f'"""The Python binding\'s generated vocabularies, from spec/abi-v{model.major}/abi.json: the C\n'
         "enums (`Format`, `Status`), the document vocabularies (`Outcome`, `FilterOutcome`,\n"
-        "`Verdict`, `DefaultKind`, `MergeReason`, `DeclinedTier`, `DeclinedLayer`, `Reason`,\n"
+        "`Verdict`, `DefaultKind`, `DeclinedTier`, `DeclinedLayer`, `Reason`,\n"
         "`Source`, `DiscoverQueryParam`) with the facts the description attaches to each value\n"
         "(`Format.ch_name`, `Reason` lossy, `Source` is_stored, `Verdict.answered`), and the\n"
         "`DocFlags` groups. No other file in this package keeps a copy of any of it.\n"
@@ -1361,17 +1360,6 @@ def render_vocab_v2(model: Model) -> str:
             "DefaultKind",
             "default_kind",
             "A column's default kind, `\"\"` meaning none.",
-        )
-    )
-    parts.append("")
-    parts.append("")
-    parts.append(
-        _str_enum_v2(
-            model,
-            "MergeReason",
-            "merge_reason",
-            "What a merge would do to one row of the part an INSERT writes, as a batch's\n"
-            "    `at_merge` reports it.",
         )
     )
     parts.append("")

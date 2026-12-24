@@ -43,6 +43,12 @@ So an accepted preview says nothing about whether those views and their target t
 
 If you need to know whether the whole insert would succeed, views included, insert through the server.
 
+## A result describes what the INSERT writes, not what a later merge does
+
+A batch or insert result describes the part the `INSERT` writes. A later merge can delete rows or reset columns by the table's TTL, in the background or by `OPTIMIZE TABLE ... FINAL`, and the library does not report that: no member names the rows or the columns such a merge would change.
+
+**Workaround:** ask the server after the merge. This is not planned for 2.x.
+
 ## Declined by design
 
 Each of these is `unsupported` — an `UnsupportedError`, `Error::Unsupported`, or the `unsupported` outcome. None of them is a rejection, and none is a defect.

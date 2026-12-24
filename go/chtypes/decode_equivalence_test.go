@@ -64,12 +64,10 @@ var batchFixtures = map[string]string{
 	  "unconsumed": [{"off": 9, "len": 2}],
 	  "framing": {"bom_skipped": null, "container": null, "header": null}
 	}`,
-	"byte-safe batch fields": `{"outcome":"rejected","code":27,"err_b64":"/w==","export_declined_b64":"/gA=","rows_read":"7"}`,
-	"storage transforms":     `{"outcome":"accepted","storage_transforms":[{"row":0,"column":"a","stored":"1"}]}`,
-	"at_merge, every shape":  atMergeBatchDoc,
-	"at_merge, nulls":        `{"outcome":"accepted","at_merge":[{"part_row":null,"reason":null,"column":null,"stored":null,"input_rows":null}],"unsupported_settings":null}`,
-	"at_merge, empty":        `{"outcome":"accepted","at_merge":[],"unsupported_settings":[]}`,
-	"at_merge, null list":    `{"outcome":"accepted","at_merge":null}`,
+	"byte-safe batch fields":      `{"outcome":"rejected","code":27,"err_b64":"/w==","export_declined_b64":"/gA=","rows_read":"7"}`,
+	"unsupported_settings":        batchSettingsDoc,
+	"unsupported_settings, null":  `{"outcome":"accepted","unsupported_settings":null}`,
+	"unsupported_settings, empty": `{"outcome":"accepted","unsupported_settings":[]}`,
 	// Spec batch 2: the refusal members, the export's column list and reason, and
 	// a row_spans with a null entry for a row not exported.
 	"refusal members":               `{"outcome":"unsupported","code":-2,"reason":"preview-batch-zone-mismatch","refused_at":"body_read","refused_row":3,"rows_read":0,"rows":[]}`,
@@ -324,7 +322,7 @@ func mutations(doc string) map[string]string {
 	replace("partition_count", `"unconsumed":[]`, `"unconsumed":[],"partition_count":7`)
 	replace("partition_count null", `"unconsumed":[]`, `"unconsumed":[],"partition_count":null`)
 	replace("partition_count bad", `"unconsumed":[]`, `"unconsumed":[],"partition_count":"x"`)
-	replace("storage_transforms twice", `"unconsumed":[]`, `"unconsumed":[],"storage_transforms":[],"storage_transforms":[]`)
+	replace("unsupported_settings twice", `"unconsumed":[]`, `"unconsumed":[],"unsupported_settings":[],"unsupported_settings":[]`)
 	replace("verdict", `"outcome":"accepted"`, `"outcome":"accepted","verdict":"t","verdict_code":2`)
 	replace("verdict a number", `"outcome":"accepted"`, `"outcome":"accepted","verdict":1`)
 	replace("partition_id", `"outcome":"accepted"`, `"outcome":"accepted","partition_id":"p"`)

@@ -20,8 +20,8 @@
 use std::collections::BTreeMap;
 
 use crate::abi2::vocab_gen::{
-    DeclinedLayer, DeclinedTier, DefaultKind, DefaultSupport, FilterOutcome, MergeReason, Outcome,
-    Posture, Reason, RefusalSite, Source, Verdict,
+    DeclinedLayer, DeclinedTier, DefaultKind, DefaultSupport, FilterOutcome, Outcome, Posture,
+    Reason, RefusalSite, Source, Verdict,
 };
 use crate::raw::RawText;
 
@@ -125,32 +125,6 @@ pub struct EngineCell {
     /// The raw bytes of a scalar `String` or `FixedString` value (from
     /// `value_b64`); `None` otherwise.
     pub value: Option<RawText>,
-}
-
-/// One thing an `OPTIMIZE TABLE ... FINAL` of the part the `INSERT` writes would
-/// do to one of its rows, at the call's clock instant: an entry of the batch's
-/// `at_merge` list (ABI v2). [`BatchResult::engine_rows`] stays exactly what the
-/// `INSERT` writer produces, so the two never contradict each other.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct AtMergeEntry {
-    /// Indexes [`BatchResult::engine_rows`]: the part's row, not the input
-    /// body's (`part_row`).
-    pub part_row: u64,
-    /// A `merge_reason` value. One the description does not list is
-    /// [`MergeReason::Unknown`] (rule r3).
-    pub reason: MergeReason,
-    /// The column a `ttl_column_reset` resets (from `column` or `column_b64`);
-    /// `None` when the entry names none.
-    pub column: Option<RawText>,
-    /// The column's value after the reset (from `stored` or `stored_b64`);
-    /// `None` when the document carries none, which it omits when the column's
-    /// DEFAULT reads the clock or a generator and the value is decided at the
-    /// merge.
-    pub stored: Option<RawText>,
-    /// The input rows, each by its index in the body, that formed the part's
-    /// row; `None` when the document carries none.
-    pub input_rows: Option<Vec<u64>>,
 }
 
 /// A row document, from `chs_preview_row`, and each entry of a batch's `rows`.
@@ -260,11 +234,6 @@ pub struct BatchResult {
     pub unsupported_settings: Vec<RawText>,
     /// Each stored row after the engine's insert-time merge: a list of cells.
     pub engine_rows: Option<Vec<Vec<EngineCell>>>,
-    /// What an `OPTIMIZE TABLE ... FINAL` of the part would do to its rows, at
-    /// least: a later background merge can remove more as more rows expire, and
-    /// a row both removed and reset lists only `ttl_delete` (ABI v2). Empty
-    /// when the document carries none.
-    pub at_merge: Vec<AtMergeEntry>,
     /// The export bytes: present only for an export that ran (possibly empty);
     /// `None` when none was asked for or it was declined ([`BatchResult::export_declined`]).
     pub payload: Option<Vec<u8>>,

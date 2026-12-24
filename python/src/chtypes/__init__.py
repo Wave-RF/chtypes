@@ -58,7 +58,6 @@ from ._abi2._vocab import (
     DocFlags,
     FilterOutcome,
     Format,
-    MergeReason,
     Outcome,
     Posture,
     Reason,
@@ -119,7 +118,6 @@ from .errors import (
 from .library import Block, Filter, Library, Schema, Server, open_unverified
 from .registry import FetchOptions, Registry, Resolved, cache_root, search_dirs
 from .results import (
-    AtMergeEntry,
     BatchResult,
     BuildInfo,
     Capabilities,
@@ -170,7 +168,6 @@ __all__ = [
     "ArtifactRevokedError",
     "ArtifactUnpublishedError",
     "ArtifactUntrustedError",
-    "AtMergeEntry",
     "BatchResult",
     "Block",
     "BuildInfo",
@@ -208,7 +205,6 @@ __all__ = [
     "InsertResult",
     "InternalError",
     "Library",
-    "MergeReason",
     "Outcome",
     "ParamEncoding",
     "Posture",

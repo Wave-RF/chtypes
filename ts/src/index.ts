@@ -39,8 +39,6 @@ export {
   Format,
   formatChName,
   formatKnown,
-  MergeReason,
-  mergeReasonKnown,
   Outcome,
   outcomeKnown,
   Posture,
@@ -75,7 +73,6 @@ export {
   UsageError,
 } from './abi2/index.js';
 export {
-  type AtMergeEntry,
   type BatchResult,
   type Column,
   type Computed,

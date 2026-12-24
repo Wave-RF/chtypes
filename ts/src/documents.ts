@@ -44,8 +44,6 @@ import {
   defaultSupportOf,
   filterOutcomeOf,
   type FilterOutcome,
-  type MergeReason,
-  mergeReasonOf,
   type Outcome,
   outcomeOf,
   type Posture,
@@ -114,27 +112,6 @@ export interface EngineCell {
   readonly null: boolean;
   /** The raw bytes of a scalar String or FixedString value (rule 6), when the document carries them. */
   readonly value: Buffer | undefined;
-}
-
-/**
- * One thing an `OPTIMIZE TABLE ... FINAL` of the part the INSERT writes would do to one of its rows, at the
- * call's clock instant: an entry of the batch's `at_merge` list (ABI v2). `engineRows` stays exactly what the
- * INSERT writer produces, so the two never contradict each other.
- */
-export interface AtMergeEntry {
-  /** Indexes `engineRows`: the part's row, not the input body's (the document's `part_row`). */
-  readonly partRow: number;
-  /** A `MergeReason` value; one the description does not list is its unknown(n), kept verbatim (rule r3). */
-  readonly reason: MergeReason;
-  /** The column a `ttl_column_reset` resets, as bytes (`column` or `column_b64`); `undefined` when the entry names none. */
-  readonly column: Buffer | undefined;
-  /**
-   * The column's value after the reset, as bytes (`stored` or `stored_b64`); `undefined` when the document carries
-   * none, which it omits when the column's DEFAULT reads the clock or a generator and the value is decided at the merge.
-   */
-  readonly stored: Buffer | undefined;
-  /** The input rows, each by its index in the body, that formed the part's row; `undefined` when the document carries none. */
-  readonly inputRows: readonly number[] | undefined;
 }
 
 /** A silent change: what the input said, what is stored, and why. */
@@ -221,12 +198,6 @@ export interface BatchResult {
   readonly unsupportedSettings: readonly Buffer[];
   /** Each stored row after the engine's insert-time merge, as a list of cells. */
   readonly engineRows: readonly (readonly EngineCell[])[] | undefined;
-  /**
-   * What an `OPTIMIZE TABLE ... FINAL` of the part would do to its rows, at least: a later background merge can remove
-   * more as more rows expire, and a row both removed and reset lists only `ttl_delete` (ABI v2). Empty when the
-   * document carries none.
-   */
-  readonly atMerge: readonly AtMergeEntry[];
   /** The export buffer: present only for an export that ran (possibly empty); absent when none was asked for or it was declined (`exportDeclined`). */
   readonly payload: Buffer | undefined;
   /** Each row's place in `payload`, from `row_spans`: one entry per `rows` entry, index-aligned, `null` for a row not exported (a skipped row, or a row a filter cut). `undefined` when absent, and always `undefined` when the export was declined. */
@@ -564,27 +535,6 @@ function refusedAtOf(doc: string, o: Obj): RefusalSite | undefined {
   return site === undefined ? undefined : refusalSiteOf(site);
 }
 
-/** One entry of `at_merge`. An unlisted reason is its unknown(n): kept, never a failure (r3). */
-function atMergeOf(doc: string, v: unknown): AtMergeEntry {
-  const o = asObject(doc, 'at_merge[]', v);
-  const reason: MergeReason = mergeReasonOf(strOr(doc, o, 'reason', ''));
-  const rowsRaw = o.input_rows;
-  return {
-    partRow: intOr(doc, o, 'part_row', 0),
-    reason,
-    column: bytesField(doc, o, 'column'),
-    stored: bytesField(doc, o, 'stored'),
-    inputRows:
-      rowsRaw === undefined || rowsRaw === null
-        ? undefined
-        : asArray(doc, 'at_merge[].input_rows', rowsRaw).map((n) => {
-            const i = intOf(doc, 'at_merge[].input_rows[]', n);
-            if (i < 0) bad(doc, 'at_merge[].input_rows[]', 'a non-negative integer', n);
-            return i;
-          }),
-  };
-}
-
 function spanOf(doc: string, key: string, v: unknown): Span {
   const o = asObject(doc, key, v);
   return { off: intOf(doc, `${key}.off`, o.off), len: intOf(doc, `${key}.len`, o.len) };
@@ -729,7 +679,6 @@ export function decodeBatch(bytes: Uint8Array, payload: Buffer | undefined): Bat
     partitionCount: optInt(doc, o, 'partition_count'),
     unconsumed: listOf(doc, o, 'unconsumed').map((s) => spanOf(doc, 'unconsumed[]', s)),
     framing: o.framing === undefined ? undefined : framingOf(doc, o.framing),
-    atMerge: listOf(doc, o, 'at_merge').map((a) => atMergeOf(doc, a)),
   };
 }
 

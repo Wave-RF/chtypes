@@ -62,7 +62,7 @@ unlisted value decodes to it for that field alone and never fails the
 document, a fallback names only whose facts `Unknown` reports, `value_src`
 and `transform_reason` become types of their own (`Source`, `Reason`), the
 call status gains a `Status` type, `discover_query_param` gains
-`DiscoverQueryParam`, `merge_reason` (v2 only) is `MergeReason`, `declined_tier` (v2 only) is
+`DiscoverQueryParam`, `declined_tier` (v2 only) is
 `DeclinedTier` (a hyphen in a wire value is a word boundary, as an underscore is), `declined_layer`
 (v2 only) is `DeclinedLayer`, and `DESCRIBED_VOCABULARIES` with
 `described_vocabulary` reaches every enum the description defines, for the
@@ -1435,7 +1435,6 @@ _RUST_VOCAB = {
     "filter_verdict": ("Verdict", "string"),
     "discover_query_param": ("DiscoverQueryParam", "string"),
     "default_kind": ("DefaultKind", "string"),
-    "merge_reason": ("MergeReason", "string"),
     "declined_tier": ("DeclinedTier", "string"),
     "declined_layer": ("DeclinedLayer", "string"),
     "posture": ("Posture", "string"),
@@ -1799,17 +1798,6 @@ def render_vocab_v2(model) -> str:
         doc=(
             "What a column's DEFAULT clause is. The empty wire value is `None`. A kind the description does not\n"
             "list is `Unknown`, and the column decodes on (rule r3)."
-        ),
-    )
-
-    out += _string_enum_v2(
-        model,
-        "merge_reason",
-        "MergeReason",
-        variant=_words,
-        doc=(
-            "What a merge would do to one row of the part an `INSERT` writes, as a batch's `at_merge` reports it.\n"
-            "A reason the description does not list is `Unknown`, and the entry decodes on (rule r3)."
         ),
     )
 

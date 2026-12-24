@@ -76,7 +76,6 @@ In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. 
 - The wheel and sdist no longer contain the fixture test key or the test-only channel selectors, and the sdist no longer contains the test suite.
 - **Breaking (vs the 2.0.0-dev releases):** the batch preview's default `doc_flags` is now 0 (the lean result): `Schema.rows` without `doc_flags=` returns no per-value documents. Pass `doc_flags=DocFlags.ALL` explicitly to get every column's per-value documents.
 - **Breaking (ABI v2 dev): `BatchResult.spans` is a tuple of `Span | None`**, one entry per `rows` entry and index-aligned with it: `row_spans` carries `null` for a row the export did not carry (a skipped row, or a row a filter cut), which reads as `None`. It was the exported rows' spans only. Code that reads `span.off` from every entry raises `AttributeError` on a `None` entry: check each entry before reading it.
-- **Breaking (ABI v2 dev): `AtMergeEntry.row` is `AtMergeEntry.part_row`**, the document's `part_row`.
 - A document's `code` can be -2 (`CHS_CODE_DECLINED`) for a row, batch, filter result or verdict this build declined, and every decline names its `reason`.
 - The refusal of a settings, query-parameter, default or server-settings value that is not valid UTF-8 is gone (it is the `{"b64": ...}` form now); a key that is not valid UTF-8, a macro and a server timezone are still refused, as a `UsageError` naming the input.
 - `chtypes list` and the tag listing name the published lines only (two-part, numeric order), as Go's always did; `chtypes resolve <line>` prints the exact version a line resolves to (#613).
@@ -125,6 +124,7 @@ In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. 
 
 ### Removed
 
+- **Breaking (ABI v2 dev; moves the dev fingerprint):** `BatchResult.at_merge`, `AtMergeEntry` and `MergeReason`. No library ever wrote the batch document's `at_merge`, so the list was always empty and no answer is lost. The document's `storage_transforms`, which no binding read, leaves the description with it. A result describes the part the `INSERT` writes; a later merge can delete rows or reset columns by TTL, and the library does not report that ([`docs/limitations.md`](../docs/limitations.md#a-result-describes-what-the-insert-writes-not-what-a-later-merge-does)).
 - **Breaking (ABI v2 dev): `RowResult.unsupported_settings`**: the row document no longer carries `unsupported_settings`; the batch's and the filter result's lists stay.
 - `SchemaServer.filter_declined_settings` (a breaking change inside v2 dev, #588): the server member no longer carries the list. Read `SchemaDescription.filter_declined_settings`, whose `server`-layer entries are the profile's.
 

@@ -140,8 +140,8 @@ mod setup;
 
 pub use abi2::vocab_gen::{
     CODE_DECLINED, DeclinedLayer, DeclinedTier, DefaultKind, DefaultSupport, DiscoverQueryParam,
-    DocFlags, FilterOutcome, Format, MergeReason, Outcome, Posture, Reason, RefusalSite, Source,
-    Status, Verdict, reason, source, status,
+    DocFlags, FilterOutcome, Format, Outcome, Posture, Reason, RefusalSite, Source, Status,
+    Verdict, reason, source, status,
 };
 pub use cancel::CancelToken;
 pub use error::{Advisory, CacheFault, CallError, Error, Refusal, Result, Revocation};
@@ -155,10 +155,10 @@ pub use options::{ColumnDefault, DeferDefaults, ParamEncoding, VerdictBasis};
 pub use raw::RawText;
 pub use registry::{FetchOptions, Registry, RegistryOptions, cache_root, search_dirs};
 pub use result::{
-    AtMergeEntry, BatchResult, BuildInfo, Capabilities, Column, Computed, DeclinedSetting,
-    DiscoveredColumn, Discovery, EngineCell, ErrorCodeEntry, ErrorCodeTable, FilterResult,
-    FilterRowError, Framing, Header, InsertResult, RowResult, SchemaDescription, SchemaReplicated,
-    SchemaServer, Span, Transform, Value,
+    BatchResult, BuildInfo, Capabilities, Column, Computed, DeclinedSetting, DiscoveredColumn,
+    Discovery, EngineCell, ErrorCodeEntry, ErrorCodeTable, FilterResult, FilterRowError, Framing,
+    Header, InsertResult, RowResult, SchemaDescription, SchemaReplicated, SchemaServer, Span,
+    Transform, Value,
 };
 pub use schema::{
     Block, CompileOptions, EvalOptions, Filter, FilterOptions, InsertOptions, RowOptions,
