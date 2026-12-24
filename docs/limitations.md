@@ -49,6 +49,14 @@ A batch result describes the part the `INSERT` writes. A later merge can merge t
 
 **Workaround:** ask the server after the merge. This is not planned for 2.x. <!-- no-way-round: only the server knows its later merges -->
 
+## A server's own resource limits are not modeled
+
+A verdict assumes that the server has the resources to run the INSERT. ClickHouse's limits on memory, disk space, time and concurrent queries are not modeled: a call or a server profile may carry the settings for them, and no answer says that a limit was reached. So a server can refuse an INSERT that chtypes accepts. An INSERT that goes over `max_memory_usage`, for example, gets error **241** (`MEMORY_LIMIT_EXCEEDED`), one that finds less free disk space than `min_free_disk_bytes_to_perform_insert` or `min_free_disk_ratio_to_perform_insert` asks for gets **243** (`NOT_ENOUGH_SPACE`), and one that takes longer than `max_execution_time` gets **159** (`TIMEOUT_EXCEEDED`). <!-- cases: resource-limits -->
+
+Such a limit is not exact. A server does not count small allocations right away (`max_untracked_memory`), so a small INSERT can succeed under a `max_memory_usage` that is far too low for it; to see the refusal with a single row, set `max_untracked_memory` to 0 as well. With `timeout_overflow_mode = 'break'`, a server that runs out of time reports no error and can store fewer rows than you sent, or none. <!-- cases: resource-limits -->
+
+If you depend on such a limit, handle the server's refusal in your program: a preview cannot tell you about it. With `timeout_overflow_mode = 'break'` there is no refusal to handle, so compare the number of stored rows with the number you sent. The memory limit of a chtypes call (`WithMemoryLimit` in Go, `memory_limit_bytes` in Python and Rust, `memoryLimitBytes` in TypeScript) limits the library's own memory only.
+
 ## Declined by design
 
 Each of these is `unsupported` — an `UnsupportedError`, `Error::Unsupported`, or the `unsupported` outcome. None of them is a rejection, and none is a defect.
