@@ -406,6 +406,13 @@ def selftest() -> int:
         plant("another action of the gate continues on error", name,
               lambda w, g, s, j: g["steps"].insert(0, {"uses": "actions/checkout@v7", "continue-on-error": "${{ true }}"}),
               "names continue-on-error, and is no download")
+        plant("output sent elsewhere", name, run_(lambda r: r + " > /dev/null"), more)
+        plant("input taken from a file", name, run_(lambda r: r + " < x"), more)
+        plant("`exec` before", name, before("exec true"), keeps)
+        plant("`shopt` before", name, before("shopt -s expand_aliases"), keeps)
+        plant("a function that stands in for the command", name, before("python3() { :; }; uv() { :; }"), keeps)
+        plant("a `working-directory` of the step's own", name, lambda w, g, s, j: s.update({"working-directory": "x"}),
+              "carries ['working-directory']")
         plant("a comment behind the command", name, run_(lambda r: r + " # note"), more)
         plant("no needs", name, lambda w, g, s, j: g.update(needs=[n for n in gate.judged if n != job]),
               f"does not need {job}")
