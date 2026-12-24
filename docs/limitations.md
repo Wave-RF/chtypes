@@ -444,6 +444,21 @@ A check that depends on the block:
 
 Until a row is fixed, don't take an accepted preview of a body that spans many partitions, or of a table whose checks or skip indexes use these functions, as proof that the server will store it.
 
+### Under a filter, `engine_rows` and `partition_count` include rows the filter cut
+
+**Wrong counts and wrong stored rows in the result, in build `20261109.134249` and in the current code, when a call has a filter attached.** In the cases below the verdicts and the exported rows are right. But `engine_rows` (from `chs_preview_batch`) and `partition_count` (from `chs_preview_batch` and `chs_preview_insert`) are computed over every accepted row, and not only over the rows the filter keeps.
+
+With `(g UInt32, v UInt32) … PARTITION BY g ORDER BY g`, the rows `(1, 5)`, `(1, 70)` and `(2, 80)`, and the filter `v < 60`:
+
+| engine                  | what a real server stores | `engine_rows`        | partitions on a real server | `partition_count` |
+| ----------------------- | ------------------------- | -------------------- | --------------------------- | ----------------- |
+| `SummingMergeTree`      | `(1, 5)`                  | `(1, 75)`, `(2, 80)` | 1                           | 2                 |
+| `ReplacingMergeTree(v)` | `(1, 5)`                  | `(1, 70)`, `(2, 80)` | 1                           | 2                 |
+
+**Measured** on build `20261109.134249` by this repository, through the Python SDK on linux-arm64, against stock servers of `26.3`, `26.8` and `26.10`; and by the artifact producer for `chs_preview_batch` in the current code, on the same lines. Not yet fixed; a later build will say so.
+
+Until then, when a filter is attached, do not read these two fields. If you need them, export the kept rows from the filtered call as `JSONCompactEachRow`, and preview that payload with no filter: its `engine_rows` and `partition_count` are the server's in the cases above.
+
 ### On 26.3, a `-0.0` read by a CHECK, DEFAULT or MATERIALIZED expression can be stored as `+0.0` before the expression runs
 
 **On `26.3`: an over-accept, or a row both sides accept but store differently, in build 2.0.0-dev.15 and in the current code.** A row's non-Nullable `Float32` or `Float64` column holds `-0.0`, a `CHECK` constraint or a `DEFAULT` or `MATERIALIZED` expression reads that column, and the target is a MergeTree-family table whose existing data parts store that column in ClickHouse's sparse form (for example, when earlier rows held `0` in it). A `26.3` server can then store the value as `+0.0` before it computes those expressions, for row-format bodies (`TSV`, `TSVWithNames`, `CSV`, `JSONEachRow`, `JSONCompactEachRow`, `RowBinary`). This library computes them with `-0.0`.

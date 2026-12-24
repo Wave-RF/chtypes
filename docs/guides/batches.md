@@ -234,6 +234,8 @@ Validate with it at the gate, forward only the accepted rows, and the worker's I
 
 When the result carries `engine_rows` (`EngineRows` in Go, `engineRows` in TypeScript), **it, not `rows`, is what the table would end up holding.** The batch-level `transformed` folds in the storage layer's own verdicts alongside it — `ttl_expired` and `ttl_column_expired` are batch facts, not parse facts.
 
+That holds for a call with no filter. With one attached, `engine_rows` and `partition_count` also include the rows the filter cut, in the current builds ([`limitations.md`](../limitations.md#under-a-filter-engine_rows-and-partition_count-include-rows-the-filter-cut)).
+
 ## Exporting the accepted rows as wire bytes
 
 Sometimes the point of validating a batch is to forward it. The export channel hands back the accepted rows already serialized, from the **same single call** — never a second pass, never a re-parse.

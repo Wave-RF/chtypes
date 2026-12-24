@@ -17,6 +17,7 @@ In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. 
 - Some bodies a server stores are refused, and some are refused with a different error code than the server's. The list says which are fixed in the code the next library build is made from. [Details](../docs/limitations.md#known-wrong-refusals-in-this-build).
 - `Schema.insert` with `async_insert=1` can accept a short body holding a malformed floating-point value, such as `--0.0`, that the server's queued insert refuses with error 72. Not yet fixed. [Details](../docs/limitations.md#chs_preview_insert-with-async_insert1-can-accept-a-short-body-that-the-servers-queued-insert-refuses).
 - Some inserts past the server's partition limit (`max_partitions_per_insert_block`, error 252), or that hit a check depending on how rows are grouped into blocks, are accepted by `Schema.rows` or `Schema.insert`. Some are fixed in the code the next library build is made from. [Details](../docs/limitations.md#some-inserts-that-exceed-the-servers-partition-limit-or-hit-a-check-that-depends-on-how-rows-are-grouped-into-blocks-are-accepted).
+- With a filter attached to `Schema.rows` or `Schema.insert`, `BatchResult.engineRows` and `partitionCount`, and `InsertResult.partitionCount`, include the rows the filter cut. Not yet fixed. [Details](../docs/limitations.md#under-a-filter-engine_rows-and-partition_count-include-rows-the-filter-cut).
 
 ### Added
 
