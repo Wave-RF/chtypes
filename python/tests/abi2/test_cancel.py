@@ -244,7 +244,7 @@ def test_an_extra_member_named_cancel_is_refused_on_a_cancelable_call(lib, handl
     """The body blocks until a fire, so a call that went out would never return."""
     extra = "schema_options_extra" if name == "compile_table" else "insert_options_extra"
     tok = CancelToken()
-    with pytest.raises(UsageError, match="cancel"):
+    with pytest.raises(UsageError, match="is given twice"):
         handles[name](BLOCK, cancel=tok, **{extra: {"cancel": '"c0000000000000000"'}})
     assert _live_cancel(lib) == 0
     # The same call with another extra member is made, and is canceled.

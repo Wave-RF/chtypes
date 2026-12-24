@@ -324,7 +324,7 @@ describe.skipIf(!stubsAvailable)('cancelable async calls over the stub library',
       () => filter.rowsAsync(Format.JSONEachRow, BODY, insert),
       () => library.compileTableAsync(CREATE, { signal, schemaOptionsExtra: extra }),
     ];
-    for (const call of calls) await expect(call()).rejects.toThrow(UsageError);
+    for (const call of calls) await expect(call()).rejects.toThrow(expect.objectContaining({ message: expect.stringContaining('is given twice') }));
     await expect(calls[0]?.()).rejects.toThrow('"cancel"');
     expect(seen).toEqual([]);
     for (const [kind, n] of Object.entries(library.liveHandles())) if (kind.includes('cancel')) expect(n, kind).toBe(0);

@@ -478,7 +478,14 @@ fn an_extra_member_named_cancel_is_refused_on_a_call_with_a_token() {
     for (what, err) in [("row", row("cancel").err()), ("compile", compile.err())] {
         match err {
             Some(Error::Usage(e)) => {
-                assert!(e.message.to_lossy().contains("cancel"), "{what}: {e:?}")
+                // The binding's own refusal: the library refuses a token
+                // it does not know with misuse too.
+                assert!(
+                    e.message
+                        .to_lossy()
+                        .contains(r#"the key "cancel" is given twice"#),
+                    "{what}: {e:?}"
+                )
             }
             other => panic!("{what}: want misuse, got {other:?}"),
         }

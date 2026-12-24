@@ -484,8 +484,8 @@ func TestStubExtraCancelMemberIsRefused(t *testing.T) {
 	}
 	for name, call := range calls {
 		var usage *UsageError
-		if err := call(); !errors.As(err, &usage) || !strings.Contains(err.Error(), "cancel") {
-			t.Errorf("%s: %v, want a *UsageError naming cancel", name, err)
+		if err := call(); !errors.As(err, &usage) || !strings.Contains(err.Error(), "is given twice") {
+			t.Errorf("%s: %v, want a *UsageError for a key given twice", name, err)
 		}
 	}
 	live, err := fx.lib.LiveHandles()
