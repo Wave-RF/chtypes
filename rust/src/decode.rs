@@ -194,6 +194,15 @@ impl<'a> Obj<'a> {
         }
     }
 
+    /// Refuse an object without a member the description says is always there:
+    /// an absent one must not read as a value the library never gave.
+    fn need(&self, keys: &[&str]) -> Result<()> {
+        match keys.iter().find(|k| self.get(k).is_none()) {
+            Some(k) => Err(self.fail(k, "present")),
+            None => Ok(()),
+        }
+    }
+
     fn int32(&self, key: &str) -> Result<i32> {
         match self.get(key) {
             None => Ok(0),
@@ -399,14 +408,16 @@ impl<'a> Obj<'a> {
     }
 }
 
+fn span_of(s: &Obj<'_>) -> Result<Span> {
+    s.need(&["off", "len"])?;
+    Ok(Span {
+        off: s.uint64("off")?,
+        len: s.uint64("len")?,
+    })
+}
+
 fn span(o: &Obj<'_>, key: &str) -> Result<Option<Span>> {
-    match o.object(key)? {
-        None => Ok(None),
-        Some(s) => Ok(Some(Span {
-            off: s.uint64("off")?,
-            len: s.uint64("len")?,
-        })),
-    }
+    o.object(key)?.map(|s| span_of(&s)).transpose()
 }
 
 /// `row_spans`: one entry per row, `null` for a row that was not exported.
@@ -418,11 +429,7 @@ fn nullable_spans(o: &Obj<'_>, key: &str) -> Result<Vec<Option<Span>>> {
             if v.is_null() {
                 return Ok(None);
             }
-            let s = Obj::of(o.doc, format!("{}[{i}]", o.child(key)), v)?;
-            Ok(Some(Span {
-                off: s.uint64("off")?,
-                len: s.uint64("len")?,
-            }))
+            span_of(&Obj::of(o.doc, format!("{}[{i}]", o.child(key)), v)?).map(Some)
         })
         .collect()
 }
@@ -431,13 +438,7 @@ fn spans(o: &Obj<'_>, key: &str) -> Result<Vec<Span>> {
     o.array(key)?
         .iter()
         .enumerate()
-        .map(|(i, v)| {
-            let s = Obj::of(o.doc, format!("{}[{i}]", o.child(key)), v)?;
-            Ok(Span {
-                off: s.uint64("off")?,
-                len: s.uint64("len")?,
-            })
-        })
+        .map(|(i, v)| span_of(&Obj::of(o.doc, format!("{}[{i}]", o.child(key)), v)?))
         .collect()
 }
 
@@ -445,11 +446,10 @@ fn spans(o: &Obj<'_>, key: &str) -> Result<Vec<Span>> {
 
 fn value_of(o: &Obj<'_>) -> Result<Value> {
     // An unlisted src is its `Unknown` (rule r3): kept, never a failure, and not
-    // stored until the description says otherwise. An ABSENT src is no value at
-    // all, and stays a malformed entry.
-    if o.get("src").is_none() {
-        return Err(o.fail("src", "present"));
-    }
+    // stored until the description says otherwise. Every entry carries src and
+    // null: one without either is malformed, and an absent null is never "not
+    // NULL".
+    o.need(&["src", "null"])?;
     let source = Source::from_wire(&o.string("src")?);
     let is_stored = source.is_stored();
     Ok(Value {
@@ -470,7 +470,7 @@ fn transform_of(o: &Obj<'_>) -> Result<Transform> {
     // `lossy` fact.
     let reason = Reason::from_wire(&o.string("reason")?);
     Ok(Transform {
-        column: o.bytes("column")?,
+        column: o.name("column")?,
         input: o.bytes("input")?,
         stored: o.bytes("stored")?,
         lossy: reason.lossy(),
@@ -507,18 +507,6 @@ fn row_of(o: &Obj<'_>) -> Result<RowResult> {
             value: c.value()?,
         });
     }
-    let mut unknown_fields = Vec::new();
-    for (i, v) in o.array("unknown_fields")?.iter().enumerate() {
-        // A name-like entry: a plain string, or an object carrying one.
-        match v {
-            Json::String(s) => unknown_fields.push(RawText::from(s.as_str())),
-            Json::Object(_) => {
-                let u = Obj::of(o.doc, format!("{}[{i}]", o.child("unknown_fields")), v)?;
-                unknown_fields.push(u.name("name")?);
-            }
-            _ => return Err(o.fail("unknown_fields", "an array of names")),
-        }
-    }
     Ok(RowResult {
         outcome: Outcome::from_wire(&o.string("outcome")?),
         err_code: o.int32("code")?,
@@ -531,7 +519,7 @@ fn row_of(o: &Obj<'_>) -> Result<RowResult> {
         columns,
         values,
         transformed: transforms(o, "transformed")?,
-        unknown_fields,
+        unknown_fields: o.name_objects("unknown_fields")?,
         computed,
         verdict: o.opt_string("verdict")?.map(|v| Verdict::from_wire(&v)),
         verdict_code: o.int32("verdict_code")?,
@@ -569,6 +557,7 @@ pub(crate) fn batch(bytes: &[u8], payload: Option<Vec<u8>>) -> Result<BatchResul
                 let mut cells_out = Vec::new();
                 for (j, cell) in cells.iter().enumerate() {
                     let c = Obj::of("batch", format!("engine_rows[{i}][{j}]"), cell)?;
+                    c.need(&["null"])?;
                     cells_out.push(EngineCell {
                         column: c.name("name")?,
                         text: c.bytes("stored")?,
@@ -602,14 +591,14 @@ pub(crate) fn batch(bytes: &[u8], payload: Option<Vec<u8>>) -> Result<BatchResul
         )?)?);
     }
     let export_declined = o.bytes("export_declined")?;
-    // A declined export has no payload and no spans, whatever buffer the call
-    // returned: the library returns a NULL out_export for it (builds up to
+    // A declined export has no payload, no spans and no columns, whatever the
+    // call returned: the library returns a NULL out_export for it (builds up to
     // 20261011.105019 returned a zero-length buffer), and the document's
     // export_declined decides, never the buffer.
-    let (payload, row_spans) = if export_declined.as_bytes().is_empty() {
-        (payload, row_spans)
+    let (payload, row_spans, export_columns) = if export_declined.as_bytes().is_empty() {
+        (payload, row_spans, export_columns)
     } else {
-        (None, None)
+        (None, None, None)
     };
     Ok(BatchResult {
         outcome: Outcome::from_wire(&o.string("outcome")?),
@@ -656,12 +645,12 @@ pub(crate) fn insert_result(bytes: &[u8], output: Option<Vec<u8>>) -> Result<Ins
     let outcome = Outcome::from_wire(&o.string("outcome")?);
     // An output exists exactly when the outcome is accepted and an output
     // format was asked for (the library returns NULL otherwise, and no
-    // `export_columns` either). It is keyed on the outcome, never on a
-    // document member: a buffer handed back for any other outcome is dropped.
-    let output = if outcome == Outcome::Accepted {
-        output
+    // `export_columns` either). Both are keyed on the outcome, never on what
+    // came back: a buffer or a column list for any other outcome is dropped.
+    let (output, export_columns) = if outcome == Outcome::Accepted {
+        (output, export_columns)
     } else {
-        None
+        (None, None)
     };
     Ok(InsertResult {
         outcome,
@@ -863,6 +852,7 @@ pub(crate) fn error_code_table(bytes: &[u8]) -> Result<ErrorCodeTable> {
     let mut entries = Vec::with_capacity(items.len());
     for (i, v) in items.iter().enumerate() {
         let e = Obj::of("error_code_table", format!("[{i}]"), v)?;
+        e.need(&["code", "name"])?;
         entries.push(ErrorCodeEntry {
             code: e.int32("code")?,
             name: e.string("name")?,
@@ -903,13 +893,33 @@ pub(crate) fn build_info(
     };
     let caps = match o.object("capabilities").map_err(|e| e.to_string())? {
         None => return Err("capabilities is missing".to_string()),
-        Some(c) => Capabilities {
-            input_formats: c.strings("input_formats").map_err(|e| e.to_string())?,
-            export_formats: c.strings("export_formats").map_err(|e| e.to_string())?,
-            doc_flags: c.strings("doc_flags").map_err(|e| e.to_string())?,
-            features: c.strings("features").map_err(|e| e.to_string())?,
-        },
+        Some(c) => {
+            c.need(&["input_formats", "export_formats", "doc_flags", "features"])
+                .map_err(|e| e.to_string())?;
+            Capabilities {
+                input_formats: c.strings("input_formats").map_err(|e| e.to_string())?,
+                export_formats: c.strings("export_formats").map_err(|e| e.to_string())?,
+                doc_flags: c.strings("doc_flags").map_err(|e| e.to_string())?,
+                features: c.strings("features").map_err(|e| e.to_string())?,
+            }
+        }
     };
+    o.need(&[
+        "abi_fingerprint",
+        "clickhouse_version",
+        "channel",
+        "clickhouse_minor",
+        "clickhouse_commit",
+        "core_commit",
+        "build",
+        "inputs_sha256",
+        "os",
+        "arch",
+        "toolchain",
+    ])
+    .map_err(|e| e.to_string())?;
+    // Read as an object, so a value of another type is refused.
+    o.object("toolchain").map_err(|e| e.to_string())?;
     Ok(BuildInfo {
         schema: int("schema")?,
         abi: int("abi")?,

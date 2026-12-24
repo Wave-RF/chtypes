@@ -148,6 +148,8 @@ In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. 
 - A signature bundle whose JSON was not an object raised `AttributeError`; it is now skipped like any other unreadable bundle.
 - A signature bundle whose DSSE envelope carries more than 4 signatures (`dsse.max_signatures`) is skipped like any other unreadable bundle, as the Go binding does. It ended the fetch with `CHTYPES_ARTIFACT_CORRUPT`, even with a valid bundle listed beside it.
 - A signature bundle whose JSON repeats a key in any object (the bundle, its DSSE envelope or a signature) is skipped like any other unreadable bundle, and the next referrer is tried, as the Go and Rust bindings do. It was read keeping the last value, so it verified when a trusted key had signed its payload. A revocation bundle that repeats a key is ignored in the same way. A repeated key in a statement a trusted key signed is still `CHTYPES_ARTIFACT_CORRUPT`.
+- A result document without a member it always has is an internal error, never a default: a column entry or an engine row's cell without `null` no longer reads as not NULL, and a span needs `off` and `len`, an error-code entry `code` and `name`, and `build_info` every member (`ArtifactCorruptError`). No published build leaves one out.
+- `BatchResult.export_columns` is absent when the export was declined, like the payload and the spans, in all four bindings. A malformed `export_columns` is an `InternalError` even on an insert that was not accepted, where the result drops it.
 
 ## [1.1.0] — 2026-10-06
 

@@ -133,6 +133,11 @@ mod insert_stub_tests;
 #[cfg(test)]
 #[path = "../tests/unit/member_parity.rs"]
 mod member_parity_tests;
+// The documents every binding's decoders answer the same way: a unit test for
+// the same reason.
+#[cfg(test)]
+#[path = "../tests/unit/decoder_cases.rs"]
+mod decoder_cases_tests;
 // `CancelToken` over the stub: a unit test because it reads the raw echo of
 // the options document a cancelable call sent.
 #[cfg(test)]

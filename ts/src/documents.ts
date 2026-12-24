@@ -682,7 +682,9 @@ export function decodeBatch(bytes: Uint8Array, payload: Buffer | undefined): Bat
   const engineRaw = o.engine_rows;
   const exportDeclined = bytesOr(doc, o, 'export_declined');
   const exportColumnsRaw = o.export_columns;
-  // A declined export has no payload and no spans, whatever buffer the call returned: the library
+  const spans = spansRaw === undefined ? undefined : asArray(doc, 'row_spans', spansRaw).map((s) => (s === null ? null : spanOf(doc, 'row_spans[]', s)));
+  const exportColumns = exportColumnsRaw === undefined ? undefined : bytesListOf(doc, o, 'export_columns');
+  // A declined export has no payload, no spans and no columns, whatever the call returned: the library
   // returns a NULL out_export for it (builds up to 20261011.105019 returned a zero-length buffer), and
   // the document's export_declined decides, never the buffer.
   const declined = exportDeclined.length > 0;
@@ -701,11 +703,8 @@ export function decodeBatch(bytes: Uint8Array, payload: Buffer | undefined): Bat
         ? undefined
         : asArray(doc, 'engine_rows', engineRaw).map((row) => asArray(doc, 'engine_rows[]', row).map((c) => engineCellOf(doc, c))),
     payload: declined ? undefined : payload,
-    spans:
-      spansRaw === undefined || declined
-        ? undefined
-        : asArray(doc, 'row_spans', spansRaw).map((s) => (s === null ? null : spanOf(doc, 'row_spans[]', s))),
-    exportColumns: exportColumnsRaw === undefined || declined ? undefined : bytesListOf(doc, o, 'export_columns'),
+    spans: declined ? undefined : spans,
+    exportColumns: declined ? undefined : exportColumns,
     exportDeclined,
     exportDeclinedReason: optStr(doc, o, 'export_declined_reason'),
     rowsPassed: intOr(doc, o, 'rows_passed', 0),
@@ -726,6 +725,7 @@ export function decodeInsert(bytes: Uint8Array, output: Buffer | undefined): Ins
   // The output exists exactly when the outcome is accepted (and an output format was asked for, which is
   // what the caller's buffer says): keyed on the outcome, not on any member of the document.
   const accepted = outcome === 'accepted';
+  const exportColumns = exportColumnsRaw === undefined ? undefined : bytesListOf(doc, o, 'export_columns');
   return {
     outcome,
     errCode: intOr(doc, o, 'code', 0),
@@ -740,7 +740,7 @@ export function decodeInsert(bytes: Uint8Array, output: Buffer | undefined): Ins
     unsupportedSettings: bytesListOf(doc, o, 'unsupported_settings'),
     framing: o.framing === undefined ? undefined : framingOf(doc, o.framing),
     partitionCount: optInt(doc, o, 'partition_count'),
-    exportColumns: exportColumnsRaw === undefined || !accepted ? undefined : bytesListOf(doc, o, 'export_columns'),
+    exportColumns: accepted ? exportColumns : undefined,
     output: accepted ? output : undefined,
   };
 }

@@ -164,6 +164,14 @@ def _bool(obj: Mapping[str, Any], key: str, where: str, default: bool = False) -
     return value
 
 
+def _need(obj: Mapping[str, Any], where: str, *keys: str) -> None:
+    """Refuse an object without a member the description says is always there: an
+    absent one must not read as a value the library never gave."""
+    for key in keys:
+        if obj.get(key) is None:
+            raise internal(f"{where}: key {key!r} is missing")
+
+
 def _opt_bool(obj: Mapping[str, Any], key: str, where: str) -> bool | None:
     """True, false, or unknown (JSON null or absent): never false for unknown."""
     value = obj.get(key)
@@ -282,6 +290,7 @@ def _objects(
 
 
 def _span(obj: Mapping[str, Any], where: str) -> Span:
+    _need(obj, where, "off", "len")
     return Span(off=_u64(obj, "off", where), len=_u64(obj, "len", where))
 
 
@@ -317,6 +326,8 @@ def _value(obj: dict[str, Any], where: str) -> Value:
     source = obj.get("src")
     if not isinstance(source, str):
         raise _wrong(where, "src", "a string", source)
+    # Every entry carries null: an absent one is never "not NULL".
+    _need(obj, where, "null")
     return Value(
         column=_name(obj, "name", where),
         text=_bytes(obj, "stored", where),
@@ -352,6 +363,7 @@ def _computed(obj: dict[str, Any], where: str) -> Computed:
 
 
 def _engine_cell(obj: dict[str, Any], where: str) -> EngineCell:
+    _need(obj, where, "null")
     return EngineCell(
         column=_name(obj, "name", where),
         text=_bytes(obj, "stored", where),
@@ -458,11 +470,11 @@ def decode_batch(raw: bytes, export: bytes | None) -> BatchResult:
     )
     export_declined = _bytes(obj, "export_declined", where)
     if export_declined:
-        # A declined export has no payload and no spans, whatever buffer the call
+        # A declined export has no payload, no spans and no columns, whatever the call
         # returned: the library returns a NULL out_export for it (builds up to
         # 20261011.105019 returned a zero-length buffer), and the document's
         # export_declined decides, never the buffer.
-        export, spans = None, None
+        export, spans, export_columns = None, None, None
     return BatchResult(
         outcome=Outcome.of(_text(obj, "outcome", where)),
         err_code=_int(obj, "code", where),
@@ -501,6 +513,9 @@ def decode_insert_result(raw: bytes, output: bytes | None) -> InsertResult:
     # accepted: a declined output is the call's decline. Keyed on the outcome,
     # whatever bytes the library handed back.
     accepted = outcome == Outcome.ACCEPTED
+    export_columns = (
+        None if obj.get("export_columns") is None else _name_list(obj, "export_columns", where)
+    )
     return InsertResult(
         outcome=outcome,
         err_code=_int(obj, "code", where),
@@ -517,11 +532,7 @@ def decode_insert_result(raw: bytes, output: bytes | None) -> InsertResult:
         framing=None
         if framing is None
         else _framing(_obj(framing, where, "framing"), f"{where}.framing"),
-        export_columns=(
-            _name_list(obj, "export_columns", where)
-            if accepted and obj.get("export_columns") is not None
-            else None
-        ),
+        export_columns=export_columns if accepted else None,
         output=output if accepted else None,
     )
 
@@ -671,6 +682,7 @@ def decode_error_codes(raw: bytes) -> ErrorCodeTable:
     for i, item in enumerate(doc):
         item_where = f"{where}[{i}]"
         entry = _obj(item, item_where)
+        _need(entry, item_where, "code", "name")
         entries.append(
             ErrorCodeEntry(
                 code=_int(entry, "code", item_where),
@@ -701,7 +713,7 @@ def build_info(raw: bytes, info: Mapping[str, Any], path: str) -> BuildInfo:
         return ArtifactCorruptError(reason="build_info_malformed", path=path, got=message)
 
     def text(key: str) -> str:
-        value = info.get(key, "")
+        value = info.get(key)
         if not isinstance(value, str):
             raise corrupt(f"{key} must be a string")
         return value
@@ -713,15 +725,15 @@ def build_info(raw: bytes, info: Mapping[str, Any], path: str) -> BuildInfo:
         return value
 
     def strings(source: Mapping[str, Any], key: str) -> tuple[str, ...]:
-        value = source.get(key, [])
+        value = source.get(key)
         if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
             raise corrupt(f"capabilities.{key} must be an array of strings")
         return tuple(value)
 
-    caps = info.get("capabilities", {})
+    caps = info.get("capabilities")
     if not isinstance(caps, dict):
         raise corrupt("capabilities must be an object")
-    toolchain = info.get("toolchain", {})
+    toolchain = info.get("toolchain")
     if not isinstance(toolchain, dict):
         raise corrupt("toolchain must be an object")
     return BuildInfo(
