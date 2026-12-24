@@ -21,10 +21,12 @@ classifiers = [
 #    of the same stdlib-shaped API.
 #  - cryptography is the ML-DSA-65 half of the composite signature check
 #    (_ocifetch/_composite.py), with published wheels for every platform the
-#    artifacts have. 48.0.0 is the first version whose wheels have ML-DSA.
+#    artifacts have. 48.0 is the first whose wheels have ML-DSA, and the wheels
+#    before 48.0.1 bundle an OpenSSL with a known high-severity advisory
+#    (GHSA-537c-gmf6-5ccf).
 dependencies = [
     "backports.zstd>=1.7; python_version < '3.14'",
-    "cryptography>=48.0.0",
+    "cryptography>=48.0.1",
 ]
 
 [project.urls]

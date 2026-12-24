@@ -37,6 +37,18 @@ def _read(name: str) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def test_the_cryptography_these_tests_load() -> None:
+    """CI runs this file at the oldest supported and the newest cryptography,
+    and names the version each run must have loaded."""
+    import cryptography
+    from cryptography.hazmat.backends.openssl import backend
+
+    loaded = cryptography.__version__
+    print(f"\nloaded cryptography {loaded}, {backend.openssl_version_text()}")
+    expected = os.environ.get("CHTYPES_EXPECT_CRYPTOGRAPHY")
+    assert expected is None or loaded == expected
+
+
 def test_the_rfc_vector() -> None:
     doc = _read("vectors/rfc10073-mldsa65-ed25519.json")
     (vector,) = doc["tests"]
@@ -115,7 +127,7 @@ def test_a_library_without_mldsa65_is_a_configuration_error(
     with monkeypatch.context() as patch:
         patch.setattr(mldsa, "MLDSA65PublicKey", Unsupported)
         for _ in range(2):  # a failure is not remembered as an answer
-            with pytest.raises(CompositeUnavailableError, match="no ML-DSA-65.*48.0.0 or later"):
+            with pytest.raises(CompositeUnavailableError, match="no ML-DSA-65.*48.0.1 or later"):
                 verify_composite(b"", b"", b"")
         monkeypatch.setattr(_composite, "_checked", True)
         with pytest.raises(CompositeUnavailableError):  # after a pass too

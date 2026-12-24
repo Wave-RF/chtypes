@@ -28,7 +28,7 @@ class CompositeUnavailableError(ValueError):
     def __init__(self, missing: str) -> None:
         super().__init__(
             f"chtypes: cannot verify {C.SIGNATURE_ALGORITHM_MLDSA65_ED25519_SHA512} signatures: "
-            f"{missing}; install cryptography 48.0.0 or later from its published wheels, or build "
+            f"{missing}; install cryptography 48.0.1 or later from its published wheels, or build "
             "it against OpenSSL 3.5 or later"
         )
 
