@@ -121,8 +121,8 @@ def run(versions: list[str]) -> int:
     for version in versions:
         library = registry.for_version(version)
         for name, ddl, rows, repaired, settings in CASES:
-            schema = library.schema(ddl)
-            row_filter = schema.filter(WHERE)
+            schema = library.compile_table(ddl)
+            row_filter = schema.compile_filter(WHERE)
             for blocks, more in (("one block", {}), ("a block per row", BLOCK_PER_ROW)):
                 st = {**settings, **more}
                 text, fine = (("\n".join(r) + "\n").encode() for r in (rows, repaired))
