@@ -174,6 +174,7 @@ In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. 
   let text: Option<&str> = value.as_str(); // None when the bytes are not UTF-8
   let threads = server.settings.as_ref().and_then(|s| s.iter().find(|(name, _)| name == "max_threads"));
   ```
+
 - `Display` of an error and of a `RawText` loses nothing: a byte that is not valid UTF-8 prints as `\xff`, where it was replaced by U+FFFD, and a backslash as two, so two different values never print alike. `Debug` of a `RawText` is that of a `str`, with the same `\xff`. `as_bytes()` still holds the exact bytes; compare that, not the printed text.
 
 ### Removed
