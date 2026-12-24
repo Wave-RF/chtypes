@@ -41,6 +41,19 @@ interface Fixture {
   readonly inputs: Readonly<Record<string, Doc>>;
 }
 
+/** Every member, as `document.member`, of every document `spec/abi-v2/abi.json` marks as an options document. */
+function describedMembers(): string[] {
+  const file = path.resolve(import.meta.dirname, '../../spec/abi-v2/abi.json');
+  const { inputs } = JSON.parse(readFileSync(file, 'utf8')) as {
+    readonly inputs: Readonly<Record<string, { readonly options: boolean; readonly schema: { readonly properties: Doc } }>>;
+  };
+  const out = Object.entries(inputs)
+    .filter(([, document]) => document.options)
+    .flatMap(([name, document]) => Object.keys(document.schema.properties).map((key) => `${name}.${key}`));
+  if (out.length === 0) throw new Error('spec/abi-v2/abi.json lists no options member');
+  return out;
+}
+
 const FIXTURE = path.resolve(import.meta.dirname, '../../tests/fixtures/abi-v2/members.json');
 const present = existsSync(FIXTURE);
 if (!present) {
@@ -163,10 +176,10 @@ describe.skipIf(!present)('member parity over the shared fixture', () => {
       schema_options: [encodeSchemaOptions, 'schemaOptionsExtra'],
       filter_options: [encodeFilterOptions, 'filterOptionsExtra'],
     };
-    let members = 0;
+    const tried = new Set<string>();
     for (const [name, [build, extra]] of Object.entries(builders)) {
       for (const [key, value] of Object.entries(data.inputs[name] ?? {})) {
-        members++;
+        tried.add(`${name}.${key}`);
         const given = key === 'cancel' ? {} : { [camel(key)]: (CALLER[key] ?? ((x: Json): unknown => x))(value) };
         const both = { ...given, [extra]: { [key]: JSON.stringify(value) } };
         const cancel = key === 'cancel' ? String(value) : undefined;
@@ -176,6 +189,8 @@ describe.skipIf(!present)('member parity over the shared fixture', () => {
         expect(JSON.parse(String(build({ [extra]: { [key]: JSON.stringify(value) } }, undefined)))).toEqual({ [key]: value });
       }
     }
-    expect(members).toBeGreaterThanOrEqual(8);
+    const described = describedMembers();
+    expect(described.filter((m) => !tried.has(m)), 'in spec/abi-v2/abi.json and not tried').toEqual([]);
+    expect([...tried].filter((m) => !described.includes(m)), 'tried and not in spec/abi-v2/abi.json').toEqual([]);
   });
 });

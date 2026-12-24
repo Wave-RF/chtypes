@@ -155,6 +155,21 @@ def test_every_option_builds_the_member_it_is_named_for() -> None:
     assert public_fields(ServerProfile) == set(DATA["inputs"]["server_profile"])
 
 
+def described_members() -> set[str]:
+    """Every member, as "document.member", of every document
+    spec/abi-v2/abi.json marks as an options document."""
+    path = Path(__file__).resolve().parents[3] / "spec" / "abi-v2" / "abi.json"
+    inputs = json.loads(path.read_text(encoding="utf-8"))["inputs"]
+    out = {
+        f"{name}.{key}"
+        for name, document in inputs.items()
+        if document["options"]
+        for key in document["schema"]["properties"]
+    }
+    assert out, "spec/abi-v2/abi.json lists no options member"
+    return out
+
+
 @needs_fixture
 def test_an_extra_member_never_replaces_one_the_call_sets() -> None:
     builders: dict[str, tuple[Callable[..., bytes | None], str]] = {
@@ -162,14 +177,20 @@ def test_an_extra_member_never_replaces_one_the_call_sets() -> None:
         "schema_options": (encode.schema_options_json, "schema_options_extra"),
         "filter_options": (encode.filter_options_json, "filter_options_extra"),
     }
-    members = 0
+    tried: set[str] = set()
     for name, (build, extra) in builders.items():
         for key, value in DATA["inputs"][name].items():
-            members += 1
+            tried.add(f"{name}.{key}")
             given = {key: CALLER.get(key, lambda v: v)(value)}
             with pytest.raises(UsageError, match=key):
                 build(**given, **{extra: {key: json.dumps(value)}})
             # Alone it goes through: the call sets no such member.
             alone = build(**{extra: {key: json.dumps(value)}})
             assert alone is not None and json.loads(alone) == {key: value}
-    assert members >= 8
+    described = described_members()
+    assert not described - tried, (
+        f"in spec/abi-v2/abi.json and not tried: {sorted(described - tried)}"
+    )
+    assert not tried - described, (
+        f"tried and not in spec/abi-v2/abi.json: {sorted(tried - described)}"
+    )

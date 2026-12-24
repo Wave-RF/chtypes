@@ -373,6 +373,27 @@ fn every_option_builds_the_member_it_is_named_for() {
     assert_eq!(inputs.len(), 4);
 }
 
+/// Every member, as `document.member`, of every document
+/// `spec/abi-v2/abi.json` marks as an options document.
+fn described_members() -> BTreeSet<String> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../spec/abi-v2/abi.json");
+    let bytes = std::fs::read(&path).expect("spec/abi-v2/abi.json is readable");
+    let abi: Json = serde_json::from_slice(&bytes).expect("spec/abi-v2/abi.json is JSON");
+    let mut out = BTreeSet::new();
+    for (name, document) in abi["inputs"].as_object().unwrap() {
+        if document["options"].as_bool().unwrap() {
+            for key in document["schema"]["properties"].as_object().unwrap().keys() {
+                out.insert(format!("{name}.{key}"));
+            }
+        }
+    }
+    assert!(
+        !out.is_empty(),
+        "spec/abi-v2/abi.json lists no options member"
+    );
+    out
+}
+
 /// An extra member never replaces one the call sets itself: over every member
 /// of every options document the clash is misuse naming the key, and the same
 /// key alone still goes through.
@@ -392,13 +413,13 @@ fn an_extra_member_never_replaces_one_the_call_sets() {
         cancel: None,
         extra: &[],
     };
-    let mut members = 0;
+    let mut tried = BTreeSet::new();
     for (name, want) in data["inputs"].as_object().unwrap() {
         if name == "server_profile" {
             continue; // a struct: it takes no other member
         }
         for (key, value) in want.as_object().unwrap() {
-            members += 1;
+            tried.insert(format!("{name}.{key}"));
             let extra = [(key.clone(), value.to_string())];
             let build = |own: bool| match (name.as_str(), key.as_str()) {
                 ("schema_options", "posture") => {
@@ -437,5 +458,15 @@ fn an_extra_member_never_replaces_one_the_call_sets() {
             assert_eq!(alone, json!({ key.as_str(): value }), "{name}");
         }
     }
-    assert!(members >= 8, "only {members} members were read");
+    let described = described_members();
+    let missed: Vec<_> = described.difference(&tried).collect();
+    assert!(
+        missed.is_empty(),
+        "in spec/abi-v2/abi.json and not tried: {missed:?}"
+    );
+    let unknown: Vec<_> = tried.difference(&described).collect();
+    assert!(
+        unknown.is_empty(),
+        "tried and not in spec/abi-v2/abi.json: {unknown:?}"
+    );
 }
