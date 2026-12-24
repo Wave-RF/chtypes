@@ -1,25 +1,111 @@
 # Moving from 1.x to 2.0
 
-2.0 is a new major version of all four bindings and of the library under them. This page lists every change that can break a 1.1.0 program, with the code before and after. If a change is not in the table for your language, your code does not need it.
+2.0 is a new major version of all four bindings and of the library under them. This page lists the changes that can break a 1.1.0 program, with the code before and after. Each binding's CHANGELOG has the complete list.
 
 The shape of the API is the same: open a registry, ask it for a line, compile a table, preview rows, compile filters. Most programs need a new dependency, a new fetch, and one or two of the sections below.
 
-| change                                                                                                                          | Go  | Python | TypeScript | Rust | how you notice                       |
-| ------------------------------------------------------------------------------------------------------------------------------- | --- | ------ | ---------- | ---- | ------------------------------------ |
-| [The package, the library and the lock](#the-package-the-library-and-the-lock)                                                  | yes | yes    | yes        | yes  | a missing artifact, a refused lock   |
-| [`rows` returns no per-value documents unless you ask](#rows-returns-no-per-value-documents-unless-you-ask)                     | yes | yes    | yes        | yes  | **silent**: empty lists              |
-| [A row that was not exported has no span](#a-row-that-was-not-exported-has-no-span)                                             | yes | yes    | yes        | yes  | a compile error, or a run-time error |
-| [A table's settings no longer reach the INSERT's expressions](#a-tables-settings-no-longer-reach-the-inserts-expressions)       | yes | yes    | yes        | yes  | **silent**: a different answer       |
-| [A filter gives no verdict over a body the server would refuse](#a-filter-gives-no-verdict-over-a-body-the-server-would-refuse) | yes | yes    | yes        | yes  | **silent**: `d` where there was `t`  |
-| [More is declined when you compile](#more-is-declined-when-you-compile)                                                         | yes | yes    | yes        | yes  | an unsupported error at compile      |
-| [A row result has no list of unsupported settings](#a-row-result-has-no-list-of-unsupported-settings)                           | yes | yes    | yes        | yes  | a compile error, or a missing field  |
-| [The DEFAULT time budget has a new name](#the-default-time-budget-has-a-new-name)                                               | yes | yes    | yes        | yes  | a usage error                        |
-| [Fetch errors have two new codes](#fetch-errors-have-two-new-codes)                                                             | yes | yes    | yes        | yes  | a new error class                    |
-| [Names that changed or went away](#names-that-changed-or-went-away)                                                             | yes | yes    | yes        | yes  | a compile error, or a missing name   |
+| change                                                                                                                          | Go  | Python | TypeScript | Rust | how you notice                                                       |
+| ------------------------------------------------------------------------------------------------------------------------------- | --- | ------ | ---------- | ---- | -------------------------------------------------------------------- |
+| [A filter that reads a generated value needs the value](#a-filter-that-reads-a-generated-value-needs-the-value)                 | yes | yes    | yes        | yes  | **silent**: `d` where there was `t`, and the row is cut              |
+| [`rows` returns no per-value documents unless you ask](#rows-returns-no-per-value-documents-unless-you-ask)                     | yes | yes    | yes        | yes  | **silent**: empty lists                                              |
+| [A table's settings no longer reach the INSERT's expressions](#a-tables-settings-no-longer-reach-the-inserts-expressions)       | yes | yes    | yes        | yes  | **silent**: a different answer                                       |
+| [A filter gives no verdict over a body the server would refuse](#a-filter-gives-no-verdict-over-a-body-the-server-would-refuse) | yes | yes    | yes        | yes  | **silent**: `d` where there was `t`                                  |
+| [Opening an installed build asks the registry](#opening-an-installed-build-asks-the-registry)                                   | yes | yes    | yes        | yes  | **silent**: a slower open, or a warning                              |
+| [More is declined on a call](#more-is-declined-on-a-call)                                                                       | yes | yes    | yes        | yes  | **silent**: `unsupported` where there was an answer, and the code -2 |
+| [A row that was not exported has no span](#a-row-that-was-not-exported-has-no-span)                                             | yes | yes    | yes        | yes  | a compile error, or a run-time error                                 |
+| [A one-row preview takes exactly one row](#a-one-row-preview-takes-exactly-one-row)                                             | yes | yes    | yes        | yes  | a usage error, or `rejected`                                         |
+| [The package, the library and the lock](#the-package-the-library-and-the-lock)                                                  | yes | yes    | yes        | yes  | a missing artifact, a refused lock                                   |
+| [More is declined when you compile](#more-is-declined-when-you-compile)                                                         | yes | yes    | yes        | yes  | an unsupported error at compile                                      |
+| [A row result has no list of unsupported settings](#a-row-result-has-no-list-of-unsupported-settings)                           | yes | yes    | yes        | yes  | a compile error, or a missing field                                  |
+| [The DEFAULT time budget has a new name](#the-default-time-budget-has-a-new-name)                                               | yes | yes    | yes        | yes  | a usage error                                                        |
+| [Fetch errors have two new codes](#fetch-errors-have-two-new-codes)                                                             | yes | yes    | yes        | yes  | a new error class                                                    |
+| [Names that changed or went away](#names-that-changed-or-went-away)                                                             | yes | yes    | yes        | yes  | a compile error, or a missing name                                   |
 
-Do the four **silent** and run-time ones by reading your code, because no compiler finds them in every language.
+Start with the ones marked **silent**, and with the spans in Go and Python: no compiler finds them.
 
 In each sample, the lines under `1.x` are the 1.1.0 code and the lines under `2.0` do the same job on 2.0. `lib` is an open library, `reg` a registry, `schema` a compiled table, `body` the bytes of an INSERT.
+
+## A filter that reads a generated value needs the value
+
+When a row leaves out a column whose `DEFAULT` is `now()`, `today()`, `rand()` or `generateUUIDv4()`, the library makes up a value, and it is not the one the server will store. 1.x compared that value and answered `t` or `f`. 2.0 answers `d`, "not decided", with the reason `drawn-value`. **If the filter is a row filter, the row is cut**, so it is missing from the export. A filter that does not read the column is not affected.
+
+There are two ways to get a verdict:
+
+- **Send the value in the body.** Then nothing is made up. For `rand()` and `generateUUIDv4()`, where each row needs a value of its own, this is the only way.
+- **Give the call one value for the column** with `column_defaults`. Every row that leaves the column out gets it. This fits `now()` and `today()`, which a server works out once for an INSERT.
+
+Write the value as the body's format writes the field, so a JSON string has its quotes. In this example `recent` is the filter `ts > '2020-01-01 00:00:00'`, and `ts` is a `DateTime DEFAULT now()` that the body leaves out.
+
+<details open><summary><b>Go</b></summary>
+
+```go
+// 1.x
+res, err := recent.Rows(chtypes.JSONEachRow, body)
+if err != nil {
+	return err
+}
+fmt.Println(res.Verdicts) // decided on a time the library made up
+// 2.0
+res, err := recent.Rows(chtypes.JSONEachRow, body, chtypes.WithColumnDefaults(
+	[]chtypes.ColumnDefault{{Name: "ts", Value: `"2026-12-24 10:00:00"`}}))
+if err != nil {
+	return err
+}
+fmt.Println(res.Verdicts) // decided on the time you gave
+```
+
+</details>
+
+<details><summary><b>Python</b></summary>
+
+```python
+# 1.x
+res = recent.rows(Format.JSON_EACH_ROW, body)
+print(res.verdicts)  # decided on a time the library made up
+# 2.0
+received = ColumnDefault("ts", '"2026-12-24 10:00:00"')
+res = recent.rows(Format.JSON_EACH_ROW, body, column_defaults=[received])
+print(res.verdicts)  # decided on the time you gave
+```
+
+</details>
+
+<details><summary><b>TypeScript</b></summary>
+
+```ts
+// 1.x
+const res = recent.rows(Format.JSONEachRow, body);
+console.log(res.verdicts); // decided on a time the library made up
+// 2.0
+const res = recent.rows(Format.JSONEachRow, body, {
+  columnDefaults: [{ name: 'ts', value: '"2026-12-24 10:00:00"' }],
+});
+console.log(res.verdicts); // decided on the time you gave
+```
+
+</details>
+
+<details><summary><b>Rust</b></summary>
+
+```rust
+// 1.x
+let res = recent.rows(Format::JsonEachRow, body, &EvalOptions::default())?;
+println!("{:?}", res.verdicts); // decided on a time the library made up
+// 2.0
+let received = ColumnDefault { name: b"ts".to_vec(), value: br#""2026-12-24 10:00:00""#.to_vec() };
+let res = recent.rows(
+    Format::JsonEachRow,
+    body,
+    &EvalOptions { column_defaults: Some(vec![received]), ..Default::default() },
+)?;
+println!("{:?}", res.verdicts); // decided on the time you gave
+```
+
+</details>
+
+**The server must store the same value.** If you send it the original body, it works out its own `now()`, and the verdict was about another value. Give `rows` or `insert` the same `column_defaults` and an export format, and send the exported bytes: they carry the value.
+
+A `MATERIALIZED` column cannot be given a value, in the body or on the call. For a filter that reads one made from `now()`, ask the server.
 
 ## The package, the library and the lock
 
@@ -47,17 +133,28 @@ Then, for every binding:
 
 - **Fetch again.** `chtypes fetch 26.8` with the 2.0 command installs the 2.0 build of that line.
 - **The cache is separate.** 1.x and 2.0 can run side by side on one machine: 2.0 keeps its builds in a directory of its own, under `CHTYPES_CACHE` too. `chtypes where` prints it. A cache or a system directory you filled for 1.x has to be filled again.
-- **Write the lock again.** A lock names the generation of the library it pins, so a 1.x `chtypes.lock` does not pin a 2.0 build. Run `chtypes fetch 26.8 --lock chtypes.lock` once and commit the result.
+- **Write the lock again.** A lock names the generation of the library it pins, so a 1.x `chtypes.lock` does not pin a 2.0 build. Run `chtypes fetch 26.8 --lock chtypes.lock` once and commit the result. It replaces the 1.x lock and says what it pinned. `chtypes update` does not: it refuses a 1.x lock and names the command to run.
+  <!-- TODO(2.0.0): this describes `fetch --lock` over an older lock as it will be; it waits for that change to merge, and is not true of the code before it. -->
 - **`--frozen` needs the network, for one request, even when the build is installed**: it asks whether the pinned build has been revoked. On a machine with no network, add `--offline`.
-- **Check your line.** 2.0 does not serve every line 1.x did. [`support-v2.md`](../support-v2.md) links to the current list, and `chtypes list` prints it.
+- **An installed build is checked against your keys.** One that was installed without a signature opens only when the call allows unsigned builds (`CHTYPES_ALLOW_UNSIGNED=1`), and one signed by a key that is not in your trust list is not used. 1.x did not ask again after the install.
+- **Check your line.** 2.0 serves 26.3, 26.8 and 26.10. [`support-v2.md`](../support-v2.md) says when a new line is supported.
+- **`chtypes list` prints lines.** In Python, TypeScript and Rust, 1.x also printed every version. `chtypes resolve 26.8` prints the version a line stands for.
 
-[`fetch-v1.md`](fetch-v1.md#generation-2-after-the-lock) is the full contract.
+<!-- TODO(2.0.0): when the redirect and credential rules merge, add: "**Check a private registry's address.** A base address with a user name or a password in it is refused. A download token is sent over plain `http` only to this machine (loopback)." -->
+
+[`fetch-v1.md`](fetch-v1.md) is the full contract.
+
+## Opening an installed build asks the registry
+
+The first time a process opens a build, 2.0 asks the registry whether the build has been revoked. It does this for a build that is already installed, and with autofetch off. 1.x made no request.
+
+If the registry cannot be reached, the build still opens, with a warning on standard error. The open can take several seconds longer, because the request has to run into its time limit first. On a machine with no network, set `CHTYPES_OFFLINE=1`, or the fetch option `offline` (`Offline` in Go): then there is no request, no wait and no warning.
 
 ## `rows` returns no per-value documents unless you ask
 
 In 1.x a batch preview with no document flags returned everything: each row's stored values, its transformations and its columns. In 2.0 it returns only the verdicts, which is much less work for a large body. The lists are there and they are **empty**, so a loop over `transformed` finds nothing and reports no change. Ask for the documents you read.
 
-A one-row preview (`Row`, `row`) has not changed: it always returns them.
+A one-row preview (`Row`, `row`) still returns them always.
 
 <details open><summary><b>Go</b></summary>
 
@@ -108,6 +205,10 @@ let batch = schema.rows(
 </details>
 
 If you read only one group, ask for that group: `DocValues`, `DocTransforms` or `DocDefaults` (and their spellings in the other languages).
+
+## A one-row preview takes exactly one row
+
+`Row` and `row` read the first row of the body in 1.x and ignored anything after it. In 2.0 a body with two rows, or with none, is a usage error, and other bytes after the row make it `rejected`. One row with a newline after it, or one row in a JSON array, is accepted as before. Use `rows` for a body that can hold more than one row, or none.
 
 ## A row that was not exported has no span
 
@@ -357,8 +458,11 @@ if res.outcome != FilterOutcome::Ok {
 
 A decline means that this build cannot give the server's answer. 2.0 finds more of these cases, and it finds them earlier:
 
-- **A filter on a table with settings its `WHERE` would need.** Some settings change which rows a `SELECT` returns and are not honored in a filter: `final` and `additional_result_filter` are two. If the table's settings, the server profile or the `setup` defaults carry one, compiling the filter is an unsupported error that names it. 1.x compiled the filter and ignored the setting. `describe` lists them all in `filter_declined_settings`.
-- **A table expression that needs a server.** A `DEFAULT` that calls `dictGet`, for example, is declined when the table is compiled.
+- **A filter on a table with settings its `WHERE` could depend on.** These are many, and not only the ones that obviously change a `SELECT`: `final` and `additional_result_filter`, but also `enable_analyzer` and `compile_expressions`. For most of them the name is enough, even with its default value. If the table's settings, the server profile or the `setup` defaults carry one, compiling the filter is an unsupported error that names it. 1.x compiled the filter and ignored the setting. So do not copy a server's whole settings list into the table's settings: pass only the ones your table needs. `describe` lists the ones that stop a filter in `filter_declined_settings`.
+  <!-- TODO(2.0.0): a pending change makes a filter ignore the table's own settings that a server's `SELECT` would not see; when a library with it is published, measure this item again and shorten it. -->
+- **A `DEFAULT` that needs a server.** One that calls `dictGet`, `joinGet`, `file` or `getMacro`, for example, is declined when the table is compiled. 1.x compiled the table and declined each row.
+- **A type that a server allows only with a setting**, such as `LowCardinality(UInt8)`. 1.x compiled the table and rejected each row. Put the setting (here `allow_suspicious_low_cardinality_types`) in the table's settings. For a table that already exists on the server, compile with the `load` posture instead.
+- **An `ATTACH TABLE` statement**, unless you compile with the `load` posture.
 
 The other way round, a filter now takes settings of its own, where 1.x declined every one except `session_timezone`. If it cannot honor one of them, every verdict is `d` and the result's list of unsupported settings names it.
 
@@ -424,6 +528,11 @@ match with_final.compile_filter("x = 1", &FilterOptions::default()) {
 ```
 
 </details>
+
+## More is declined on a call
+
+- **Settings that change how the server parses the INSERT statement.** `dialect`, `implicit_select=1`, or a small `max_query_size` or `max_parser_depth`, given on a call, make the answer `unsupported`. 1.x ignored them. The defaults and larger limits are accepted.
+- **A declined row or batch has the code -2.** In 1.x the code was 0 in many cases, for a `DEFAULT currentUser()` for example. Test the outcome and not the code: `err_code != 0` is now also true for a decline.
 
 ## A row result has no list of unsupported settings
 
@@ -497,7 +606,7 @@ println!("{} {:?} {:?}", batch.outcome, batch.reason, batch.unsupported_settings
 
 ## The DEFAULT time budget has a new name
 
-The budget for evaluating a `DEFAULT` expression now counts the thread's CPU time, so a busy machine no longer spends it. The setting is `chtypes_default_eval_cpu_nanos`, still in nanoseconds. The old name is refused with an error that gives the new one, not ignored.
+The budget for evaluating a `DEFAULT` expression now counts the thread's CPU time, so a busy machine no longer spends it. The setting is `chtypes_default_eval_cpu_nanos`, still in nanoseconds. The old name is refused with an error that gives the new one, not ignored. The error comes when the first library opens, not from `setup`.
 
 <details open><summary><b>Go</b></summary>
 
@@ -652,6 +761,8 @@ A call you cancel, which is new in 2.0, also has an error of its own. You get it
 
 These are different in each language, because 2.0 removed the names that only one binding had.
 
+<!-- TODO(2.0.0): when it merges, add for all four: "An option name you pass that the binding sets itself is a usage error." -->
+
 ### Go
 
 - `ArtifactError.Msg` is `err.Error()`, and `ArtifactError.Err` is `errors.Unwrap(err)`.
@@ -707,6 +818,10 @@ options = FetchOptions(trusted_keys=[key_hex])
 - `BatchOutcome` is `Outcome`.
 - In `FetchOptions`, `trustedKeys` takes each key as a string of 64 hex digits. `platform` is gone: a registry opens libraries for the machine it runs on. `lockAllPlatforms` is gone: a lock always pins every platform.
 - A value in `Settings` can be a `Uint8Array` as well as a string. Code that reads one back must allow for both.
+- `Outcome`, `Verdict`, `Format` and the other value types also allow a value this version does not know. An exhaustive `switch` needs a `default` branch.
+- `sourceIsStored`, `reasonLossy` and `verdictAnswered` return `false` for an unknown value. They returned `undefined`.
+
+<!-- TODO(2.0.0): when it merges, add: "SQL text with a lone surrogate, half of a UTF-16 pair, is a usage error. It was changed without a warning into the replacement character, so a filter could match other rows." -->
 
 ```ts
 // 1.x
@@ -736,6 +851,12 @@ try {
 - `Refusal::detail` is gone. What it held is in `got`, and `Refusal` is `#[non_exhaustive]`.
 - `FetchOptions::platform` is gone: a registry opens libraries for the machine it runs on.
 - The option structs have new fields. End a literal with `..Default::default()`.
+- `Outcome`, `Verdict`, `FilterOutcome` and `DefaultKind` are no longer `Copy`, because each can hold a value this version does not know. Borrow the field or call `.clone()`: `let o = row.outcome;` through a reference no longer compiles.
+- `Format` is `#[non_exhaustive]`, so a `match` needs a `_` arm. `format as i32` is `format.code()`, and `Format::ch_name()` returns `Option<&'static str>`.
+- `source::is_stored(s)` returns `bool`. It was `Option<bool>`, and an unknown value is now `false`.
+- `Value` no longer implements `Default`.
+
+<!-- TODO(2.0.0): when it merges, add: "Settings and query-parameter values are bytes and need not be UTF-8", with the new field type, and re-run every Rust sample that has a settings literal. Also check here that `ch_type` is gone from the results. -->
 
 ```rust
 // 1.x
