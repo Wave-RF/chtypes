@@ -40,6 +40,8 @@ pub mod constants;
 pub mod abi_fingerprint;
 // The fetch contract this build speaks: the ABI v2 dev channel (channel.rs).
 pub mod channel;
+// The composite post-quantum signature check; no channel uses it yet.
+pub mod composite;
 pub mod dsse;
 pub mod ensure;
 // Which installed entries a call may use: its own trust list, and allow-unsigned.
