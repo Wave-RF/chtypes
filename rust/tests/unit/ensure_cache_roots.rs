@@ -23,8 +23,8 @@ fn scratch(name: &str) -> PathBuf {
     ))
 }
 
-/// One record installed by hand under `root`, as any binding leaves it;
-/// returns the entry directory.
+/// One record installed by hand under `root`, as any binding leaves it, signed
+/// by the active contract's own key; returns the entry directory.
 fn write_record(root: &Path, version: &str, build: &str) -> PathBuf {
     let library = format!("library {version} {build}");
     let manifest = oci::sha256_hex(format!("{}{version}{build}", root.display()).as_bytes());
@@ -38,7 +38,7 @@ fn write_record(root: &Path, version: &str, build: &str) -> PathBuf {
         layer_digest: format!("sha256:{}", "c".repeat(64)),
         bundle_digest: None,
         bundle_manifest_digest: None,
-        signed_by: String::new(),
+        signed_by: dsse::trusted_keys(None).unwrap()[0].keyid.clone(),
         library: "lib.so".to_string(),
         library_sha256: oci::sha256_hex(library.as_bytes()),
         library_bytes: library.len() as u64,
@@ -306,11 +306,14 @@ fn install_modes_follow_the_umask() {
         None,
     )
     .unwrap();
-    let entry = layout::install_unpacked(&root, &digest, |tmp| {
+    let other = write_record(&base.join("other"), "26.8.1.1", "20260801.000001");
+    let record = std::fs::read(other.join(constants::CACHE_VERIFIED_RECORD)).unwrap();
+    let entry = layout::install_unpacked(&root, &digest, &|_| true, |tmp| {
         unpack::unpack_tar(&tar_of("lib.so", b"library"), tmp)?;
-        layout::write_atomic(&tmp.join(constants::CACHE_VERIFIED_RECORD), b"{}")
+        layout::write_atomic(&tmp.join(constants::CACHE_VERIFIED_RECORD), &record)
     })
-    .unwrap();
+    .unwrap()
+    .dir;
     let mut seen = 0;
     for (p, _) in tree_of(&root).unwrap() {
         let md = std::fs::symlink_metadata(&p).unwrap();

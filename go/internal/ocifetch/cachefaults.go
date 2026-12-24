@@ -26,7 +26,12 @@ const (
 	ReasonUnacceptableRecord = "unacceptable_record" // K3, strict only: a record no reader accepts, nothing to re-verify from
 	ReasonLayout0x           = "layout_0x"           // K4, strict only: the cache is a 0.x registry directory
 	ReasonUnwritable         = "unwritable"          // any mode: a write the fetch layer needed failed
+	ReasonContended          = "contended"           // any mode: other processes kept taking an entry's place
 )
+
+// contendedHint is the sentence a contended entry's error adds.
+const contendedHint = "Other processes kept putting their own build in its place; " +
+	"try again, or use another cache directory (" + EnvCacheName + ")."
 
 // errnoNames are the errno spellings every binding reports, whatever the
 // platform's numbers are.
@@ -68,6 +73,9 @@ func newCacheError(path, reason, osError string, cause error) *FetchError {
 		if hint := zeroXHint(path); hint != "" {
 			detail += ". " + hint
 		}
+	}
+	if reason == ReasonContended {
+		detail += ". " + contendedHint
 	}
 	return &FetchError{
 		Code: CodeCacheUnusable, Source: path, Path: path, Reason: reason, OSError: osError, Err: cause,

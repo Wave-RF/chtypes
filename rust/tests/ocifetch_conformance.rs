@@ -43,22 +43,18 @@ use ocifetch::ensure::{self, Options};
 use serde::Deserialize;
 
 /// The trust list a case asks for: `request.trust: "test"` trusts the SDK
-/// fixture key IN ADDITION to the release key (an explicit list replaces the
-/// default, so both are named); anything else is the default.
+/// fixture key alone; `"release"` names no list, so the binding resolves its
+/// own.
 fn case_trusted_keys(case: &Case) -> Option<Vec<String>> {
     if case.request.trust != "test" {
         return None;
     }
-    let mut keys: Vec<String> = ocifetch::constants::RELEASE_KEYS
-        .iter()
-        .map(|k| k.ed25519_hex.to_string())
-        .collect();
-    keys.extend(
+    Some(
         ocifetch::constants::TEST_KEYS
             .iter()
-            .map(|k| k.ed25519_hex.to_string()),
-    );
-    Some(keys)
+            .map(|k| k.ed25519_hex.to_string())
+            .collect(),
+    )
 }
 
 /// One conformance run: which corpus, which report, which channel. The v1
@@ -245,6 +241,15 @@ struct Expect {
     build: Option<String>,
     manifest: Option<String>,
     library_sha256: Option<String>,
+    /// The signer the build a call returns must report: a key id, or null for
+    /// none. Present in every case whose call returns a build, and in no other
+    /// (`expect_fits_kind`): `None` is a missing member, `Some(None)` is null.
+    #[serde(default, deserialize_with = "null_is_a_value")]
+    signed_by: Option<Option<String>>,
+    /// The signer the build's record on disk must name, where that is not
+    /// `signed_by`.
+    #[serde(default, deserialize_with = "null_is_a_value")]
+    record_signed_by: Option<Option<String>>,
     code: Option<String>,
     sleeps: Vec<f64>,
     warnings: Vec<String>,
@@ -270,6 +275,14 @@ struct Expect {
     /// Builds whose entry must hold the stored revocation afterwards.
     #[serde(default)]
     stored_revocations: Vec<StoredRevocation>,
+}
+
+/// Reads a member whose null is a value, so that a missing one (`None`, by
+/// `serde(default)`) is never taken for it.
+fn null_is_a_value<'de, D: serde::Deserializer<'de>>(
+    member: D,
+) -> Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(member).map(Some)
 }
 
 /// `expect.code`, `expect.message_contains` and `expect.message_excludes`
@@ -1012,10 +1025,29 @@ impl CallKind {
     }
 }
 
-/// `expect.version` and `expect.build` are judged only on a call that returns
-/// a build. Set on any other call, they would be judged against nothing, so
-/// the pair fails instead, naming the field and the call.
+/// `expect.version`, `expect.build` and the signers are judged only on a call
+/// that returns a build. Set on any other call, they would be judged against
+/// nothing, so the pair fails instead, naming the field. So does a case whose
+/// call returns a build and that does not say who signed it.
 fn expect_fits_kind(expect: &Expect, kind: CallKind) -> Result<(), String> {
+    if kind.returns_a_build() && expect.ok {
+        if expect.signed_by.is_none() {
+            return Err(
+                "expect.signed_by is missing on a case whose call returns a build".to_string(),
+            );
+        }
+        return Ok(());
+    }
+    for (field, set) in [
+        ("signed_by", expect.signed_by.is_some()),
+        ("record_signed_by", expect.record_signed_by.is_some()),
+    ] {
+        if set {
+            return Err(format!(
+                "expect.{field} is set on a case whose call returns no build"
+            ));
+        }
+    }
     if kind.returns_a_build() {
         return Ok(());
     }
@@ -2004,7 +2036,7 @@ fn check_expectation(
             // expect.lock_after is checked by the caller (execute_case),
             // which has the fixtures root and the staged lock path; this
             // function only sees the resolve outcome.
-            Ok(())
+            check_signer(expect, resolved)
         }
         (false, Err(e)) => check_failure(expect, e),
         (true, Err(e)) => Err(format!("expected ok, got {e} ({})", e.code())),
@@ -2013,6 +2045,62 @@ fn check_expectation(
             expect.code, resolved.version
         )),
     }
+}
+
+/// The build a call returned against `expect.signed_by`, and the record of that
+/// build on disk, verified.json in the directory the call returned, against
+/// `expect.record_signed_by`, which is `signed_by` where the case does not say
+/// otherwise.
+fn check_signer(expect: &Expect, resolved: &ensure::Resolved) -> Result<(), String> {
+    /// A signer as the corpus writes it, null for none.
+    fn text(signer: Option<&str>) -> &str {
+        signer.unwrap_or("null")
+    }
+    let want = expect.signed_by.as_ref().and_then(|s| s.as_deref());
+    let got = Some(resolved.signed_by.as_str()).filter(|s| !s.is_empty());
+    if got != want {
+        return Err(format!(
+            "the returned build's signed_by = {}, want {}",
+            text(got),
+            text(want)
+        ));
+    }
+    let want = match &expect.record_signed_by {
+        Some(signer) => signer.as_deref(),
+        None => want,
+    };
+    let path = resolved
+        .library_path
+        .with_file_name(ocifetch::constants::CACHE_VERIFIED_RECORD);
+    let bytes = std::fs::read(&path)
+        .map_err(|e| format!("the record's signed_by: {}: {e}", path.display()))?;
+    let record: serde_json::Value = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("the record's signed_by: {}: {e}", path.display()))?;
+    let got = match record.get("signed_by") {
+        Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(signer)) => Some(signer.as_str()),
+        Some(other) => {
+            return Err(format!(
+                "the record's signed_by: {} holds {other}, neither a key id nor null",
+                path.display()
+            ));
+        }
+        None => {
+            return Err(format!(
+                "the record's signed_by: {} has no such member",
+                path.display()
+            ));
+        }
+    };
+    if got != want {
+        return Err(format!(
+            "the record's signed_by = {}, want {} ({})",
+            text(got),
+            text(want),
+            path.display()
+        ));
+    }
+    Ok(())
 }
 
 /// `expect.lock_after`: the lock file the case just wrote must equal
@@ -3636,6 +3724,135 @@ fn plant_signed_fetch_warning_counted() {
                 c["expect"]["warnings_max"] = serde_json::json!(0);
             },
             want: &|| format!("1 warnings, want at most 0: [{NO_SIGNATURE:?}]"),
+            ..OneCasePlant::default()
+        });
+    }
+}
+
+/// No key's id.
+const PLANTED_SIGNER: &str = "0000000000000000";
+
+/// P9a. A case whose call returns a build and that does not say who signed it
+/// fails by name, for each call that returns one: a missing member is never
+/// read as null.
+#[cfg(unix)]
+#[test]
+fn plant_signer_missing() {
+    const TEST: &str = "plant_signer_missing";
+    if !alone(TEST) {
+        return;
+    }
+    for (run, case) in [
+        (&RUN_V1, "line-ok"),
+        (&RUN_V1, "no-bundle-allow-unsigned"),
+        (&RUN_V1, "resolve-installed-cache-record-canonical"),
+        (&RUN_PROD_V2, "open-warm-offline-zero"),
+    ] {
+        caught(OneCasePlant {
+            test: TEST,
+            run,
+            case,
+            edit_case: &|c| {
+                c["expect"]
+                    .as_object_mut()
+                    .expect("the case's expect")
+                    .remove("signed_by")
+                    .expect("the case's signed_by");
+            },
+            want: &|| {
+                "expect.signed_by is missing on a case whose call returns a build".to_string()
+            },
+            ..OneCasePlant::default()
+        });
+    }
+}
+
+/// P9b. A signer on a case whose call returns no build could never be judged.
+#[cfg(unix)]
+#[test]
+fn plant_signer_where_no_build_is_returned() {
+    const TEST: &str = "plant_signer_where_no_build_is_returned";
+    if !alone(TEST) {
+        return;
+    }
+    for (case, field) in [
+        ("no-bundle", "signed_by"),
+        ("list-tags-empty-repository", "record_signed_by"),
+    ] {
+        caught(OneCasePlant {
+            test: TEST,
+            case,
+            edit_case: &|c| c["expect"][field] = serde_json::Value::Null,
+            want: &|| format!("expect.{field} is set on a case whose call returns no build"),
+            ..OneCasePlant::default()
+        });
+    }
+}
+
+/// P9c. The signer a call returns with a build is judged, and null and a key id
+/// are never taken for each other.
+#[cfg(unix)]
+#[test]
+fn plant_wrong_signer() {
+    const TEST: &str = "plant_wrong_signer";
+    if !alone(TEST) {
+        return;
+    }
+    let fixture = ocifetch::constants::TEST_KEYS[0].keyid;
+    for (run, case, signer, got) in [
+        (&RUN_V1, "line-ok", Some(PLANTED_SIGNER), Some(fixture)),
+        (&RUN_V1, "line-ok", None, Some(fixture)),
+        (
+            &RUN_V1,
+            "resolve-installed-cache-record-canonical",
+            None,
+            Some(fixture),
+        ),
+        (&RUN_PROD_V2, "open-warm-offline-zero", None, Some(fixture)),
+        (&RUN_V1, "no-bundle-allow-unsigned", Some(fixture), None),
+    ] {
+        caught(OneCasePlant {
+            test: TEST,
+            run,
+            case,
+            edit_case: &|c| c["expect"]["signed_by"] = serde_json::json!(signer),
+            want: &|| {
+                format!(
+                    "the returned build's signed_by = {}, want {}",
+                    got.unwrap_or("null"),
+                    signer.unwrap_or("null")
+                )
+            },
+            ..OneCasePlant::default()
+        });
+    }
+}
+
+/// P9d. The record on disk is judged beside what the call returned.
+#[cfg(unix)]
+#[test]
+fn plant_wrong_record_signer() {
+    const TEST: &str = "plant_wrong_record_signer";
+    if !alone(TEST) {
+        return;
+    }
+    let fixture = ocifetch::constants::TEST_KEYS[0].keyid;
+    for (case, signer, got) in [
+        ("line-ok", Some(PLANTED_SIGNER), Some(fixture)),
+        ("line-ok", None, Some(fixture)),
+        ("no-bundle-allow-unsigned", Some(PLANTED_SIGNER), None),
+    ] {
+        caught(OneCasePlant {
+            test: TEST,
+            case,
+            edit_case: &|c| c["expect"]["record_signed_by"] = serde_json::json!(signer),
+            want: &|| {
+                format!(
+                    "the record's signed_by = {}, want {}",
+                    got.unwrap_or("null"),
+                    signer.unwrap_or("null")
+                )
+            },
             ..OneCasePlant::default()
         });
     }

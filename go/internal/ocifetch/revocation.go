@@ -212,11 +212,31 @@ type referrerListing struct {
 	signatures  []Descriptor
 	revocations []Descriptor
 	failure     error
+	// unread is why the signature lookup over this listing, when no signature
+	// verified, cannot say that none does: the first thing it asked for that no
+	// base answered, a step of the listing (the referrers API stays unread
+	// whatever the fallback tag then names) or one of signatures (set by the
+	// lookup that fetches them). nil when everything was answered. A 404 is an
+	// answer, and so is an index that names no signature, so a mirror that has
+	// none to show is one, whatever another base does.
+	unread error
+}
+
+// missed notes that one of l's signatures could not be had, with err: it is
+// unread unless a base answered for it.
+func (l *referrerListing) missed(err error) {
+	var fe *FetchError
+	answered := errors.As(err, &fe) && fe.answered
+	if !answered && l.unread == nil {
+		l.unread = err
+	}
 }
 
 // readListing reads subject's listing exactly as the signature lookup does
-// (§4). single makes one attempt per request, with no backoff: the
-// installed-build check's budget. Its error is only ever a 410's.
+// (§4): the first one that names a signature, from the referrers API of every
+// base in order and then from the fallback tag of every base. single makes one
+// attempt per request, with no backoff: the installed-build check's budget. Its
+// error is only ever a 410's.
 func (s *session) readListing(ctx context.Context, bases []string, subject Digest, single bool) (*referrerListing, error) {
 	l := &referrerListing{}
 	for _, step := range []struct{ suffix, accept string }{
@@ -231,12 +251,8 @@ func (s *session) readListing(ctx context.Context, bases []string, subject Diges
 		if idx == nil {
 			continue
 		}
-		sigs := appendMatchingArtifactType(nil, idx, MediaTypeBundle)
-		if len(sigs) == 0 {
-			continue // not a listing of this manifest's signature: try the fallback tag
-		}
 		l.found = true
-		l.signatures = capReferrers(sigs)
+		l.signatures = capReferrers(appendMatchingArtifactType(nil, idx, MediaTypeBundle))
 		l.revocations = capReferrers(appendMatchingArtifactType(nil, idx, RevocationArtifactType))
 		return l, nil
 	}
@@ -250,9 +266,20 @@ func capReferrers(d []Descriptor) []Descriptor {
 	return d
 }
 
-// listingIndex is fetchAuxIndex that also records, on l, why a base did not
-// answer: the first base that serves a 200 with an index is the answer.
+// listingIndex is one step of readListing: the first index, over the bases in
+// order, that names a signature, or nil when no base's does. One that names
+// none is that base's answer and no reason to stop, whatever else it names: the
+// next base may serve the signature. It records on l why a base did not answer,
+// and that none did.
 func (s *session) listingIndex(ctx context.Context, bases []string, suffix, accept string, single bool, l *referrerListing) (*ReferrersIndex, error) {
+	answered := false // by a 404, or by an index that names no signature
+	var failure error
+	fail := func(err error) {
+		l.failure = err
+		if failure == nil || temporary(failure) {
+			failure = err
+		}
+	}
 	for _, base := range bases {
 		u, err := buildRequestURL(base, suffix)
 		if err != nil {
@@ -263,29 +290,41 @@ func (s *session) listingIndex(ctx context.Context, bases []string, suffix, acce
 			return nil, err
 		}
 		if err != nil {
-			l.failure = err
+			fail(err)
 			continue
 		}
 		switch result.status {
 		case http.StatusOK:
 		case http.StatusNotFound:
+			answered = true
 			continue
 		case http.StatusUnauthorized:
-			l.failure = newError(CodeSourceUnauthorized, "", "", u, nil, "%s returned 401", u)
+			fail(newError(CodeSourceUnauthorized, "", "", u, nil, "%s returned 401", u))
 			continue
 		case http.StatusForbidden:
-			l.failure = newError(CodeSourceForbidden, "", "", u, nil, "%s returned 403", u)
+			fail(newError(CodeSourceForbidden, "", "", u, nil, "%s returned 403", u))
 			continue
 		default:
-			l.failure = newError(CodeSourceUnreachable, "", "", u, nil, "%s returned unexpected status %d", u, result.status)
+			fail(newError(CodeSourceUnreachable, "", "", u, nil, "%s returned unexpected status %d", u, result.status))
 			continue
 		}
-		var idx ReferrersIndex
-		if uerr := strictUnmarshal(result.body, &idx); uerr != nil {
-			l.failure = newError(CodeSourceUnreachable, "", "", u, uerr, "%s is not a referrers listing: %v", u, uerr)
+		var idx *ReferrersIndex
+		uerr := strictUnmarshal(result.body, &idx)
+		if uerr == nil && idx == nil {
+			uerr = errors.New("null")
+		}
+		if uerr != nil {
+			fail(newError(CodeSourceUnreachable, "", "", u, uerr, "%s is not a referrers listing: %v", u, uerr))
 			continue
 		}
-		return &idx, nil
+		if len(appendMatchingArtifactType(nil, idx, MediaTypeBundle)) == 0 {
+			answered = true
+			continue
+		}
+		return idx, nil
+	}
+	if !answered && l.unread == nil {
+		l.unread = failure
 	}
 	return nil, nil
 }
@@ -428,7 +467,7 @@ type revocationOutcome struct {
 func (s *session) checkCandidates(ctx context.Context, bases []string, cands []Descriptor, sub revocationSubject, keys []ed25519.PublicKey, single bool) (revocationOutcome, error) {
 	var out revocationOutcome
 	for _, cand := range cands {
-		body, _, _, err := s.fetchReferrerContentWith(ctx, bases, cand, "", BundleMaxBytes, single)
+		body, _, _, err := s.fetchReferrerContentWith(ctx, bases, cand, "", requestOptions{maxBytes: BundleMaxBytes, single: single, signature: true})
 		if isGone(err) {
 			return out, err
 		}
@@ -528,24 +567,68 @@ func writeRevocationRecord(dir string, bundle []byte) error {
 	return writeFileAtomic(dir, dest, bundle)
 }
 
-// checkStored reads sub's stored record, if its entry holds one: verified, it
-// decides the call (decided true); one that does not verify is a warning, and
-// the call goes on.
+// storedRevocation is the one reader of stored revocations: it looks for
+// sub's, a revocation.json at sub's manifest, in the entry that answers, then
+// in every other root searched, in order, and the first that verifies is the
+// answer. A revocation another root holds counts as much as the entry's own: a
+// system directory may know that a build the cache holds is revoked. Each is
+// verified against sub, the answering build's own statement, never against the
+// record that lies beside the revocation, which may name another build.
+// ignored holds one warning for each that does not verify.
+func (ro resolvedOptions) storedRevocation(sub revocationSubject) (stored *found, ignored []string) {
+	dirs := []string{sub.dir}
+	for _, root := range ro.searchDirs() {
+		dirs = append(dirs, newLayout(root, true).unpackedDir(sub.manifest))
+	}
+	seen := map[string]bool{"": true} // a build not installed yet has no entry of its own
+	for _, dir := range dirs {
+		if seen[dir] {
+			continue
+		}
+		seen[dir] = true
+		path := filepath.Join(dir, CacheRevocationRecord)
+		body, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		rev, reason := verifyRevocation(body, ro.trustedKeys, sub)
+		if rev != nil {
+			return &found{bundle: body, rev: rev}, ignored
+		}
+		ignored = append(ignored, fmt.Sprintf("chtypes: revocation record %s for manifest %s does not verify and is ignored: %s", path, sub.manifest, reason))
+	}
+	return nil, ignored
+}
+
+// checkStored judges sub by its stored revocation: one that verifies decides
+// the call (decided true); each that does not is a warning, and the call goes
+// on.
 func (ro resolvedOptions) checkStored(sub revocationSubject) (warnings []string, decided bool, err error) {
-	if sub.dir == "" {
-		return nil, false, nil
+	stored, ignored := ro.storedRevocation(sub)
+	if stored == nil {
+		return ignored, false, nil
 	}
-	path := filepath.Join(sub.dir, CacheRevocationRecord)
-	body, rerr := os.ReadFile(path)
-	if rerr != nil {
-		return nil, false, nil
-	}
-	rev, reason := verifyRevocation(body, ro.trustedKeys, sub)
-	if rev == nil {
-		return []string{fmt.Sprintf("chtypes: revocation record %s for manifest %s does not verify and is ignored: %s", path, sub.manifest, reason)}, false, nil
-	}
-	w, err := ro.settle(sub, revocationOutcome{verified: &found{bundle: body, rev: rev}}, "", false)
+	w, err := ro.settle(sub, revocationOutcome{verified: stored, warnings: ignored}, "", false)
 	return w, true, err
+}
+
+// checkInstall judges a build whose signature verified and whose layer is not
+// requested yet: by its stored revocation, so a build the cache or a system
+// directory knows is revoked is not installed because the registry does not say
+// so, and with none by what look reads of the registry's listing. pending is
+// the listing's revocation an override let the call go past, to be stored
+// beside the build.
+func (ro resolvedOptions) checkInstall(sub revocationSubject, source string, look func() (revocationOutcome, error)) (pending *found, warnings []string, err error) {
+	warnings, decided, err := ro.checkStored(sub)
+	if decided || err != nil {
+		return nil, warnings, err
+	}
+	out, err := look()
+	if err != nil {
+		return nil, warnings, err
+	}
+	w, err := ro.settle(sub, out, source, false)
+	return out.verified, append(warnings, w...), err
 }
 
 // checkInstalledStored is the check every call that answers from the cache
@@ -567,7 +650,7 @@ func (s *session) checkFrozenInstalled(ctx context.Context, ro resolvedOptions, 
 	}
 	sub := subjectOf(ro, res)
 	w, decided, err := ro.checkStored(sub)
-	res.Warnings = append(res.Warnings, w...)
+	res.addWarnings(w)
 	if decided || err != nil {
 		return err
 	}
@@ -576,7 +659,7 @@ func (s *session) checkFrozenInstalled(ctx context.Context, ro resolvedOptions, 
 		return err
 	}
 	w, err = ro.settle(sub, out, "", true)
-	res.Warnings = append(res.Warnings, w...)
+	res.addWarnings(w)
 	return err
 }
 
@@ -706,17 +789,26 @@ func (s *session) checkWithDeadline(ctx context.Context, ro resolvedOptions, sub
 	return out, err
 }
 
-// CheckInstalled is the installed-build revocation check a registry makes
-// after ResolveInstalled answers and before it loads the build
-// (docs/guides/fetch-v1.md §9, "check_installed"): the stored record, then,
-// unless offline, at most one check per build per process. It returns the
-// warnings the open prints, or CHTYPES_ARTIFACT_REVOKED, or in strict mode the
-// transport's error. Under the v1 contract it does nothing.
+// CheckInstalled is the check a registry makes after ResolveInstalled answers
+// and before it loads the build (docs/guides/fetch-v1.md §9,
+// "check_installed"). First the trust policy, over the record now on disk
+// (checkEntry): an entry this call does not use is CHTYPES_ARTIFACT_UNTRUSTED.
+// Then the installed-build revocation check: the stored record, then, unless
+// offline, at most one check per build per process. It returns the warnings
+// the open prints beside res.Warnings, or CHTYPES_ARTIFACT_REVOKED, or in
+// strict mode the transport's error. The v1 contract has no revocation.
 func CheckInstalled(ctx context.Context, res *Resolved, opts *Options) ([]string, error) {
 	ro, err := resolveOptions(opts)
 	if err != nil {
 		return nil, err
 	}
+	if res == nil {
+		return nil, nil
+	}
+	warnings, err := ro.checkEntry(res)
+	if err != nil {
+		return nil, err
+	}
 	w, err := newSession(ro).checkInstalledOnce(ctx, ro, res)
-	return w, cacheIOError(err, ro.cacheDir)
+	return append(warnings, w...), cacheIOError(err, ro.cacheDir)
 }

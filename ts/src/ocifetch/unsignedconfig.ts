@@ -6,15 +6,16 @@
  * `--frozen`, a lock-following fetch and `resolve`), and is read and checked
  * against the request as a signed predicate is, before the layer is requested.
  *
- * Nothing here falls back: a config the manifest does not name, or one that is
- * unreadable, is `CHTYPES_ARTIFACT_CORRUPT`; a config the registry does not
+ * Nothing here falls back: a config the manifest does not name, one that is
+ * unreadable, or one over the manifest's own byte cap, is
+ * `CHTYPES_ARTIFACT_CORRUPT`; a config the registry does not
  * serve is the transport's own refusal (unreachable, or retired for a 410).
  */
 
 import { createHash } from 'node:crypto';
 import { field, type Json, parseJsonValue } from '../json.js';
 import { activeChannel } from './channel.js';
-import { MEDIA_TYPE_EMPTY_CONFIG, SPELLING_REGEX } from './constants.gen.js';
+import { MANIFEST_MAX_BYTES, MEDIA_TYPE_EMPTY_CONFIG, SPELLING_REGEX } from './constants.gen.js';
 import { parseJsonNoDuplicates, versionWithinRequest } from './dsse.js';
 import { ArtifactCorruptError } from './errors.js';
 import type { RequestOptions } from './http.js';
@@ -163,8 +164,14 @@ export async function readUnsignedConfig(
   if (config === undefined || config.digest === '' || config.mediaType === MEDIA_TYPE_EMPTY_CONFIG) {
     throw new ArtifactCorruptError('no trusted signature and no config blob to identify the library');
   }
+  // No signature covers the size the descriptor names, so it is held to the
+  // manifest's own cap before anything is requested; one that names no size is
+  // read under that cap.
+  if (config.size !== undefined && config.size > MANIFEST_MAX_BYTES) {
+    throw new ArtifactCorruptError(`chtypes: config blob ${config.digest}'s descriptor names ${config.size} bytes, over the ${MANIFEST_MAX_BYTES}-byte cap`);
+  }
   // The transport's own refusals (unreachable, retired) and a digest mismatch propagate as themselves.
-  const bytes = await fetchBlobBytesByDigest(bases, config, { ...baseReqOptions, maxBytes: 0 });
+  const bytes = await fetchBlobBytesByDigest(bases, config, { ...baseReqOptions, maxBytes: 0 }, MANIFEST_MAX_BYTES);
   return checkUnsignedConfigBytes(bytes, platform, request);
 }
 

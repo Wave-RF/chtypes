@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "id": "frozen-revoked-system-dir-listed-unread-check-required",
+  "tree": "installed-signer",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/referrers/sha256:26434ae0d0271da9adfac42256a9b6b40b0f7431a4a95417ab982a7cf5b2b454",
+      "responses": [
+        {
+          "status": 200,
+          "body": "{\n  \"schemaVersion\": 2,\n  \"mediaType\": \"application/vnd.oci.image.index.v1+json\",\n  \"manifests\": [\n    {\n      \"mediaType\": \"application/vnd.oci.image.manifest.v1+json\",\n      \"digest\": \"sha256:10e5838a8e054b60d5b8ef05a8e0db35813ab913c2a54288d1d6b1819da6b77a\",\n      \"size\": 746,\n      \"artifactType\": \"application/vnd.dev.sigstore.bundle.v0.3+json\"\n    },\n    {\n      \"mediaType\": \"application/vnd.oci.image.manifest.v1+json\",\n      \"digest\": \"sha256:92daa1e00399c814c87d227d2b25e5d85b057cddd9b8dae19c8e00c41020a7fb\",\n      \"size\": 748,\n      \"artifactType\": \"application/vnd.wavehouse.chtypes.revocation.v1\"\n    }\n  ]\n}\n"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/sha256:92daa1e00399c814c87d227d2b25e5d85b057cddd9b8dae19c8e00c41020a7fb",
+      "responses": [
+        {
+          "status": 403
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": []
+}

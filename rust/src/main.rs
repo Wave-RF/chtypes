@@ -60,8 +60,9 @@ chtypes: fetch, verify, list, resolve and prune ClickHouse artifacts for the cht
 
 A <spelling> is a two-, three- or four-part version (26.8, 26.8.15, 26.8.15.10):
 no 'v' prefix and no channel suffix. --all fetches every line (two-part tag)
-the registry publishes. --lock writes the lock after a fetch; --frozen fetches
-exactly what the lock pins (default file chtypes.lock) and does no discovery;
+the registry publishes, or offline every line installed. --lock writes the lock
+after a fetch; --frozen fetches exactly what the lock pins (default file
+chtypes.lock) and does no discovery;
 --offline (or CHTYPES_OFFLINE=1) reads the cache only; --update re-resolves every locked request and
 rewrites the lock (it requires --lock). `fetch` prints each installed directory.
 `resolve` prints `resolved <version> <platform> <build> <manifest>` for each
@@ -341,21 +342,32 @@ fn cmd_fetch(args: &Args) -> Result<u8, Usage> {
             Err(e) => return Err(Usage(e.to_string())),
         }
     }
+    // Offline, `--all` is every line already installed, with no request.
+    let installed_only = args.all && ocifetch::channel::offline_mode(args.offline);
     let spellings = if args.all {
-        match ocifetch::tags::published_versions(&options(args)) {
+        let lines = if installed_only {
+            ensure::installed_lines(options(args))
+        } else {
+            ocifetch::tags::published_versions(&options(args))
+        };
+        match lines {
             Ok(lines) => lines,
             Err(e) => return Ok(report(&e)),
         }
     } else {
         args.spellings.clone()
     };
+    let mut untrusted = 0;
     for spelling in &spellings {
         match ensure::ensure(spelling, options(args)) {
             Ok(resolved) => print_resolved(&resolved),
+            // A line held only by builds this command does not trust never
+            // hides the lines after it: it fails the command at the end.
+            Err(e @ Error::ArtifactUntrusted(_)) if installed_only => untrusted = report(&e),
             Err(e) => return Ok(report(&e)),
         }
     }
-    Ok(0)
+    Ok(untrusted)
 }
 
 fn cmd_verify(args: &Args) -> Result<u8, Usage> {

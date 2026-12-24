@@ -46,6 +46,7 @@ func TestOpenRefusesAStoredRevocationBeforeLoad(t *testing.T) {
 
 	digest := func(s string) string { sum := sha256.Sum256([]byte(s)); return "sha256:" + hex.EncodeToString(sum[:]) }
 	manifest, layer := digest("revoked manifest"), digest("revoked layer")
+	keyID := sha256.Sum256(pub)
 	lib := []byte("not a real library")
 	libSum := sha256.Sum256(lib)
 	pred := map[string]any{
@@ -57,7 +58,7 @@ func TestOpenRefusesAStoredRevocationBeforeLoad(t *testing.T) {
 		"schema": ocifetch.ProdV2RecordSchema, "platform": runtime.GOOS + "-" + runtime.GOARCH, "version": "26.13.2.1", "channel": "lts",
 		"build": "20261013.000002", "library": "libchtypes.so", "library_sha256": hex.EncodeToString(libSum[:]), "library_bytes": len(lib),
 		"digests":   map[string]any{"index": nil, "manifest": manifest, "layer": layer, "bundle": nil, "bundle_manifest": nil},
-		"signed_by": nil, "predicate": pred,
+		"signed_by": hex.EncodeToString(keyID[:8]), "predicate": pred,
 	}
 	statement := map[string]any{
 		"_type": ocifetch.StatementType, "predicateType": ocifetch.PredicateTypeRevocation,

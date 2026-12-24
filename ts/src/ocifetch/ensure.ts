@@ -37,20 +37,20 @@ import {
   FetchV1Error,
   SourceUnreachableError,
 } from './errors.js';
+import { EntryPolicy, PassedOver, passedOverError, type Signer } from './entrypolicy.js';
 import { readFileUrl, type RequestOptions, requestBuffered } from './http.js';
+import { installUntilUsable } from './installstep.js';
 import {
   buildRecord,
   cacheRoot,
-  commitStaging,
+  encodeRecord,
   ensureLayout,
-  freshStagingDir,
   type IndexDescriptor,
   installBlob,
   listVerified,
   readIndexEntries,
   readLocalBlob,
   readVerifiedRecord,
-  removeStaging,
   systemDirs,
   unpackedDir,
   upsertIndexEntry,
@@ -59,6 +59,7 @@ import {
   zeroXHint,
 } from './layout.js';
 import { type GoldensCandidate, selectGoldens, statementRevision } from './goldens.js';
+import { removedWhileHeld } from './hold.js';
 import { discoverSignatureCandidates, readListing, type ReferrerListing } from './referrers.js';
 import { isGone } from './retired.js';
 import {
@@ -67,6 +68,7 @@ import {
   checkInstalledOnce,
   checkInstalledStored,
   checkListing,
+  checkStored,
   type FoundRevocation,
   type RevocationContext,
   revocationOn,
@@ -77,12 +79,12 @@ import {
 } from './revocation.js';
 import { probeRoots, strictMode, unwritable } from './faults.js';
 import { localSignatureReferrers, verifyAndInstallFromLocalBlobs } from './localverify.js';
-import { type Descriptor, fetchBlobBytesByDigest, fetchManifestByDigest, type ManifestInfo, parseManifest, resolveTag } from './oci.js';
+import { type Descriptor, fetchBlobBytesByDigest, fetchBundleByDigest, fetchManifestByDigest, type ManifestInfo, parseManifest, resolveTag } from './oci.js';
 import { emptyLock, getPin, type LockFile, type LockPin, readLock, withPin, writeLock } from './lock.js';
 import { digestOfHex, endpointUrl, hexOfDigest, platformInfo, realClock, resolvePlatformOption } from './types.js';
 import type { ArtifactPredicate, FetchV1Options, PlatformKey, Resolved, TrustedKey, VerifyResult } from './types.js';
 import { checkSignedPredicateFields, pinDisagreement, readUnsignedConfig, WHAT_CONFIG, WHAT_SIGNED } from './unsignedconfig.js';
-import { fetchVerifyAndUnpackLayer, measureLibrary, verifyInstalledLibrary } from './unpack.js';
+import { fetchLayer, measureLibrary, verifyAndUnpackLayerBytes, verifyInstalledLibrary } from './unpack.js';
 
 /** The trust list: the caller's when the active contract honors one, else the contract's own (the staging key alone on the dev channel, rule r6). */
 function defaultTrustedKeys(options: FetchV1Options): readonly TrustedKey[] {
@@ -120,6 +122,11 @@ export function effectiveFetchOptions(options: FetchV1Options): {
   return { bases: resolveBases(options), trustedKeys: defaultTrustedKeys(options), allowUnsigned: allowUnsigned(options) };
 }
 
+/** The policy a call with `options` judges an installed entry by: its own trust list, and whether it allows unsigned artifacts (never on the dev channel). */
+export function entryPolicy(options: FetchV1Options): EntryPolicy {
+  return new EntryPolicy(defaultTrustedKeys(options), allowUnsigned(options));
+}
+
 function tokenHostsFor(bases: readonly string[]): readonly string[] {
   const hosts: string[] = [];
   for (const b of bases) {
@@ -153,6 +160,7 @@ export function revocationContext(options: FetchV1Options): RevocationContext {
     trustedKeys: defaultTrustedKeys(options),
     request: requestOptionsFor(options, bases),
     cacheRoot: cacheRoot(options.cacheDir),
+    roots: searchDirs(options),
     offline: offlineMode(options.offline),
     allowRevoked: options.allowRevoked === true && options.lockWrite !== true && options.update !== true,
     requireRevocationCheck: options.requireRevocationCheck === true,
@@ -172,13 +180,18 @@ export interface InstalledCheck {
 }
 
 /**
- * The installed-build revocation check a registry makes after `resolveInstalled`
- * answers and before it loads the build (guide §9, `check_installed`): the stored
- * record, then, unless offline, at most one check per build per process. The
- * warnings the open prints are returned even when the build is refused, as Go
- * returns them beside the error. Under the v1 contract it does nothing.
+ * The check a registry makes after `resolveInstalled` answers and before it
+ * loads the build (guide §9, `check_installed`). First the build's signer: one
+ * this call's policy does not serve is `ArtifactUntrustedError`, whatever lookup
+ * answered it. Then its revocation: the stored record, then, unless offline, at
+ * most one check per build per process. The warnings the open prints are
+ * returned even when the build is refused, as Go returns them beside the error.
+ * The v1 contract has no revocation.
  */
 export async function checkInstalled(res: Resolved, options: FetchV1Options = {}): Promise<InstalledCheck> {
+  if (!entryPolicy(options).serves(res.signedBy)) {
+    return { warnings: [], error: passedOverError(res.signedBy, res.request, res.platform) };
+  }
   const warnings: string[] = [];
   try {
     await checkInstalledOnce(revocationContext(options), res, warnings);
@@ -189,7 +202,29 @@ export async function checkInstalled(res: Resolved, options: FetchV1Options = {}
   return { warnings, error: undefined };
 }
 
-/** Builds the `Resolved` the seam promises, from a `verified.json` record plus where it came from. */
+/**
+ * The `Resolved` of the entry that answers a call. A trusted entry is its
+ * record. One the call takes unsigned names no signer and no bundle, whatever
+ * its record says, because this call verified neither, and its warnings start
+ * with `unsignedWarning`.
+ */
+function servedFromRecord(
+  policy: EntryPolicy,
+  record: VerifiedRecord,
+  platform: PlatformKey,
+  request: string,
+  dir: string,
+  source: string,
+  alreadyInstalled: boolean,
+  warnings: readonly string[],
+  unsignedWarning: readonly string[] = [WARN_UNSIGNED_REFERRER],
+): Resolved {
+  if (policy.trusts(record.signedBy)) return resolvedFromRecord(record, platform, request, dir, source, alreadyInstalled, warnings);
+  const unsigned: VerifiedRecord = { ...record, signedBy: null, bundleDigest: null, bundleManifestDigest: null };
+  return resolvedFromRecord(unsigned, platform, request, dir, source, alreadyInstalled, [...unsignedWarning, ...warnings]);
+}
+
+/** Builds the `Resolved` the seam promises, from a `verified.json` record as it stands plus where it came from. An answer goes through `servedFromRecord`. */
 function resolvedFromRecord(
   record: VerifiedRecord,
   platform: PlatformKey,
@@ -231,10 +266,15 @@ function resolvedFromRecord(
  * `index.json` directly, though a pre-seeded `index.json` entry with no
  * `verified.json` of its own yet is verified and unpacked from local blobs
  * first (guide §1), exactly once, so every call after the first reads the
- * same way `verified.json`-backed entries always have. Picks the newest
- * match (version, then build, both compared as fixed-width strings per the
- * guide's monotonicity rule) among records whose platform matches and whose
- * `clickhouse_version` lies within `request`.
+ * same way `verified.json`-backed entries always have. Among the records whose
+ * platform matches and whose `clickhouse_version` lies within `request`, every
+ * entry this call trusts comes before every one it does not, and then the
+ * newest (version, then build, both compared as fixed-width strings per the
+ * guide's monotonicity rule).
+ *
+ * An entry the call does not trust answers only a call that allows unsigned
+ * artifacts. When such entries are all there is and the call does not, it is
+ * `ArtifactUntrustedError`; `undefined` is for nothing installed at all.
  */
 export async function resolveInstalled(
   request: string,
@@ -248,44 +288,57 @@ export async function resolveInstalled(
     strictMode(options.strictCache),
   );
   const trustedKeys = defaultTrustedKeys(options);
+  const policy = entryPolicy(options);
   await verifyPreseededEntries(root, root, platform, trustedKeys);
   for (const sysDir of systemDirs(options.systemDirs)) {
     await verifyPreseededEntries(sysDir, root, platform, trustedKeys);
   }
 
   // One root order (guide §1; public issue #486): the cache, then every
-  // system directory in order, read the same way. The newest (version,
-  // build) among every record that answers the request wins, and a tie goes
-  // to the earlier root.
-  const candidates: { record: VerifiedRecord; dir: string; source: string; rank: number }[] = [];
+  // system directory in order, read the same way. Trusted entries first, then
+  // the newest (version, build) among every record that answers the request,
+  // and a tie goes to the earlier root.
+  const candidates: { record: VerifiedRecord; dir: string; source: string; rank: number; trusted: boolean }[] = [];
+  const passedOver = new PassedOver();
   for (const [rank, r] of searchRoots(options).entries()) {
     for (const { dir, record } of await listVerified(r.root)) {
       if (record.platform !== platform) continue;
       if (!withinRequest(record.version, request)) continue;
       // Under the dev channel, only its own fingerprint's builds (`visibleToChannel`).
       if (!visibleToChannel(record.predicate)) continue;
-      candidates.push({ record, dir, source: r.source, rank });
+      if (!policy.serves(record.signedBy)) {
+        passedOver.note(record.signedBy);
+        continue;
+      }
+      candidates.push({ record, dir, source: r.source, rank, trusted: policy.trusts(record.signedBy) });
     }
   }
-  if (candidates.length === 0) return undefined;
-  candidates.sort((a, b) => compareRecords(b.record, a.record) || a.rank - b.rank);
+  if (candidates.length === 0) {
+    if (passedOver.any()) throw passedOver.error(request, platform);
+    return undefined;
+  }
+  candidates.sort((a, b) => Number(b.trusted) - Number(a.trusted) || compareRecords(b.record, a.record) || a.rank - b.rank);
   const best = candidates[0]!;
-  return resolvedFromRecord(best.record, platform, request, best.dir, best.source, true, warnings);
+  return servedFromRecord(policy, best.record, platform, request, best.dir, best.source, true, warnings);
 }
 
 /**
- * The build id of the newest cached record of this SDK's OWN fingerprint that
- * answers the request (`resolveInstalled`'s filter), `''` when it names none,
- * or `undefined` when the cache holds no such record (public issue #581).
+ * The build id of the cached record of this SDK's OWN fingerprint that
+ * `resolveInstalled` would answer the request with (its filter, the entries
+ * this call serves only, and its order), `''` when it names none, or
+ * `undefined` when the cache holds no such record (public issue #581).
  */
 async function cachedOwnBuild(options: FetchV1Options, platform: PlatformKey, request: string): Promise<string | undefined> {
+  const policy = entryPolicy(options);
   let best: VerifiedRecord | undefined;
   for (const r of searchRoots(options)) {
     for (const { record } of await listVerified(r.root)) {
       if (record.platform !== platform) continue;
       if (!withinRequest(record.version, request)) continue;
       if (!visibleToChannel(record.predicate)) continue;
-      if (best === undefined || compareRecords(record, best) > 0) best = record;
+      if (!policy.serves(record.signedBy)) continue;
+      const trustOrder = best === undefined ? 1 : Number(policy.trusts(record.signedBy)) - Number(policy.trusts(best.signedBy));
+      if (best === undefined || trustOrder > 0 || (trustOrder === 0 && compareRecords(record, best) > 0)) best = record;
     }
   }
   return best === undefined ? undefined : best.build;
@@ -342,7 +395,7 @@ export function withNotes(message: string, notes: readonly string[]): string {
 
 /**
  * For every `index.json` entry in `sourceDir` matching `platform` that has
- * no `verified.json` under `writeRoot` yet, attempts a local-blob
+ * no `verified.json` this call trusts yet, attempts a local-blob
  * verify-and-install (`localverify.ts`), reading from `sourceDir` and
  * writing into `writeRoot` — the same directory for the user's own cache,
  * always `writeRoot` (never `sourceDir`) for a read-only system directory
@@ -360,6 +413,8 @@ async function verifyPreseededEntries(
   trustedKeys: readonly TrustedKey[],
 ): Promise<void> {
   const info = platformInfo(platform);
+  const policy = new EntryPolicy(trustedKeys, false);
+  const installedIn = async (root: string, hex: string): Promise<boolean> => policy.trusts((await readVerifiedRecord(unpackedDir(root, hex)))?.signedBy);
   let entries: readonly IndexDescriptor[];
   try {
     entries = await readIndexEntries(sourceDir);
@@ -367,16 +422,18 @@ async function verifyPreseededEntries(
     return;
   }
   // Pass 1: the entries still pre-seeded, each with its manifest read; no
-  // layer is read here. An entry with a record a reader accepts, in either
-  // root, is installed, not pre-seeded (guide §6), and costs no blob read.
+  // layer is read here. An entry with a record this call trusts, in either
+  // root, is installed, not pre-seeded (guide §6), and costs no blob read. One
+  // whose record it does not trust is still pre-seeded: its own signature may
+  // verify from the blobs beside it.
   const candidates: string[] = [];
   const candidateLayers = new Set<string>();
   const manifestsRead = new Map<string, Buffer>();
   for (const entry of entries) {
     if (entry.platform !== undefined && (entry.platform.os !== info.os || entry.platform.architecture !== info.architecture)) continue;
     const hex = hexOfDigest(entry.digest);
-    if ((await readVerifiedRecord(unpackedDir(writeRoot, hex))) !== undefined) continue;
-    if (sourceDir !== writeRoot && (await readVerifiedRecord(unpackedDir(sourceDir, hex))) !== undefined) continue;
+    if (await installedIn(writeRoot, hex)) continue;
+    if (sourceDir !== writeRoot && (await installedIn(sourceDir, hex))) continue;
     candidates.push(entry.digest);
     try {
       const bytes = await readLocalBlob(sourceDir, hex);
@@ -444,12 +501,19 @@ function compareVersionThenBuild(a: ArtifactPredicate, b: ArtifactPredicate): nu
  * Under the dev channel only an install of its own fingerprint counts
  * (`visibleToChannel`): a newer build of another fingerprint, installed by
  * another dev SDK, is never kept over this one's own.
+ *
+ * An install is kept only when it is also at least as trusted as the build
+ * offered (`incomingSigner`): beside a verified build only a trusted install
+ * counts. Beside an unsigned one every install does, and the newest trusted one
+ * is kept before any other: allowing an unsigned build never prefers one.
  */
 async function checkMonotonic(
   root: string,
   platform: PlatformKey,
   request: string,
   incoming: ArtifactPredicate,
+  policy: EntryPolicy,
+  incomingSigner: Signer,
 ): Promise<{ readonly warning: string; readonly existing: VerifiedRecord; readonly dir: string } | undefined> {
   if (!new RegExp(SPELLING_REGEX).test(request)) return undefined;
   let best: { record: VerifiedRecord; dir: string } | undefined;
@@ -457,8 +521,10 @@ async function checkMonotonic(
     if (record.platform !== platform) continue;
     if (!withinRequest(record.version, request)) continue;
     if (!visibleToChannel(record.predicate)) continue;
+    if (!policy.atLeastAsTrusted(record.signedBy, incomingSigner)) continue;
     if (compareVersionThenBuild(incoming, record.predicate) >= 0) continue;
-    if (best === undefined || compareVersionThenBuild(best.record.predicate, record.predicate) < 0) best = { record, dir };
+    const trustOrder = best === undefined ? 1 : Number(policy.trusts(record.signedBy)) - Number(policy.trusts(best.record.signedBy));
+    if (best === undefined || trustOrder > 0 || (trustOrder === 0 && compareVersionThenBuild(best.record.predicate, record.predicate) < 0)) best = { record, dir };
   }
   if (best === undefined) return undefined;
   return {
@@ -565,6 +631,7 @@ async function ensureIn(request: string, options: FetchV1Options): Promise<Resol
   const bases = resolveBases(options);
   const baseReqOptions = requestOptionsFor(options, bases);
   const trustedKeys = defaultTrustedKeys(options);
+  const policy = entryPolicy(options);
   const rctx = revocationContext(options);
 
   const resolveResult = await resolveTag(bases, request, platform, { ...baseReqOptions, maxBytes: 0 });
@@ -582,7 +649,7 @@ async function ensureIn(request: string, options: FetchV1Options): Promise<Resol
   // The revocation an override let this call install past, stored beside it.
   let pending: FoundRevocation | undefined;
 
-  if (existing !== undefined) {
+  if (existing !== undefined && policy.trusts(existing.signedBy)) {
     // An install of another fingerprint's build, reached through the tag
     // because the registry has none at this SDK's own, is never reported
     // installed (public issue #578): refused before the cache is touched.
@@ -591,11 +658,7 @@ async function ensureIn(request: string, options: FetchV1Options): Promise<Resol
     alreadyInstalled = true;
     // A NEWER build within the request, installed beside it, is still the
     // answer (`monotonic-warning`, guide §9).
-    const monotonic = await checkMonotonic(root, platform, request, {
-      ...existing.predicate,
-      clickhouse_version: existing.version,
-      build: existing.build,
-    });
+    const monotonic = await checkMonotonic(root, platform, request, recordedPredicate(existing), policy, existing.signedBy);
     if (monotonic !== undefined) {
       record = monotonic.existing;
       recordDir = monotonic.dir;
@@ -603,7 +666,13 @@ async function ensureIn(request: string, options: FetchV1Options): Promise<Resol
     }
     usedInstalled = true;
   } else {
+    // Nothing is installed under this manifest, or only an entry this call does
+    // not trust, which counts as not installed: a signature is looked for either
+    // way, and one that verifies replaces that entry. When none does, the entry
+    // is the answer only of a call that allows unsigned artifacts. The warning
+    // for an unsigned answer is added to whatever answers, at the end.
     const verified = await verifyManifestTrust(
+      bases,
       resolveResult.repositoryRoot,
       resolveResult.manifest,
       resolveResult.aliasAbsent,
@@ -611,22 +680,26 @@ async function ensureIn(request: string, options: FetchV1Options): Promise<Resol
       request,
       options,
       baseReqOptions,
+      existing,
     );
     const { trust, predicate, signedBy } = verified;
-    warnings = [...warnings, ...verified.warnings];
 
     // A revocation of the candidate, from the trust listing just read (no extra
     // listing request), refuses it before the monotonic rule and before its layer
     // is requested: a revoked build is never downloaded. With the override, it is
     // installed, and its revocation stored beside it.
     if (revocationOn() && trust !== undefined) {
-      const sub = subjectOfStatement(trust.statement, resolveResult.manifest.digest, resolveResult.manifest.layer.digest, platform, request);
-      const out = await checkCandidates(rctx, [resolveResult.repositoryRoot], verified.listing.revocations, sub, false);
-      await settle(rctx, sub, out, false, warnings);
-      pending = out.verified;
+      const sub = { ...subjectOfStatement(trust.statement, resolveResult.manifest.digest, resolveResult.manifest.layer.digest, platform, request), dir: finalDir };
+      // A revocation already stored for this manifest decides first, as it does
+      // for an installed build.
+      if (!(await checkStored(rctx, sub, warnings))) {
+        const out = await checkCandidates(rctx, bases, verified.listing.revocations, sub, false);
+        await settle(rctx, sub, out, false, warnings);
+        pending = out.verified;
+      }
     }
 
-    const monotonic = await checkMonotonic(root, platform, request, predicate);
+    const monotonic = await checkMonotonic(root, platform, request, predicate, policy, signedBy);
     if (monotonic !== undefined) {
       // The registry is offering something OLDER than what is already
       // installed for this platform (`monotonic-warning`): warn loudly, but
@@ -638,18 +711,20 @@ async function ensureIn(request: string, options: FetchV1Options): Promise<Resol
       alreadyInstalled = true;
       warnings = [...warnings, monotonic.warning];
       usedInstalled = true;
+      if (options.lockWrite === true) refuseUnsignedLock(policy, record.signedBy, platform);
+    } else if (existing !== undefined && trust === undefined) {
+      record = existing;
+      alreadyInstalled = true;
+      usedInstalled = true;
+      if (options.lockWrite === true) refuseUnsignedLock(policy, record.signedBy, platform);
     } else {
-      const staging = await freshStagingDir(root);
+      // Before the layer is requested: a build no lock may pin is not downloaded for one.
+      if (options.lockWrite === true) refuseUnsignedLock(policy, signedBy, platform);
       const tempLayerPath = path.join(root, `.tmp-layer-${process.pid}-${randomBytes(6).toString('hex')}`);
-      let lostRace = false;
-      try {
-        const entries = await fetchVerifyAndUnpackLayer(
-          [resolveResult.repositoryRoot],
-          resolveResult.manifest.layer,
-          tempLayerPath,
-          staging,
-          { ...baseReqOptions, maxBytes: 0 },
-        );
+      let layerBytes: Buffer | undefined;
+      const stage = async (staging: string): Promise<VerifiedRecord> => {
+        layerBytes ??= await fetchLayer([resolveResult.repositoryRoot], resolveResult.manifest.layer, tempLayerPath, { ...baseReqOptions, maxBytes: 0 });
+        const entries = await verifyAndUnpackLayerBytes(layerBytes, resolveResult.manifest.layer, staging);
         if (!entries.some((e) => e.name === predicate.library)) {
           throw new ArtifactUnpublishedError(`chtypes: the layer does not contain its own predicate's library ${JSON.stringify(predicate.library)}`);
         }
@@ -671,15 +746,15 @@ async function ensureIn(request: string, options: FetchV1Options): Promise<Resol
           signedBy: trust === undefined ? null : signedBy,
         });
         await writeVerifiedRecord(staging, newRecord);
-        // True when another process installed this build first: its entry is kept.
-        lostRace = await commitStaging(staging, finalDir);
-        record = newRecord;
-      } catch (err) {
-        await removeStaging(staging);
-        throw err;
-      } finally {
-        await unlink(tempLayerPath).catch(() => {});
-      }
+        return newRecord;
+      };
+      const { onDisk, kept, wrote } = await installUntilUsable(
+        root,
+        finalDir,
+        (signer, than) => policy.atLeastAsTrusted(signer, than),
+        (signer) => policy.serves(signer),
+        stage,
+      ).finally(() => unlink(tempLayerPath).catch(() => {}));
 
       const manifestDescriptor: Descriptor = { mediaType: MEDIA_TYPE_MANIFEST, digest: resolveResult.manifest.digest };
       await upsertIndexEntry(
@@ -687,20 +762,27 @@ async function ensureIn(request: string, options: FetchV1Options): Promise<Resol
         { ...manifestDescriptor, size: resolveResult.manifest.bytes.length, annotations: { [`${CACHE_ANNOTATION_PREFIX}request`]: request } },
         options.beforeIndexRename,
       );
-      alreadyInstalled = lostRace;
       await storePending(rctx, finalDir, pending);
+      if (onDisk === undefined) throw removedWhileHeld(request, finalDir);
+      record = onDisk;
+      alreadyInstalled = false;
+      // An entry another process put there, before this install or over it, is a
+      // build used with no download, so it gets the same check as any other.
+      usedInstalled = kept || !sameRecord(onDisk, wrote);
     }
   }
 
   if (usedInstalled && revocationOn()) {
     const used = resolvedFromRecord(record, platform, request, recordDir, resolveResult.repositoryRoot, true, []);
-    await checkInstalledOnce(rctx, used, warnings);
+    const checked: string[] = [];
+    await checkInstalledOnce(rctx, used, checked);
+    warnings = withNew(warnings, checked);
   }
 
   if (options.lockWrite === true) {
     warnings = [
       ...warnings,
-      ...(await writeLockEntry(request, platform, record, options, resolveResult.repositoryRoot, resolveResult.indexBytes, baseReqOptions, rctx)),
+      ...(await writeLockEntry(request, platform, record, policy, options, bases, resolveResult.repositoryRoot, resolveResult.indexBytes, baseReqOptions, rctx)),
     ];
   }
   if (options.update === true) {
@@ -710,7 +792,28 @@ async function ensureIn(request: string, options: FetchV1Options): Promise<Resol
     warnings = [...warnings, ...(await updateLock(options, bases, baseReqOptions, trustedKeys, rctx))];
   }
 
-  return resolvedFromRecord(record, platform, request, recordDir, resolveResult.repositoryRoot, alreadyInstalled, warnings);
+  return servedFromRecord(policy, record, platform, request, recordDir, resolveResult.repositoryRoot, alreadyInstalled, warnings);
+}
+
+/** `warnings`, then each of `more` it does not already hold: one call may check one build's revocation twice, before its download and after an install step that kept another process's entry. */
+function withNew(warnings: readonly string[], more: readonly string[]): string[] {
+  return [...warnings, ...more.filter((w) => !warnings.includes(w))];
+}
+
+/** An installed record's predicate, with the version and build the record itself names. */
+function recordedPredicate(record: VerifiedRecord): ArtifactPredicate {
+  return { ...record.predicate, clickhouse_version: record.version, build: record.build };
+}
+
+/** Whether the record read back is the one this call wrote: the same bytes as it is stored. */
+function sameRecord(onDisk: VerifiedRecord, wrote: VerifiedRecord): boolean {
+  return encodeRecord(onDisk) === encodeRecord(wrote);
+}
+
+/** A lock pins only a build this call trusts, whatever its record says of a bundle. */
+function refuseUnsignedLock(policy: EntryPolicy, signer: Signer, platform: PlatformKey): void {
+  if (policy.trusts(signer)) return;
+  throw new ArtifactUntrustedError(`chtypes: --lock: no trusted signature covers the build for ${platform}, and a lock never pins an unsigned build`);
 }
 
 /** What `verifyManifestTrust` established for one platform manifest. */
@@ -737,8 +840,19 @@ export interface ManifestTrust {
  * its own fingerprint answered 404 on every base, and the tag's build is
  * signed for another), refused from the signed statement, before any layer is
  * requested. `chtypes resolve` takes the same step for every platform.
+ *
+ * The signature is looked up on every one of `bases`, not only on
+ * `repositoryRoot`, the one that served the index.
+ *
+ * Under allow-unsigned a signature source that could not be read is that
+ * source's own error (`unreadSource`): it does not say that nothing verifies.
+ *
+ * `installed` is an entry already installed under this manifest that the call
+ * does not trust. When nothing verifies, allow-unsigned takes its metadata
+ * rather than the config blob's, so the entry answers with no further request.
  */
 export async function verifyManifestTrust(
+  bases: readonly string[],
   repositoryRoot: string,
   manifest: ManifestInfo,
   aliasAbsent: boolean,
@@ -746,14 +860,14 @@ export async function verifyManifestTrust(
   request: string,
   options: FetchV1Options,
   baseReqOptions: Omit<RequestOptions, 'maxBytes'>,
+  installed?: VerifiedRecord,
 ): Promise<ManifestTrust> {
   const info = platformInfo(platform);
-  const listing = await readListing([repositoryRoot], manifest.digest, { ...baseReqOptions, maxBytes: 0 });
+  const listing = await readListing(bases, manifest.digest, { ...baseReqOptions, maxBytes: 0 });
   const skipped: SkippedReferrers = { unreadable: 0 };
   const trust = await verifyAnyReferrerBundle(
-    repositoryRoot,
-    manifest.digest,
-    MEDIA_TYPE_BUNDLE,
+    bases,
+    listing.signatures,
     defaultTrustedKeys(options),
     (statement) =>
       checkArtifactStatement(statement, PREDICATE_TYPE_ARTIFACT, manifest.layer.digest, {
@@ -762,7 +876,6 @@ export async function verifyManifestTrust(
         requestedSpelling: request,
       }),
     { ...baseReqOptions, maxBytes: 0 },
-    listing.signatures,
     skipped,
   );
   if (trust === undefined) {
@@ -774,6 +887,13 @@ export async function verifyManifestTrust(
           skippedDetail(skipped.unreadable),
       );
     }
+    const unread = unreadSource(listing, skipped);
+    if (unread !== undefined) throw unread;
+    if (installed !== undefined) {
+      const recorded = recordedPredicate(installed);
+      await aheadOfRegistry(aliasAbsent, recorded, () => cachedOwnBuild(options, platform, request));
+      return { trust, predicate: recorded, signedBy: '', warnings: [WARN_UNSIGNED_REFERRER], listing };
+    }
     const predicate = await readUnsignedConfig([repositoryRoot], manifest, platform, request, baseReqOptions);
     return { trust, predicate, signedBy: '', warnings: [WARN_UNSIGNED_REFERRER], listing };
   }
@@ -781,6 +901,17 @@ export async function verifyManifestTrust(
   checkSignedPredicateFields(predicate);
   await aheadOfRegistry(aliasAbsent, predicate, () => cachedOwnBuild(options, platform, request));
   return { trust, predicate, signedBy: trust.signedBy, warnings: [], listing };
+}
+
+/**
+ * Why a trust step that verified nothing cannot say that nothing verifies: no
+ * base answered a lookup of the listing, or of a signature the listing names, or
+ * what one served was not that signature. The first such failure, or `undefined`
+ * when every lookup was answered (a 404 is an answer). A call that allows
+ * unsigned artifacts fails with it instead of going on unsigned.
+ */
+function unreadSource(listing: ReferrerListing, skipped: SkippedReferrers): Error | undefined {
+  return listing.unread ?? skipped.failure;
 }
 
 /**
@@ -803,21 +934,28 @@ async function lockedPin(request: string, platform: PlatformKey, options: FetchV
 /**
  * The installed build a lock pin names, with no network: an unpacked
  * directory named by the pinned manifest digest, in the cache or a system
- * directory, whose `verified.json` is for this platform and records exactly
- * the pinned manifest, layer and bundle digests (public issues #414, #487).
- * `undefined` when no installed build matches.
+ * directory, whose `verified.json` is one this call serves, is for this
+ * platform and records exactly the pinned manifest, layer and bundle digests
+ * (public issues #414, #487). `undefined` when no installed build matches.
  */
 async function installedByPin(request: string, platform: PlatformKey, options: FetchV1Options, pin: LockPin): Promise<Resolved | undefined> {
   return (await lookupByPin(request, platform, options, pin)).hit;
 }
 
-/** `installedByPin`, also saying whether a record exists under the pinned manifest but disagrees with the pin. */
+/**
+ * `installedByPin`, also saying what else lies under the pinned manifest: a
+ * record the call serves that disagrees with the pin, and the entries passed
+ * over because the call does not trust them. Trust is asked before the pin is
+ * compared, in every searched directory.
+ */
 async function lookupByPin(
   request: string,
   platform: PlatformKey,
   options: FetchV1Options,
   pin: LockPin,
-): Promise<{ readonly hit: Resolved | undefined; readonly mismatch: boolean }> {
+): Promise<{ readonly hit: Resolved | undefined; readonly mismatch: boolean; readonly passedOver: PassedOver }> {
+  const policy = entryPolicy(options);
+  const passedOver = new PassedOver();
   let mismatch = false;
   const warnings = await probeRoots(
     searchRoots(options).map((r) => r.root),
@@ -827,27 +965,32 @@ async function lookupByPin(
     const dir = unpackedDir(r.root, hexOfDigest(pin.manifest));
     const record = await readVerifiedRecord(dir);
     if (record === undefined) continue;
+    if (!policy.serves(record.signedBy)) {
+      passedOver.note(record.signedBy);
+      continue;
+    }
     if (
       record.platform === platform &&
       record.manifestDigest === pin.manifest &&
       record.layerDigest === pin.layer &&
       record.bundleDigest === pin.bundle
     ) {
-      return { hit: resolvedFromRecord(record, platform, request, dir, r.source, true, warnings), mismatch: false };
+      return { hit: servedFromRecord(policy, record, platform, request, dir, r.source, true, warnings), mismatch: false, passedOver };
     }
     mismatch = true;
   }
-  return { hit: undefined, mismatch };
+  return { hit: undefined, mismatch, passedOver };
 }
 
-/** `--frozen --offline`: verify the installed build against the lock, with zero network. No lock entry, or an installed record that does not match the pin, is `CHTYPES_ARTIFACT_PINNED`; a pinned build that is not installed is `CHTYPES_ARTIFACT_MISSING`. */
+/** `--frozen --offline`: verify the installed build against the lock, with zero network. No lock entry, or an installed record that does not match the pin, is `CHTYPES_ARTIFACT_PINNED`; only entries the call does not trust under the pinned manifest is `CHTYPES_ARTIFACT_UNTRUSTED`; a pinned build that is not installed is `CHTYPES_ARTIFACT_MISSING`. */
 async function resolveFrozenOffline(request: string, platform: PlatformKey, options: FetchV1Options): Promise<Resolved> {
   const pin = await lockedPin(request, platform, options);
-  const { hit, mismatch } = await lookupByPin(request, platform, options, pin);
+  const { hit, mismatch, passedOver } = await lookupByPin(request, platform, options, pin);
   if (hit === undefined) {
     if (mismatch) {
       throw new ArtifactPinnedError(`chtypes: --frozen --offline: the installed build for ${request} (${platform}) does not match the lock's pin ${pin.manifest}`);
     }
+    if (passedOver.any()) throw passedOver.error(request, platform);
     throw new ArtifactMissingError(
       withNotes(
         `chtypes: --frozen --offline: the build the lock pins (${pin.manifest}) is not installed for ${request} (${platform})`,
@@ -866,6 +1009,7 @@ function throwOnPinDisagreement(what: string, predicate: ArtifactPredicate, pin:
 
 async function ensureFrozen(request: string, platform: PlatformKey, options: FetchV1Options): Promise<Resolved> {
   const root = cacheRoot(options.cacheDir);
+  const policy = entryPolicy(options);
   const pin = await lockedPin(request, platform, options);
   // A build already installed under exactly the pinned digests is used as it
   // is: zero requests (guide §6; public issues #414 and #487).
@@ -890,7 +1034,7 @@ async function ensureFrozen(request: string, platform: PlatformKey, options: Fet
   const finalDir = unpackedDir(root, manifestHex);
   // The bundle, then (generation 2) the one revocation listing, and only then the
   // layer, so a revoked pin is never downloaded.
-  const bundleBytes = await fetchBlobBytesByDigest(bases, { mediaType: MEDIA_TYPE_BUNDLE, digest: pin.bundle }, { ...baseReqOptions, maxBytes: 0 });
+  const bundleBytes = await fetchBundleByDigest(bases, { mediaType: MEDIA_TYPE_BUNDLE, digest: pin.bundle }, { ...baseReqOptions, maxBytes: 0 });
   const verified = verifyBundleSignature(bundleBytes, trustedKeys);
   let predicate: ArtifactPredicate;
   let signedBy: string;
@@ -915,17 +1059,20 @@ async function ensureFrozen(request: string, platform: PlatformKey, options: Fet
     throwOnPinDisagreement(WHAT_SIGNED, predicate, pin);
     signedBy = verified.signedBy;
     if (revocationOn()) {
-      const sub = subjectOfStatement(statement, pin.manifest, manifest.layer.digest, platform, request);
-      const out = await checkListing(rctx, sub, false);
-      await settle(rctx, sub, out, false, warnings);
-      pending = out.verified;
+      const sub = { ...subjectOfStatement(statement, pin.manifest, manifest.layer.digest, platform, request), dir: finalDir };
+      if (!(await checkStored(rctx, sub, warnings))) {
+        const out = await checkListing(rctx, sub, false);
+        await settle(rctx, sub, out, false, warnings);
+        pending = out.verified;
+      }
     }
   }
 
-  const staging = await freshStagingDir(root);
   const tempLayerPath = path.join(root, `.tmp-layer-${process.pid}-${randomBytes(6).toString('hex')}`);
-  try {
-    const entries = await fetchVerifyAndUnpackLayer(bases, manifest.layer, tempLayerPath, staging, { ...baseReqOptions, maxBytes: 0 });
+  let layerBytes: Buffer | undefined;
+  const stage = async (staging: string): Promise<VerifiedRecord> => {
+    layerBytes ??= await fetchLayer(bases, manifest.layer, tempLayerPath, { ...baseReqOptions, maxBytes: 0 });
+    const entries = await verifyAndUnpackLayerBytes(layerBytes, manifest.layer, staging);
     if (!entries.some((e) => e.name === predicate.library)) {
       throw new ArtifactUnpublishedError(`chtypes: the layer does not contain its own predicate's library ${JSON.stringify(predicate.library)}`);
     }
@@ -947,15 +1094,26 @@ async function ensureFrozen(request: string, platform: PlatformKey, options: Fet
       signedBy: verified === undefined ? null : signedBy,
     });
     await writeVerifiedRecord(staging, record);
-    const lostRace = await commitStaging(staging, finalDir);
-    await storePending(rctx, finalDir, pending);
-    return resolvedFromRecord(record, platform, request, finalDir, bases[0]!, lostRace, warnings);
-  } catch (err) {
-    await removeStaging(staging);
-    throw err;
-  } finally {
-    await unlink(tempLayerPath).catch(() => {});
+    return record;
+  };
+  const { onDisk, kept, wrote } = await installUntilUsable(
+    root,
+    finalDir,
+    (signer, than) => policy.atLeastAsTrusted(signer, than),
+    (signer) => policy.serves(signer),
+    stage,
+  ).finally(() => unlink(tempLayerPath).catch(() => {}));
+  await storePending(rctx, finalDir, pending);
+  if (onDisk === undefined) throw removedWhileHeld(request, finalDir);
+  if (kept || !sameRecord(onDisk, wrote)) {
+    // An entry another process put there, before this install or over it, is a
+    // build used with no download, so it gets the check a pinned build found
+    // installed gets.
+    const used = resolvedFromRecord(onDisk, platform, request, finalDir, bases[0]!, true, []);
+    warnings = withNew(warnings, await checkFrozenInstalled(rctx, used));
   }
+  // A bundle that did not verify has its own warning already.
+  return servedFromRecord(policy, onDisk, platform, request, finalDir, bases[0]!, false, warnings, verified === undefined ? [] : undefined);
 }
 
 /**
@@ -981,11 +1139,11 @@ async function updateLock(
       const platformKey = key as PlatformKey;
       const info = platformInfo(platformKey);
       const resolved = await resolveTag(bases, spelling, platformKey, { ...baseReqOptions, maxBytes: 0 });
-      const listing = await readListing([resolved.repositoryRoot], resolved.manifest.digest, { ...baseReqOptions, maxBytes: 0 });
+      const listing = await readListing(bases, resolved.manifest.digest, { ...baseReqOptions, maxBytes: 0 });
+      const skipped: SkippedReferrers = { unreadable: 0 };
       const trust = await verifyAnyReferrerBundle(
-        resolved.repositoryRoot,
-        resolved.manifest.digest,
-        MEDIA_TYPE_BUNDLE,
+        bases,
+        listing.signatures,
         trustedKeys,
         (statement) =>
           checkArtifactStatement(statement, PREDICATE_TYPE_ARTIFACT, resolved.manifest.layer.digest, {
@@ -994,13 +1152,17 @@ async function updateLock(
             requestedSpelling: spelling,
           }),
         { ...baseReqOptions, maxBytes: 0 },
-        listing.signatures,
+        skipped,
       );
-      if (trust === undefined) continue;
+      if (trust === undefined) {
+        const unread = allowUnsigned(options) ? unreadSource(listing, skipped) : undefined;
+        if (unread !== undefined) throw unread;
+        continue;
+      }
       // A revoked build on any platform the update would pin refuses it.
       if (revocationOn()) {
         const sub = subjectOfStatement(trust.statement, resolved.manifest.digest, resolved.manifest.layer.digest, platformKey, spelling);
-        const out = await checkCandidates(rctx, [resolved.repositoryRoot], listing.revocations, sub, false);
+        const out = await checkCandidates(rctx, bases, listing.revocations, sub, false);
         await settle(rctx, sub, out, false, warnings);
       }
       const predicate = trust.statement.predicate as unknown as ArtifactPredicate;
@@ -1021,12 +1183,16 @@ async function writeLockEntry(
   request: string,
   platform: PlatformKey,
   record: VerifiedRecord,
+  policy: EntryPolicy,
   options: FetchV1Options,
+  bases: readonly string[],
   repositoryRoot: string,
   indexBytes: Buffer,
   baseReqOptions: Omit<RequestOptions, 'maxBytes'>,
   rctx: RevocationContext,
 ): Promise<string[]> {
+  // Asked again of the entry on disk after the install step: it may not be the one this call verified.
+  refuseUnsignedLock(policy, record.signedBy, platform);
   const warnings: string[] = [];
   const lockPath = options.lockPath ?? path.join(process.cwd(), 'chtypes.lock');
   let lock: LockFile = (await readLock(lockPath)) ?? emptyLock();
@@ -1052,15 +1218,15 @@ async function writeLockEntry(
       let otherManifest: Awaited<ReturnType<typeof fetchManifestByDigest>> | undefined;
       let listing: ReferrerListing | undefined;
       let trust: TrustResult | undefined;
+      const skipped: SkippedReferrers = { unreadable: 0 };
       try {
         otherManifest = await fetchManifestByDigest([repositoryRoot], digest, { ...baseReqOptions, maxBytes: 0 });
         const otherInfo = platformInfo(key as PlatformKey);
         const layerDigest = otherManifest.layer.digest;
-        listing = await readListing([repositoryRoot], otherManifest.digest, { ...baseReqOptions, maxBytes: 0 });
+        listing = await readListing(bases, otherManifest.digest, { ...baseReqOptions, maxBytes: 0 });
         trust = await verifyAnyReferrerBundle(
-          repositoryRoot,
-          otherManifest.digest,
-          MEDIA_TYPE_BUNDLE,
+          bases,
+          listing.signatures,
           trustedKeys,
           (statement) =>
             checkArtifactStatement(statement, PREDICATE_TYPE_ARTIFACT, layerDigest, {
@@ -1069,7 +1235,7 @@ async function writeLockEntry(
               requestedSpelling: request,
             }),
           { ...baseReqOptions, maxBytes: 0 },
-          listing.signatures,
+          skipped,
         );
       } catch (err) {
         // A 410 (guide §2) fails the write: it is permanent, never a platform to
@@ -1079,12 +1245,16 @@ async function writeLockEntry(
         // left out of the lock rather than failing the whole write.
         continue;
       }
-      if (trust === undefined || otherManifest === undefined || listing === undefined) continue;
+      if (trust === undefined || otherManifest === undefined || listing === undefined) {
+        const unread = allowUnsigned(options) && listing !== undefined ? unreadSource(listing, skipped) : undefined;
+        if (unread !== undefined) throw unread;
+        continue;
+      }
       // A revoked build on any platform the lock would pin refuses the write,
       // whatever the override says (`revocationContext` drops it for a lock).
       if (revocationOn()) {
         const sub = subjectOfStatement(trust.statement, otherManifest.digest, otherManifest.layer.digest, key, request);
-        const out = await checkCandidates(rctx, [repositoryRoot], listing.revocations, sub, false);
+        const out = await checkCandidates(rctx, bases, listing.revocations, sub, false);
         await settle(rctx, sub, out, false, warnings);
       }
       const otherPredicate = trust.statement.predicate as unknown as ArtifactPredicate;
@@ -1125,9 +1295,12 @@ export interface FetchSignedResult {
 
 /**
  * The generic signed-artifact fetch (guide §9): `repository` is a full
- * repository root (like a base — see `types.ts`'s `endpointUrl`), `ref` a
+ * repository root (like a base — see `types.ts`'s `endpointUrl`), or a list of
+ * them to ask in order, as a fetch asks its bases; `ref` a
  * tag or digest. Resolves the manifest, downloads and verifies its single
- * layer, and verifies a referrer bundle of `predicateType` against it —
+ * layer, and verifies a referrer bundle of `predicateType` against it, which
+ * any of the repositories may list (`readListing`); a signature source that
+ * could not be read fails the call, as a build's does (`unreadSource`) —
  * `predicateType` and subject digest only (`checkGenericStatement`): these
  * objects' predicate shapes are not yet specified (blocked on the producer,
  * plan §1.2), so the caller reads `statement.predicate` itself. Returns the
@@ -1138,41 +1311,49 @@ export interface FetchSignedResult {
  * For `predicateType` = `PREDICATE_TYPE_GOLDENS`, `ref` is instead a
  * PLATFORM manifest digest: the registry is append-only, so a corrected
  * goldens set is a second goldens referrer of it, and the result is the
- * highest-`revision` verified one (`goldens.ts`, guide §9).
+ * highest-`revision` verified one (`goldens.ts`, guide §9). It is read from one
+ * repository: a list of any other length is an error, so that none is left out
+ * unsaid.
  */
 export async function fetchSigned(
-  callerRepository: string,
+  repository: string | readonly string[],
   ref: string,
   predicateType: string,
   options: FetchV1Options = {},
 ): Promise<FetchSignedResult> {
   noteIgnoredOverrides(options);
-  const repository = channelRepository(callerRepository);
+  const repositories = channelRepositories(typeof repository === 'string' ? [repository] : repository);
+  if (predicateType === PREDICATE_TYPE_GOLDENS && repositories.length !== 1) {
+    throw new RangeError(`chtypes: a goldens fetch reads one repository, not ${repositories.length}`);
+  }
   const root = cacheRoot(options.cacheDir);
   await ensureLayout(root);
-  const baseReqOptions = requestOptionsFor(options, [repository]);
+  const baseReqOptions = requestOptionsFor(options, repositories);
   const trustedKeys = defaultTrustedKeys(options);
 
   if (predicateType === PREDICATE_TYPE_GOLDENS) {
-    return fetchGoldens(repository, ref, root, trustedKeys, allowUnsigned(options), { ...baseReqOptions, maxBytes: 0 });
+    return fetchGoldens(repositories[0] as string, ref, root, trustedKeys, allowUnsigned(options), { ...baseReqOptions, maxBytes: 0 });
   }
 
-  const manifest = await fetchManifestByDigest([repository], ref, { ...baseReqOptions, maxBytes: 0 });
-  const layerBytes = await fetchBlobBytesByDigest([repository], manifest.layer, { ...baseReqOptions, maxBytes: 0 });
+  const manifest = await fetchManifestByDigest(repositories, ref, { ...baseReqOptions, maxBytes: 0 });
+  const layerBytes = await fetchBlobBytesByDigest(repositories, manifest.layer, { ...baseReqOptions, maxBytes: 0 });
 
+  const listing = await readListing(repositories, manifest.digest, { ...baseReqOptions, maxBytes: 0 });
   const skipped: SkippedReferrers = { unreadable: 0 };
   const trust = await verifyAnyReferrerBundle(
-    repository,
-    manifest.digest,
-    MEDIA_TYPE_BUNDLE,
+    repositories,
+    listing.signatures,
     trustedKeys,
     (statement) => checkGenericStatement(statement, predicateType, manifest.layer.digest),
     { ...baseReqOptions, maxBytes: 0 },
-    undefined,
     skipped,
   );
-  if (trust === undefined && !allowUnsigned(options)) {
-    throw new ArtifactUntrustedError(`chtypes: no referrer of ${manifest.digest} verified under a trusted key${skippedDetail(skipped.unreadable)}`);
+  if (trust === undefined) {
+    if (!allowUnsigned(options)) {
+      throw new ArtifactUntrustedError(`chtypes: no referrer of ${manifest.digest} verified under a trusted key${skippedDetail(skipped.unreadable)}`);
+    }
+    const unread = unreadSource(listing, skipped);
+    if (unread !== undefined) throw unread;
   }
 
   const dest = await installBlob(root, hexOfDigest(manifest.layer.digest), layerBytes);
@@ -1185,17 +1366,17 @@ export async function fetchSigned(
 }
 
 /**
- * The repository `fetchSigned` reads: the caller's when the active contract
+ * The repositories `fetchSigned` reads: the caller's when the active contract
  * honors a base, else the contract's own, with one warning when the caller
- * named another (the dev channel's goldens are its own release's referrers,
+ * named any other (the dev channel's goldens are its own release's referrers,
  * signed with the staging key; rule r6).
  */
-function channelRepository(callerRepository: string): string {
+function channelRepositories(caller: readonly string[]): readonly string[] {
   const channel = activeChannel();
-  if (channel.overridable) return callerRepository;
+  if (channel.overridable) return caller;
   const own = channel.bases[0] as string;
-  if (callerRepository !== '' && callerRepository !== own) warnIgnored("fetchSigned's repository argument");
-  return own;
+  if (caller.some((repository) => repository !== '' && repository !== own)) warnIgnored("fetchSigned's repository argument");
+  return [own];
 }
 
 /**
@@ -1209,6 +1390,12 @@ function channelRepository(callerRepository: string): string {
  * VERIFIED candidate whose `revision` is unusable is not skipped: it could be
  * the newest document, and quietly choosing an older set is the stale pick
  * this rule exists to prevent.
+ *
+ * A document for which any bundle verifies is a signed one, and never an
+ * unsigned choice. When no document has a bundle that both verifies and names
+ * it, and some document's verified bundle names something else, the call is
+ * that document's `ArtifactCorruptError`, wherever it is listed and whether or
+ * not the call allows unsigned artifacts.
  */
 async function fetchGoldens(
   repository: string,
@@ -1230,6 +1417,7 @@ async function fetchGoldens(
   const note = (err: unknown): void => {
     firstFailure ??= err;
   };
+  let mismatched: ArtifactCorruptError | undefined;
   const seen = new Set<string>();
 
   for (const referrer of listed) {
@@ -1247,7 +1435,6 @@ async function fetchGoldens(
       note(err);
       continue;
     }
-    unsigned.push({ manifest: referrer.digest, blob: blobDigest, bytes: blob });
 
     let found: GoldensCandidate | undefined;
     const bundles = await discoverSignatureCandidates(repository, referrer.digest, MEDIA_TYPE_BUNDLE, reqOptions);
@@ -1274,7 +1461,7 @@ async function fetchGoldens(
         checkGenericStatement(statement, PREDICATE_TYPE_GOLDENS, blobDigest);
       } catch (err) {
         if (!(err instanceof ArtifactCorruptError)) throw err;
-        note(err);
+        mismatched ??= err;
         continue;
       }
       found = {
@@ -1289,12 +1476,16 @@ async function fetchGoldens(
       break;
     }
     if (found !== undefined) verified.push(found);
+    else unsigned.push({ manifest: referrer.digest, blob: blobDigest, bytes: blob });
   }
 
   let chosen: { manifest: string; blob: string; bytes: Buffer; predicate: unknown };
   let warnings: readonly string[] = [];
   if (verified.length > 0) {
     chosen = selectGoldens(verified);
+  } else if (mismatched !== undefined) {
+    // Before the unsigned choice: that document is signed, so it is never one of them.
+    throw mismatched;
   } else if (allowUnsigned && unsigned.length === 1) {
     chosen = { ...unsigned[0]!, predicate: undefined };
     warnings = [WARN_UNSIGNED_SIGNED];
@@ -1318,7 +1509,7 @@ async function fetchGoldens(
 const LINE_SPELLING = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
 
 /** Compares two version spellings component by component, numerically. */
-function compareSpellings(a: string, b: string): number {
+export function compareSpellings(a: string, b: string): number {
   const pa = a.split('.').map(Number);
   const pb = b.split('.').map(Number);
   for (let i = 0; i < Math.max(pa.length, pb.length); i++) {

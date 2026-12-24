@@ -10,22 +10,24 @@
 //!
 //! **A 200 with zero matching-`artifactType` entries is not, on its own,
 //! evidence the referrer does not exist on every host that could be
-//! serving it.** [`find_candidates`] always also tries the fallback tag in
-//! that case — not only when the referrers API errors or is unsupported —
-//! before the caller is allowed to conclude a referrer is genuinely absent
-//! (e.g. `ArtifactUntrusted`): a mirror may answer the referrers API with an
-//! incomplete or empty result (it is not guaranteed to proxy it faithfully)
-//! while its fallback tag is complete. This is in addition to the existing
-//! API/no-API split (a mirror with no Referrers API at all lands on the
-//! fallback tag too).
+//! serving it.** A mirror may answer the referrers API with an incomplete or
+//! empty result (it is not guaranteed to proxy it faithfully) while its
+//! fallback tag, or the next base, is complete. So a build's signature lookup
+//! ([`read_listing`]) asks every base's referrers API until one names a
+//! signature, then every base's fallback tag, and the goldens lookup
+//! ([`find_candidates`]) always also tries the fallback tag after a listing
+//! without a match, before the caller is allowed to conclude a referrer is
+//! genuinely absent (e.g. `ArtifactUntrusted`).
 
 use super::constants;
 use super::dsse::{self, BundleCheck, TrustedKey, VerifiedStatement};
 use super::error::{Error, Result};
-use super::oci::{self, Descriptor, Index, Source};
+use super::oci::{self, Descriptor, Failures, Index, Miss, Search, Source};
 
 /// Every referrer descriptor whose `artifactType` is `want`, found via the
-/// referrers API, the fallback tag, or both — per the staleness rule above.
+/// referrers API, the fallback tag, or both — per the staleness rule above:
+/// the lookup of goldens and of their signatures. A build's signature lookup is
+/// [`read_listing`].
 pub fn find_candidates(
     source: &Source<'_>,
     subject_digest: &str,
@@ -120,27 +122,51 @@ fn try_fallback_tag(source: &Source<'_>, subject_digest: &str) -> Result<Option<
 /// bundle: GET its manifest, check it has exactly one layer of
 /// `constants::MEDIA_TYPE_BUNDLE`, and GET that layer. Returns the layer's
 /// bytes and its digest.
-pub fn fetch_bundle(source: &Source<'_>, descriptor: &Descriptor) -> Result<(Vec<u8>, String)> {
-    let manifest_fetched =
-        oci::fetch_by_digest(source, &descriptor.digest, constants::MANIFEST_MAX_BYTES)?;
+pub fn fetch_bundle(
+    source: &Source<'_>,
+    descriptor: &Descriptor,
+    search: Search,
+) -> Result<(Vec<u8>, String)> {
+    Ok(try_fetch_bundle(source, descriptor, search)?)
+}
+
+/// [`fetch_bundle`], saying on a failure whether any base answered: a referrer
+/// with another shape than a bundle's was answered, and bytes that are not the
+/// document asked for are no answer.
+fn try_fetch_bundle(
+    source: &Source<'_>,
+    descriptor: &Descriptor,
+    search: Search,
+) -> std::result::Result<(Vec<u8>, String), Miss> {
+    let corrupt = |detail: String| Miss {
+        error: Error::ArtifactCorrupt(detail),
+        answered: true,
+    };
+    let manifest_fetched = oci::try_fetch_by_digest(
+        source,
+        &descriptor.digest,
+        constants::MANIFEST_MAX_BYTES,
+        search,
+    )?;
     let manifest: oci::Manifest = serde_json::from_slice(&manifest_fetched.bytes)
-        .map_err(|e| Error::ArtifactCorrupt(format!("referrer manifest: {e}")))?;
+        .map_err(|e| corrupt(format!("referrer manifest: {e}")))?;
     let [layer] = manifest.layers.as_slice() else {
-        return Err(Error::ArtifactCorrupt(format!(
+        return Err(corrupt(format!(
             "signature referrer {} has {} layers, want exactly 1",
             descriptor.digest,
             manifest.layers.len()
         )));
     };
     if layer.media_type != constants::MEDIA_TYPE_BUNDLE {
-        return Err(Error::ArtifactCorrupt(format!(
+        return Err(corrupt(format!(
             "signature referrer {} layer mediaType {:?}, want {:?}",
             descriptor.digest,
             layer.media_type,
             constants::MEDIA_TYPE_BUNDLE
         )));
     }
-    let blob = oci::fetch_blob_by_digest(source, &layer.digest, constants::BUNDLE_MAX_BYTES)?;
+    let blob =
+        oci::try_fetch_blob_by_digest(source, &layer.digest, constants::BUNDLE_MAX_BYTES, search)?;
     Ok((blob.bytes, layer.digest.clone()))
 }
 
@@ -150,18 +176,27 @@ pub fn fetch_bundle(source: &Source<'_>, descriptor: &Descriptor) -> Result<(Vec
 /// A referrer that cannot be fetched, or is not one layer of
 /// `constants::MEDIA_TYPE_BUNDLE`, is [`BundleCheck::Unreadable`] like a bundle
 /// this fetcher does not read: the caller moves on to the next candidate
-/// (docs/guides/fetch-v1.md §4). An `Err` ends the search: a `410` (§2), or a
-/// bundle whose signature verified under a trusted key over a payload that is
-/// not a statement.
-pub fn check_one(
+/// (docs/guides/fetch-v1.md §4). One no base answered for, or one a base
+/// answered for with other bytes, is also noted in `unread`, which keeps the
+/// first such failure. An `Err` ends the search: a `410` (§2), or a bundle whose
+/// signature verified under a trusted key over a payload that is not a
+/// statement.
+fn check_one(
     source: &Source<'_>,
     descriptor: &Descriptor,
     trust: &[TrustedKey],
+    unread: &mut Option<Error>,
 ) -> Result<BundleCheck> {
-    let (bytes, layer_digest) = match fetch_bundle(source, descriptor) {
+    let (bytes, layer_digest) = match try_fetch_bundle(source, descriptor, Search::Signature) {
         Ok(fetched) => fetched,
-        Err(e) if e.is_gone() => return Err(e),
-        Err(e) => return Ok(BundleCheck::Unreadable(e.to_string())),
+        Err(miss) if miss.error.is_gone() => return Err(miss.error),
+        Err(miss) => {
+            let detail = miss.error.to_string();
+            if !miss.answered {
+                unread.get_or_insert(miss.error);
+            }
+            return Ok(BundleCheck::Unreadable(detail));
+        }
     };
     let mut checked = dsse::check_bundle(&bytes, trust, constants::STATEMENT_TYPE)?;
     if let BundleCheck::Verified(stmt) = &mut checked {
@@ -173,11 +208,11 @@ pub fn check_one(
 
 /// One platform manifest's referrers listing, as the signature lookup reads
 /// it (docs/guides/fetch-v1.md §4, "Build-level revocation"): the first answer
-/// that names a signature referrer (the referrers API on the bases in order,
-/// then the fallback tag), its signature and revocation referrers, each capped
-/// at `constants::MAX_REFERRERS`, and, when no answer named a signature, the
-/// last failure that kept a base from answering (`None` when every base
-/// answered 404, or with a listing that names none).
+/// that names a signature referrer (the referrers API on every base in order,
+/// then the fallback tag on every base), its signature and revocation
+/// referrers, each capped at `constants::MAX_REFERRERS`, and, when no answer
+/// named a signature, the last failure that kept a base from answering (`None`
+/// when every base answered 404, or with a listing that names none).
 pub struct Listing {
     /// Whether an answer named a signature referrer.
     pub found: bool,
@@ -187,6 +222,10 @@ pub struct Listing {
     pub revocations: Vec<Descriptor>,
     /// Why a base did not answer, when none did.
     pub failure: Option<Error>,
+    /// The failure of the first of the two requests (the referrers API, then
+    /// the fallback tag) that no base answered. A 404 and a listing are
+    /// answers; a 200 that is not a listing is a failure.
+    pub unread: Option<Error>,
 }
 
 /// Read `subject_digest`'s listing exactly as the signature lookup does. Its
@@ -199,6 +238,7 @@ pub fn read_listing(source: &Source<'_>, subject_digest: &str) -> Result<Listing
         signatures: Vec::new(),
         revocations: Vec::new(),
         failure: None,
+        unread: None,
     };
     let Some(hex) = subject_digest.strip_prefix("sha256:") else {
         return Err(Error::InvalidInput(format!(
@@ -214,60 +254,82 @@ pub fn read_listing(source: &Source<'_>, subject_digest: &str) -> Result<Listing
         ),
     ];
     for (suffix, accept) in &steps {
-        let Some(index) = listing_index(source, suffix, accept, &mut listing.failure)? else {
-            continue;
-        };
-        let signatures = filter(&index, constants::MEDIA_TYPE_BUNDLE);
-        if signatures.is_empty() {
-            // Not a listing of this manifest's signature: try the fallback tag.
-            continue;
+        match listing_index(source, suffix, accept, &mut listing.failure)? {
+            ListingAnswer::Signed(index) => {
+                listing.found = true;
+                listing.signatures = filter(&index, constants::MEDIA_TYPE_BUNDLE);
+                listing.revocations = filter(&index, constants::REVOCATION_ARTIFACT_TYPE);
+                break;
+            }
+            ListingAnswer::None => {}
+            ListingAnswer::Unread(failure) => {
+                listing.unread.get_or_insert(failure);
+            }
         }
-        listing.found = true;
-        listing.signatures = signatures;
-        listing.revocations = filter(&index, constants::REVOCATION_ARTIFACT_TYPE);
-        return Ok(listing);
     }
     Ok(listing)
 }
 
-/// The first base that serves a 200 with a parsable index, recording on
-/// `failure` why a base did not answer.
+/// What the bases answered to one listing request.
+enum ListingAnswer {
+    /// The first listing that names a signature referrer.
+    Signed(Vec<Descriptor>),
+    /// No base has such a listing, and at least one said so: with a 404, or
+    /// with a listing that names no signature.
+    None,
+    /// Every base failed: the failure [`Failures`] picks.
+    Unread(Error),
+}
+
+/// The first base's listing that names a signature referrer, recording on
+/// `failure` why a base did not answer. Any other answer goes on to the next
+/// base, a listing without a signature included: a mirror that has the build and
+/// not its signature says nothing about the bases after it.
 fn listing_index(
     source: &Source<'_>,
     suffix: &str,
     accept: &[(String, String)],
     failure: &mut Option<Error>,
-) -> Result<Option<Vec<Descriptor>>> {
+) -> Result<ListingAnswer> {
+    let mut answered = false;
+    let mut failures = Failures::default();
     for base in source.bases {
         let Ok(url) = oci::wire_url(base, suffix) else {
             continue;
         };
-        match oci::get_from_base(source, base, suffix, accept, constants::MANIFEST_MAX_BYTES) {
+        let got = oci::get_from_base(source, base, suffix, accept, constants::MANIFEST_MAX_BYTES);
+        let why = match got {
             Ok((200, bytes)) => match serde_json::from_slice::<Index>(&bytes) {
-                Ok(index) => return Ok(Some(index.manifests)),
+                Ok(index) => {
+                    if !filter(&index.manifests, constants::MEDIA_TYPE_BUNDLE).is_empty() {
+                        return Ok(ListingAnswer::Signed(index.manifests));
+                    }
+                    answered = true;
+                    continue;
+                }
                 Err(e) => {
-                    *failure = Some(Error::SourceUnreachable(format!(
-                        "{url} is not a referrers listing: {e}"
-                    )));
+                    Error::SourceUnreachable(format!("{url} is not a referrers listing: {e}"))
                 }
             },
-            Ok((404, _)) => {}
-            Ok((401, _)) => {
-                *failure = Some(Error::SourceUnauthorized(format!("{url} returned 401")));
+            Ok((404, _)) => {
+                answered = true;
+                continue;
             }
-            Ok((403, _)) => {
-                *failure = Some(Error::SourceForbidden(format!("{url} returned 403")));
-            }
+            Ok((401, _)) => Error::SourceUnauthorized(format!("{url} returned 401")),
+            Ok((403, _)) => Error::SourceForbidden(format!("{url} returned 403")),
             Ok((status, _)) => {
-                *failure = Some(Error::SourceUnreachable(format!(
-                    "{url} returned unexpected status {status}"
-                )));
+                Error::SourceUnreachable(format!("{url} returned unexpected status {status}"))
             }
             Err(e) if e.is_gone() => return Err(e),
-            Err(e) => *failure = Some(e),
-        }
+            Err(e) => e,
+        };
+        failures.note(why);
+        *failure = failures.last().cloned();
     }
-    Ok(None)
+    Ok(match failures.verdict() {
+        Some(e) if !answered => ListingAnswer::Unread(e),
+        _ => ListingAnswer::None,
+    })
 }
 
 /// What a `CHTYPES_ARTIFACT_UNTRUSTED` message ends with after `n` referrers of
@@ -285,16 +347,18 @@ fn skipped_detail(n: usize) -> String {
 /// The first of `candidates` whose bundle verifies under a trusted key. A
 /// candidate that does not verify is passed over, whatever the reason
 /// ([`check_one`]); only what `check_one` returns as an `Err` ends the search.
-/// When none verifies, the error says how many were skipped as unreadable.
+/// When none verifies, the error says how many were skipped as unreadable, and
+/// `unread` holds the first failure of one no base answered for.
 fn first_verified(
     source: &Source<'_>,
     subject_digest: &str,
     candidates: &[Descriptor],
     trust: &[TrustedKey],
+    unread: &mut Option<Error>,
 ) -> Result<VerifiedStatement> {
     let mut skipped = 0;
     for d in candidates {
-        match check_one(source, d, trust)? {
+        match check_one(source, d, trust, unread)? {
             BundleCheck::Verified(stmt) => return Ok(stmt),
             BundleCheck::Unreadable(_) => skipped += 1,
             BundleCheck::NotVerified => {}
@@ -308,30 +372,61 @@ fn first_verified(
     )))
 }
 
-/// [`find_trusted_statement`] over a listing read once ([`read_listing`]),
-/// which it returns beside the statement: an install, a lock and an update read
-/// their revocation candidates from it at no extra listing request.
+/// Find a referrer of `subject_digest` whose bundle verifies under a trusted
+/// key, trying every candidate (a key rotation adds a second bundle, never a
+/// second signature in one envelope) before giving up ([`first_verified`]). The
+/// listing is read once ([`read_listing`]) and returned beside the statement: an
+/// install, a lock and an update read their revocation candidates from it at no
+/// extra listing request.
 pub fn trusted_statement_with_listing(
     source: &Source<'_>,
     subject_digest: &str,
     trust: &[TrustedKey],
 ) -> Result<(VerifiedStatement, Listing)> {
     let listing = read_listing(source, subject_digest)?;
-    let stmt = first_verified(source, subject_digest, &listing.signatures, trust)?;
+    let stmt = first_verified(
+        source,
+        subject_digest,
+        &listing.signatures,
+        trust,
+        &mut None,
+    )?;
     Ok((stmt, listing))
 }
 
-/// Find a referrer of `subject_digest` whose bundle verifies under a
-/// trusted key, trying every candidate (a key rotation adds a second
-/// bundle, never a second signature in one envelope) before giving up
-/// ([`first_verified`]).
-pub fn find_trusted_statement(
+/// The signature lookup of a call that may go on unsigned (`allow_unsigned`), for
+/// a build or a signed document: [`trusted_statement_with_listing`], except that
+/// a signature that could not be read is never taken for one that is not there.
+/// When nothing verified and no base answered one of the listing's two
+/// requests, or for a signature a listing names (bytes that are not that
+/// signature are no answer), the first such failure is returned as itself, and
+/// only a lookup every part of which was answered is
+/// `CHTYPES_ARTIFACT_UNTRUSTED`. Without `allow_unsigned` it is
+/// [`trusted_statement_with_listing`], whose refusal already stops the call.
+pub fn artifact_statement(
     source: &Source<'_>,
     subject_digest: &str,
     trust: &[TrustedKey],
-) -> Result<VerifiedStatement> {
-    let candidates = find_candidates(source, subject_digest, constants::MEDIA_TYPE_BUNDLE)?;
-    first_verified(source, subject_digest, &candidates, trust)
+    allow_unsigned: bool,
+) -> Result<(VerifiedStatement, Listing)> {
+    if !allow_unsigned {
+        return trusted_statement_with_listing(source, subject_digest, trust);
+    }
+    let mut listing = read_listing(source, subject_digest)?;
+    let mut unread = listing.unread.take();
+    match first_verified(
+        source,
+        subject_digest,
+        &listing.signatures,
+        trust,
+        &mut unread,
+    ) {
+        Ok(stmt) => Ok((stmt, listing)),
+        Err(Error::ArtifactUntrusted(detail)) => {
+            Err(unread.unwrap_or(Error::ArtifactUntrusted(detail)))
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// Find the single referrer of `subject_digest` whose `artifactType` is
@@ -649,8 +744,8 @@ mod tests {
             digest
         }
 
-        /// Both walkers' answers for the subject.
-        fn search(&self, trust: &[TrustedKey]) -> [Result<VerifiedStatement>; 2] {
+        /// The lookup's answer for the subject.
+        fn search(&self, trust: &[TrustedKey]) -> Result<VerifiedStatement> {
             let bases = [format!("file://{}", self.root.display())];
             let client = super::super::http::Client::new();
             let auth = super::super::http::AuthConfig { static_token: None };
@@ -660,10 +755,7 @@ mod tests {
                 auth: &auth,
                 budget: super::super::http::Budget::default(),
             };
-            [
-                find_trusted_statement(&source, &self.subject, trust),
-                trusted_statement_with_listing(&source, &self.subject, trust).map(|(s, _)| s),
-            ]
+            trusted_statement_with_listing(&source, &self.subject, trust).map(|(s, _)| s)
         }
     }
 
@@ -674,11 +766,9 @@ mod tests {
     }
 
     fn assert_verified(tree: &Tree, signer: &SigningKey, bundle_layer: &str, what: &str) {
-        for found in tree.search(&trust(signer)) {
-            match found {
-                Ok(stmt) => assert_eq!(stmt.bundle_layer_digest, bundle_layer, "{what}"),
-                Err(e) => panic!("{what}: {e}"),
-            }
+        match tree.search(&trust(signer)) {
+            Ok(stmt) => assert_eq!(stmt.bundle_layer_digest, bundle_layer, "{what}"),
+            Err(e) => panic!("{what}: {e}"),
         }
     }
 
@@ -742,12 +832,10 @@ mod tests {
             let mut tree = Tree::new(&format!("none-valid-{i}"));
             tree.refer_bundle(&doc);
             tree.refer_bundle(&bundle(&key(8), &statement()));
-            for found in tree.search(&trust(&signer)) {
-                match found {
-                    Err(Error::ArtifactUntrusted(_)) => {}
-                    Err(e) => panic!("{what}: {e}"),
-                    Ok(_) => panic!("{what}: verified"),
-                }
+            match tree.search(&trust(&signer)) {
+                Err(Error::ArtifactUntrusted(_)) => {}
+                Err(e) => panic!("{what}: {e}"),
+                Ok(_) => panic!("{what}: verified"),
             }
         }
     }
@@ -763,27 +851,23 @@ mod tests {
         let one = tree.blob(b"one", constants::MEDIA_TYPE_BUNDLE);
         let two = tree.blob(b"two", constants::MEDIA_TYPE_BUNDLE);
         tree.refer(vec![one, two]);
-        for found in tree.search(&trust(&signer)) {
-            match found {
-                Err(Error::ArtifactUntrusted(detail)) => assert!(
-                    detail.ends_with("; unreadable referrers skipped: 2"),
-                    "{detail}"
-                ),
-                Err(e) => panic!("{e}"),
-                Ok(_) => panic!("verified"),
-            }
+        match tree.search(&trust(&signer)) {
+            Err(Error::ArtifactUntrusted(detail)) => assert!(
+                detail.ends_with("; unreadable referrers skipped: 2"),
+                "{detail}"
+            ),
+            Err(e) => panic!("{e}"),
+            Ok(_) => panic!("verified"),
         }
 
         let mut tree = Tree::new("skipped-none");
         tree.refer_bundle(&bundle(&key(8), &statement()));
-        for found in tree.search(&trust(&signer)) {
-            match found {
-                Err(Error::ArtifactUntrusted(detail)) => {
-                    assert!(!detail.contains("skipped"), "{detail}")
-                }
-                Err(e) => panic!("{e}"),
-                Ok(_) => panic!("verified"),
+        match tree.search(&trust(&signer)) {
+            Err(Error::ArtifactUntrusted(detail)) => {
+                assert!(!detail.contains("skipped"), "{detail}")
             }
+            Err(e) => panic!("{e}"),
+            Ok(_) => panic!("verified"),
         }
     }
 
@@ -800,12 +884,10 @@ mod tests {
         let mut tree = Tree::new("signed-not-a-statement");
         tree.refer_bundle(&bundle(&signer, br#"{"note":"not a statement"}"#));
         tree.refer_bundle(&bundle(&signer, &statement()));
-        for found in tree.search(&trust(&signer)) {
-            match found {
-                Err(Error::ArtifactCorrupt(_)) => {}
-                Err(e) => panic!("{e}"),
-                Ok(_) => panic!("verified"),
-            }
+        match tree.search(&trust(&signer)) {
+            Err(Error::ArtifactCorrupt(_)) => {}
+            Err(e) => panic!("{e}"),
+            Ok(_) => panic!("verified"),
         }
     }
 

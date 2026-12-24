@@ -42,6 +42,8 @@ pub mod abi_fingerprint;
 pub mod channel;
 pub mod dsse;
 pub mod ensure;
+// Which installed entries a call may use: its own trust list, and allow-unsigned.
+pub mod entrypolicy;
 pub mod error;
 pub mod faults;
 pub mod goldens;

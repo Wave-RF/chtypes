@@ -70,8 +70,11 @@ def test_install_modes_follow_the_umask(tmp_path: Path, umask: int) -> None:
     assert {resolved.dir, record, resolved.library_path} <= set(seen)
 
 
-def _write_record(root: Path, version: str, build: str) -> Path:
-    """One record installed by hand under `root`, as any binding leaves it."""
+def _write_record(
+    root: Path, version: str, build: str, signed_by: str | None = C.RELEASE_KEYS[0]["keyid"]
+) -> Path:
+    """One record installed by hand under `root`, as any binding leaves it,
+    signed by a key every call trusts unless `signed_by` says otherwise."""
     library = f"library {version} {build}".encode()
     manifest = hashlib.sha256(f"{root}{version}{build}".encode()).hexdigest()
     record = VerifiedRecord(
@@ -82,7 +85,7 @@ def _write_record(root: Path, version: str, build: str) -> Path:
         build=build,
         channel=None,
         predicate={"clickhouse_version": version, "build": build},
-        signed_by=None,
+        signed_by=signed_by,
         library="lib.so",
         library_sha256=hashlib.sha256(library).hexdigest(),
         library_bytes=len(library),

@@ -229,7 +229,7 @@ export class ArtifactRevokedError extends FetchV1Error {
 /** What a `CacheUnusableError` names: the exact path that failed, the reason, and the errno name when there is one. */
 export interface CacheFault {
   readonly path: string;
-  /** `unreadable_root`, `not_a_directory`, `unreadable_entry`, `unacceptable_record`, `layout_0x` or `unwritable`. */
+  /** `unreadable_root`, `not_a_directory`, `unreadable_entry`, `unacceptable_record`, `layout_0x`, `unwritable` or `contended`. */
   readonly reason: string;
   /** The errno name (`EACCES`), or `undefined` when there is none. */
   readonly osError?: string | undefined;

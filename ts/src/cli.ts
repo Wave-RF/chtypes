@@ -44,11 +44,13 @@ import { parseArgs } from 'node:util';
 import { ChtypesError, UsageError } from './abi2/index.js';
 import { withEnvironment } from './env.js';
 import { CODE_ARTIFACT_CORRUPT, CODE_ARTIFACT_REVOKED, ERROR_EXIT_CODES } from './ocifetch/constants.gen.js';
+import { compareSpellings } from './ocifetch/ensure.js';
 import { strictMode } from './ocifetch/faults.js';
 import {
   activeChannel,
   ArtifactMissingError,
   ArtifactUnpublishedError,
+  ArtifactUntrustedError,
   cacheRoot,
   DEV_CACHE_DIR,
   DEV_CHANNEL_BASE,
@@ -61,6 +63,7 @@ import {
   isFilesystemError,
   isLine,
   isPlatformKey,
+  lineOf,
   listInstalled,
   listTags,
   missingNotes,
@@ -74,6 +77,7 @@ import {
   searchDirs,
   SpellingRefusedError,
   verifyInstalled,
+  withNotes,
 } from './ocifetch/index.js';
 
 /** The exit status of a usage error: the one status the error table does not own. */
@@ -103,7 +107,7 @@ const USAGE = `usage: chtypes <command> [options]
                                       remove the builds of each line newer ones supersede, keeping the newest n (default 1)
 
   <version>   a ClickHouse version: 26.8, 26.8.15 or 26.8.15.10 (no "v", no channel suffix)
-  --all       every line (two-part version) the registry publishes for the platform; with 'where', every directory searched (the cache root first)
+  --all       every line (two-part version) the registry publishes for the platform, or with --offline every one installed; with 'where', every directory searched (the cache root first)
   --json      with 'resolve': one JSON array on one line, one object per platform, instead of one line per platform
   --line      with 'prune': only this line, such as 26.8 (default: every line)
   --keep      with 'prune': how many of each line's newest builds stay, per platform (at least 1; default 1)
@@ -279,12 +283,18 @@ async function cmdFetch(requests: readonly string[], values: Values, io: CliIo):
     if (requests.length > 0) throw new CliUsageError(`--all fetches every published line; drop the version argument (${requests.join(', ')})`);
     if (values.frozen) throw new CliUsageError('--all and --frozen contradict: a frozen fetch makes no discovery, so it fetches only what you name');
     todo = await allLines(options);
+    if (todo.length === 0 && offlineMode(options.offline)) {
+      const platform = options.platform ?? hostPlatformKey(os.platform(), os.arch()) ?? `${os.platform()}-${os.arch()}`;
+      throw new ArtifactMissingError(withNotes(`chtypes: no build is installed for ${platform}; offline`, await missingNotes(options)));
+    }
     if (todo.length === 0) throw new ArtifactUnpublishedError('chtypes: the registry publishes no line to fetch');
   } else if (requests.length === 0) {
     throw new CliUsageError('a version is required (or --all)');
   }
   let installed = 0;
   let skipped = 0;
+  /** The exit status of the lines that had only entries this call does not trust. */
+  let untrusted: number | undefined;
   for (const request of todo) {
     try {
       say(io, values, request);
@@ -299,23 +309,30 @@ async function cmdFetch(requests: readonly string[], values: Values, io: CliIo):
         skipped += 1;
         continue;
       }
+      // Offline, a line with only entries this call does not trust fails, and
+      // so does the command, but never before the lines after it are tried.
+      if (values.all && err instanceof ArtifactUntrustedError && offlineMode(options.offline)) {
+        untrusted = report(err, io);
+        continue;
+      }
       throw err;
     }
   }
   if (values.all) {
+    if (untrusted !== undefined) return untrusted;
     if (installed === 0) throw new ArtifactUnpublishedError('chtypes: no published line has a build for this platform');
     say(io, values, `${installed} line(s) installed, ${skipped} without a build for this platform`);
   }
   return EXIT_OK;
 }
 
-/** Every line: the two-part spellings the registry publishes (or, offline, the lines already installed for the platform). */
+/** Every line, in numeric order: the two-part spellings the registry publishes (or, offline, the lines of every build installed for the platform, with no request). */
 async function allLines(options: FetchV1Options): Promise<readonly string[]> {
   if (offlineMode(options.offline)) {
     const platform = options.platform ?? hostPlatformKey(os.platform(), os.arch());
     const lines = new Set<string>();
-    for (const r of await listInstalled(options)) if (r.platform === platform) lines.add(r.predicate.clickhouse_minor);
-    return [...lines];
+    for (const r of await listInstalled(options)) if (r.platform === platform) lines.add(lineOf(r.version));
+    return [...lines].sort(compareSpellings);
   }
   return listTags(options);
 }

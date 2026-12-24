@@ -175,7 +175,7 @@ def _installed_build(cache: Path, seed: str) -> Resolved:
             "clickhouse_version": "26.13.1.1",
             "build": "20261013.000001",
         },
-        signed_by="",
+        signed_by=C.RELEASE_KEYS[0]["keyid"],
         source="cache",
         already_installed=True,
     )

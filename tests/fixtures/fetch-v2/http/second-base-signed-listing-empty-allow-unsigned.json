@@ -1,0 +1,49 @@
+{
+  "schema": 1,
+  "id": "second-base-signed-listing-empty-allow-unsigned",
+  "tree": "installed-signer",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/referrers/sha256:affd05cd60ed38713f1c4a94ab570ed1284db1fc852a7e9c3b7b3b375543108c",
+      "responses": [
+        {
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/vnd.oci.image.index.v1+json"
+          },
+          "body": "{\n  \"schemaVersion\": 2,\n  \"mediaType\": \"application/vnd.oci.image.index.v1+json\",\n  \"manifests\": []\n}\n"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/sha256-affd05cd60ed38713f1c4a94ab570ed1284db1fc852a7e9c3b7b3b375543108c",
+      "responses": [
+        {
+          "status": 404
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/sha256:affd05cd60ed38713f1c4a94ab570ed1284db1fc852a7e9c3b7b3b375543108c",
+      "responses": [
+        {
+          "from_tree": true
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/sha256-affd05cd60ed38713f1c4a94ab570ed1284db1fc852a7e9c3b7b3b375543108c",
+      "responses": [
+        {
+          "status": 404
+        }
+      ]
+    }
+  ]
+}

@@ -1,6 +1,9 @@
 package main
 
-import "encoding/base64"
+import (
+	"encoding/base64"
+	"strings"
+)
 
 // genericcases.go — the generic signed-artifact fetch (`fetch_signed`),
 // which goldens and the SDK's own fetch fixtures reuse (plan §1.3/§7.7;
@@ -48,6 +51,17 @@ func buildGenericCases(fs *FileSet) []Case {
 	goldensWrongCase.Expect.Code = strp("CHTYPES_ARTIFACT_CORRUPT")
 	_ = goldensWrong
 	cases = append(cases, goldensWrongCase)
+
+	// --- goldens-predicate-type-wrong-allow-unsigned: the same document, in a
+	// call that allows an unsigned one. Its signature verifies, so it is not an
+	// unsigned document: the statement is still the wrong one, and CORRUPT. --
+	goldensWrongAllow := newCase("goldens-predicate-type-wrong-allow-unsigned", "generic", "file", "http")
+	goldensWrongAllow.Request.Spelling = subjectWrong.ManifestDesc.Digest
+	goldensWrongAllow.Request.AllowUnsigned = true
+	goldensWrongAllow.Expect.OK = false
+	goldensWrongAllow.Expect.Code = strp("CHTYPES_ARTIFACT_CORRUPT")
+	goldensWrongAllow.Expect.WarningsMax = intp(0)
+	cases = append(cases, goldensWrongAllow)
 
 	// --- goldens revision selection (docs/guides/fetch-v1.md §9): the
 	// registry is append-only, so a corrected goldens set is a SECOND goldens
@@ -169,7 +183,7 @@ func buildGenericCases(fs *FileSet) []Case {
 	fixturesManifest := buildReferrerManifestStandalone(fixturesTree, C.MediaTypes.FixturesArtifactType, fixturesContentDesc)
 	fixturesStatement := buildStatement("sdk-fetch-fixtures.tar.zst", digestHexPart(fixturesContentDesc.Digest), C.PredicateTypes.Fixtures,
 		map[string]any{"schema": 1})
-	attachSignatureReferrer(fixturesTree, fixturesManifest, signBundle(testKey.KeyID, testKey.Private, fixturesStatement))
+	fixturesBundle := attachSignatureReferrer(fixturesTree, fixturesManifest, signBundle(testKey.KeyID, testKey.Private, fixturesStatement))
 	flushTrees(fs, fixturesTree)
 
 	fixturesCase := newCase("fixtures-digest-pin-no-tag-fallback", "fixtures-digest-pin", "file", "http")
@@ -180,6 +194,54 @@ func buildGenericCases(fs *FileSet) []Case {
 	fixturesCase.Expect.Requests.NoneMatching = []string{"GET .*/manifests/(?!sha256:)"} // no tag-shaped manifest GET
 	fixturesCase.Expect.WarningsMax = intp(0)
 	cases = append(cases, fixturesCase)
+
+	// --- the same artifact from a source that answers some routes its own way.
+	inFixtures := strings.TrimPrefix(C.Registry.FixturesRepositorySuffix, "/") + "/"
+	fixturesAPI := inFixtures + "referrers/" + fixturesManifest.Digest
+	fixturesTag := inFixtures + "manifests/sha256-" + digestHexPart(fixturesManifest.Digest)
+	scriptedFixtures := func(id string, primary, second []httpRoute) Case {
+		c := newCase(id, fixturesTree.Name, "http")
+		c.HTTPScript = strp(id)
+		c.Request.Spelling = fixturesManifest.Digest
+		c.Expect.Sleeps = retries(0)
+		fs.Put("http/"+id+".json", canonicalJSON(HTTPScript{Schema: 1, ID: id, Tree: fixturesTree.Name, Routes: primary, SecondOriginRoutes: second}))
+		return c
+	}
+
+	// --- fixtures-second-base-signed-listing-empty: two bases. The first one's
+	// listing names nothing, and only the second one's referrers API names the
+	// signature: neither has a fallback tag. ----------------------------------
+	fixturesSecond := scriptedFixtures("fixtures-second-base-signed-listing-empty",
+		[]httpRoute{namesNothing(fixturesAPI), answers(fixturesTag, 404)},
+		[]httpRoute{
+			{Method: "GET", Path: repositoryRoute + fixturesAPI, Responses: []httpResponse{{FromTree: true}}},
+			answers(fixturesTag, 404),
+		})
+	fixturesSecond.Request.Bases = []string{"{base}", "{base2}"}
+	fixturesSecond.Expect.OK = true
+	fixturesSecond.Expect.Manifest = strp(fixturesManifest.Digest)
+	fixturesSecond.Expect.LibrarySHA256 = strp(sha256Hex(fixturesContent))
+	fixturesSecond.Expect.WarningsMax = intp(0)
+	cases = append(cases, fixturesSecond)
+
+	// --- fixtures-unread-*: a call that allows an unsigned artifact, where the
+	// signature is one it could not read (guide §4). An empty listing is an
+	// answer and a fallback tag that answers 403 is not; a bundle with the wrong
+	// bytes is never read. A client may ask for the layer before the signature,
+	// so neither case says anything about layer requests. ----------------------
+	for _, u := range []struct {
+		id     string
+		routes []httpRoute
+		code   string
+	}{
+		{"fixtures-unread-listing-fallback-tag-forbidden", []httpRoute{namesNothing(fixturesAPI), answers(fixturesTag, 403)}, "CHTYPES_SOURCE_FORBIDDEN"},
+		{"fixtures-unread-signature-bundle-wrong-bytes", []httpRoute{answers(inFixtures+"blobs/"+fixturesBundle, 200, respelledBundle(fixturesTree, fixturesBundle))}, "CHTYPES_ARTIFACT_CORRUPT"},
+	} {
+		c := scriptedFixtures(allowID(u.id, true), u.routes, []httpRoute{})
+		c.Request.AllowUnsigned = true
+		c.refuses(u.code, "")
+		cases = append(cases, c)
+	}
 
 	// --- fixtures-allow-unsigned / fixtures-allow-unsigned-signed: the same
 	// artifact with no signature referrer returns with one warning when the

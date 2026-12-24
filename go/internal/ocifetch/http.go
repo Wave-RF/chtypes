@@ -234,6 +234,11 @@ type requestOptions struct {
 	// single makes one attempt and never sleeps: the installed-build
 	// revocation check's budget (revocation.go), never the retry table.
 	single bool
+	// signature marks a build's signature and revocation documents, for the
+	// lookup over the bases (fetchAcrossBases): a body over maxBytes ends it, as
+	// bytes that do not match their digest do, and when no base serves the
+	// document the error is the first that is not temporary, not the last.
+	signature bool
 }
 
 // manifestAccept is the Accept header every GET …/manifests/<ref> sends,
@@ -258,6 +263,12 @@ func isPermanentTransportError(err error) bool {
 	var perm *permanentTransportError
 	return errors.As(err, &perm)
 }
+
+// statusError is the last attempt's HTTP status, under an error that says the
+// retry schedule ran out on it.
+type statusError int
+
+func (e statusError) Error() string { return fmt.Sprintf("status %d", int(e)) }
 
 func (c *client) doGet(ctx context.Context, rawURL string, opts requestOptions) (*httpResult, error) {
 	policy := defaultRetryPolicy()
@@ -316,7 +327,7 @@ func (c *client) doGet(ctx context.Context, rawURL string, opts requestOptions) 
 			if !retryableStatus(status, opts.extraRetryStatuses...) {
 				return result, nil
 			}
-			lastErr = fmt.Errorf("status %d", status)
+			lastErr = statusError(status)
 		} else {
 			lastErr = err
 		}

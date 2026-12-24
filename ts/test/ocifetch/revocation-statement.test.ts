@@ -187,7 +187,8 @@ describe.skipIf(!present)('the shared revocation-statement table: listings throu
           dir: '',
           digests: { manifest: build.manifest, layer: build.layer, bundle: '' },
           predicate: build.predicate,
-          signedBy: '',
+          // A signer this call trusts, so only the revocation decides.
+          signedBy: keys[0]!.keyid,
           source: 'cache',
           alreadyInstalled: true,
           warnings: [],

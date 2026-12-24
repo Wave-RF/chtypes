@@ -25,6 +25,7 @@ func runSelftest(root string) {
 	selftestRedirectsNamed()
 	selftestRequestPatterns()
 	selftestExpectFitsKind()
+	selftestSigner()
 	selftestCallShape()
 	selftestCompareTwoRealVersions()
 	selftestZstdWindowDeclaration()
@@ -497,6 +498,45 @@ func selftestExpectFitsKind() {
 	c.Expect.Version = strp("26.8")
 	c.Expect.Build = strp("20261001.183455")
 	wantProblem("a build on an ensure", expectFitsKindProblem(c), "")
+}
+
+// selftestSigner proves signerProblem refuses a case that returns a build and
+// names no signer, a signer on a case that returns no build, and a record's
+// signer that repeats the build's; and passes null, which is a value.
+func selftestSigner() {
+	const missing = ": its call returns a build and expect.signed_by is missing (a key id, or null for no signer)"
+	for _, id := range []string{"line-ok", "resolve-installed-planted", "open-planted"} {
+		c := newCase(id, "t", "file")
+		if id == "open-planted" {
+			c.Request.Opens = intp(1)
+		}
+		wantProblem("no signer on "+id, signerProblem(c), "case "+id+missing)
+		c.Expect.SignedBy = noSigner()
+		wantProblem("a null signer on "+id, signerProblem(c), "")
+		c.Expect.SignedBy = signedBy(testKey)
+		wantProblem("a signer on "+id, signerProblem(c), "")
+	}
+
+	c := newCase("planted-refused", "t", "file")
+	c.Expect.OK = false
+	wantProblem("no signer on a refusal", signerProblem(c), "")
+	c.Expect.SignedBy = noSigner()
+	wantProblem("a signer on a refusal", signerProblem(c),
+		"case planted-refused: expect.signed_by is set on a case whose call returns no build")
+
+	c = newCase("goldens-planted", "t", "file")
+	wantProblem("no signer on a goldens call", signerProblem(c), "")
+	c.Expect.RecordSignedBy = signedBy(testKey)
+	wantProblem("a record's signer on a goldens call", signerProblem(c),
+		"case goldens-planted: expect.record_signed_by is set on a case whose call returns no build")
+
+	c = newCase("planted-record", "t", "file")
+	c.Expect.SignedBy = noSigner()
+	c.Expect.RecordSignedBy = signedBy(testKey)
+	wantProblem("a record with another signer", signerProblem(c), "")
+	c.Expect.RecordSignedBy = noSigner()
+	wantProblem("a record's signer said twice", signerProblem(c),
+		"case planted-record: expect.record_signed_by repeats expect.signed_by (null); leave it out")
 }
 
 // selftestCallShape proves callShapeProblem refuses request.opens on a case

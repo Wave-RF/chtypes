@@ -144,6 +144,41 @@ func buildPruneCases(fs *FileSet) []Case {
 	outcome(&seesAll, fingerprints, []PlatformArtifact{ownOld, ownNew}, nil, false)
 	cases = append(cases, seesAll)
 
+	// 8. A build supersedes another only if it is at least as trusted: a newer
+	// build installed without a signature leaves an older signed one where it
+	// is, and a newer signed one supersedes an older one without. Both entries
+	// are written out with their records, since the runner's own pre-install
+	// verifies. These builds are in the layouts alone, never in the tree.
+	for _, p := range []struct {
+		id, version  string
+		olderSigned  bool
+		olderRemoved bool
+	}{
+		{"prune-older-signed-newer-no-signer", "26.10.1", true, false},
+		{"prune-older-no-signer-newer-signed", "26.10.2", false, true},
+	} {
+		older := art("linux-arm64", p.version+".1", "20261001.000001", ArtifactOptions{SkipSigning: !p.olderSigned})
+		newer := art("linux-arm64", p.version+".2", "20261002.000002", ArtifactOptions{SkipSigning: p.olderSigned})
+		both := []PlatformArtifact{older, newer}
+		l := NewLayout(p.id)
+		for i, a := range both {
+			record := noSignerRecord(a, nil)
+			if p.olderSigned == (i == 0) {
+				record = signedRecord(tree, a, testKey)
+			}
+			copyArtifactIntoLayout(l, tree, a, a.Predicate.ClickHouseVersion)
+			installedEntry(l, a, fakeLibraryContent("prune-linux-arm64-"+a.Predicate.ClickHouseVersion+"-"+a.Predicate.Build), canonicalJSON(record))
+		}
+		l.Flush(fs)
+		c := mk(p.id, p.id, 1, "", false)
+		var removed []PlatformArtifact
+		if p.olderRemoved {
+			removed = []PlatformArtifact{older}
+		}
+		outcome(&c, both, removed, nil, false)
+		cases = append(cases, c)
+	}
+
 	return cases
 }
 

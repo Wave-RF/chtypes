@@ -107,6 +107,11 @@ type FetchError struct {
 	// signed, the manifest a signed one revokes, and its advisories. nil for
 	// every other code.
 	Revocation *Revocation
+
+	// answered is set on a document that could not be had although a base did
+	// answer for it: with a 404, so that base was read and does not have it, or
+	// with the bytes its digest names, which are no such document.
+	answered bool
 }
 
 func (e *FetchError) Error() string { return e.Msg }

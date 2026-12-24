@@ -34,20 +34,26 @@ import argparse
 import json
 import re
 import sys
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 
 from . import __version__ as chtypes_version
 from . import _ocifetch as fetch_layer
 from ._codes import CODE_ARTIFACT_CORRUPT, CODE_ARTIFACT_REVOKED
 from ._ocifetch import _channel
 from ._ocifetch import _constants as C
-from ._ocifetch._ensure import _translate_transport_error, detect_host_platform, missing_notes
+from ._ocifetch._ensure import (
+    _translate_transport_error,
+    detect_host_platform,
+    missing_notes,
+    with_notes,
+)
+from ._ocifetch._entrypolicy import EntryNotUsedError
 from ._ocifetch._errors import ArtifactCorruptError, ArtifactMissingError, FetchError
 from ._ocifetch._faults import probe_roots
 from ._ocifetch._http import FetchPolicy, RetryPolicy, TransportError, fetch_from_bases
 from ._ocifetch._layout import resolve_cache_root, search_roots
 from ._ocifetch._lock import load_lock
-from ._ocifetch._prune import is_line
+from ._ocifetch._prune import is_line, line_of
 from .errors import ChtypesError
 from .registry import FetchOptions
 
@@ -120,7 +126,8 @@ def build_parser() -> argparse.ArgumentParser:
     fetch.add_argument(
         "--all",
         action="store_true",
-        help="every line the registry publishes (with --frozen: every request the lock pins)",
+        help="every line the registry publishes (with --frozen: every request the lock pins; "
+        "with --offline: every line installed for the platform)",
     )
     fetch.add_argument(
         "--platform", metavar="<os-arch>", help="one of the platform keys (default: this host)"
@@ -295,7 +302,30 @@ def _published_tags(options) -> list[str]:
     except (ValueError, AttributeError) as exc:
         raise ArtifactCorruptError(f"chtypes: tags/list was not a tag list ({exc})") from exc
     keep = [t for t in tags if isinstance(t, str) and _LINE_SPELLING.fullmatch(t)]
-    return sorted(set(keep), key=lambda t: tuple(int(p) for p in t.split(".")))
+    return _in_order(keep)
+
+
+def _in_order(lines: Iterable[str]) -> list[str]:
+    """Two-part lines, each once, in numeric order: 26.3 before 26.10."""
+    return sorted(set(lines), key=lambda t: tuple(int(p) for p in t.split(".")))
+
+
+def _installed_lines(options, platform: str) -> list[str]:
+    """`fetch --all --offline`: the line of every build installed for `platform`,
+    whoever signed it, with no request. A build of another fingerprint is not one
+    of them: no lookup of this SDK sees it (`_channel.visible`)."""
+    lines = _in_order(
+        line_of(r.version)
+        for r in fetch_layer.list_installed(options)
+        if r.platform == platform and _channel.visible(r.predicate)
+    )
+    if not lines:
+        raise ArtifactMissingError(
+            with_notes(
+                f"chtypes: no build is installed for {platform}; offline", missing_notes(options)
+            )
+        )
+    return lines
 
 
 def _cmd_fetch(args: argparse.Namespace) -> int:
@@ -322,6 +352,8 @@ def _cmd_fetch(args: argparse.Namespace) -> int:
         if args.frozen or args.update:
             lock = load_lock(options.lock_path)
             spellings = list(lock.requests)
+        elif options.resolved_offline():
+            spellings = _installed_lines(options, platform)
         else:
             spellings = _published_tags(options)
             if not spellings:
@@ -329,14 +361,28 @@ def _cmd_fetch(args: argparse.Namespace) -> int:
     else:
         spellings = list(args.spellings)
     requests = [fetch_layer.Request(s) for s in spellings]  # spelling errors: usage, before any I/O
+    # `--all --offline`: a line only builds this call may not use would answer is a
+    # failure of that line alone; the others are still answered.
+    every_line = args.all and options.resolved_offline() and not args.frozen
+    not_used: EntryNotUsedError | None = None
     for request in requests:
-        resolved = fetch_layer.ensure(request, options)
+        try:
+            resolved = fetch_layer.ensure(request, options)
+        except EntryNotUsedError as exc:
+            if not every_line:
+                raise
+            _say(str(exc))
+            not_used = exc
+            continue
         for warning in resolved.warnings:
             _say(f"chtypes: warning: {warning}")
         state = "already installed" if resolved.already_installed else "installed"
         _say(f"chtypes: {request.spelling} -> {resolved.version} ({resolved.platform}) {state}")
         sys.stdout.write(f"{resolved.dir}\n")
     sys.stdout.flush()
+    if not_used is not None:
+        _say(f"chtypes: {not_used.code}")
+        return C.ERROR_EXIT_CODES[not_used.code]
     return EXIT_OK
 
 

@@ -35,7 +35,7 @@ use super::ensure::{Resolved, Resources};
 use super::error::{Error, Result};
 use super::http::Budget;
 use super::layout;
-use super::oci::{Descriptor, Source};
+use super::oci::{Descriptor, Search, Source};
 use super::referrers::{self, Listing};
 use super::retired;
 
@@ -531,7 +531,7 @@ pub fn check_candidates(
 ) -> Result<Outcome> {
     let mut out = Outcome::default();
     for cand in candidates {
-        let reason = match referrers::fetch_bundle(source, cand) {
+        let reason = match referrers::fetch_bundle(source, cand, Search::Signature) {
             Ok((bytes, _)) => match verify_revocation(&bytes, trust, sub) {
                 Ok(rev) => {
                     out.verified = Some(Found { bundle: bytes, rev });
@@ -677,34 +677,72 @@ pub(super) fn store_pending(res: &Resources, resolved: &Resolved, pending: Optio
     }
 }
 
-/// Reads `sub`'s stored record, if its entry holds one: verified, it decides
-/// the call (`decided` is true; an error is the refusal); one that does not
-/// verify is a warning, and the call goes on.
-fn check_stored(res: &Resources, sub: &Subject) -> Result<(Vec<String>, bool)> {
-    let Some(dir) = &sub.dir else {
-        return Ok((Vec::new(), false));
-    };
-    let path = dir.join(constants::CACHE_REVOCATION_RECORD);
-    let Ok(body) = std::fs::read(&path) else {
-        return Ok((Vec::new(), false));
-    };
-    match verify_revocation(&body, &res.trust, sub) {
-        Err(reason) => Ok((
-            vec![format!(
+/// What the stored records of one build say: the first that verifies, and a
+/// warning for each one read before it that does not.
+pub(super) struct Stored {
+    pub(super) found: Option<Found>,
+    pub(super) ignored: Vec<String>,
+}
+
+/// Reads `sub`'s stored revocation from every directory this call searches: its
+/// own entry first, then the entry of the same manifest in the cache and in
+/// each system directory, in the one root order ([`layout::search_roots`]). The
+/// first that verifies is the answer. A system directory may hold the only
+/// copy, beside an entry this call does not use, and it is read there: nothing
+/// is copied out of it. Each is verified against `sub`, the build being used,
+/// never against the record that lies beside it, which this call may not trust.
+pub(super) fn stored_revocation(res: &Resources, sub: &Subject) -> Stored {
+    let mut dirs: Vec<PathBuf> = sub.dir.iter().cloned().collect();
+    if layout::is_digest(&sub.manifest) {
+        for root in layout::search_roots(&res.root, &res.system_dirs) {
+            match layout::unpacked_dir(&root, &sub.manifest) {
+                Ok(dir) if !dirs.contains(&dir) => dirs.push(dir),
+                _ => {}
+            }
+        }
+    }
+    let mut ignored = Vec::new();
+    for dir in dirs {
+        let path = dir.join(constants::CACHE_REVOCATION_RECORD);
+        let Ok(body) = std::fs::read(&path) else {
+            continue;
+        };
+        match verify_revocation(&body, &res.trust, sub) {
+            Ok(rev) => {
+                return Stored {
+                    found: Some(Found { bundle: body, rev }),
+                    ignored,
+                };
+            }
+            Err(reason) => ignored.push(format!(
                 "chtypes: revocation record {} for manifest {} does not verify and is ignored: {reason}",
                 path.display(),
                 sub.manifest
-            )],
-            false,
-        )),
-        Ok(rev) => {
-            let out = Outcome {
-                verified: Some(Found { bundle: body, rev }),
-                ..Outcome::default()
-            };
-            Ok((settle(res, sub, &out, false)?, true))
+            )),
         }
     }
+    Stored {
+        found: None,
+        ignored,
+    }
+}
+
+/// Checks `sub` against its stored revocation ([`stored_revocation`]), with no
+/// request: one that verifies decides the call (`decided` is true; an error is
+/// the refusal); one that does not is a warning, and the call goes on. A fetch
+/// asks it of a build it has verified and not yet downloaded, too.
+pub(super) fn check_stored(res: &Resources, sub: &Subject) -> Result<(Vec<String>, bool)> {
+    let stored = stored_revocation(res, sub);
+    let mut warnings = stored.ignored;
+    let decided = stored.found.is_some();
+    if decided {
+        let out = Outcome {
+            verified: stored.found,
+            ..Outcome::default()
+        };
+        warnings.extend(settle(res, sub, &out, false)?);
+    }
+    Ok((warnings, decided))
 }
 
 /// The check every call that answers from the cache with no request makes

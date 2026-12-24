@@ -19,6 +19,7 @@ import platform as _platform_module
 import re
 import shutil
 import tempfile
+import time
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -36,6 +37,7 @@ from chtypes._ocifetch._dsse import (
     env_trusted_keys,
     skipped_detail,
 )
+from chtypes._ocifetch._entrypolicy import EntryPolicy, PassedOver
 from chtypes._ocifetch._errors import (
     ArtifactCorruptError,
     ArtifactMissingError,
@@ -43,13 +45,14 @@ from chtypes._ocifetch._errors import (
     ArtifactRevokedError,
     ArtifactUnpublishedError,
     ArtifactUntrustedError,
+    CacheUnusableError,
     FetchError,
     SourceForbiddenError,
     SourceRetiredError,
     SourceUnauthorizedError,
     SourceUnreachableError,
 )
-from chtypes._ocifetch._faults import probe_roots, unwritable
+from chtypes._ocifetch._faults import REASON_CONTENDED, cache_error, probe_roots, unwritable
 from chtypes._ocifetch._goldens import GoldensCandidate, select_goldens, statement_revision
 from chtypes._ocifetch._http import (
     Clock,
@@ -79,11 +82,13 @@ from chtypes._ocifetch._layout import (
 from chtypes._ocifetch._lock import Lock, LockPin, load_lock, new_lock, save_lock
 from chtypes._ocifetch._oci import (
     Descriptor,
+    WrongBytesError,
     copy_blob_verified,
     fetch_blob_bytes,
     fetch_blob_to_path,
     fetch_manifest_by_digest,
     fetch_manifest_by_tag,
+    fetch_referrer_manifest,
     manifest_layer_descriptor,
     manifest_single_layer,
     parse_digest,
@@ -204,6 +209,11 @@ class Options:
     def resolved_allow_unsigned(self) -> bool:
         return _channel.active().overridable and self.allow_unsigned
 
+    def entry_policy(self) -> EntryPolicy:
+        """What this call may do with an installed entry, from its own trust list
+        and its own allow-unsigned setting."""
+        return EntryPolicy.of(self.resolved_trusted_keys(), self.resolved_allow_unsigned())
+
     def resolved_platform(self) -> str:
         return self.platform or detect_host_platform()
 
@@ -231,13 +241,19 @@ class Options:
             allow_revoked=self.resolved_allow_revoked(),
             require_check=self.require_revocation_check,
             offline=self.resolved_offline(),
-            cache_root=search_roots(self.cache_dir, self.system_dirs)[0],
+            roots=search_roots(self.cache_dir, self.system_dirs),
         )
 
 
 @dataclass(frozen=True)
 class Resolved:
-    """What a successful fetch or cache hit returns (the seam's one output shape)."""
+    """What a successful fetch or cache hit returns (the seam's one output shape).
+
+    `already_installed` is true when the call downloaded no layer, because the build
+    was already on the machine: installed, or pre-seeded and unpacked by this call.
+    It is false when the call downloaded the layer, even if the install step then
+    kept an entry another process had put there and this is that entry; `source` is
+    the registry the layer came from."""
 
     abi_generation: int
     platform: str
@@ -360,6 +376,69 @@ def _record_to_resolved(
     )
 
 
+def _serve_entry(
+    policy: EntryPolicy,
+    dest_dir: Path,
+    record: VerifiedRecord,
+    *,
+    request_spelling: str,
+    already_installed: bool,
+    source: str,
+    warnings: Sequence[str] = (),
+    unsigned_warning: str | None = WARN_UNSIGNED_REFERRER,
+) -> Resolved:
+    """What a call answers with an installed entry: every `Resolved` a caller may
+    load comes from here, judged by the call's own policy
+    (docs/guides/fetch-v1.md §9). A trusted entry is reported as its record has
+    it. An untrusted one, under a call that allows unsigned builds, reports no
+    signer and no bundle, whatever its record names, with `unsigned_warning`
+    ahead of `warnings`. For any other call it is refused.
+
+    `list_installed` and `verify_installed` report a record as it is
+    (`_record_to_resolved`): they serve nothing."""
+    if not policy.serves(record.signed_by):
+        passed = PassedOver()
+        passed.add(record.signed_by)
+        raise passed.error(request_spelling, record.platform)
+    resolved = _record_to_resolved(
+        dest_dir,
+        record,
+        request_spelling=request_spelling,
+        already_installed=already_installed,
+        source=source,
+        warnings=warnings,
+    )
+    if policy.trusts(record.signed_by):
+        return resolved
+    if unsigned_warning is not None:
+        warnings = (unsigned_warning, *warnings)
+    return replace(
+        resolved,
+        signed_by="",
+        digests={**resolved.digests, "bundle": None, "bundle_manifest": None},
+        warnings=tuple(warnings),
+    )
+
+
+def _best_entry(
+    entries: Sequence[tuple[Path, VerifiedRecord]], policy: EntryPolicy
+) -> tuple[tuple[Path, VerifiedRecord] | None, PassedOver]:
+    """The entry a call answers with, of those that match its request: the newest
+    trusted one; with none, and only for a call that allows unsigned builds, the
+    newest untrusted one. None when there is neither, and then what was passed
+    over."""
+    passed = PassedOver()
+    usable = [e for e in entries if policy.trusts(e[1].signed_by)]
+    if not usable:
+        usable = [e for e in entries if policy.serves(e[1].signed_by)]
+    if not usable:
+        for _dir, record in entries:
+            passed.add(record.signed_by)
+        return None, passed
+    newest = max(usable, key=lambda e: (spelling_components(e[1].version), e[1].build))
+    return newest, passed
+
+
 def _is_json_integer(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
@@ -432,7 +511,9 @@ def _read_config_blob(
     predicate. Missing (no config member, an empty digest or the empty-config
     media type), unparseable, a repeated key and not an object are CORRUPT;
     a config the registry does not serve goes through the normal retries and
-    errors, with no fallback."""
+    errors, with no fallback. One whose descriptor names more than
+    `limits.manifest_bytes` is CORRUPT before any request, and the read itself
+    stops at that cap whatever the descriptor says."""
     config = manifest_doc.get("config")
     digest = config.get("digest") if isinstance(config, dict) else None
     if (
@@ -443,6 +524,16 @@ def _read_config_blob(
     ):
         raise ArtifactCorruptError(
             "no trusted signature and no config blob to identify the library"
+        )
+    size = config.get("size")
+    if _is_json_integer(size) and size > C.MANIFEST_MAX_BYTES:
+        try:
+            parse_digest(digest)
+        except ArtifactCorruptError:
+            digest = printable_value(digest)
+        raise ArtifactCorruptError(
+            f"config blob {digest}'s descriptor names {size} bytes, over the "
+            f"{C.MANIFEST_MAX_BYTES}-byte cap"
         )
     body = fetch_blob_bytes(
         bases, digest, policy=policy, retry=retry, max_bytes=C.MANIFEST_MAX_BYTES
@@ -469,7 +560,12 @@ def _version_key(version: object) -> tuple[int, ...] | None:
 
 
 def _newer_installed(
-    roots: Sequence[Path], platform_key: str, predicate: dict, request_spelling: str
+    roots: Sequence[Path],
+    platform_key: str,
+    predicate: dict,
+    request_spelling: str,
+    policy: EntryPolicy,
+    signed_by: str | None,
 ) -> tuple[Path, VerifiedRecord, str] | None:
     """PLAN "monotonic-warning": "an installed HIGHER build; the registry
     offers a LOWER one; ok plus a warning." The existing (newer) install is
@@ -487,6 +583,12 @@ def _newer_installed(
     that is not a version spelling (an arbitrary tag) names no range, so
     nothing is kept for it.
 
+    An install is kept only when it is also at least as trusted under this call
+    as the build offered, whose signer is `signed_by` (None for an unsigned one):
+    only a trusted install is kept over a signed build. Over an unsigned one any
+    install may be, the newest trusted one first and the newest untrusted one only
+    when there is none.
+
     Under the dev channel only an install of its own fingerprint counts
     (`_channel.visible`): a newer build of another fingerprint, installed by
     another dev SDK, is never kept over this one's own.
@@ -499,9 +601,11 @@ def _newer_installed(
     if new_key is None or not isinstance(new_build, str):
         return None
     best: tuple[Path, VerifiedRecord] | None = None
-    best_key: tuple[tuple[int, ...], str] | None = None
+    best_key: tuple[bool, tuple[int, ...], str] | None = None
     for dir_, record in list_verified_records(roots):
         if record.platform != platform_key:
+            continue
+        if not policy.at_least_as_trusted(record.signed_by, signed_by):
             continue
         if not _channel.visible(record.predicate):
             continue  # another fingerprint's build (_channel.visible): never kept over this one's
@@ -511,9 +615,9 @@ def _newer_installed(
         if version_key is None:
             continue
         # build is a fixed-width UTC string: lexicographic == chronological.
-        key = (version_key, record.build)
-        if key <= (new_key, new_build):
+        if (version_key, record.build) <= (new_key, new_build):
             continue
+        key = (policy.trusts(record.signed_by), version_key, record.build)
         if best_key is None or key > best_key:
             best, best_key = (dir_, record), key
     if best is None:
@@ -533,6 +637,18 @@ def _tmp_dir_under(root: Path, subdir: str) -> str:
     parent = root / subdir
     parent.mkdir(parents=True, exist_ok=True)
     return tempfile.mkdtemp(dir=str(parent), prefix=".tmp-")
+
+
+def _unread_source(exc: Exception) -> Exception | None:
+    """`exc`, when the document whose lookup raised it was never read: no base
+    answered, or one served bytes that are not that document (a body over the cap
+    is never checked against its digest, so it counts as such). None for a lookup
+    a base answered: a 404, or a document that is not one this fetcher reads."""
+    if isinstance(exc, (WrongBytesError, OversizeHttpError)):
+        return exc
+    if not isinstance(exc, TransportError):
+        return None
+    return None if exc.not_found else exc
 
 
 def _find_verified_signature(
@@ -574,14 +690,16 @@ def _find_verified_signature_listing(
     listing request (`_revocation.py`).
 
     A referrer that does not verify is skipped and the next one is tried
-    (docs/guides/fetch-v1.md §4): one whose manifest or layer cannot be
-    fetched, or is not one layer of the bundle media type; one whose layer is
-    not a bundle this fetcher reads (`_dsse.check_bundle`); and one whose
-    signatures do not verify under a trusted key. Returns `None`, never
+    (docs/guides/fetch-v1.md §4): one whose manifest or layer no base serves, is
+    served as other bytes, or is not one layer of the bundle media type; one
+    whose layer is not a bundle this fetcher reads (`_dsse.check_bundle`); and one
+    whose signatures do not verify under a trusted key. Returns `None`, never
     raises, when no referrer verifies; the caller then decides whether that
     is UNTRUSTED or an allow-unsigned fallback. `skipped`, when given, counts
     the referrers skipped before any signature check, for that UNTRUSTED
-    message (`_dsse.skipped_detail`).
+    message (`_dsse.skipped_detail`), and holds the first lookup that read
+    nothing (`_unread_source`), which an allow-unsigned caller raises: it does
+    not know that no signature verifies.
 
     Two things are raised at once and end the search: a 410 (§2), and the
     `ArtifactCorruptError` of a bundle whose signature verified under a
@@ -592,16 +710,19 @@ def _find_verified_signature_listing(
     if skipped is None:
         skipped = SkippedReferrers()
     listing = read_listing(bases, manifest_digest, policy=policy, retry=retry)
+    skipped.unread = listing.unread
+    policy = replace(policy, past_refusal=True)
     for ref in listing.signatures:
         try:
-            referrer_doc, _raw = fetch_manifest_by_digest(
+            referrer_doc, _raw = fetch_referrer_manifest(
                 bases, ref.digest, policy=policy, retry=retry
             )
             blob_desc = manifest_single_layer(referrer_doc, expected_media_type=C.MEDIA_TYPE_BUNDLE)
         except GoneHttpError:
             raise
-        except (TransportError, FetchError):
+        except (TransportError, FetchError) as exc:
             skipped.unreadable += 1
+            skipped.unread = skipped.unread or _unread_source(exc)
             continue
         tmp_dir = tempfile.mkdtemp(dir=str(scratch_root))
         try:
@@ -618,8 +739,9 @@ def _find_verified_signature_listing(
                 bundle_bytes = f.read()
         except GoneHttpError:
             raise
-        except (TransportError, FetchError):
+        except (TransportError, FetchError) as exc:
             skipped.unreadable += 1
+            skipped.unread = skipped.unread or _unread_source(exc)
             continue
         finally:
             shutil.rmtree(tmp_dir, ignore_errors=True)
@@ -651,9 +773,21 @@ def _unpack_and_install(
     platform_key: str,
     predicate: dict,
     signed_by: str | None,
+    entry_policy: EntryPolicy,
     policy: FetchPolicy,
     retry: RetryPolicy,
-) -> Path:
+) -> tuple[Path, VerifiedRecord, bool]:
+    """Download, check and install one build; the entry and the record in place
+    after it, and whether they are another installer's. That one is a build used
+    without a download, so the caller checks it for a revocation
+    (`_check_kept_install`)."""
+    kept = False
+
+    def keep(existing: VerifiedRecord) -> bool:
+        nonlocal kept
+        kept = entry_policy.at_least_as_trusted(existing.signed_by, signed_by)
+        return kept
+
     tmp_dir = tempfile.mkdtemp(dir=str(scratch_root))
     try:
         layer_path = os.path.join(tmp_dir, "layer")
@@ -664,15 +798,6 @@ def _unpack_and_install(
             policy=policy,
             retry=retry,
             max_bytes=C.MAX_UNPACKED_BYTES,
-        )
-        unpack_dest = os.path.join(tmp_dir, "unpacked")
-        unpack_tar_zst(
-            layer_path,
-            unpack_dest,
-            library_name=predicate["library"],
-            library_sha256=predicate["library_sha256"],
-            library_bytes=predicate["library_bytes"],
-            what="signed predicate" if signed_by is not None else "config blob",
         )
         record = VerifiedRecord(
             manifest=manifest_digest,
@@ -690,11 +815,97 @@ def _unpack_and_install(
             library_sha256=predicate["library_sha256"],
             library_bytes=predicate["library_bytes"],
         )
-        return write_verified_install(
-            cache_root_path, manifest_digest, record, unpacked_tmp_dir=unpack_dest
+
+        def install() -> Path:
+            nonlocal kept
+            kept = False
+            unpack_dest = os.path.join(tmp_dir, "unpacked")
+            unpack_tar_zst(
+                layer_path,
+                unpack_dest,
+                library_name=predicate["library"],
+                library_sha256=predicate["library_sha256"],
+                library_bytes=predicate["library_bytes"],
+                what="signed predicate" if signed_by is not None else "config blob",
+            )
+            return write_verified_install(
+                cache_root_path,
+                manifest_digest,
+                record,
+                unpacked_tmp_dir=unpack_dest,
+                keep=keep,
+            )
+
+        dest_dir, in_place = _install_until_usable(
+            unpacked_dir_for(cache_root_path, parse_digest(manifest_digest)),
+            install,
+            entry_policy.serves,
         )
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
+    # Another record there means the entry was replaced after this install.
+    return dest_dir, in_place, kept or in_place != record
+
+
+# How many times a call puts its build in place before it gives up. Each time
+# but the first follows another process taking the entry's place, so a handful
+# is plenty.
+_INSTALL_ROUNDS = 8
+
+
+def _install_until_usable(
+    entry: Path, install: Callable[[], Path], serves: Callable[[str | None], bool]
+) -> tuple[Path, VerifiedRecord]:
+    """Run `install`, which unpacks the layer this call holds and puts the build
+    at `entry`, until the entry read back is one this call may use, and return it.
+
+    Installers cannot swap two directories at once, so one of them can move away
+    an entry that landed just after it looked, and a build this call does not
+    trust can take the place before that entry is back
+    (docs/guides/fetch-v1.md §1). The layer is still here, so the build goes in
+    again with no second download. An entry removed meanwhile is the same case."""
+    for left in reversed(range(_INSTALL_ROUNDS)):
+        dest = install()
+        try:
+            record = _installed_record(dest)
+        except ArtifactMissingError:
+            if not left:
+                raise
+            continue
+        if serves(record.signed_by):
+            return dest, record
+    raise cache_error(entry, REASON_CONTENDED)
+
+
+# How long an install waits for the entry it left in place to be readable: a
+# process that trusts another signer may be replacing it at that moment.
+_READ_BACK_S = 2.0
+
+
+def _installed_record(dest_dir: Path) -> VerifiedRecord:
+    """The record of the entry an install step left in place, read back from disk:
+    the result is built from it, never from the record the install wrote."""
+    deadline = time.monotonic() + _READ_BACK_S
+    while True:
+        record = read_verified_record(dest_dir)
+        if record is not None:
+            return record
+        if time.monotonic() >= deadline:
+            raise ArtifactMissingError(f"chtypes: the build installed at {dest_dir} was removed")
+        time.sleep(0.01)
+
+
+def _refuse_unsigned_lock(
+    options: Options, policy: EntryPolicy, signed_by: str | None, platform_key: str
+) -> None:
+    """A lock pins only a build this call trusts (docs/guides/fetch-v1.md §6):
+    raised before the layer is requested, so nothing is downloaded and no lock is
+    written."""
+    if (options.lock_write or options.update) and not policy.trusts(signed_by):
+        raise ArtifactUntrustedError(
+            f"chtypes: --lock: no trusted signature covers the build for {platform_key}, "
+            "and a lock never pins an unsigned build"
+        )
 
 
 def _write_lock_pin(
@@ -750,6 +961,7 @@ def _resolve_other_platform_pins(
     retry: RetryPolicy,
     trusted_keys: tuple[TrustedKey, ...],
     scratch_root: Path,
+    allow_unsigned: bool,
     rev_ctx: _rev.Context,
     warnings: list[str],
     only: Collection[str] | None = None,
@@ -789,6 +1001,8 @@ def _resolve_other_platform_pins(
             skipped=skipped,
         )
         if found is None:
+            if allow_unsigned and skipped.unread is not None:
+                raise skipped.unread
             raise ArtifactUntrustedError(
                 f"chtypes: --lock: no trusted signature for {request_spelling} ({key})"
                 f"{skipped_detail(skipped.unreadable)}"
@@ -852,6 +1066,7 @@ def _maybe_write_lock(
     """
     if not (options.lock_write or options.update):
         return []
+    _refuse_unsigned_lock(options, options.entry_policy(), resolved.signed_by, platform_key)
     extra_pins = None
     warnings: list[str] = []
     if (
@@ -876,6 +1091,7 @@ def _maybe_write_lock(
                 retry=retry,
                 trusted_keys=options.resolved_trusted_keys(),
                 scratch_root=scratch_root,
+                allow_unsigned=options.resolved_allow_unsigned(),
                 rev_ctx=options.revocation_context(),
                 warnings=warnings,
                 only=locked,
@@ -891,6 +1107,7 @@ def _maybe_write_lock(
             retry=retry,
             trusted_keys=options.resolved_trusted_keys(),
             scratch_root=scratch_root,
+            allow_unsigned=options.resolved_allow_unsigned(),
             rev_ctx=options.revocation_context(),
             warnings=warnings,
         )
@@ -906,6 +1123,20 @@ def _check_used_installed(ctx: _rev.Context, resolved: Resolved) -> Resolved:
     return replace(resolved, warnings=(*resolved.warnings, *warnings)) if warnings else resolved
 
 
+def _check_kept_install(
+    check: Callable[[_rev.Context, Resolved, list[str]], None],
+    ctx: _rev.Context,
+    resolved: Resolved,
+) -> Resolved:
+    """`check`, the call's installed-build revocation check, of an entry another
+    process put in place of the build this call downloaded. A warning the
+    download already gave is not given twice."""
+    found: list[str] = []
+    check(ctx, resolved, found)
+    new = [w for w in found if w not in resolved.warnings]
+    return replace(resolved, warnings=(*resolved.warnings, *new)) if new else resolved
+
+
 def _ensure_floating(
     request: Request, platform_key: str, options: Options, lock: Lock | None
 ) -> Resolved:
@@ -916,6 +1147,7 @@ def _ensure_floating(
     cache_root_path = roots[0]
     scratch_root = _scratch_root(cache_root_path)
     rev_ctx = options.revocation_context()
+    entry_policy = options.entry_policy()
 
     def _finish(resolved: Resolved) -> Resolved:
         # The lock, when one is asked for, is written for what the registry
@@ -936,6 +1168,35 @@ def _ensure_floating(
         )
         return replace(resolved, warnings=(*resolved.warnings, *extra)) if extra else resolved
 
+    def _answer_installed(entry_dir: Path, record: VerifiedRecord) -> Resolved:
+        # What the registry offers is installed. A NEWER build within the
+        # request, installed beside it, is still the answer
+        # ("monotonic-warning", docs/guides/fetch-v1.md §9).
+        newer = _newer_installed(
+            roots,
+            platform_key,
+            {"clickhouse_version": record.version, "build": record.build},
+            request.spelling,
+            entry_policy,
+            record.signed_by,
+        )
+        warnings: tuple[str, ...] = ()
+        if newer is not None:
+            entry_dir, record, warning = newer
+            warnings = (warning,)
+        resolved = _serve_entry(
+            entry_policy,
+            entry_dir,
+            record,
+            request_spelling=request.spelling,
+            already_installed=True,
+            source="cache",
+            warnings=warnings,
+        )
+        # A build used without a download is checked for a revocation, at most
+        # once per process (docs/guides/fetch-v1.md, "Build-level revocation").
+        return _finish(_check_used_installed(rev_ctx, resolved))
+
     index_doc, index_bytes, index_digest, alias_absent = fetch_manifest_by_tag(
         bases,
         request.spelling,
@@ -948,46 +1209,24 @@ def _ensure_floating(
 
     existing_dir = unpacked_dir_for(cache_root_path, manifest_hex)
     existing_record = read_verified_record(existing_dir)
-    if existing_record is not None and existing_record.platform == platform_key:
+    if existing_record is not None and existing_record.platform != platform_key:
+        existing_record = None
+    if existing_record is not None and entry_policy.trusts(existing_record.signed_by):
         # An install of another fingerprint's build, reached through the tag
         # because the registry has none at this SDK's own, is never reported
         # installed (public issue #578): refused before the cache is touched.
         _channel.ahead_of_registry(
             alias_absent,
             existing_record.predicate,
-            cached_own_build=lambda: _cached_own_build(roots, platform_key, request.spelling),
+            cached_own_build=lambda: _cached_own_build(
+                roots, platform_key, request.spelling, entry_policy
+            ),
         )
-        # A NEWER build within the request, installed beside it, is still the
-        # answer ("monotonic-warning", docs/guides/fetch-v1.md §9).
-        newer = _newer_installed(
-            roots,
-            platform_key,
-            {"clickhouse_version": existing_record.version, "build": existing_record.build},
-            request.spelling,
-        )
-        if newer is not None:
-            newer_dir, newer_record, warning = newer
-            resolved = _record_to_resolved(
-                newer_dir,
-                newer_record,
-                request_spelling=request.spelling,
-                already_installed=True,
-                source="cache",
-            )
-            resolved = replace(resolved, warnings=(*resolved.warnings, warning))
-        else:
-            resolved = _record_to_resolved(
-                existing_dir,
-                existing_record,
-                request_spelling=request.spelling,
-                already_installed=True,
-                source="cache",
-            )
-        # A build used without a download is checked for a revocation, at most
-        # once per process (docs/guides/fetch-v1.md, "Build-level revocation").
-        resolved = _check_used_installed(rev_ctx, resolved)
-        return _finish(resolved)
+        return _answer_installed(existing_dir, existing_record)
 
+    # An untrusted entry counts as not installed here, whatever this call allows:
+    # the build's signature is looked for as on a first install, and the entry
+    # stays as it is until the install step replaces it.
     manifest_doc, _manifest_bytes = fetch_manifest_by_digest(
         bases, platform_desc.digest, policy=policy, retry=retry
     )
@@ -1012,7 +1251,10 @@ def _ensure_floating(
                 f"chtypes: no trusted signature for {request.spelling} ({platform_key})"
                 f"{skipped_detail(skipped.unreadable)}"
             )
-        warnings.append(WARN_UNSIGNED_REFERRER)
+        if skipped.unread is not None:
+            raise skipped.unread
+        if existing_record is not None:
+            return _answer_installed(existing_dir, existing_record)
         predicate = _read_config_blob(bases, manifest_doc, policy=policy, retry=retry)
         signed_by = None
         bundle_digest = None
@@ -1045,36 +1287,46 @@ def _ensure_floating(
         _channel.ahead_of_registry(
             alias_absent,
             predicate,
-            cached_own_build=lambda: _cached_own_build(roots, platform_key, request.spelling),
+            cached_own_build=lambda: _cached_own_build(
+                roots, platform_key, request.spelling, entry_policy
+            ),
         )
     # A revocation of the candidate, from the trust listing just read (no extra
     # listing request), refuses it before the monotonic rule and before its layer
     # is requested: a revoked build is never downloaded. With the override, it is
-    # installed, and its revocation stored beside it.
+    # installed, and its revocation stored beside it. A revocation already stored
+    # for this build, in any searched root, decides first, as for an installed one.
     pending: _rev.Found | None = None
     if rev_ctx.enabled and found is not None:
         sub = _rev.subject_of_statement(
             predicate, platform_desc.digest, layer_desc.digest, platform_key, request.spelling
         )
-        out = _rev.check_candidates(rev_ctx, listing.revocations, sub, policy=policy, retry=retry)
-        _rev.settle(rev_ctx, sub, out, warnings, store=False)
-        pending = out.verified
+        if not _rev.check_stored(rev_ctx, sub, warnings):
+            out = _rev.check_candidates(
+                rev_ctx, listing.revocations, sub, policy=policy, retry=retry
+            )
+            _rev.settle(rev_ctx, sub, out, warnings, store=False)
+            pending = out.verified
 
-    newer = _newer_installed(roots, platform_key, predicate, request.spelling)
+    newer = _newer_installed(
+        roots, platform_key, predicate, request.spelling, entry_policy, signed_by
+    )
     if newer is not None:
         newer_dir, newer_record, warning = newer
-        resolved = _record_to_resolved(
+        resolved = _serve_entry(
+            entry_policy,
             newer_dir,
             newer_record,
             request_spelling=request.spelling,
             already_installed=True,
             source="cache",
+            warnings=(*warnings, warning),
         )
-        resolved = replace(resolved, warnings=(*warnings, *resolved.warnings, warning))
         resolved = _check_used_installed(rev_ctx, resolved)
         return _finish(resolved)
 
-    dest_dir = _unpack_and_install(
+    _refuse_unsigned_lock(options, entry_policy, signed_by, platform_key)
+    dest_dir, record, kept = _unpack_and_install(
         cache_root_path=cache_root_path,
         scratch_root=scratch_root,
         bases=bases,
@@ -1087,11 +1339,10 @@ def _ensure_floating(
         platform_key=platform_key,
         predicate=predicate,
         signed_by=signed_by,
+        entry_policy=entry_policy,
         policy=policy,
         retry=retry,
     )
-    record = read_verified_record(dest_dir)
-    assert record is not None
 
     def _add_entry(doc: dict) -> dict:
         entries = list(doc.get("manifests") or [])
@@ -1108,7 +1359,8 @@ def _ensure_floating(
     except OSError:
         pass  # index.json is an oras-interop convenience; correctness never depends on it.
 
-    resolved = _record_to_resolved(
+    resolved = _serve_entry(
+        entry_policy,
         dest_dir,
         record,
         request_spelling=request.spelling,
@@ -1117,6 +1369,8 @@ def _ensure_floating(
         warnings=warnings,
     )
     _rev.store_pending(rev_ctx, resolved, pending)
+    if kept:
+        resolved = _check_kept_install(_rev.check_installed_once, rev_ctx, resolved)
     return _finish(resolved)
 
 
@@ -1128,20 +1382,27 @@ def _installed_by_pin(
 
 def _lookup_by_pin(
     request: Request, platform_key: str, options: Options, pin: LockPin
-) -> tuple[Resolved | None, bool]:
+) -> tuple[Resolved | None, bool, PassedOver]:
     """The installed build a lock pin names, with no network: an unpacked
     directory named by the pinned manifest digest, in the cache or a system
     directory, whose `verified.json` is for this platform and records exactly
     the pinned manifest, layer and bundle digests (public issues #414, #487).
     `None` when no installed build matches; the flag is true when a record
-    exists under the pinned manifest but disagrees with the pin."""
+    exists under the pinned manifest but disagrees with the pin. Trust is asked
+    before the pin: an entry this call may not use neither matches nor
+    disagrees, in any root, and is in what was passed over."""
     roots = search_roots(options.cache_dir, options.system_dirs)
+    policy = options.entry_policy()
     manifest_hex = parse_digest(pin.manifest)
     mismatch = False
+    passed = PassedOver()
     for root in roots:
         udir = unpacked_dir_for(root, manifest_hex)
         record = read_verified_record(udir)
         if record is None:
+            continue
+        if not policy.serves(record.signed_by):
+            passed.add(record.signed_by)
             continue
         if (
             record.platform == platform_key
@@ -1150,7 +1411,8 @@ def _lookup_by_pin(
             and record.bundle == pin.bundle
         ):
             return (
-                _record_to_resolved(
+                _serve_entry(
+                    policy,
                     udir,
                     record,
                     request_spelling=request.spelling,
@@ -1158,9 +1420,10 @@ def _lookup_by_pin(
                     source=_source_for_dir(udir, roots),
                 ),
                 False,
+                passed,
             )
         mismatch = True
-    return None, mismatch
+    return None, mismatch, passed
 
 
 def _resolve_frozen_offline(
@@ -1168,8 +1431,10 @@ def _resolve_frozen_offline(
 ) -> Resolved:
     """`--frozen --offline`: verify the installed build against the lock with
     zero network. No lock entry for the request, or an installed record that
-    does not match the pin, is `CHTYPES_ARTIFACT_PINNED`; a pinned build that
-    is not installed is `CHTYPES_ARTIFACT_MISSING`."""
+    does not match the pin, is `CHTYPES_ARTIFACT_PINNED`; one this call does not
+    trust, with no other under the pinned manifest, is
+    `CHTYPES_ARTIFACT_UNTRUSTED`; a pinned build that is not installed is
+    `CHTYPES_ARTIFACT_MISSING`."""
     if lock is None:
         raise ArtifactPinnedError("chtypes: --frozen requires a lock file; none was given")
     pin = lock.pin_for(request.spelling, platform_key)
@@ -1179,13 +1444,15 @@ def _resolve_frozen_offline(
         )
     roots = search_roots(options.cache_dir, options.system_dirs)
     warnings = probe_roots(roots, options.resolved_strict())
-    installed, mismatch = _lookup_by_pin(request, platform_key, options, pin)
+    installed, mismatch, passed = _lookup_by_pin(request, platform_key, options, pin)
     if installed is None:
         if mismatch:
             raise ArtifactPinnedError(
                 f"chtypes: --frozen --offline: the installed build for {request.spelling} "
                 f"({platform_key}) does not match the lock's pin {pin.manifest}"
             )
+        if passed:
+            raise passed.error(request.spelling, platform_key)
         raise ArtifactMissingError(
             with_notes(
                 f"chtypes: --frozen --offline: the build the lock pins ({pin.manifest}) "
@@ -1237,7 +1504,11 @@ def _ensure_frozen(
         )
 
     bundle_bytes = fetch_blob_bytes(
-        bases, pin.bundle, policy=policy, retry=retry, max_bytes=C.BUNDLE_MAX_BYTES
+        bases,
+        pin.bundle,
+        policy=replace(policy, past_refusal=True),
+        retry=retry,
+        max_bytes=C.BUNDLE_MAX_BYTES,
     )
     trusted_keys = options.resolved_trusted_keys()
     # The one bundle the lock pins: unreadable or not verifying, it is UNTRUSTED.
@@ -1266,19 +1537,21 @@ def _ensure_frozen(
                 "chtypes: --frozen: signed subject digest did not match the pinned layer"
             )
 
-    # The bundle, then (generation 2) the one revocation listing, and only then
-    # the layer, so a revoked pin is never downloaded. An unsigned bundle has no
-    # statement to look up a revocation for.
+    # The bundle, then (generation 2) a stored revocation or the one revocation
+    # listing, and only then the layer, so a revoked pin is never downloaded. An
+    # unsigned bundle has no statement to look up a revocation for.
     pending: _rev.Found | None = None
     if rev_ctx.enabled and verified is not None:
         sub = _rev.subject_of_statement(
             predicate, pin.manifest, pin.layer, platform_key, request.spelling
         )
-        out = _rev.check_listing(rev_ctx, sub, policy=policy, retry=retry)
-        _rev.settle(rev_ctx, sub, out, warnings, store=False)
-        pending = out.verified
+        if not _rev.check_stored(rev_ctx, sub, warnings):
+            out = _rev.check_listing(rev_ctx, sub, policy=policy, retry=retry)
+            _rev.settle(rev_ctx, sub, out, warnings, store=False)
+            pending = out.verified
 
-    dest_dir = _unpack_and_install(
+    entry_policy = options.entry_policy()
+    dest_dir, record, kept = _unpack_and_install(
         cache_root_path=cache_root_path,
         scratch_root=scratch_root,
         bases=bases,
@@ -1291,20 +1564,24 @@ def _ensure_frozen(
         platform_key=platform_key,
         predicate=predicate,
         signed_by=verified.signed_by if verified is not None else None,
+        entry_policy=entry_policy,
         policy=policy,
         retry=retry,
     )
-    record = read_verified_record(dest_dir)
-    assert record is not None
-    resolved = _record_to_resolved(
+    resolved = _serve_entry(
+        entry_policy,
         dest_dir,
         record,
         request_spelling=request.spelling,
         already_installed=False,
         source=bases[0] if bases else "cache",
         warnings=warnings,
+        # With an unsigned bundle WARN_UNSIGNED_LOCKED is among `warnings`.
+        unsigned_warning=None if verified is None else WARN_UNSIGNED_REFERRER,
     )
     _rev.store_pending(rev_ctx, resolved, pending)
+    if kept:
+        resolved = _check_kept_install(_rev.check_frozen_installed, rev_ctx, resolved)
     return resolved
 
 
@@ -1459,6 +1736,7 @@ def _verify_and_install_from_local_blobs(
     manifest_digest: str,
     cache_write_root: Path,
     trusted_keys: tuple[TrustedKey, ...],
+    entry_policy: EntryPolicy,
     visible_only: bool = False,
     referrers: dict[str, list[tuple[str, dict]]] | None = None,
     manifest_size: int | None = None,
@@ -1555,14 +1833,6 @@ def _verify_and_install_from_local_blobs(
             verified_layer,
             what=f"pre-seeded layer {layer_desc.digest}",
         )
-        unpacked_dir = os.path.join(tmp_dir, "unpacked")
-        unpack_tar_zst(
-            verified_layer,
-            unpacked_dir,
-            library_name=predicate["library"],
-            library_sha256=predicate["library_sha256"],
-            library_bytes=predicate["library_bytes"],
-        )
         record = VerifiedRecord(
             manifest=manifest_digest,
             layer=layer_desc.digest,
@@ -1579,26 +1849,54 @@ def _verify_and_install_from_local_blobs(
             library_sha256=predicate["library_sha256"],
             library_bytes=predicate["library_bytes"],
         )
-        write_verified_install(
-            cache_write_root, manifest_digest, record, unpacked_tmp_dir=unpacked_dir
-        )
-        return record
-    except (ArtifactCorruptError, OSError):
+
+        def install() -> Path:
+            unpacked_dir = os.path.join(tmp_dir, "unpacked")
+            unpack_tar_zst(
+                verified_layer,
+                unpacked_dir,
+                library_name=predicate["library"],
+                library_sha256=predicate["library_sha256"],
+                library_bytes=predicate["library_bytes"],
+            )
+            return write_verified_install(
+                cache_write_root,
+                manifest_digest,
+                record,
+                unpacked_tmp_dir=unpacked_dir,
+                keep=lambda existing: entry_policy.at_least_as_trusted(
+                    existing.signed_by, record.signed_by
+                ),
+            )
+
+        return _install_until_usable(
+            unpacked_dir_for(cache_write_root, parse_digest(manifest_digest)),
+            install,
+            entry_policy.trusts,
+        )[1]
+    except (ArtifactCorruptError, ArtifactMissingError, CacheUnusableError, OSError):
         return None
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
-def _verify_preseeded_entries(roots: Sequence[Path], trusted_keys: tuple[TrustedKey, ...]) -> None:
-    """Scans every root's `index.json` for an entry with no `verified.json`
-    anywhere yet, and verifies+unpacks it from that root's OWN local blobs,
-    writing the result into `roots[0]` (the writable cache) regardless of
-    which root — including a read-only system directory — the blobs came
-    from. An entry that already has a record is passed over without reading
-    a blob, and each root's signature referrers are read once, never by
-    reading a candidate's layer (public issue #690)."""
+def _verify_preseeded_entries(
+    roots: Sequence[Path], trusted_keys: tuple[TrustedKey, ...], entry_policy: EntryPolicy
+) -> None:
+    """Scans every root's `index.json` for an entry with no trusted
+    `verified.json` anywhere yet, and verifies+unpacks it from that root's OWN
+    local blobs, writing the result into `roots[0]` (the writable cache)
+    regardless of which root — including a read-only system directory — the
+    blobs came from. An entry that already has a trusted record is passed over
+    without reading a blob, and each root's signature referrers are read once,
+    never by reading a candidate's layer (public issue #690). One whose record
+    this call does not trust is verified again: the signed build replaces it."""
     cache_write_root = roots[0]
-    already_verified = {record.manifest for _dir, record in list_verified_records(roots)}
+    already_verified = {
+        record.manifest
+        for _dir, record in list_verified_records(roots)
+        if entry_policy.trusts(record.signed_by)
+    }
     for root in roots:
         index_path = root / "index.json"
         try:
@@ -1637,6 +1935,7 @@ def _verify_preseeded_entries(roots: Sequence[Path], trusted_keys: tuple[Trusted
                 manifest_digest=digest,
                 cache_write_root=cache_write_root,
                 trusted_keys=trusted_keys,
+                entry_policy=entry_policy,
                 visible_only=True,
                 referrers=referrers,
                 manifest_size=sizes.get(digest),
@@ -1667,22 +1966,21 @@ def with_notes(message: str, notes: Sequence[str]) -> str:
 
 
 def _cached_own_build(
-    roots: Sequence[Path], platform_key: str, request_spelling: str
+    roots: Sequence[Path], platform_key: str, request_spelling: str, policy: EntryPolicy
 ) -> str | None:
-    """The build id of the newest cached record of this SDK's OWN fingerprint
-    that answers the request (`resolve_installed`'s filter), "" when it names
-    none, or None when the cache holds no such record (public issue #581)."""
+    """The build id of the cached record of this SDK's OWN fingerprint that
+    answers the request (`resolve_installed`'s filter and its choice), "" when it
+    names none, or None when the cache holds no such record this call may use
+    (public issue #581)."""
     candidates = [
-        record
-        for _dir, record in list_verified_records(roots)
+        (dir_path, record)
+        for dir_path, record in list_verified_records(roots)
         if record.platform == platform_key
         and version_within_request(record.version, request_spelling)
         and _channel.visible(record.predicate)
     ]
-    if not candidates:
-        return None
-    best = max(candidates, key=lambda r: (spelling_components(r.version), r.build))
-    return best.build or ""
+    best, _passed = _best_entry(candidates, policy)
+    return None if best is None else best[1].build or ""
 
 
 def resolve_installed(request: Request, platform: str, options: Options) -> Resolved | None:
@@ -1695,11 +1993,18 @@ def resolve_installed(request: Request, platform: str, options: Options) -> Reso
     `verified.json` of its own yet is verified-then-unpacked from local
     blobs before matching, so `--offline` still answers for a cache that
     was only ever pre-seeded (`oras copy --to-oci-layout`), never fetched.
+
+    Of the installs that match, the answer is the newest this call trusts; only
+    when there is none, and the call allows unsigned builds, the newest other
+    one, with a warning. `None` is "nothing installed matches". When something
+    does and this call may not use it, that is `ArtifactUntrustedError`
+    (`EntryNotUsedError`), which a caller that may fetch treats as a miss.
     """
     _channel.enforce(options)
     roots = search_roots(options.cache_dir, options.system_dirs)
     warnings = probe_roots(roots, options.resolved_strict())
-    _verify_preseeded_entries(roots, options.resolved_trusted_keys())
+    policy = options.entry_policy()
+    _verify_preseeded_entries(roots, options.resolved_trusted_keys(), policy)
     candidates = [
         (dir_path, record)
         for dir_path, record in list_verified_records(roots)
@@ -1708,12 +2013,14 @@ def resolve_installed(request: Request, platform: str, options: Options) -> Reso
         # Under the dev channel, only its own fingerprint's builds (_channel.visible).
         and _channel.visible(record.predicate)
     ]
-    if not candidates:
+    best, passed = _best_entry(candidates, policy)
+    if best is None:
+        if passed:
+            raise passed.error(request.spelling, platform)
         return None
-    dir_path, record = max(
-        candidates, key=lambda item: (spelling_components(item[1].version), item[1].build)
-    )
-    return _record_to_resolved(
+    dir_path, record = best
+    return _serve_entry(
+        policy,
         dir_path,
         record,
         request_spelling=request.spelling,
@@ -1761,19 +2068,15 @@ def verify_installed(options: Options) -> list[VerifyResult]:
 def _with_stored_revocation(
     ctx: _rev.Context, dir_path: Path, record: VerifiedRecord, result: VerifyResult
 ) -> VerifyResult:
-    """`result`, reporting the entry's stored revocation when it verifies."""
-    try:
-        body = (dir_path / C.CACHE_REVOCATION_RECORD).read_bytes()
-    except OSError:
-        return result
+    """`result`, reporting the build's stored revocation when one verifies."""
     resolved = _record_to_resolved(
         dir_path, record, request_spelling=record.version, already_installed=True, source="cache"
     )
     sub = _rev.subject_of(ctx, resolved)
-    rev, _reason = _rev.verify_revocation(body, ctx.trusted_keys, sub)
-    if rev is None:
+    found = _rev.stored_revocation(ctx, sub, [])
+    if found is None:
         return result
-    return replace(result, revocation=rev, detail=_rev.revoked_text(sub, rev))
+    return replace(result, revocation=found.rev, detail=_rev.revoked_text(sub, found.rev))
 
 
 def _verify_one(dir_path: Path, record: VerifiedRecord) -> VerifyResult:
@@ -1799,16 +2102,24 @@ def _verify_one(dir_path: Path, record: VerifiedRecord) -> VerifyResult:
 
 
 def check_installed(resolved: Resolved, options: Options) -> list[str]:
-    """The installed-build revocation check a registry makes after
-    `resolve_installed` answers and before it loads the build
-    (docs/guides/fetch-v1.md §9, `check_installed`): the stored record, then,
-    unless offline, at most one check per build per process, one attempt per base
-    and one 5 s deadline. Returns the warnings the open prints, or raises
-    `CHTYPES_ARTIFACT_REVOKED`, or in strict mode the transport's error (the
-    warnings gathered before a failure are on the error's `warnings`). Under the
-    v1 contract it does nothing."""
+    """The check a registry makes after `resolve_installed` answers and before it
+    loads the build (docs/guides/fetch-v1.md §9, `check_installed`): first that this
+    call may use a build `resolved.signed_by` signed, then the installed-build
+    revocation check, which is the stored record, then, unless offline, at most one
+    check per build per process, one attempt per base and one 5 s deadline. Returns
+    the warnings the open prints beside `resolved.warnings`, or raises
+    `CHTYPES_ARTIFACT_UNTRUSTED`, `CHTYPES_ARTIFACT_REVOKED`, or in strict mode the
+    transport's error (the warnings gathered before a failure are on the error's
+    `warnings`). Under the v1 contract there is no revocation check."""
+    policy = options.entry_policy()
+    if not policy.serves(resolved.signed_by):
+        passed = PassedOver()
+        passed.add(resolved.signed_by)
+        raise passed.error(resolved.request, resolved.platform)
     ctx = options.revocation_context()
     warnings: list[str] = []
+    if not policy.trusts(resolved.signed_by) and WARN_UNSIGNED_REFERRER not in resolved.warnings:
+        warnings.append(WARN_UNSIGNED_REFERRER)
     try:
         _rev.check_installed_once(ctx, resolved, warnings)
     except TransportError as e:
@@ -1847,8 +2158,10 @@ def fetch_signed(repository: str, ref: str, predicate_type: str, options: Option
     Returns `{"path": <verified layer bytes on disk>, "statement": <predicate
     dict, or None under allow-unsigned>, "digests": {"manifest", "layer",
     "bundle"}, "warnings": [...]}`. `warnings` is empty for a signed artifact;
-    under allow-unsigned, an unsigned one carries one warning. Never dlopens
-    or interprets the content — that is for the caller.
+    under allow-unsigned, an unsigned one carries one warning. One whose
+    signature could not be read fails there with that failure's own code, as a
+    build does (§4); goldens are not covered by that. Never dlopens or
+    interprets the content — that is for the caller.
     """
     _channel.enforce(options)
     try:
@@ -1904,6 +2217,8 @@ def _fetch_signed_impl(repository: str, ref: str, predicate_type: str, options: 
                 f"chtypes: no trusted signature for {repository}@{ref}"
                 f"{skipped_detail(skipped.unreadable)}"
             )
+        if skipped.unread is not None:
+            raise skipped.unread
         warnings.append(WARN_UNSIGNED_SIGNED)
     else:
         verified, bundle_digest, _referrer_digest = found
@@ -1955,7 +2270,11 @@ def _fetch_goldens(
     chosen, never a tie. If none verifies, the first failure's error is
     raised. A VERIFIED candidate whose `revision` is unusable is not skipped:
     it could be the newest document, and quietly choosing an older set is the
-    stale pick this rule exists to prevent."""
+    stale pick this rule exists to prevent.
+
+    A candidate with a bundle that verified is never an unsigned one: when the
+    bundle is not about this document and no other candidate verifies, the call
+    is CORRUPT, whatever the order and whatever the call allows."""
     if not subject.startswith("sha256:"):
         raise ArtifactCorruptError(
             f"a goldens fetch names a platform manifest by digest, not {subject!r}"
@@ -1967,6 +2286,7 @@ def _fetch_goldens(
     verified: list[GoldensCandidate] = []
     unsigned: list[tuple[str, str, str]] = []  # (manifest digest, blob digest, scratch path)
     first_failure: Exception | None = None
+    mismatch: ArtifactCorruptError | None = None  # a bundle verified, over something else
     seen: set[str] = set()
     tmp_dir = tempfile.mkdtemp(dir=str(scratch_root))
     try:
@@ -1993,7 +2313,6 @@ def _fetch_goldens(
             except (TransportError, FetchError) as e:
                 first_failure = first_failure or e
                 continue
-            unsigned.append((referrer.digest, blob_desc.digest, blob_path))
             found = _verify_goldens_signature(
                 bases,
                 referrer.digest,
@@ -2003,10 +2322,11 @@ def _fetch_goldens(
                 trusted_keys=trusted_keys,
                 scratch_root=scratch_root,
             )
-            if isinstance(found, Exception):
-                first_failure = first_failure or found
+            if isinstance(found, ArtifactCorruptError):
+                mismatch = mismatch or found
                 continue
             if found is None:
+                unsigned.append((referrer.digest, blob_desc.digest, blob_path))
                 first_failure = first_failure or ArtifactUntrustedError(
                     f"chtypes: no goldens signature of {referrer.digest} verifies "
                     "under a trusted key"
@@ -2032,6 +2352,8 @@ def _fetch_goldens(
             best = select_goldens(verified)
             manifest_digest, blob_digest, blob_path = best.manifest, best.blob, best.path
             statement, bundle_out = best.predicate, best.bundle
+        elif mismatch is not None:
+            raise mismatch
         elif allow_unsigned and len(unsigned) == 1:
             manifest_digest, blob_digest, blob_path = unsigned[0]
             statement, bundle_out = None, None
@@ -2078,7 +2400,7 @@ def _verify_goldens_signature(
     bundle that did verify produced, for the caller to skip this candidate
     with. A referrer that cannot be fetched, or whose bundle is not one this
     fetcher reads, is skipped; a `410 Gone` ends the search."""
-    failure: Exception | None = None
+    failure: ArtifactCorruptError | None = None
     referrers = discover_referrers(
         bases, goldens_manifest_digest, C.MEDIA_TYPE_BUNDLE, policy=policy, retry=retry
     )

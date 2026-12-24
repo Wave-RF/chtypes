@@ -32,6 +32,7 @@ import (
 	"regexp"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -113,18 +114,22 @@ type confPruneExpect struct {
 }
 
 type confExpect struct {
-	OK            bool               `json:"ok"`
-	Version       *string            `json:"version"`
-	Build         *string            `json:"build"`
-	Manifest      *string            `json:"manifest"`
-	LibrarySHA256 *string            `json:"library_sha256"`
-	Code          *string            `json:"code"`
-	Sleeps        []float64          `json:"sleeps"`
-	Warnings      []string           `json:"warnings"`
-	Requests      confRequestsExpect `json:"requests"`
-	LockAfter     *string            `json:"lock_after"`
-	Tags          *[]string          `json:"tags"` // a list-tags- case's listing
-	RecordsIntact []string           `json:"records_intact"`
+	OK            bool    `json:"ok"`
+	Version       *string `json:"version"`
+	Build         *string `json:"build"`
+	Manifest      *string `json:"manifest"`
+	LibrarySHA256 *string `json:"library_sha256"`
+	// SignedBy is the signer the build a call returned must report, and
+	// RecordSignedBy the one its record on disk must name where that differs.
+	SignedBy       confSigner         `json:"signed_by"`
+	RecordSignedBy confSigner         `json:"record_signed_by"`
+	Code           *string            `json:"code"`
+	Sleeps         []float64          `json:"sleeps"`
+	Warnings       []string           `json:"warnings"`
+	Requests       confRequestsExpect `json:"requests"`
+	LockAfter      *string            `json:"lock_after"`
+	Tags           *[]string          `json:"tags"` // a list-tags- case's listing
+	RecordsIntact  []string           `json:"records_intact"`
 	// MessageContains and MessageExcludes are checked against a failed call's
 	// error text: what it must contain exactly (a retired repository's
 	// sanitized message), and what it must not contain anywhere.
@@ -138,6 +143,30 @@ type confExpect struct {
 	// entries that must hold a stored revocation afterwards.
 	WarningsMax       *int         `json:"warnings_max"`
 	StoredRevocations []confStored `json:"stored_revocations"`
+}
+
+// confSigner is a member that names a signer: a key id, or null for none. It
+// keeps a member that is absent (set is false) apart from null, which is a
+// value: a case that does not say who signed a build must not read as one that
+// says nobody did.
+type confSigner struct {
+	set   bool
+	keyID string // "" for null
+}
+
+func (s *confSigner) UnmarshalJSON(raw []byte) error {
+	var id *string
+	if err := json.Unmarshal(raw, &id); err != nil {
+		return err
+	}
+	if id != nil && *id == "" {
+		return fmt.Errorf("a signer is a key id or null, not an empty string")
+	}
+	*s = confSigner{set: true}
+	if id != nil {
+		s.keyID = *id
+	}
+	return nil
 }
 
 type confRequestsExpect struct {
@@ -757,7 +786,9 @@ func runOneCase(t confT, fixturesDir, subroot string, port, port2 int, registryB
 		}
 	}
 
-	var systemDirs []string
+	// Never nil: a nil list is the binding's default, its built-in directories,
+	// and a case that names no system directory searches none.
+	systemDirs := []string{}
 	for _, name := range c.Setup.SystemDirs {
 		sysDir := t.TempDir()
 		if err := copyDir(filepath.Join(fixturesDir, "layouts", name), sysDir); err != nil {
@@ -883,6 +914,14 @@ func runOneCase(t confT, fixturesDir, subroot string, port, port2 int, registryB
 		RequireRevocationCheck: c.Request.RequireRevocationCheck,
 	}
 
+	// What the call searches is the case's directories and no other. Options the
+	// binding refuses are the call's own failure, judged below.
+	wantDirs := append([]string{layoutDir}, systemDirs...)
+	if dirs, derr := SearchDirs(opts); derr == nil && !slices.Equal(dirs, wantDirs) {
+		row.Verdict, row.Detail = "fail", fmt.Sprintf("the call searches %q, want %q", dirs, wantDirs)
+		return row
+	}
+
 	if c.Setup.BeforeIndexRenameHook != nil {
 		opts.HookBeforeIndexRename = indexRenameHookFor(*c.Setup.BeforeIndexRenameHook, layoutDir)
 	}
@@ -916,6 +955,7 @@ func runOneCase(t confT, fixturesDir, subroot string, port, port2 int, registryB
 
 	var resolvedManifest, resolvedLibrarySHA256 string
 	var resolvedVersion, resolvedBuild *string
+	var returned *Resolved // the build the call returned, where it returns one
 	var warnings, listedTags []string
 	var resolutions []Resolution
 	var pruned []Superseded
@@ -929,6 +969,7 @@ func runOneCase(t confT, fixturesDir, subroot string, port, port2 int, registryB
 		// every open's warnings are counted.
 		for i := 0; i < *c.Request.Opens; i++ {
 			resolvedManifest, resolvedLibrarySHA256, resolvedVersion, resolvedBuild = "", "", nil, nil
+			returned = nil
 			resolved, ferr := ResolveInstalled(Request{Spelling: c.Request.Spelling, Platform: c.Request.Platform}, c.Request.Platform, opts)
 			if ferr == nil && resolved == nil {
 				ferr = newError(CodeArtifactMissing, c.Request.Spelling, c.Request.Platform, "", nil, "no installed artifact satisfies %s", c.Request.Spelling)
@@ -948,6 +989,7 @@ func runOneCase(t confT, fixturesDir, subroot string, port, port2 int, registryB
 				resolvedManifest = string(resolved.Digests.Manifest)
 				resolvedLibrarySHA256 = sha256FileHex(resolved.LibraryPath)
 				resolvedVersion, resolvedBuild = &resolved.Version, &resolved.Build
+				returned = resolved
 			}
 		}
 	case kindResolveBuild:
@@ -998,6 +1040,7 @@ func runOneCase(t confT, fixturesDir, subroot string, port, port2 int, registryB
 			resolvedManifest = string(resolved.Digests.Manifest)
 			resolvedLibrarySHA256 = sha256FileHex(resolved.LibraryPath)
 			resolvedVersion, resolvedBuild = &resolved.Version, &resolved.Build
+			returned = resolved
 			warnings = resolved.Warnings
 		}
 	default:
@@ -1007,6 +1050,7 @@ func runOneCase(t confT, fixturesDir, subroot string, port, port2 int, registryB
 			resolvedManifest = string(resolved.Digests.Manifest)
 			resolvedLibrarySHA256 = sha256FileHex(resolved.LibraryPath)
 			resolvedVersion, resolvedBuild = &resolved.Version, &resolved.Build
+			returned = resolved
 			warnings = resolved.Warnings
 		}
 	}
@@ -1014,6 +1058,12 @@ func runOneCase(t confT, fixturesDir, subroot string, port, port2 int, registryB
 	if detail := compareOutcome(c.Expect, runErr, resolvedVersion, resolvedBuild, resolvedManifest, resolvedLibrarySHA256, warnings, sleeps); detail != "" {
 		row.Verdict, row.Detail = "fail", detail
 		return row
+	}
+	if returned != nil {
+		if detail := checkSigner(c.Expect, returned); detail != "" {
+			row.Verdict, row.Detail = "fail", detail
+			return row
+		}
 	}
 	for _, s := range c.Expect.StoredRevocations {
 		path := filepath.Join(layoutDir, UnpackedDirName(), Digest(s.Manifest).Hex(), CacheRevocationRecord)
@@ -1276,6 +1326,46 @@ func compareOutcome(expect confExpect, runErr error, version, build *string, man
 		return fmt.Sprintf("%d warnings, want at most %d: %q", len(warnings), *expect.WarningsMax, warnings)
 	}
 	return ""
+}
+
+// checkSigner holds the build a call returned to expect.signed_by, and the
+// record of that build on disk, verified.json in the directory the call
+// returned, to expect.record_signed_by, which is signed_by where the case does
+// not say otherwise.
+func checkSigner(expect confExpect, resolved *Resolved) string {
+	if resolved.SignedBy != expect.SignedBy.keyID {
+		return fmt.Sprintf("the returned build's signed_by = %s, want %s", signerText(resolved.SignedBy), signerText(expect.SignedBy.keyID))
+	}
+	want := expect.SignedBy
+	if expect.RecordSignedBy.set {
+		want = expect.RecordSignedBy
+	}
+	path := filepath.Join(filepath.Dir(resolved.LibraryPath), CacheVerifiedRecord)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Sprintf("the record's signed_by: %v", err)
+	}
+	var record struct {
+		SignedBy confSigner `json:"signed_by"`
+	}
+	if err := json.Unmarshal(raw, &record); err != nil {
+		return fmt.Sprintf("the record's signed_by: parsing %s: %v", path, err)
+	}
+	if !record.SignedBy.set {
+		return fmt.Sprintf("the record's signed_by: %s has no such member", path)
+	}
+	if record.SignedBy.keyID != want.keyID {
+		return fmt.Sprintf("the record's signed_by = %s, want %s (%s)", signerText(record.SignedBy.keyID), signerText(want.keyID), path)
+	}
+	return ""
+}
+
+// signerText is a signer as the corpus writes it, null for none.
+func signerText(keyID string) string {
+	if keyID == "" {
+		return "null"
+	}
+	return keyID
 }
 
 // checkRequests applies expect.requests against the observed request log
@@ -1626,11 +1716,24 @@ func callKind(c confCase) string {
 	return kindEnsure
 }
 
-// checkExpectFitsKind refuses an expect.version or expect.build on a call that
-// returns no build: such an expectation could never be judged.
+// checkExpectFitsKind refuses an expect.version, an expect.build or a signer on
+// a call that returns no build, where it could never be judged, and a case
+// whose call returns a build and that does not say who signed it.
 func checkExpectFitsKind(expect confExpect, kind string) string {
-	switch kind {
-	case kindEnsure, kindOpen, kindResolveInstalled:
+	buildKind := kind == kindEnsure || kind == kindOpen || kind == kindResolveInstalled
+	if buildKind && expect.OK {
+		if !expect.SignedBy.set {
+			return "expect.signed_by is missing on a case whose call returns a build"
+		}
+		return ""
+	}
+	if expect.SignedBy.set {
+		return "expect.signed_by is set on a case whose call returns no build"
+	}
+	if expect.RecordSignedBy.set {
+		return "expect.record_signed_by is set on a case whose call returns no build"
+	}
+	if buildKind {
 		return ""
 	}
 	if expect.Version != nil {
@@ -1734,6 +1837,10 @@ func runConformancePlants(t *testing.T) {
 	t.Run("plant-version-on-a-listing", plantVersionOnAListing)
 	t.Run("plant-build-on-a-listing", plantBuildOnAListing)
 	t.Run("plant-signed-fetch-warning-counted", plantSignedFetchWarningCounted)
+	t.Run("plant-signer-missing", plantSignerMissing)
+	t.Run("plant-signer-on-a-refusal", plantSignerOnARefusal)
+	t.Run("plant-wrong-signer", plantWrongSigner)
+	t.Run("plant-wrong-record-signer", plantWrongRecordSigner)
 }
 
 // confRecorder stands in for *testing.T in a planted run: it keeps what the
@@ -2444,6 +2551,83 @@ func plantBuildOnAListing(t *testing.T) {
 		edit: setExpect("build", "20261001.183455"),
 		want: "expect.build is set on a list-tags call, which returns no build",
 	}.run(t)
+}
+
+// A case whose call returns a build and that does not say who signed it fails
+// by name, for each of the three calls that return one: an absent member is
+// never read as null.
+func plantSignerMissing(t *testing.T) {
+	for _, p := range []plantedPair{
+		{ids: []string{"line-ok"}},
+		{ids: []string{"no-bundle-allow-unsigned"}},
+		{ids: []string{"resolve-installed-cache-record-canonical"}},
+		{spec: plantSpec{v2: true}, ids: []string{"open-warm-offline-zero"}},
+	} {
+		p.edit = func(c map[string]any) {
+			expect, _ := c["expect"].(map[string]any)
+			delete(expect, "signed_by")
+		}
+		p.want = "expect.signed_by is missing on a case whose call returns a build"
+		p.run(t)
+	}
+}
+
+// A signer on a case whose call returns no build could never be judged.
+func plantSignerOnARefusal(t *testing.T) {
+	plantedPair{
+		ids:  []string{"no-bundle"},
+		edit: setExpect("signed_by", nil),
+		want: "expect.signed_by is set on a case whose call returns no build",
+	}.run(t)
+	plantedPair{
+		ids:  []string{"list-tags-empty-repository"},
+		edit: setExpect("record_signed_by", nil),
+		want: "expect.record_signed_by is set on a case whose call returns no build",
+	}.run(t)
+}
+
+// Two signers no build of these cases has: plantedSigner is no key's id, and
+// the fixture key's id is wrong for a build nothing signed.
+const plantedSigner = "0000000000000000"
+
+// The signer a call returns with a build is judged, and null and a key id are
+// never taken for each other.
+func plantWrongSigner(t *testing.T) {
+	key := TestKeys[0].KeyID
+	for _, p := range []struct {
+		id     string
+		signer any
+		want   string
+	}{
+		{"line-ok", plantedSigner, "the returned build's signed_by = " + key + ", want " + plantedSigner},
+		{"line-ok", nil, "the returned build's signed_by = " + key + ", want null"},
+		{"resolve-installed-cache-record-canonical", nil, "the returned build's signed_by = " + key + ", want null"},
+		{"no-bundle-allow-unsigned", key, "the returned build's signed_by = null, want " + key},
+	} {
+		plantedPair{ids: []string{p.id}, edit: setExpect("signed_by", p.signer), want: p.want}.run(t)
+	}
+	plantedPair{
+		spec: plantSpec{v2: true},
+		ids:  []string{"open-warm-offline-zero"},
+		edit: setExpect("signed_by", nil),
+		want: "the returned build's signed_by = " + key + ", want null",
+	}.run(t)
+}
+
+// The record on disk is judged beside what the call returned.
+func plantWrongRecordSigner(t *testing.T) {
+	key := TestKeys[0].KeyID
+	for _, p := range []struct {
+		id     string
+		signer any
+		want   string
+	}{
+		{"line-ok", plantedSigner, "the record's signed_by = " + key + ", want " + plantedSigner},
+		{"line-ok", nil, "the record's signed_by = " + key + ", want null"},
+		{"no-bundle-allow-unsigned", plantedSigner, "the record's signed_by = null, want " + plantedSigner},
+	} {
+		plantedPair{ids: []string{p.id}, edit: setExpect("record_signed_by", p.signer), want: p.want}.run(t)
+	}
 }
 
 // TestConformancePreInstallNeedsTheKey plants an installed.json that lost its

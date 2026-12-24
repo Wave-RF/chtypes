@@ -367,7 +367,8 @@ describe('public issue #528: CHTYPES_OFFLINE=1 is the environment twin of the of
       layerDigest: `sha256:${'c'.repeat(64)}`,
       bundleDigest: null,
       bundleManifestDigest: null,
-      signedBy: null,
+      // A signer the contract under test trusts, so the record is an install a lookup answers with.
+      signedBy: DEV_KEY_ID,
       // A build of this SDK's own ABI: its predicate names the generated
       // fingerprint, as a dev artifact's signed predicate does, so the dev
       // channel's record filter sees it.

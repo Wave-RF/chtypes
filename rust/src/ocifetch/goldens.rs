@@ -14,7 +14,7 @@ use super::constants;
 use super::dsse::{self, BundleCheck, TrustedKey};
 use super::ensure::{Digests, SignedArtifact, WARN_UNSIGNED_SIGNED};
 use super::error::{Error, Result};
-use super::oci::{self, Source};
+use super::oci::{self, Search, Source};
 use super::referrers;
 
 /// The largest revision every binding accepts: the largest integer a
@@ -105,11 +105,18 @@ pub fn select(candidates: Vec<Candidate>) -> Result<Candidate> {
 /// be the newest document, and quietly choosing an older set is the stale
 /// pick this rule exists to prevent.
 ///
-/// With `allow_unsigned` and no candidate verified, only an unambiguous
-/// document can be returned, since an unsigned document has no revision to
-/// choose by: exactly one document whose bytes fetched is returned with a
-/// `Null` statement, no bundle digests and [`WARN_UNSIGNED_SIGNED`]; two or
-/// more are `ArtifactCorrupt`.
+/// A document is signed as soon as any of its bundles verifies under a trusted
+/// key, whatever that bundle's statement says. One whose verified bundles all
+/// fail to match (another predicateType or subject, or a payload that is not a
+/// statement) is never an unsigned document: when no document verifies and
+/// matches, it makes the call `ArtifactCorrupt`, in whatever order it was
+/// listed and with or without `allow_unsigned`.
+///
+/// With `allow_unsigned`, no candidate verified and no such document, only an
+/// unambiguous document can be returned, since an unsigned document has no
+/// revision to choose by: exactly one document whose bytes fetched and which no
+/// bundle verifies for is returned with a `Null` statement, no bundle digests
+/// and [`WARN_UNSIGNED_SIGNED`]; two or more are `ArtifactCorrupt`.
 pub fn fetch_goldens(
     source: &Source<'_>,
     subject: &str,
@@ -130,9 +137,13 @@ pub fn fetch_goldens(
 
     let mut verified: Vec<Candidate> = Vec::new();
     let mut first_failure: Option<Error> = None;
+    // The first bundle that verified over a statement that does not match its
+    // document.
+    let mut mismatch: Option<Error> = None;
     let mut seen: Vec<String> = Vec::new();
-    // Under allow-unsigned, every document whose bytes fetched, signed or
-    // not: `(manifest, blob, bytes)`.
+    // Under allow-unsigned, every document whose bytes fetched: `(manifest,
+    // blob, bytes)`. It is read only when nothing is `verified` and there is no
+    // `mismatch`, so no bundle verified for any document in it.
     let mut unsigned: Vec<(String, String, Vec<u8>)> = Vec::new();
     for referrer in &listed {
         if seen.contains(&referrer.digest) {
@@ -158,11 +169,12 @@ pub fn fetch_goldens(
             // A signature referrer that cannot be fetched is passed over; one
             // whose bundle does not verify, or verifies over a payload that is
             // not a statement, is the failure to report if nothing verifies.
-            let (bundle_bytes, bundle_layer) = match referrers::fetch_bundle(source, bundle) {
-                Ok(fetched) => fetched,
-                Err(e) if e.is_gone() => return Err(e),
-                Err(_) => continue,
-            };
+            let (bundle_bytes, bundle_layer) =
+                match referrers::fetch_bundle(source, bundle, Search::Content) {
+                    Ok(fetched) => fetched,
+                    Err(e) if e.is_gone() => return Err(e),
+                    Err(_) => continue,
+                };
             let stmt = match dsse::check_bundle(&bundle_bytes, trust, constants::STATEMENT_TYPE) {
                 Ok(BundleCheck::Verified(stmt)) => stmt,
                 Ok(BundleCheck::NotVerified | BundleCheck::Unreadable(_)) => {
@@ -172,13 +184,14 @@ pub fn fetch_goldens(
                     )));
                     continue;
                 }
+                // Verified, over a payload that is not a statement.
                 Err(e) => {
-                    first_failure.get_or_insert(e);
+                    mismatch.get_or_insert(e);
                     continue;
                 }
             };
             if stmt.predicate_type != constants::PREDICATE_TYPE_GOLDENS {
-                first_failure.get_or_insert(Error::ArtifactCorrupt(format!(
+                mismatch.get_or_insert(Error::ArtifactCorrupt(format!(
                     "signed predicateType is {:?}, want {:?}",
                     stmt.predicate_type,
                     constants::PREDICATE_TYPE_GOLDENS
@@ -186,7 +199,7 @@ pub fn fetch_goldens(
                 continue;
             }
             if Some(stmt.subject_sha256.as_str()) != blob_digest.strip_prefix("sha256:") {
-                first_failure.get_or_insert(Error::ArtifactCorrupt(format!(
+                mismatch.get_or_insert(Error::ArtifactCorrupt(format!(
                     "signed subject does not match the goldens blob {blob_digest}"
                 )));
                 continue;
@@ -206,6 +219,9 @@ pub fn fetch_goldens(
     }
 
     if verified.is_empty() {
+        if let Some(mismatch) = mismatch {
+            return Err(mismatch);
+        }
         if unsigned.len() > 1 {
             return Err(Error::ArtifactCorrupt(format!(
                 "{} unsigned goldens documents of {subject}: no signature to read a revision from, so none can be chosen",

@@ -30,6 +30,7 @@ from chtypes._ocifetch._ensure import (
     resolve_installed,
     with_notes,
 )
+from chtypes._ocifetch._entrypolicy import EntryNotUsedError
 from chtypes._ocifetch._errors import (
     ArtifactCorruptError,
     ArtifactMissingError,
@@ -86,13 +87,14 @@ def resolve(request: Request, options: Options) -> tuple[list[Resolution], list[
     verifies its signed statement against the request (§4); no layer is
     requested and nothing is written to the cache. A platform the index does
     not offer is left out. Offline it answers from the cache: each platform's
-    `resolve_installed`, and `ArtifactMissingError` when no platform has an
-    installed build."""
+    `resolve_installed`. A platform whose only installs this call may not use is
+    left out too; when no platform answers it is the refusal of the first of
+    those, or `ArtifactMissingError` when no platform has an installed build."""
     _channel.enforce(options)
     roots = search_roots(options.cache_dir, options.system_dirs)
     try:
         if options.resolved_offline():
-            return _resolve_offline(request, options), []
+            return _resolve_offline(request, options)
         return _resolve_online(request, options, roots)
     except TransportError as exc:
         raise _translate_transport_error(exc) from exc
@@ -103,11 +105,19 @@ def resolve(request: Request, options: Options) -> tuple[list[Resolution], list[
         raise typed from exc
 
 
-def _resolve_offline(request: Request, options: Options) -> list[Resolution]:
+def _resolve_offline(request: Request, options: Options) -> tuple[list[Resolution], list[str]]:
     out: list[Resolution] = []
+    warnings: list[str] = []
+    not_used: EntryNotUsedError | None = None
     for p in C.PLATFORMS:
-        resolved = resolve_installed(request, p["key"], options)
+        try:
+            resolved = resolve_installed(request, p["key"], options)
+        except EntryNotUsedError as exc:
+            not_used = not_used or exc
+            continue
         if resolved is not None:
+            if WARN_UNSIGNED_REFERRER in resolved.warnings:
+                warnings.append(WARN_UNSIGNED_REFERRER)
             out.append(
                 Resolution(
                     platform=p["key"],
@@ -116,6 +126,8 @@ def _resolve_offline(request: Request, options: Options) -> list[Resolution]:
                     manifest=str(resolved.digests["manifest"]),
                 )
             )
+    if not out and not_used is not None:
+        raise not_used
     if not out:
         raise ArtifactMissingError(
             with_notes(
@@ -124,7 +136,7 @@ def _resolve_offline(request: Request, options: Options) -> list[Resolution]:
                 missing_notes(options),
             )
         )
-    return out
+    return out, warnings
 
 
 def _resolve_online(
@@ -268,6 +280,8 @@ def _resolve_platform(
                 f"chtypes: no trusted signature for {request.spelling} ({platform_key})"
                 f"{skipped_detail(skipped.unreadable)}"
             )
+        if skipped.unread is not None:
+            raise skipped.unread
         warnings.append(WARN_UNSIGNED_REFERRER)
         predicate = _read_config_blob(bases, manifest_doc, policy=policy, retry=retry)
     else:
@@ -292,7 +306,7 @@ def _resolve_platform(
             alias_absent,
             predicate,
             cached_own_build=lambda key=platform_key: _cached_own_build(
-                roots, key, request.spelling
+                roots, key, request.spelling, options.entry_policy()
             ),
         )
     return Resolution(
