@@ -53,9 +53,10 @@ In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. 
 - Spec batch 2, the options documents (ABI v2; moves the dev fingerprint): `RowOptions`, `RowsOptions` and `EvalOptions` gain `insertable_columns` (`Option<Vec<Vec<u8>>>`), `column_defaults` (`Option<Vec<ColumnDefault>>`), `verdict_basis` (`Option<VerdictBasis>`: `Input`, `Export`), `defer_defaults` (`Option<DeferDefaults>`: `None`, `Server`) and `insert_options_extra`, which build `insert_options` for `Schema::row`, `Schema::rows`, `Schema::parse_block` and `Filter::rows`; `FilterOptions` gains `param_encoding` (`Option<ParamEncoding>`: `Escaped`, `Raw`) and `filter_options_extra`; `CompileOptions` gains `posture` (`Option<Posture>`: `Create`, `Load`) and `schema_options_extra`. Each `*_extra` is a list of `(key, JSON text)` passed through verbatim, so the library, which refuses an unknown key (rule r1), is the only judge; text that is not valid JSON is `Error::Usage` before any call. A document with no member set is not sent. `EvalOptions` gains `columns`, because `chs_filter_eval_body` takes the column list now.
 - Spec batch 2, the decline and refusal members (ABI v2): `RowResult`, `BatchResult` and `FilterResult` carry `reason` (the catalog id, present where the code is -2, `CHS_CODE_DECLINED`), `refused_at` (an `Option<RefusalSite>`: `Call`, `BodyRead`, `Row`, `BodyStep`) and `refused_row`; `RowResult::verdict_reason`; `FilterRowError::reason`; `BatchResult::export_columns` and `BatchResult::export_declined_reason`. A document's `code` can be -2 for a row, batch, filter result or verdict this build declined.
 - Spec batch 2, the schema description (ABI v2): `SchemaDescription::posture`, and `Column::default_support` (an `Option<DefaultSupport>`), `Column::default_support_reason` and `Column::reads`, reserved members a build reports when it implements them. `Source::DefaultDeferred`, `Source::DefaultOverride` (stored) and `DeclinedTier::ServerRefuses` join the generated vocabularies, and `RefusalSite`, `Posture` and `DefaultSupport` are exported.
-- Spec batch 2, a settings value that is not UTF-8 (ABI v2): `SchemaServer::settings` decodes the `{"b64": ...}` form back to its bytes. Its values are `RawText` now (see Changed). Rust takes `String` for every value it sends, so sending a non-UTF-8 value stays unreachable.
+- Spec batch 2, a settings value that is not UTF-8 (ABI v2): `SchemaServer::settings` decodes the `{"b64": ...}` form back to its bytes. Its values are `RawText` now (see Changed).
 - Build-level revocation for generation 2 (#625; `docs/guides/fetch-v1.md`, "Build-level revocation"). A build its signed revocation refuses is the new code `CHTYPES_ARTIFACT_REVOKED`, exit status 11 (`code::ARTIFACT_REVOKED`, `Error::ArtifactRevoked`), whose message names the advisory and whose `Revocation` carries it for programs (`Revocation`, `Advisory`). An install reads a revocation from the trust listing it already makes and refuses before the layer; `--frozen` makes one listing, warm or cold, so a warm frozen fetch makes 1 request instead of 0 (`--frozen --offline` stays at 0); a registry open, `preload` and a fetch that finds the build installed check it at most once per build per process, one attempt per base, no backoff and one 5 s deadline (`check_installed`); `--lock` and `update` refuse a revoked build on every platform they pin. A verified revocation is stored in the build's cache entry (`revocation.json`) and refuses it from then on with no request, offline too; `chtypes verify` reports it and exits 11. A revocation that does not verify is ignored with one warning; a status that cannot be read is one warning, or with `FetchOptions::require_revocation_check` (`--require-revocation-check`) the transport's error. `FetchOptions::allow_revoked` (`--allow-revoked`) uses a revoked build for one call, with a warning, never for a lock or an update. A `410` whose body's `errors[0].detail.revoked` is an object is `CHTYPES_ARTIFACT_REVOKED`; every other `410` stays `CHTYPES_SOURCE_RETIRED`. The v1 contract is unchanged.
 - Tests: every member of the ABI's documents and options is read through the real decoders and encoders from one generated fixture (`tests/fixtures/abi-v2/members.json`) and compared, by name and value, with the reference's tables, so a member this binding does not expose, or exposes under another name, fails. The members no binding exposes are listed, with the reason for each, in [`docs/reference/bindings-v1.md`](../docs/reference/bindings-v1.md#what-no-result-carries). No behavior changed.
+- **`BatchResult::row_positions`: each row's number in a `Native` export.** A Native block stores each column whole, so no byte range of it holds one row and there are no spans; the document's `row_positions` numbers the exported rows from 0 instead, one entry per row and `None` for a row not exported.
 
 ### Changed
 
@@ -132,11 +133,57 @@ In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. 
 - Under allow-unsigned, a config blob whose descriptor names more than 4194304 bytes is `CHTYPES_ARTIFACT_CORRUPT` before it is requested, `config blob <digest>'s descriptor names <n> bytes, over the 4194304-byte cap`; one whose descriptor names no size is read under the same cap.
 - `chtypes fetch --all --offline` goes through every installed line for the platform, in numeric order and with no request. A line only untrusted entries hold is reported and fails the command once the others are done; with nothing installed it is `CHTYPES_ARTIFACT_MISSING`, `no build is installed for <platform>; offline`. `chtypes resolve --offline` leaves out a platform only untrusted entries hold, and is `CHTYPES_ARTIFACT_UNTRUSTED` when that leaves nothing.
 - A registry open prints every warning its lookup or fetch returned, once per load; an open of a build already loaded prints none.
+- **Breaking (ABI v2 dev): an option without a name in this binding never replaces one the call sets itself.** A key of `insert_options_extra`, `schema_options_extra` or `filter_options_extra` that the member's own field also sets, or `cancel` when the call has a token, is `Error::Usage`, and the call is not made.
+- **Breaking (ABI v2 dev): a setting's value is any bytes.** `settings`, `FilterOptions::params` and `SetupOptions::defaults` are `Vec<(String, RawText)>` (were `Vec<(String, String)>`), and so is `ServerProfile::settings`, in its `Option` (was a `BTreeMap<String, String>`). A value is sent as it is, in the `{"b64": ...}` form when it is not valid UTF-8; before, such a value could not be passed. `setting(name, value)`, `param(name, value)` and `default_setting(name, value)` take text or bytes with no conversion. A name given twice in a `ServerProfile` is an `Error::Usage`, as in every other settings list.
+
+  Code that fills the fields, before:
+
+  ```rust
+  let given: Vec<(String, String)> = vec![("max_threads".to_string(), "8".to_string())];
+  let row = RowOptions { settings: given.clone(), ..Default::default() };
+  let filter = FilterOptions { params: vec![("p".to_string(), "1".to_string())], ..Default::default() };
+  let server = ServerProfile { settings: Some(given.into_iter().collect()), ..Default::default() };
+  ```
+
+  After:
+
+  ```rust
+  let given: Vec<(String, String)> = vec![("max_threads".to_string(), "8".to_string())];
+  let row = RowOptions {
+      settings: given.iter().map(|(name, value)| (name.clone(), value.into())).collect(),
+      ..Default::default()
+  };
+  let filter = FilterOptions { params: vec![("p".to_string(), "1".into())], ..Default::default() };
+  // or, one at a time:
+  let filter = FilterOptions::default().param("p", "1");
+  let server = ServerProfile::default().setting("max_threads", "8");
+  ```
+
+  Code that reads them, before:
+
+  ```rust
+  let (name, value) = &row.settings[0];
+  let text: &str = value;
+  let threads = server.settings.as_ref().and_then(|s| s.get("max_threads"));
+  ```
+
+  After:
+
+  ```rust
+  let (name, value) = &row.settings[0];
+  let bytes: &[u8] = value.as_bytes();
+  let text: Option<&str> = value.as_str(); // None when the bytes are not UTF-8
+  let threads = server.settings.as_ref().and_then(|s| s.iter().find(|(name, _)| name == "max_threads"));
+  ```
+
+- `Display` of an error and of a `RawText` prints text as it is. When the bytes are not all valid UTF-8, each byte that is not prints as `\xNN` and a backslash as two. `Debug` of a `RawText` is that of a `str`, with the same `\xNN`. Compare the bytes (`as_bytes()`), not the printed text.
+- The `chtypes` command prints a control character other than a line feed and a tab as `\u{…}`, in every message, name and path it prints. So do the warnings an open writes on standard error. A directory that a script reads (`fetch`, `where`, `list`, `prune`) is always on one line: a line feed, a tab, U+2028 and U+2029 in it print as `\u{…}` too. `--json` escapes U+007F to U+009F as JSON does the others.
 
 ### Removed
 
 - **Breaking (ABI v2 dev): `RowResult::unsupported_settings`**: the row document no longer carries `unsupported_settings`; the batch's and the filter result's lists stay.
 - `SchemaServer::filter_declined_settings` (a breaking change inside v2 dev, #588): the server member no longer carries the list. Read `SchemaDescription::filter_declined_settings`, whose `server`-layer entries are the profile's.
+- **Breaking (ABI v2 dev): `DiscoverQueryParam::ch_type`.** No other binding had it, and the discovery query names each parameter's type itself (`{database:String}`).
 
 ### Fixed
 
@@ -152,6 +199,8 @@ In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. 
 - The binding never unloads the library: the loader no longer `dlclose`s a library it refuses. A fingerprint, ABI version or `build_info` refusal, a missing symbol and every other early return after `dlopen` dropped the `libloading::Library`, whose `Drop` is `dlclose`; the library is now wrapped in `ManuallyDrop` the moment it opens, before any fallible step, so a refused image stays mapped for the life of the process, as an accepted one always did. An image built without `-z nodelete` that starts background threads at `dlopen` can crash the host when `dlclose` unmaps it. `tests/no_unload.rs` asks the dynamic linker with `RTLD_NOLOAD` whether each refused stub is still resident.
 - A signature referrer that is not a readable bundle is skipped and the next referrer is tried, as the Go and TypeScript bindings do. A referrer of the signature artifact type whose layer was not JSON, JSON that is not an object, JSON with no DSSE envelope, an envelope of another payload type, a payload that is not base64, or an envelope with no signatures ended the fetch with `CHTYPES_ARTIFACT_CORRUPT`, even with a valid bundle listed beside it, and a referrer that could not be fetched, or whose manifest is not one layer of the bundle media type, ended the fetch with its own error. The fetch now fails only when no referrer verifies, with `CHTYPES_ARTIFACT_UNTRUSTED`; a `410` is still the answer at once. A bundle whose signature verifies under a trusted key over an invalid statement is still `CHTYPES_ARTIFACT_CORRUPT` at once. `--frozen` with an unreadable locked bundle is `CHTYPES_ARTIFACT_UNTRUSTED`, and an unreadable bundle in a pre-seeded layout or beside a goldens document is passed over the same way (`docs/guides/fetch-v1.md` §4).
 - A signature bundle whose DSSE envelope carries more than 4 signatures (`dsse.max_signatures`) is skipped like any other unreadable bundle, as the Go binding does. It ended the fetch with `CHTYPES_ARTIFACT_CORRUPT`, even with a valid bundle listed beside it.
+- A document that lacks one of these members is an internal error, never a default: `null` on a column entry or an engine row's cell, `off` and `len` on a span, `code` and `name` on an error-code entry, and every member of `build_info` (the artifact-corrupt class). A transform without a `column`, an `unknown_fields` entry that is a plain string and a `toolchain` that is no object are refused too, as in the other bindings. No published build leaves one out.
+- `BatchResult::export_columns` is absent when the export was declined, like the payload and the spans, in all four bindings. `InsertResult::export_columns` is `None` unless the insert was accepted, like the output.
 
 ### Security
 
@@ -201,8 +250,9 @@ The changes since 1.1.0 that a program can notice. This SDK speaks ABI generatio
 - `Format` is `#[non_exhaustive]`; `format as i32` → `format.code()`; `Format::ch_name()` returns `Option<&'static str>`.
 - `source::is_stored(s)` returns `bool`, and `false` for an unknown value. It was `Option<bool>`.
 - `Value` no longer implements `Default`.
+- `settings`, `FilterOptions::params` and `SetupOptions::defaults` are `Vec<(String, RawText)>`; they were `Vec<(String, String)>`. A value is bytes and need not be UTF-8. `"1".into()` compiles as before.
 
-<!-- TODO(2.0.0): when each merges, add its line: A lock is read only with `--frozen`: a lock path alone, and `--offline` with `--lock`, are configuration errors. `CHTYPES_CPU_UNSUPPORTED`, exit status 12: the processor lacks an instruction the build needs. `CHTYPES_ALLOW_UNSUPPORTED_CPU=1` skips the check, and 2.0.0 makes none on macOS. With the check skipped, the process can stop with an illegal instruction, when the library loads or later, in a call. Under Added: the source value `materialized_deferred` and the reason `materialized-deferred-reader`, for a `MATERIALIZED` column that is not computed. Check that `macros` has left the server profile. An option name that the binding sets itself is a usage error. `row_positions` is a public option. A registry base with a user name or a password in it is refused, and a download token goes over plain `http` only to loopback. Under Breaking changes: the reasons `Reason::TtlExpired` and `Reason::TtlColumnExpired` are gone, because the preview never reports a later merge. A `MATERIALIZED` column that reads a clock or a generator is no longer in `computed`: its source is `materialized_deferred`. A column that is not stored no longer says it is null. With `frozen`, opening a library answers only with the build the lock pins. Under a filter, `engine_rows` and `partition_count` cover the kept rows only, and can be absent. Settings and query-parameter values are bytes, and `ch_type` is gone from the results. -->
+<!-- TODO(2.0.0): when each merges, add its line: A lock is read only with `--frozen`: a lock path alone, and `--offline` with `--lock`, are configuration errors. `CHTYPES_CPU_UNSUPPORTED`, exit status 12: the processor lacks an instruction the build needs. `CHTYPES_ALLOW_UNSUPPORTED_CPU=1` skips the check, and 2.0.0 makes none on macOS. With the check skipped, the process can stop with an illegal instruction, when the library loads or later, in a call. Under Added: the source value `materialized_deferred` and the reason `materialized-deferred-reader`, for a `MATERIALIZED` column that is not computed. Check that `macros` has left the server profile. A registry base with a user name or a password in it is refused, and a download token goes over plain `http` only to loopback. Under Breaking changes: the reasons `Reason::TtlExpired` and `Reason::TtlColumnExpired` are gone, because the preview never reports a later merge. A `MATERIALIZED` column that reads a clock or a generator is no longer in `computed`: its source is `materialized_deferred`. A column that is not stored no longer says it is null. With `frozen`, opening a library answers only with the build the lock pins. Under a filter, `engine_rows` and `partition_count` cover the kept rows only, and can be absent. -->
 
 ### Added
 
@@ -216,7 +266,8 @@ The changes since 1.1.0 that a program can notice. This SDK speaks ABI generatio
 - A filter takes settings of its own. Before, every one but `session_timezone` was declined. One it cannot honor gives every row `d`, and the result names it.
 - `Registry::fetch`: install a build and open nothing (#492). `cache_root` and `search_dirs`: where a lookup reads (#530).
 - `chtypes resolve` says which build a line resolves to on each platform (#493). `chtypes prune` removes builds that newer ones replace (#494).
-- The `Native` format can be exported, when the library's `capabilities` list it.
+- `insert_options_extra`, `schema_options_extra` and `filter_options_extra` pass an option this version has no name for, as JSON text. A key the call also sets itself is a usage error.
+- The `Native` format can be exported, when the library's `capabilities` list it. `BatchResult::row_positions` numbers its rows.
 
 ### Fixed
 

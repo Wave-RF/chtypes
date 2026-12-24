@@ -1222,18 +1222,6 @@ impl std::fmt::Display for DiscoverQueryParam {
     }
 }
 
-impl DiscoverQueryParam {
-    /// The parameter's ClickHouse type, as the description gives it; `None` for
-    /// `Unknown`.
-    pub fn ch_type(&self) -> Option<&'static str> {
-        match self {
-            DiscoverQueryParam::Database => Some("String"),
-            DiscoverQueryParam::Table => Some("String"),
-            DiscoverQueryParam::Unknown(_) => None,
-        }
-    }
-}
-
 /// Which groups a `rows` document carries: values (`cols`), transformations
 /// and defaults. Combine with `|`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

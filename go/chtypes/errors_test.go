@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/wave-rf/chtypes/go/v2/internal/abi2"
 )
@@ -36,9 +37,9 @@ func TestCallErrorClasses(t *testing.T) {
 		if _, ok := AsCallError(fmt.Errorf("wrapped: %w", err)); !ok {
 			t.Errorf("%s: AsCallError does not see through a wrap", c.status)
 		}
-		// The one lossy display form never contains invalid UTF-8.
-		if s := err.Error(); strings.ContainsRune(s, 0xfffd) == false || strings.ToValidUTF8(s, "") != s {
-			t.Errorf("%s: Error() = %q: invalid UTF-8 must be replaced for display", c.status, s)
+		// What it prints is valid UTF-8, and still shows every byte.
+		if s := err.Error(); !strings.Contains(s, `m\xff`) || !strings.Contains(s, `(column "c\x00")`) || !utf8.ValidString(s) {
+			t.Errorf("%s: Error() = %q", c.status, s)
 		}
 	}
 }

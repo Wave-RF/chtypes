@@ -20,9 +20,12 @@
  *
  * `messageBytes` and `column` are raw bytes, never assumed UTF-8. `chName` is
  * a plain string: its content is ASCII by the ABI's own promise. `message`
- * (the string every `Error` has) is the one lossy display form.
+ * (the string every `Error` has) prints text as it is. When the bytes are not
+ * all valid UTF-8, each byte that is not prints as `\xNN` and a backslash as
+ * two. Compare the bytes, not the printed text.
  */
 
+import { isUtf8 } from 'node:buffer';
 import { ArtifactCorruptError, ChtypesError, CODE_ARTIFACT_INCOMPATIBLE, FetchV1Error, type RefusalFields } from '../ocifetch/index.js';
 import { ABI_STABILITY } from './decls.gen.js';
 import { Status } from './vocab.gen.js';
@@ -52,9 +55,23 @@ export interface CallErrorFields {
   readonly reason: string;
 }
 
+/** The form a message prints bytes in; the note at the top of this file says what it is. */
+function shown(bytes: Buffer): string {
+  if (isUtf8(bytes)) return bytes.toString('utf8');
+  let out = '';
+  for (let i = 0; i < bytes.length; ) {
+    let size = 1;
+    while (size <= 4 && !isUtf8(bytes.subarray(i, i + size))) size++;
+    if (size > 4) out += `\\x${(bytes[i] as number).toString(16).padStart(2, '0')}`;
+    else out += bytes[i] === 0x5c ? '\\\\' : bytes.toString('utf8', i, i + size);
+    i += size > 4 ? 1 : size;
+  }
+  return out;
+}
+
 function renderCallMessage(label: string, f: CallErrorFields): string {
-  const msg = f.messageBytes.toString('utf8');
-  const col = f.column.length > 0 ? ` (column ${JSON.stringify(f.column.toString('utf8'))})` : '';
+  const msg = shown(f.messageBytes);
+  const col = f.column.length > 0 ? ` (column "${shown(f.column).replaceAll('"', '\\"')}")` : '';
   return f.chCode !== 0 ? `chtypes: ${label}: [${f.chCode}] ${f.chName}: ${msg}${col}` : `chtypes: ${label}: ${msg}${col}`;
 }
 
@@ -122,12 +139,12 @@ export class InternalError extends CallError {
   }
 }
 
-function binding(status: number, message: string): CallErrorFields {
-  return { status, chCode: 0, chName: '', messageBytes: Buffer.from(message, 'utf8'), column: Buffer.alloc(0), reason: '' };
+function binding(status: number, message: string | Buffer): CallErrorFields {
+  return { status, chCode: 0, chName: '', messageBytes: typeof message === 'string' ? Buffer.from(message, 'utf8') : message, column: Buffer.alloc(0), reason: '' };
 }
 
 /** A misuse the binding detects itself: it carries the invalid-argument status, ch_code 0 and an empty name and column, so a handler sees one shape whichever side caught it. */
-export function usageError(message: string): UsageError {
+export function usageError(message: string | Buffer): UsageError {
   return new UsageError(binding(Status.InvalidArgument, message));
 }
 

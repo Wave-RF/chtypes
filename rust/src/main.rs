@@ -29,13 +29,14 @@
 #[path = "ocifetch/mod.rs"]
 mod ocifetch;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use ocifetch::constants;
 use ocifetch::ensure::{self, Options, Resolved};
 use ocifetch::error::Error;
 use ocifetch::oci::VersionRequest;
+use ocifetch::printed::{one_line, printed};
 
 /// The one status this program owns: a usage error. Everything else is the
 /// fetch layer's table.
@@ -85,6 +86,35 @@ staging dev channel and trusts only its key; --lock, --frozen and --update are
 refused; CHTYPES_ARTIFACTS_URL, CHTYPES_TRUSTED_KEYS and CHTYPES_ALLOW_UNSIGNED
 are ignored (spec/abi-v2/docs.md, rule r6).
 ";
+
+/// A line on stderr, through [`printed`].
+macro_rules! say {
+    ($($arg:tt)*) => { eprintln!("{}", printed(&format!($($arg)*))) };
+}
+
+/// A line on stdout, through [`printed`].
+macro_rules! out {
+    ($($arg:tt)*) => { println!("{}", printed(&format!($($arg)*))) };
+}
+
+/// A directory alone on its line, for a script to read.
+fn print_dir(dir: &Path) {
+    println!("{}", one_line(dir));
+}
+
+/// One line of JSON. `serde_json` writes U+007F to U+009F as they are, so they
+/// are escaped here.
+fn json_line<T: serde::Serialize>(doc: &T) -> serde_json::Result<String> {
+    let mut out = String::new();
+    for c in serde_json::to_string(doc)?.chars() {
+        if c.is_control() {
+            out.push_str(&format!("\\u{:04x}", u32::from(c)));
+        } else {
+            out.push(c);
+        }
+    }
+    Ok(out)
+}
 
 /// A usage problem, reported on stderr with exit status 2.
 struct Usage(String);
@@ -200,15 +230,15 @@ fn exit_for_code(code: &str) -> u8 {
 }
 
 fn report(err: &Error) -> u8 {
-    eprintln!("chtypes: {err}");
+    say!("chtypes: {err}");
     exit_for(err)
 }
 
 fn print_resolved(resolved: &Resolved) {
     for warning in &resolved.warnings {
-        eprintln!("chtypes: warning: {warning}");
+        say!("chtypes: warning: {warning}");
     }
-    eprintln!(
+    say!(
         "chtypes: {} {} ({}){}",
         resolved.version,
         resolved.platform,
@@ -219,7 +249,7 @@ fn print_resolved(resolved: &Resolved) {
             ""
         }
     );
-    println!("{}", resolved.dir.display());
+    print_dir(&resolved.dir);
 }
 
 fn main() -> ExitCode {
@@ -234,7 +264,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     if argv.first().map(String::as_str) == Some("--version") {
-        println!("chtypes {}", env!("CARGO_PKG_VERSION"));
+        out!("chtypes {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
     let args = match parse(&argv) {
@@ -258,7 +288,7 @@ fn main() -> ExitCode {
 
 fn usage(message: &str) -> ExitCode {
     if !message.is_empty() {
-        eprintln!("chtypes: {message}");
+        say!("chtypes: {message}");
     }
     eprint!("{USAGE}");
     ExitCode::from(EXIT_USAGE)
@@ -387,7 +417,7 @@ fn cmd_verify(args: &Args) -> Result<u8, Usage> {
         let root = ocifetch::layout::cache_root(args.cache.as_deref())
             .map(|r| r.display().to_string())
             .unwrap_or_default();
-        eprintln!("chtypes: verified 0 builds under {root}");
+        say!("chtypes: verified 0 builds under {root}");
         print_notes(args);
         if ocifetch::faults::strict_mode(options(args).strict_cache) {
             return Ok(report(&Error::ArtifactMissing(format!(
@@ -404,7 +434,7 @@ fn cmd_verify(args: &Args) -> Result<u8, Usage> {
             // A build a stored revocation refuses (docs/guides/fetch-v1.md,
             // "Build-level revocation"); it is reported whatever its bytes say.
             revoked += 1;
-            eprintln!(
+            say!(
                 "REVOKED {} {} {}: {}",
                 r.version,
                 r.platform,
@@ -413,7 +443,7 @@ fn cmd_verify(args: &Args) -> Result<u8, Usage> {
             );
         } else if !r.ok {
             bad += 1;
-            eprintln!("chtypes: CORRUPT {}: {}", r.dir.display(), r.detail);
+            say!("chtypes: CORRUPT {}: {}", r.dir.display(), r.detail);
         }
     }
     // Exit 11 wins over a mismatch's: a revocation is the more specific finding.
@@ -435,7 +465,12 @@ fn cmd_list(args: &Args) -> Result<u8, Usage> {
     match ensure::list_installed(options(args)) {
         Ok(list) => {
             for r in list {
-                println!("installed {} {} {}", r.version, r.platform, r.dir.display());
+                out!(
+                    "installed {} {} {}",
+                    r.version,
+                    r.platform,
+                    one_line(&r.dir)
+                );
             }
         }
         Err(e) => return Ok(report(&e)),
@@ -447,7 +482,7 @@ fn cmd_list(args: &Args) -> Result<u8, Usage> {
     match ocifetch::tags::published_versions(&options(args)) {
         Ok(versions) => {
             for v in versions {
-                println!("published {v} support unknown");
+                out!("published {v} support unknown");
             }
             Ok(0)
         }
@@ -472,7 +507,7 @@ fn cmd_where(args: &Args) -> Result<u8, Usage> {
         return match ensure::search_dirs(&options(args)) {
             Ok(dirs) => {
                 for dir in dirs {
-                    println!("{}", dir.display());
+                    print_dir(&dir);
                 }
                 Ok(0)
             }
@@ -481,7 +516,7 @@ fn cmd_where(args: &Args) -> Result<u8, Usage> {
     }
     match ocifetch::layout::cache_root(args.cache.as_deref()) {
         Ok(root) => {
-            println!("{}", root.display());
+            print_dir(&root);
             Ok(0)
         }
         Err(e) => Ok(report(&e)),
@@ -535,7 +570,7 @@ fn cmd_resolve(args: &Args) -> Result<u8, Usage> {
         Err(e) => return Ok(report(&e)),
     };
     for warning in &warnings {
-        eprintln!("chtypes: warning: {warning}");
+        say!("chtypes: warning: {warning}");
     }
     if args.json {
         let doc: Vec<ResolutionJson<'_>> = resolutions
@@ -547,16 +582,19 @@ fn cmd_resolve(args: &Args) -> Result<u8, Usage> {
                 manifest: &r.manifest,
             })
             .collect();
-        match serde_json::to_string(&doc) {
-            Ok(line) => println!("{line}"),
+        match json_line(&doc) {
+            Ok(line) => out!("{line}"),
             Err(e) => return Ok(report(&Error::from(e))),
         }
         return Ok(0);
     }
     for r in &resolutions {
-        println!(
+        out!(
             "resolved {} {} {} {}",
-            r.version, r.platform, r.build, r.manifest
+            r.version,
+            r.platform,
+            r.build,
+            r.manifest
         );
     }
     Ok(0)
@@ -618,16 +656,16 @@ fn cmd_prune(args: &Args) -> Result<u8, Usage> {
         if !r.in_use {
             removed += 1;
         }
-        println!("{word} {} {} {}", r.version, r.platform, r.dir.display());
+        out!("{word} {} {} {}", r.version, r.platform, one_line(&r.dir));
     }
     print_notes(args);
     let root = ocifetch::layout::cache_root(args.cache.as_deref())
         .map(|r| r.display().to_string())
         .unwrap_or_default();
     if args.dry_run {
-        eprintln!("chtypes: would prune {removed} build(s) under {root}");
+        say!("chtypes: would prune {removed} build(s) under {root}");
     } else {
-        eprintln!("chtypes: pruned {removed} build(s) under {root}");
+        say!("chtypes: pruned {removed} build(s) under {root}");
     }
     Ok(0)
 }
@@ -636,6 +674,18 @@ fn cmd_prune(args: &Args) -> Result<u8, Usage> {
 /// or entry it could not read, and the 0.x hint.
 fn print_notes(args: &Args) {
     for note in ensure::missing_notes(&options(args)) {
-        eprintln!("chtypes: {note}");
+        say!("chtypes: {note}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_line_of_json_holds_no_control_character() {
+        let text: String = ('\0'..='\u{a0}').collect();
+        let line = super::json_line(&[&text]).unwrap();
+        assert!(!line.contains(char::is_control), "{line:?}");
+        let back: Vec<String> = serde_json::from_str(&line).unwrap();
+        assert_eq!(back, [text]);
     }
 }

@@ -84,7 +84,7 @@ let batch = schema.rows(Format::JsonEachRow, body, &call)?;
 
 </details>
 
-Here `run` is your own function and `profile` is the changed-settings map you read: a `map[string]string`, a `Settings` mapping, a `Record<string, string>`, or a `Vec<(String, String)>`, with string values only ([`settings.md`](settings.md#values-cross-as-strings-always)). The ENGINE clause is yours to supply when you build the statement from `columns_sql`: the discovery answer is the column list, and it does not carry the table's engine (`inferred` from the `system.columns` fields it reads).
+Here `run` is your own function and `profile` is the changed-settings map you read: a `map[string]string`, a `Settings` mapping, a `Record<string, string>`, or a `Vec<(String, RawText)>`, whose values are text or bytes, never numbers ([`settings.md`](settings.md#values-cross-as-strings-always)). The ENGINE clause is yours to supply when you build the statement from `columns_sql`: the discovery answer is the column list, and it does not carry the table's engine (`inferred` from the `system.columns` fields it reads).
 
 The settings go to **both** places on purpose: the compile profile is where a type gate binds, and the per-call map is where the row path reads everything else. [`settings.md`](settings.md) is why.
 

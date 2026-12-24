@@ -28,6 +28,7 @@ func decodeBatchReference(raw []byte, payload []byte) (BatchResult, error) {
 		Transformed:          r.transforms(m, "transformed", "$"),
 		Payload:              payload,
 		Spans:                r.rowSpans(m, "row_spans", "$"),
+		RowPositions:         r.rowPositions(m, "row_positions", "$"),
 		ExportColumns:        r.nameList(m, "export_columns", "$"),
 		ExportDeclinedReason: r.text(m, "export_declined_reason", "$"),
 		ExportDeclined:       r.bytes(m, "export_declined", "$"),
@@ -54,6 +55,10 @@ func decodeBatchReference(raw []byte, payload []byte) (BatchResult, error) {
 		res.EngineRows = make([][]EngineCell, 0, len(arr))
 		for i, row := range arr {
 			rp := fmt.Sprintf("$.engine_rows[%d]", i)
+			if row == nil {
+				r.fail(rp, "want a JSON array")
+				break
+			}
 			cells := r.array(row, rp)
 			if cells == nil && r.err == nil {
 				cells = []any{}
@@ -65,6 +70,7 @@ func decodeBatchReference(raw []byte, payload []byte) (BatchResult, error) {
 				if cm == nil {
 					break
 				}
+				r.need(cm, p, "null")
 				out = append(out, EngineCell{
 					Column: r.name(cm, "name", p),
 					Text:   r.bytes(cm, "stored", p),
@@ -98,7 +104,7 @@ func decodeBatchReference(raw []byte, payload []byte) (BatchResult, error) {
 	// The same declined-export rule as decodeBatchGeneric (the export_declined
 	// document member decides, never the buffer).
 	if res.ExportDeclined != "" {
-		res.Payload, res.Spans = nil, nil
+		res.Payload, res.Spans, res.RowPositions, res.ExportColumns = nil, nil, nil, nil
 	}
 	return res, r.err
 }

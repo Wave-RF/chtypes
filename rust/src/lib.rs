@@ -62,8 +62,8 @@
 //! * **Never treat bytes as text.** A column name, a message and a rendered
 //!   value are [`RawText`]: the bytes are authoritative and the UTF-8 view is
 //!   fallible.
-//! * **Never rewrite a setting.** Settings values are strings, and only
-//!   strings; they cross the boundary as the caller wrote them.
+//! * **Never rewrite a setting.** A settings value is text or bytes, never a
+//!   number; it crosses the boundary as the caller wrote it.
 //! * **Never insert the original body when a row carries a generated default.**
 //!   A value whose [`Value::source`] is [`Source::DefaultGenerated`] is stored
 //!   only if the caller inserts the library's own output: ask `rows` for an
@@ -133,6 +133,16 @@ mod insert_stub_tests;
 #[cfg(test)]
 #[path = "../tests/unit/member_parity.rs"]
 mod member_parity_tests;
+// The bytes a caller gives are the bytes that arrive, over the stub and the
+// shared cases: a unit test for the same reason.
+#[cfg(test)]
+#[path = "../tests/unit/byte_cases.rs"]
+mod byte_cases_tests;
+// The documents every binding's decoders answer the same way: a unit test for
+// the same reason.
+#[cfg(test)]
+#[path = "../tests/unit/decoder_cases.rs"]
+mod decoder_cases_tests;
 // `CancelToken` over the stub: a unit test because it reads the raw echo of
 // the options document a cancelable call sent.
 #[cfg(test)]
@@ -251,7 +261,6 @@ mod every_vocabulary_has_its_unknown {
         assert!(Reason::Unknown("x".into()).lossy());
         assert!(!Source::Unknown("x".into()).is_stored());
         assert_eq!(Format::Unknown(99).ch_name(), None);
-        assert_eq!(DiscoverQueryParam::Unknown("x".into()).ch_type(), None);
     }
 }
 

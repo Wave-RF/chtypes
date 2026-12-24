@@ -78,7 +78,7 @@ Where this crate and the normative spec disagree, **the spec wins**.
 
 **Bytes out are `RawText`.** The bytes are authoritative and the UTF-8 view is fallible, so a column name or a stored value is never silently repaired.
 
-**Option structs, not builders.** Every call takes an options struct with public fields and `Default` (`RowOptions { session_timezone: Some(z), ..Default::default() }`), and settings are `Vec<(String, String)>`: values are strings, and only strings.
+**Option structs, not builders.** Every call takes an options struct with public fields and `Default` (`RowOptions { session_timezone: Some(z), ..Default::default() }`), and settings are `Vec<(String, RawText)>`: a value is any bytes, given as a `&str`, a `String` or bytes (`CompileOptions::default().setting("flatten_nested", "0")`), and is never rewritten.
 
 **Cancellation is a `CancelToken` in the options, not an async API.** `row`, `rows`, `insert`, `parse_block`, `Filter::rows` and `compile_table` take `cancel: Option<CancelToken>` in their options struct. The token is `Clone + Send + Sync`; `token.cancel()` from any thread stops every call given it (or a clone of it) at the call's next check point with `Error::Canceled`, and a call made with an already-canceled token is canceled at entry, reading no byte of the body. A call that passed its last check point returns its complete answer. `Filter::eval` over a block is not cancelable. With no token nothing changes, and no extra ABI call is made.
 

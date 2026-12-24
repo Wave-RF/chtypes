@@ -563,3 +563,82 @@ fn fetch_all_offline_is_every_installed_line() {
     assert_eq!(code, untrusted, "{err}");
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// Text from outside prints with its control characters escaped, the same in
+/// all four CLIs (`tests/fixtures/cli/printed-text.json`); a directory that a
+/// script reads is always on one line.
+#[test]
+fn printed_text_holds_no_control_character() {
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/cli/printed-text.json");
+    let Ok(bytes) = std::fs::read(&fixture) else {
+        assert!(
+            std::env::var("CHTYPES_REQUIRE_FIXTURES").as_deref() != Ok("1"),
+            "CHTYPES_REQUIRE_FIXTURES=1 and {} is absent",
+            fixture.display()
+        );
+        eprintln!(
+            "SKIP: the shared cases are not in this tree ({})",
+            fixture.display()
+        );
+        return;
+    };
+    let data: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(data["schema"], "chtypes.cli.printed-text/1");
+    let cases = data["cases"].as_array().unwrap();
+    assert!(cases.len() >= 8);
+    let root = scratch("printed").display().to_string();
+    for c in cases {
+        let id = &c["id"];
+        let given = format!("{root}/{}", c["text"].as_str().unwrap());
+        let want = format!("{root}/{}", c["printed"].as_str().unwrap());
+        let (code, _, err) = run(&["verify", "--cache", &given]);
+        assert_eq!(code, 0, "{id}: {err}");
+        assert!(
+            err.contains(&format!("verified 0 builds under {want}/{DEV}\n")),
+            "{id}: {err:?}"
+        );
+        let (code, _, err) = run(&["verify", "--strict", "--cache", &given]);
+        assert_eq!(code, 1, "{id}: {err}");
+        assert!(
+            err.contains(&format!("no build is installed under {want}")),
+            "{id}: {err:?}"
+        );
+        let (code, out, _) = run(&["where", "--cache", &given]);
+        let line = c["one_line"].as_str().unwrap();
+        assert_eq!((code, out), (0, format!("{root}/{line}/{DEV}\n")), "{id}");
+    }
+    // With a build installed: fetch prints its directory, list and prune a row.
+    let mut installed = 0;
+    for c in cases {
+        let id = c["id"].as_str().unwrap();
+        if !matches!(
+            id,
+            "escape-sequence" | "line-feed-and-tab" | "line-and-paragraph-separator"
+        ) {
+            continue;
+        }
+        installed += 1;
+        let given = format!("{root}/{}", c["text"].as_str().unwrap());
+        let want = format!("{root}/{}", c["one_line"].as_str().unwrap());
+        let row = |n: u64, version: &str, build: &str| {
+            let entry = install_record(Path::new(&given), n, version, build);
+            format!("{want}{}", &entry.to_str().unwrap()[given.len()..])
+        };
+        let old = row(1, "26.7.10.3", "20260710.000000");
+        let new = row(2, "26.7.15.5", "20260715.000000");
+        let args = ["fetch", "26.7", "--offline", "--platform", "linux-arm64"];
+        let (_, out, err) = run(&[&args[..], &["--cache", &given]].concat());
+        assert_eq!(out, format!("{new}\n"), "{id}: {err}");
+        let (_, out, err) = run(&["list", "--offline", "--cache", &given]);
+        assert_eq!(out.matches('\n').count(), 2, "{id}: {out:?} {err}");
+        for line in [&old, &new] {
+            assert!(out.contains(&format!(" {line}\n")), "{id}: {out:?}");
+        }
+        let (_, out, err) = run(&["prune", "--dry-run", "--cache", &given]);
+        let want = format!("would-prune 26.7.10.3 linux-arm64 {old}\n");
+        assert_eq!(out, want, "{id}: {err}");
+    }
+    assert_eq!(installed, 3);
+    std::fs::remove_dir_all(&root).unwrap();
+}

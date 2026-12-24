@@ -1964,7 +1964,6 @@ def render_vocab_v2(model) -> str:
         "",
     ]
 
-    dqp = model.enums["discover_query_param"]
     out += _string_enum_v2(
         model,
         "discover_query_param",
@@ -1975,17 +1974,6 @@ def render_vocab_v2(model) -> str:
             "query. A parameter the description does not list is `Unknown` (rule r3)."
         ),
     )
-    out += [
-        "impl DiscoverQueryParam {",
-        "    /// The parameter's ClickHouse type, as the description gives it; `None` for",
-        "    /// `Unknown`.",
-        "    pub fn ch_type(&self) -> Option<&'static str> {",
-        "        match self {",
-    ]
-    for v in dqp.values:
-        out.append(f"            DiscoverQueryParam::{_words(v.value)} => Some({_rust_str_any(v.fields['ch_type'])}),")
-    out += ["            DiscoverQueryParam::Unknown(_) => None,", "        }", "    }", "}", ""]
-
     flags = [(c.name, c.value) for c in model.constants.values() if c.name.startswith("CHS_DOC_")]
     out += [
         "/// Which groups a `rows` document carries: values (`cols`), transformations",
