@@ -148,6 +148,55 @@ In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. 
 - A signature bundle whose DSSE envelope carries more than 4 signatures (`dsse.max_signatures`) is skipped like any other unreadable bundle, as the Go binding does. It ended the fetch with `CHTYPES_ARTIFACT_CORRUPT`, even with a valid bundle listed beside it.
 - A signature bundle whose JSON repeats a key in any object (the bundle, its DSSE envelope or a signature) is skipped like any other unreadable bundle, and the next referrer is tried, as the Go and Rust bindings do. It was read keeping the last value, so it verified when a trusted key had signed its payload. A revocation bundle that repeats a key is ignored in the same way. A repeated key in a statement a trusted key signed is still `CHTYPES_ARTIFACT_CORRUPT`.
 
+## [2.0.0]
+
+Everything that changed since 1.1.0. This SDK speaks ABI generation 2 and loads only libraries built for it. [The migration guide](../docs/guides/migrating-from-1.x.md) shows each breaking change with the code before and after.
+
+### Breaking changes
+
+- Libraries, the cache and the lock are 2.0's own. Fetch each line again and write `chtypes.lock` again. 1.x and 2.0 can share a machine ([how](../docs/guides/migrating-from-1.x.md#the-package-the-library-and-the-lock)).
+- `Schema.rows` returns no per-value documents unless you ask: the default was all of them. Pass `doc_flags=DocFlags.ALL` ([how](../docs/guides/migrating-from-1.x.md#rows-returns-no-per-value-documents-unless-you-ask)).
+- `BatchResult.spans` holds `None` for a row that was not exported (a skipped row, or one a filter cut). It held a `Span` of offset 0 and length 0. Reading `.off` from every entry raises `AttributeError` ([how](../docs/guides/migrating-from-1.x.md#a-row-that-was-not-exported-has-no-span)).
+- The settings a table was compiled with reach only the reading of an INSERT's body. Its expressions and limits take their settings from the call, the server profile or `setup`, as on a server (#632, [how](../docs/guides/migrating-from-1.x.md#a-tables-settings-no-longer-reach-the-inserts-expressions)).
+- Over a body the server would refuse, `FilterResult.outcome` is the refusal and every verdict is `d`. It was `ok`, with a verdict for each good row ([how](../docs/guides/migrating-from-1.x.md#a-filter-gives-no-verdict-over-a-body-the-server-would-refuse)).
+- `compile_filter` is an `UnsupportedError` when the table's settings, the server profile or the `setup` defaults carry a setting that a filter does not honor, `final` for example. The setting was ignored. `SchemaDescription.filter_declined_settings` lists them (#588, [how](../docs/guides/migrating-from-1.x.md#more-is-declined-when-you-compile)).
+- A table whose expression needs a server, such as a `DEFAULT` that calls `dictGet`, is declined when it is compiled.
+- `RowResult.unsupported_settings` → removed: `BatchResult` and `FilterResult` have the list, and the row has a `reason` ([how](../docs/guides/migrating-from-1.x.md#a-row-result-has-no-list-of-unsupported-settings)).
+- The setting `chtypes_default_eval_wall_nanos` → `chtypes_default_eval_cpu_nanos`, which counts CPU time. The old name is refused ([how](../docs/guides/migrating-from-1.x.md#the-default-time-budget-has-a-new-name)).
+- A registry that answers `410 Gone` is `CHTYPES_SOURCE_RETIRED` (`SourceRetiredError`, exit status 10), never retried. It was `CHTYPES_SOURCE_UNREACHABLE` (#571).
+- A build withdrawn by a signed notice is refused with `CHTYPES_ARTIFACT_REVOKED` (`ArtifactRevokedError`, exit status 11), also when it is installed or pinned. So `--frozen` makes one request; `--frozen --offline` makes none (#625).
+- `chtypes list` prints the published lines only, not every version (#613). `chtypes resolve <line>` prints the version.
+- `FetchOptions(trusted_keys=(TrustedKey(keyid, public_key),))` → `FetchOptions(trusted_keys=("<64 hex digits>",))`, and `TrustedKey` is gone: the key id is derived (#500).
+- `SourceUnreachableError.retryable` and `.retry_after` → removed: the fetch has used its retries when it raises (#500).
+- `chtypes.errors.misuse` and `chtypes.errors.internal` → removed: catch `UsageError` and `InternalError` (#499).
+- The result classes have new fields. Code that builds one by hand, in a test for example, must name every field.
+
+### Added
+
+- `Schema.insert` and `InsertResult`: one whole INSERT, run block by block as a server runs it, with its output and no per-row documents.
+- `Library.new_server`, `ServerProfile` and the `server=` option of `compile_table`: a server's time zone, settings and macros, given once (#419).
+- `CancelToken`, and `cancel=` on `row`, `rows`, `insert`, `parse_block`, `Filter.rows` and `compile_table`. A canceled call raises `CallCanceledError`.
+- `memory_limit_bytes=`: a memory bound for one call.
+- `insertable_columns=`, `column_defaults=`, `verdict_basis=` and `defer_defaults=`: what the client may insert, values for omitted columns, which values a verdict reads, and who evaluates the defaults.
+- `CallError.reason`, and `reason`, `refused_at` and `refused_row` on the results: a fixed id for every decline, and where it happened (an insert result has no refused row; its message names it). A declined row, batch or verdict has the code `CODE_DECLINED` (-2).
+- `Value.null_input`, `Value.poison` and `Value.dup_dropped`.
+- A filter takes settings of its own. Before, every one but `session_timezone` was declined. One it cannot honor gives every row `d`, and the result names it.
+- A `str` that holds undecodable bytes (`surrogateescape`) is accepted as a settings value or a query-parameter value.
+- `Registry.fetch`: install a build and open nothing (#492). `cache_root` and `search_dirs`: where a lookup reads (#530).
+- `chtypes resolve` says which build a line resolves to on each platform (#493). `chtypes prune` removes builds that newer ones replace (#494).
+- The `Native` format can be exported, when the library's `capabilities` list it.
+
+### Fixed
+
+- A response cut off part way is retried and then reported as unreachable, never as corrupt (#641, #644).
+- An offline lookup no longer reads every cached blob (#690).
+- Opening one line does not wait for another line's fetch (#491).
+- An export that was declined has `payload` `None`, as documented. It was `b''`.
+- A handle is freed at most once, even when a signal arrives as its free returns.
+- A pre-seeded cache entry is checked against its manifest before it is unpacked.
+- Concurrent installs of one build no longer add one manifest to `index.json` twice (#487).
+- A signature referrer that is not a readable bundle is skipped, and the next one is tried. It ended the fetch.
+
 ## [1.1.0] — 2026-10-06
 
 ### Added

@@ -158,6 +158,57 @@ In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. 
 - `curve25519-dalek` is bumped from 5.0.0 to 5.1.0 in `Cargo.lock`, past RUSTSEC-2026-0620 (an arithmetic bug in its AVX-512 backend's scalar multiplication). It reaches the binding through `ed25519-dalek`, which verifies the signed statements before a build is installed. The lockfile covers this repository's own builds and the `chtypes` CLI installed with `cargo install --locked`; a crate that depends on `chtypes` resolves its own copy, and `cargo update -p curve25519-dalek` moves it past the advisory. The binding's own code is unchanged.
 - `ureq` is bumped from 3.5.2 to 3.6.0 in `Cargo.lock`, with `rustls` 0.23.49, and `serde`, `serde_core` and `serde_derive` from 1.0.229, which was yanked, to 1.0.230. ureq 3.6.0 makes AWS-LC, through `aws-lc-rs`, rustls's crypto provider in place of ring, so the fetch client offers hybrid post-quantum key exchange by default: it negotiates X25519MLKEM768 with a server that supports it, where ureq 3.5.2 negotiated X25519. Building the crate now compiles AWS-LC, which needs a C/C++ compiler, as ring did; CMake, Go and bindgen are not needed. On Windows x86 and x86-64, NASM is needed too; on x86-64, setting `AWS_LC_SYS_PREBUILT_NASM=1` uses prebuilt objects instead. The crate now requires ureq 3.6.0 or later (`version = "3.6"` in `Cargo.toml`, features unchanged), so a crate that depends on `chtypes` gets the same provider in its own build, not only builds made from this repository's lockfile. The binding's own code is unchanged.
 
+## [2.0.0]
+
+Everything that changed since 1.1.0. This SDK speaks ABI generation 2 and loads only libraries built for it. [The migration guide](../docs/guides/migrating-from-1.x.md) shows each breaking change with the code before and after.
+
+### Breaking changes
+
+- Libraries, the cache and the lock are 2.0's own. Fetch each line again and write `chtypes.lock` again. 1.x and 2.0 can share a machine ([how](../docs/guides/migrating-from-1.x.md#the-package-the-library-and-the-lock)).
+- `Schema::rows` returns no per-value documents unless you ask: the default was all of them. Pass `doc_flags: Some(DocFlags::ALL)` ([how](../docs/guides/migrating-from-1.x.md#rows-returns-no-per-value-documents-unless-you-ask)).
+- `BatchResult::spans` is `Option<Vec<Option<Span>>>`, with `None` for a row that was not exported (a skipped row, or one a filter cut). It held a `Span` of offset 0 and length 0 ([how](../docs/guides/migrating-from-1.x.md#a-row-that-was-not-exported-has-no-span)).
+- The settings a table was compiled with reach only the reading of an INSERT's body. Its expressions and limits take their settings from the call, the server profile or `setup`, as on a server (#632, [how](../docs/guides/migrating-from-1.x.md#a-tables-settings-no-longer-reach-the-inserts-expressions)).
+- Over a body the server would refuse, `FilterResult::outcome` is the refusal and every verdict is `d`. It was `ok`, with a verdict for each good row ([how](../docs/guides/migrating-from-1.x.md#a-filter-gives-no-verdict-over-a-body-the-server-would-refuse)).
+- `compile_filter` is an `Error::Unsupported` when the table's settings, the server profile or the `setup` defaults carry a setting that a filter does not honor, `final` for example. The setting was ignored. `SchemaDescription::filter_declined_settings` lists them (#588, [how](../docs/guides/migrating-from-1.x.md#more-is-declined-when-you-compile)).
+- A table whose expression needs a server, such as a `DEFAULT` that calls `dictGet`, is declined when it is compiled.
+- `RowResult::unsupported_settings` → removed: `BatchResult` and `FilterResult` have the list, and the row has a `reason` ([how](../docs/guides/migrating-from-1.x.md#a-row-result-has-no-list-of-unsupported-settings)).
+- The setting `chtypes_default_eval_wall_nanos` → `chtypes_default_eval_cpu_nanos`, which counts CPU time. The old name is refused ([how](../docs/guides/migrating-from-1.x.md#the-default-time-budget-has-a-new-name)).
+- A registry that answers `410 Gone` is `CHTYPES_SOURCE_RETIRED` (`Error::SourceRetired`, exit status 10), never retried. It was `CHTYPES_SOURCE_UNREACHABLE` (#571).
+- A build withdrawn by a signed notice is refused with `CHTYPES_ARTIFACT_REVOKED` (`Error::ArtifactRevoked`, exit status 11), also when it is installed or pinned. So `--frozen` makes one request; `--frozen --offline` makes none (#625).
+- `chtypes list` prints the published lines only, not every version (#613). `chtypes resolve <line>` prints the version.
+- `Value::source` is a `Source` and `Transform::reason` is a `Reason`. Both were `String`: match on the enum, or use `.as_str()`.
+- `reason::is_lossy(r)` → `reason::lossy(r)` (#500).
+- `Refusal::detail` → `Refusal::got`, and `Refusal` is `#[non_exhaustive]` (#500).
+- `FetchOptions::platform` → removed: a registry opens libraries for its own machine (#500).
+- The option structs have new fields: end a literal with `..Default::default()`.
+
+### Added
+
+- `Schema::insert` and `InsertResult`: one whole INSERT, run block by block as a server runs it, with its output and no per-row documents.
+- `Library::new_server`, `ServerProfile` and the `server` field of `CompileOptions`: a server's time zone, settings and macros, given once (#419).
+- `CancelToken`, and the `cancel` field of the option structs of `row`, `rows`, `insert`, `parse_block`, a filter's `rows` and `compile_table`. A canceled call is `Error::Canceled`.
+- `memory_limit_bytes`: a memory bound for one call.
+- `insertable_columns`, `column_defaults`, `verdict_basis` and `defer_defaults`: what the client may insert, values for omitted columns, which values a verdict reads, and who evaluates the defaults.
+- `CallError::reason`, and `reason`, `refused_at` and `refused_row` on the results: a fixed id for every decline, and where it happened (an insert result has no refused row; its message names it). A declined row, batch or verdict has the code `CODE_DECLINED` (-2).
+- `Value::null_input`, `Value::poison` and `Value::dup_dropped`.
+- A filter takes settings of its own. Before, every one but `session_timezone` was declined. One it cannot honor gives every row `d`, and the result names it.
+- `Registry::fetch`: install a build and open nothing (#492). `cache_root` and `search_dirs`: where a lookup reads (#530).
+- `chtypes resolve` says which build a line resolves to on each platform (#493). `chtypes prune` removes builds that newer ones replace (#494).
+- The `Native` format can be exported, when the library's `capabilities` list it.
+
+### Fixed
+
+- A response cut off part way is retried and then reported as unreachable, never as corrupt (#641, #644).
+- An offline lookup no longer reads every cached blob (#690).
+- Opening one line does not wait for another line's fetch (#491).
+- An export that was declined has `payload` `None`, as documented. It was empty.
+- A library the loader refuses is never unloaded. Unloading one could crash the process.
+- A signature referrer that is not a readable bundle is skipped, and the next one is tried. It ended the fetch.
+
+### Security
+
+- `serde_json` is at 1.0.157, past RUSTSEC-2026-0649 and RUSTSEC-2026-0650; `curve25519-dalek` is at 5.1.0, past RUSTSEC-2026-0620.
+
 ## [1.1.0] — 2026-10-06
 
 ### Added

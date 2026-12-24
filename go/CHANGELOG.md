@@ -152,6 +152,56 @@ In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. 
 
 - `github.com/klauspost/compress` is bumped from v1.20.1 to v1.20.3, past GO-2026-6865 (a panic on two-block frames), which govulncheck reports as reachable through the decoder's pooled buffers. The binding's own code is unchanged.
 
+## [2.0.0]
+
+Everything that changed since 1.1.0. This SDK speaks ABI generation 2 and loads only libraries built for it. [The migration guide](../docs/guides/migrating-from-1.x.md) shows each breaking change with the code before and after.
+
+### Breaking changes
+
+- The module path is `github.com/wave-rf/chtypes/go/v2`. Import `github.com/wave-rf/chtypes/go/v2/chtypes`; the command is `github.com/wave-rf/chtypes/go/v2/cmd/chtypes`.
+- Libraries, the cache and the lock are 2.0's own. Fetch each line again and write `chtypes.lock` again. 1.x and 2.0 can share a machine ([how](../docs/guides/migrating-from-1.x.md#the-package-the-library-and-the-lock)).
+- `(*Schema).Rows` returns no per-value documents unless you ask: the default was all of them. Pass `WithDocFlags(DocAll)` ([how](../docs/guides/migrating-from-1.x.md#rows-returns-no-per-value-documents-unless-you-ask)).
+- `BatchResult.Spans` is `[]*Span`, and the entry of a row that was not exported is nil (a skipped row, or one a filter cut). It was `[]Span` with an entry of offset 0 and length 0. **This compiles without a change and panics on a nil entry** ([how](../docs/guides/migrating-from-1.x.md#a-row-that-was-not-exported-has-no-span)).
+- The settings a table was compiled with reach only the reading of an INSERT's body. Its expressions and limits take their settings from the call, the server profile or `setup`, as on a server (#632, [how](../docs/guides/migrating-from-1.x.md#a-tables-settings-no-longer-reach-the-inserts-expressions)).
+- Over a body the server would refuse, `FilterResult.Outcome` is the refusal and every verdict is `d`. It was `ok`, with a verdict for each good row ([how](../docs/guides/migrating-from-1.x.md#a-filter-gives-no-verdict-over-a-body-the-server-would-refuse)).
+- `CompileFilter` is an `*UnsupportedError` when the table's settings, the server profile or the `setup` defaults carry a setting that a filter does not honor, `final` for example. The setting was ignored. `SchemaDescription.FilterDeclinedSettings` lists them (#588, [how](../docs/guides/migrating-from-1.x.md#more-is-declined-when-you-compile)).
+- A table whose expression needs a server, such as a `DEFAULT` that calls `dictGet`, is declined when it is compiled.
+- `RowResult.UnsupportedSettings` → removed: `BatchResult` and `FilterResult` have the list, and the row has a `Reason` ([how](../docs/guides/migrating-from-1.x.md#a-row-result-has-no-list-of-unsupported-settings)).
+- The setting `chtypes_default_eval_wall_nanos` → `chtypes_default_eval_cpu_nanos`, which counts CPU time. The old name is refused ([how](../docs/guides/migrating-from-1.x.md#the-default-time-budget-has-a-new-name)).
+- A registry that answers `410 Gone` is `CHTYPES_SOURCE_RETIRED` (`ErrSourceRetired`, exit status 10), never retried. It was `CHTYPES_SOURCE_UNREACHABLE` (#571).
+- A build withdrawn by a signed notice is refused with `CHTYPES_ARTIFACT_REVOKED` (`ErrArtifactRevoked`, exit status 11), also when it is installed or pinned. So `--frozen` makes one request; `--frozen --offline` makes none (#625).
+- `ArtifactError.Msg` → `err.Error()`; `ArtifactError.Err` → `errors.Unwrap(err)`, `errors.Is` or `errors.As`; `ArtifactError.Request`, `.Platform` and `.Source` → the message, which names all three (#500).
+- `ErrorCode.ExitCode()` and `.Sentinel()` → `errors.Is` with the `Err…` values (#500).
+- `FetchOptions.ConnectTimeout` and `.IdleReadTimeout` → removed: 30 s to connect and 60 s without data, as in the other bindings (#500).
+- `Format.CHName()` → `Format.ChName()` (#500).
+- `WithRowFilter` returns a `RowFilterOption`, which `Rows` and `Insert` both take. Only code that names its type is affected.
+
+### Added
+
+- `(*Schema).Insert` and `InsertResult`: one whole INSERT, run block by block as a server runs it, with its output and no per-row documents.
+- `(*Library).NewServer`, `ServerProfile` and the compile option `OnServer`: a server's time zone, settings and macros, given once (#419).
+- Every call that can run long has a variant that takes a `context.Context`: `RowContext`, `RowsContext`, `InsertContext`, `ParseBlockContext`, `(*Filter).RowsContext` and `CompileTableContext`. A canceled call returns a `*CanceledError`, and `errors.Is(err, context.Canceled)` holds.
+- `WithMemoryLimit`: a memory bound for one call.
+- `WithInsertableColumns`, `WithColumnDefaults`, `WithVerdictBasis` and `WithDeferDefaults`: what the client may insert, values for omitted columns, which values a verdict reads, and who evaluates the defaults.
+- `CallError.Reason`, and `Reason`, `RefusedAt` and `RefusedRow` on the results: a fixed id for every decline, and where it happened (an insert result has no refused row; its message names it). A declined row, batch or verdict has the code `CodeDeclined` (-2).
+- `Value.NullInput`, `Value.Poison` and `Value.DupDropped`.
+- A filter takes settings of its own. Before, every one but `session_timezone` was declined. One it cannot honor gives every row `d`, and the result names it.
+- A Go string that is not valid UTF-8 is accepted as a settings value or a query-parameter value.
+- `(*Registry).Fetch`: install a build and open nothing (#492). `CacheRoot` and `SearchDirs`: where a lookup reads (#530).
+- `chtypes resolve` says which build a line resolves to on each platform (#493). `chtypes prune` removes builds that newer ones replace (#494).
+- The `Native` format can be exported, when the library's `capabilities` list it.
+
+### Fixed
+
+- An offline lookup no longer reads every cached blob (#690).
+- Opening one line does not wait for another line's fetch (#491).
+- An export that was declined has a nil `Payload`, as documented. It was empty and not nil.
+- A signature referrer of another media type is skipped, and the next one is tried.
+
+### Security
+
+- `github.com/klauspost/compress` is at v1.20.3, past GO-2026-6865 (a panic on some compressed input).
+
 ## [1.1.0] — 2026-10-06
 
 ### Added
