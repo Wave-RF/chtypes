@@ -310,11 +310,13 @@ The decline catalog (`spec/abi-v2/declines/declines.json`) gives two reasons, an
 
 **Over-accept, in build `20261109.134249`, through `chs_preview_insert` only.** A column the body omits gets its `DEFAULT`. When that default is a value the library computes itself (checked: `now()`, `now64()`, `today()`, `rand()` and `generateUUIDv4()`), the library computes its own value, and the server computes a different one when the row is really inserted. A filter that reads such a column therefore has no answer for that row. The specification says such a row is `d` (`drawn-value`) and is withheld, never output. In this build, `chs_preview_insert` judges the row by the library's own value and can output it. Other defaults the library computes itself, rather than reading them from the body, were not checked; treat them the same way. <!-- no-way-round: the ways round are below -->
 
-|                                    | a filter that reads an omitted, server-filled column  |
-| ---------------------------------- | ----------------------------------------------------- |
-| this library, `chs_preview_insert` | outputs the row                                       |
-| this library, `chs_preview_batch`  | answers the row `d` (`drawn-value`)                   |
-| a real server                      | evaluates the filter on its own value for that column |
+|                                    | a filter that reads an omitted, server-filled column                                   |
+| ---------------------------------- | -------------------------------------------------------------------------------------- |
+| this library, `chs_preview_insert` | outputs the row                                                                        |
+| this library, `chs_preview_batch`  | answers the row `d` (`drawn-value`)                                                    |
+| a real server                      | evaluates the filter on its own value for that column, in a `SELECT` on the stored row |
+
+The `WHERE` of an `INSERT INTO t SELECT * FROM input(…)` answers differently again: `input()` does not compute the `DEFAULT`, so that `WHERE` reads the type's default. <!-- cases: drawn-value -->
 
 **Measured**: by the artifact producer, against the library build `20261109.134249` on all four lines of this build (`26.3`, `26.8`, `26.9`, `26.10`), linux-amd64, through `chs_preview_insert` and `chs_preview_batch`, against the line's server. Fixed in the code the next build is made from; that build's notes will say so.
 
