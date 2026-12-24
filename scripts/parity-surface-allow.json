@@ -406,9 +406,6 @@
       "binding": "ts",
       "kind": "extra",
       "names": [
-        "VerdictBasis",
-        "VerdictBasis.Input",
-        "VerdictBasis.Export",
         "DeferDefaults",
         "DeferDefaults.None",
         "DeferDefaults.Server",
@@ -420,7 +417,7 @@
         "ColumnDefault.value",
         "SettingValue"
       ],
-      "reason": "§2's options-documents table names the three option fields that take a closed set (verdictBasis, deferDefaults, paramEncoding) and the column_defaults entry, and Go gives each set a named type (VerdictBasis, DeferDefaults, ParamEncoding, ColumnDefault), which the doc's TypeScript column does not spell. TypeScript spells the three sets as const objects with a type of the same name (the language's idiom for a vocabulary, as Format is), ColumnDefault as the interface of an entry, and SettingValue as the type of one settings or query-parameter value (a string, or the bytes of a value that is not UTF-8, which is sent in the {\"b64\": ...} object form). The ABI v2 dev surface document lands with the other dev bindings (public issue #511), and this entry goes with it.",
+      "reason": "§2's options-documents table names the two option fields that take a closed set (deferDefaults, paramEncoding) and the column_defaults entry, and Go gives each set a named type (DeferDefaults, ParamEncoding, ColumnDefault), which the doc's TypeScript column does not spell. TypeScript spells the two sets as const objects with a type of the same name (the language's idiom for a vocabulary, as Format is), ColumnDefault as the interface of an entry, and SettingValue as the type of one settings or query-parameter value (a string, or the bytes of a value that is not UTF-8, which is sent in the {\"b64\": ...} object form). The ABI v2 dev surface document lands with the other dev bindings (public issue #511), and this entry goes with it.",
       "issue": 511
     },
     {
@@ -509,9 +506,6 @@
       "binding": "rust",
       "kind": "extra",
       "names": [
-        "VerdictBasis.Input",
-        "VerdictBasis.Export",
-        "VerdictBasis.as_str",
         "DeferDefaults.None",
         "DeferDefaults.Server",
         "DeferDefaults.as_str",
@@ -521,7 +515,7 @@
         "ColumnDefault.name",
         "ColumnDefault.value"
       ],
-      "reason": "\u00a72, the call options: the options documents' hand-written value types (spec batch 2, ABI v2). The doc names VerdictBasis, DeferDefaults, ParamEncoding and ColumnDefault in the Rust option fields' types and gives Go's members (VerdictBasisInput, DeferDefaultsNone, ParamEncodingEscaped, ColumnDefault{Name, Value}) in its Go column; Rust spells each as the enum variant or struct field of the same word, and as_str is the wire spelling the options document is built from (the same fact the generated vocabularies' as_str gives)."
+      "reason": "\u00a72, the call options: the options documents' hand-written value types (spec batch 2, ABI v2). The doc names DeferDefaults, ParamEncoding and ColumnDefault in the Rust option fields' types and gives Go's members (DeferDefaultsNone, ParamEncodingEscaped, ColumnDefault{Name, Value}) in its Go column; Rust spells each as the enum variant or struct field of the same word, and as_str is the wire spelling the options document is built from (the same fact the generated vocabularies' as_str gives)."
     },
     {
       "binding": "rust",
@@ -576,22 +570,18 @@
       "names": [
         "Schema.row(insertable_columns=)",
         "Schema.row(column_defaults=)",
-        "Schema.row(verdict_basis=)",
         "Schema.row(defer_defaults=)",
         "Schema.row(insert_options_extra=)",
         "Schema.rows(insertable_columns=)",
         "Schema.rows(column_defaults=)",
-        "Schema.rows(verdict_basis=)",
         "Schema.rows(defer_defaults=)",
         "Schema.rows(insert_options_extra=)",
         "Schema.parse_block(insertable_columns=)",
         "Schema.parse_block(column_defaults=)",
-        "Schema.parse_block(verdict_basis=)",
         "Schema.parse_block(defer_defaults=)",
         "Schema.parse_block(insert_options_extra=)",
         "Filter.rows(insertable_columns=)",
         "Filter.rows(column_defaults=)",
-        "Filter.rows(verdict_basis=)",
         "Filter.rows(defer_defaults=)",
         "Filter.rows(insert_options_extra=)",
         "Filter.rows(columns=)",
@@ -610,9 +600,6 @@
         "ColumnDefault",
         "ColumnDefault.name",
         "ColumnDefault.value",
-        "VerdictBasis",
-        "VerdictBasis.INPUT",
-        "VerdictBasis.EXPORT",
         "DeferDefaults",
         "DeferDefaults.NONE",
         "DeferDefaults.SERVER",
@@ -620,7 +607,7 @@
         "ParamEncoding.ESCAPED",
         "ParamEncoding.RAW"
       ],
-      "reason": "The option value types of ABI v2's options documents (bindings-v1.md §2): the hand-written enums VerdictBasis, DeferDefaults and ParamEncoding (Go's VerdictBasis, DeferDefaults and ParamEncoding, spelled as StrEnum members) and the ColumnDefault record of a column_defaults entry. The call options table names the values (`WithVerdictBasis(VerdictBasis)`) and not the Python types; the v2 surface document lands with the other dev bindings (public issue #511), and this entry goes with it.",
+      "reason": "The option value types of ABI v2's options documents (bindings-v1.md §2): the hand-written enums DeferDefaults and ParamEncoding (Go's DeferDefaults and ParamEncoding, spelled as StrEnum members) and the ColumnDefault record of a column_defaults entry. The call options table names the values (`WithDeferDefaults(DeferDefaults)`) and not the Python types; the v2 surface document lands with the other dev bindings (public issue #511), and this entry goes with it.",
       "issue": 511
     }
   ]
