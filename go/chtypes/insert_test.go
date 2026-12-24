@@ -298,7 +298,7 @@ func TestDecodeInsertResultRowsUndecidedReasons(t *testing.T) {
 	}
 }
 
-// An e row, one the INSERT's WHERE threw on, fails the call at refused_at
+// An e row, one the filter threw on, fails the call at refused_at
 // where: it decodes to RefusedAtWhere, a listed site, and a site nobody lists
 // yet still decodes as the vocabulary's unknown(n), kept verbatim.
 func TestDecodeInsertResultWhereSite(t *testing.T) {

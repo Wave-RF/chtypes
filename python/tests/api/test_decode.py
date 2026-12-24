@@ -466,7 +466,7 @@ def _where_refusal(site: str) -> bytes:
 
 
 def test_an_insert_whose_where_threw_is_refused_at_where() -> None:
-    # An e row, one the INSERT's WHERE threw on, fails the call at `where`: a listed
+    # An e row, one the filter threw on, fails the call at `where`: a listed
     # site, never `row`, and a site nobody lists yet still decodes as unknown(n).
     res = decode_insert_result(_where_refusal("where"), None)
     assert res.refused_at is RefusalSite.WHERE and res.refused_at.known

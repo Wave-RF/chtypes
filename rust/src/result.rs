@@ -290,7 +290,7 @@ pub struct InsertResult {
     pub reason: Option<String>,
     /// Where a refusal or decline sits (`refused_at`), present whenever the
     /// outcome is not accepted. The document has no `refused_row`. An `e` row,
-    /// one the INSERT's WHERE threw on, fails the call at
+    /// one the filter threw on, fails the call at
     /// [`RefusalSite::Where`], a site no other result carries: the code alone
     /// cannot tell it from a parse error.
     pub refused_at: Option<RefusalSite>,

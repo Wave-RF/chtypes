@@ -1516,7 +1516,7 @@ mod tests {
         );
     }
 
-    /// An `e` row, one the INSERT's WHERE threw on, fails the call at `where`:
+    /// An `e` row, one the filter threw on, fails the call at `where`:
     /// a listed site, never `row`; a site nobody lists yet is still `Unknown`.
     #[test]
     fn an_insert_whose_where_threw_is_refused_at_where() {

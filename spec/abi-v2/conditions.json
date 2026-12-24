@@ -1,0 +1,434 @@
+{
+  "conditions": {
+    "declined": {
+      "iff": [
+        {
+          "member": "code",
+          "in": [
+            -2
+          ]
+        }
+      ],
+      "text": "`code` is `CHS_CODE_DECLINED`",
+      "rule": "doc.reason_iff_declined"
+    },
+    "verdict_declined": {
+      "iff": [
+        {
+          "member": "verdict_code",
+          "in": [
+            -2
+          ]
+        }
+      ],
+      "text": "`verdict_code` is `CHS_CODE_DECLINED`",
+      "rule": "doc.reason_iff_declined"
+    },
+    "refused": {
+      "iff": [
+        {
+          "member": "outcome",
+          "in": [
+            "rejected",
+            "unsupported"
+          ]
+        }
+      ],
+      "text": "`outcome` is `rejected` or `unsupported`",
+      "rule": "doc.refused_at_iff_refused"
+    },
+    "refused_at_row": {
+      "iff": [
+        {
+          "member": "refused_at",
+          "in": [
+            "row"
+          ]
+        }
+      ],
+      "text": "`refused_at` is `row`",
+      "rule": "doc.refused_at_iff_refused"
+    },
+    "batch_filter": {
+      "call": "filter",
+      "text": "the call carries a filter",
+      "rule": "batch.verdict_iff_filter"
+    },
+    "insert_filter": {
+      "call": "filter",
+      "text": "the call carries a filter",
+      "rule": "insert.counts_iff_filter"
+    },
+    "row_verdict": {
+      "iff": [
+        {
+          "document_has": [
+            "rows_passed"
+          ]
+        }
+      ],
+      "text": "the batch has `rows_passed`: the call carries a filter",
+      "rule": "batch.verdict_iff_filter"
+    },
+    "counted": {
+      "iff": [
+        {
+          "document_has": [
+            "rows_passed"
+          ]
+        }
+      ],
+      "text": "the document has `rows_passed`: the call carries a filter"
+    },
+    "spans": {
+      "call": "export_format",
+      "text": "the call asks for a `JSONCompactEachRow` export and the export runs",
+      "rule": "batch.export_members_xor"
+    },
+    "positions": {
+      "call": "export_format",
+      "text": "the call asks for a `Native` export and the export runs",
+      "rule": "batch.export_members_xor"
+    },
+    "no_export": {
+      "call": "export_format",
+      "text": "the call asks for an export and none is made",
+      "rule": "batch.export_members_xor"
+    },
+    "export_declined": {
+      "iff": [
+        {
+          "document_has": [
+            "export_declined"
+          ]
+        }
+      ],
+      "text": "the batch has `export_declined`",
+      "rule": "batch.export_members_xor"
+    },
+    "row_map": {
+      "iff": [
+        {
+          "document_has": [
+            "row_spans",
+            "row_positions"
+          ]
+        }
+      ],
+      "text": "the batch has `row_spans` or `row_positions`",
+      "rule": "batch.export_members_xor"
+    },
+    "row_not_exported": {
+      "call": "rows",
+      "text": "the row at that index is not exported",
+      "rule": "export.truth_table.position_iff_exported"
+    },
+    "output": {
+      "only_if": [
+        {
+          "member": "outcome",
+          "in": [
+            "accepted"
+          ]
+        }
+      ],
+      "text": "`outcome` is `accepted` and the call asks for an output, and always then",
+      "rule": "insert.export_members_xor"
+    },
+    "partitions_counted": {
+      "call": "schema",
+      "text": "the schema has a partition key and the library counted the partitions of the rows the call keeps",
+      "rule": "batch.partition_count_iff_counted"
+    },
+    "insert_partitions": {
+      "call": "schema",
+      "text": "the batch document of the same call has it",
+      "rule": "insert.partition_count_zero_on_rejected"
+    },
+    "engine": {
+      "only_if": [
+        {
+          "member": "outcome",
+          "in": [
+            "accepted",
+            "accepted_poisoned"
+          ]
+        }
+      ],
+      "text": "the batch is accepted with no undecided row and stores a row, and the table has a merging engine or a TTL",
+      "rule": "batch.engine_rows_are_kept_rows"
+    },
+    "doc_computed": {
+      "call": "doc_flags",
+      "text": "the call asks for the computed values (`CHS_DOC_DEFAULTS`; `chs_preview_row` always does) and the row was read"
+    },
+    "kept_partition": {
+      "only_if": [
+        {
+          "member": "outcome",
+          "in": [
+            "accepted",
+            "accepted_poisoned"
+          ]
+        }
+      ],
+      "text": "the schema has a partition key and the call keeps the row"
+    },
+    "kept_partition_filtered": {
+      "only_if": [
+        {
+          "member": "outcome",
+          "in": [
+            "accepted",
+            "accepted_poisoned"
+          ]
+        },
+        {
+          "member": "verdict",
+          "in": [
+            "t"
+          ],
+          "or_absent": true
+        }
+      ],
+      "text": "the schema has a partition key and the call keeps the row: with a filter, a `t` row",
+      "rule": "row.partition_id_on_kept_rows"
+    },
+    "stored": {
+      "iff": [
+        {
+          "member": "is_stored",
+          "in": [
+            true
+          ]
+        }
+      ],
+      "text": "`is_stored` is true",
+      "rule": "row.not_stored_has_no_value"
+    },
+    "stored_string": {
+      "only_if": [
+        {
+          "member": "is_stored",
+          "in": [
+            true
+          ]
+        },
+        {
+          "member": "null",
+          "in": [
+            false
+          ]
+        }
+      ],
+      "text": "the value is a String or FixedString, and stored, and not NULL"
+    },
+    "string": {
+      "call": "schema",
+      "text": "the value is a String or FixedString, and not NULL"
+    },
+    "wire": {
+      "call": "format",
+      "text": "the format has a wire text of its own"
+    },
+    "unclassified": {
+      "call": "schema",
+      "text": "the reference type could not be classified"
+    },
+    "on_server": {
+      "call": "schema",
+      "text": "the schema was created on a server"
+    },
+    "on_replicated": {
+      "call": "schema",
+      "text": "the schema was created on a server and its engine is a Replicated one"
+    },
+    "not_create": {
+      "call": "schema",
+      "text": "the schema was compiled in a posture other than `create`"
+    },
+    "expression": {
+      "iff": [
+        {
+          "member": "default_kind",
+          "not_in": [
+            ""
+          ]
+        }
+      ],
+      "text": "`default_kind` is not empty",
+      "rule": "schema_description.default_support_iff_expression"
+    },
+    "not_evaluated": {
+      "iff": [
+        {
+          "member": "default_support",
+          "in": [
+            "deferred",
+            "declined"
+          ]
+        }
+      ],
+      "text": "`default_support` is `deferred` or `declined`",
+      "rule": "schema_description.default_support_reason_iff_not_evaluated"
+    },
+    "not_jsoneachrow": {
+      "call": "format",
+      "text": "the format is not `JSONEachRow`, or the body was never read"
+    },
+    "not_observable": {
+      "call": "format",
+      "text": "the reader does not expose the decision, or the body was never read"
+    },
+    "columns_known": {
+      "call": "reader",
+      "text": "the call got as far as the table's columns"
+    },
+    "values_read": {
+      "call": "doc_flags",
+      "text": "the call asks for the stored values (`CHS_DOC_VALUES`; `chs_preview_row` always does) and the row was read"
+    },
+    "no_header": {
+      "call": "format",
+      "text": "the format is a JSON one, the reader does not expose the decision, or the body was never read"
+    }
+  },
+  "objects": {
+    "schema_description": {
+      "": {
+        "presence": {
+          "server": "on_server",
+          "replicated": "on_replicated",
+          "posture": "not_create"
+        }
+      },
+      "columns[]": {
+        "presence": {
+          "default_support": "expression",
+          "default_support_reason": "not_evaluated"
+        }
+      }
+    },
+    "row": {
+      "": {
+        "presence": {
+          "unknown_fields": "values_read",
+          "cols": "columns_known",
+          "computed": "doc_computed",
+          "partition_id": "kept_partition",
+          "reason": "declined",
+          "refused_at": "refused",
+          "refused_row": "refused_at_row"
+        }
+      },
+      "cols[]": {
+        "presence": {
+          "ref_unclassified": "unclassified",
+          "stored": "stored",
+          "wire": "wire",
+          "value_b64": "stored_string"
+        }
+      },
+      "computed[]": {
+        "presence": {
+          "value_b64": "string"
+        }
+      }
+    },
+    "batch": {
+      "": {
+        "presence": {
+          "engine_rows": "engine",
+          "rows_passed": "batch_filter",
+          "rows_cut": "counted",
+          "partition_count": "partitions_counted",
+          "row_spans": "spans",
+          "row_positions": "positions",
+          "export_columns": "row_map",
+          "reason": "declined",
+          "refused_at": "refused",
+          "refused_row": "refused_at_row",
+          "export_declined": "no_export",
+          "export_declined_reason": "export_declined"
+        },
+        "null_when": {
+          "row_spans[]": "row_not_exported",
+          "row_positions[]": "row_not_exported"
+        }
+      },
+      "rows[]": {
+        "presence": {
+          "verdict": "row_verdict",
+          "verdict_code": "row_verdict",
+          "verdict_err": "row_verdict",
+          "verdict_reason": "verdict_declined",
+          "unknown_fields": "values_read",
+          "computed": "doc_computed",
+          "partition_id": "kept_partition_filtered",
+          "reason": "declined"
+        }
+      },
+      "rows[].cols[]": {
+        "presence": {
+          "ref_unclassified": "unclassified",
+          "stored": "stored",
+          "wire": "wire",
+          "value_b64": "stored_string"
+        }
+      },
+      "rows[].computed[]": {
+        "presence": {
+          "value_b64": "string"
+        }
+      },
+      "engine_rows[][]": {
+        "presence": {
+          "value_b64": "string"
+        }
+      },
+      "framing": {
+        "null_when": {
+          "bom_skipped": "not_observable",
+          "container": "not_jsoneachrow",
+          "header": "no_header"
+        }
+      }
+    },
+    "insert_result": {
+      "": {
+        "presence": {
+          "reason": "declined",
+          "refused_at": "refused",
+          "refused_row": "refused_at_row",
+          "rows_passed": "insert_filter",
+          "rows_cut": "counted",
+          "rows_undecided": "counted",
+          "rows_undecided_reasons": "counted",
+          "partition_count": "insert_partitions",
+          "export_columns": "output"
+        }
+      },
+      "framing": {
+        "null_when": {
+          "bom_skipped": "not_observable",
+          "container": "not_jsoneachrow",
+          "header": "no_header"
+        }
+      }
+    },
+    "filter_result": {
+      "": {
+        "presence": {
+          "reason": "declined",
+          "refused_at": "refused",
+          "refused_row": "refused_at_row"
+        }
+      },
+      "errors[]": {
+        "presence": {
+          "reason": "declined"
+        }
+      }
+    }
+  }
+}

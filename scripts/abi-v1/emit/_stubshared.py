@@ -104,16 +104,22 @@ DOC_FUNCTIONS = {
     "chs_preview_row": ("body", "row"),
     "chs_discover_columns": ("rows", "discovery"),
 }
-# Generation 2's row document: `code` is required, beside `outcome`, and the call's declined settings are the batch
+# Generation 2's row document carries every member that is always there, and the call's declined settings are the batch
 # document's only (no row-level `unsupported_settings`). Generation 1's template above is
 # unchanged, so its fixtures are too.
 DOC_TEMPLATES_V2 = {
     **DOC_TEMPLATES,
     "row": [
-        ("raw", '{"outcome":"accepted","code":0,"input_span":{"off":0,"len":'),
+        ("raw", '{"outcome":"accepted","code":0,"err":"","input_span":{"off":0,"len":'),
         ("len",),
         ("raw", '},"unknown_fields":[],"cols":[{'),
-        *DOC_TEMPLATES["row"][3:],
+        ("member", "name", _COL),
+        ("raw", ","),
+        ("member", "type", ("lit", b"String")),
+        ("raw", ',"base":"String","ref_type":"","ref":"","src":"input","is_stored":true,"nullable":false,'),
+        ("raw", '"poison":false,"null_input":false,"dup_dropped":false,'),
+        ("member", "input", ("payload", b"")),
+        *DOC_TEMPLATES["row"][8:],
     ],
 }
 

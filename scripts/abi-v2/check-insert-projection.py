@@ -23,7 +23,7 @@ holds one thing about the server that neither document says:
 Rules, checked in this order (the first that fails is the answer):
   e_row_rejects    a batch with an `e` verdict (outcome accepted): the insert is
                    rejected with the FIRST e row's code and err, refused_at
-                   `where` (the INSERT's WHERE threw; never `row`, unless
+                   `where` (the call's filter threw; never `row`, unless
                    site_without_filter says so), rows_passed, rows_cut and
                    rows_undecided 0,
                    rows_undecided_reasons {}, rows_read the batch's, and no

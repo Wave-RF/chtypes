@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 
+import conditions as conds
 from model import CONTENTS, INITS, INPUT_PREFIX, THREADS, content_in_generation
 
 from . import Output, banner, marker_key
@@ -248,6 +249,11 @@ def render(model) -> str:
     for e in model.vocabularies:
         extra = list(e.fields)
         fb = f"; an unrecognized value is read as `{e.fallback}`" if e.fallback else ""
+        if e.fallback and model.major > 1:
+            fb = (
+                "; a value this description does not list is kept as `unknown(n)` and reports the facts of "
+                f"`{e.fallback}` (rule r3)"
+            )
         out += [f"#### `{e.name}`", "", e.doc, "", f"{_marks(e.provisional)}{fb}.", ""]
         out += table(
             ["value", *extra],
@@ -280,6 +286,11 @@ def render(model) -> str:
         out += ["", f"#### document `{d.name}`", ""]
         if d.doc:
             out += [d.doc, ""]
+        if d.schema is not None and model.conditions is not None:
+            for paths, rows in conds.tables(d.name, d.schema, model.conditions):
+                where = ", ".join(_code(p) for p in paths if p)
+                out += [f"In {where}:" if where else "The members of the document:", ""]
+                out += table(["member", "there", "checked"], [list(r) for r in rows]) + [""]
         if d.schema is not None:
             out += [
                 "The fields the description fixes, as JSON Schema; the document may carry more:",

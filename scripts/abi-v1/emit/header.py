@@ -163,7 +163,12 @@ def _function_facts(model, fn) -> str:
                 + ("; may be NULL when that output is not wanted." if p.nullable else "; required.")
             )
         elif p.kind == "out_error":
-            lines.append(f"- `{p.name}`: may be NULL; set only when the status is not CHS_OK.")
+            set_when = (
+                "set only when the status is not CHS_OK."
+                if model.major == 1
+                else "set to an error when the status is not CHS_OK, and to NULL when it is."
+            )
+            lines.append(f"- `{p.name}`: may be NULL; {set_when}")
     text = " ".join(facts)
     if lines:
         text += "\n\n" + "\n".join(lines)
@@ -322,7 +327,9 @@ def render_header(model) -> str:
     for e in model.int_enums:
         flags = [w for w, on in (("closed", e.closed), ("frozen", e.frozen)) if on]
         text = e.doc
-        if flags:
+        if flags == ["frozen"] and model.major > 1:
+            text += "\n\nClosed for this generation (rule r9) and frozen: no value is added, renumbered or removed."
+        elif flags:
             text += (
                 "\n\n"
                 + " and ".join(flags).capitalize()

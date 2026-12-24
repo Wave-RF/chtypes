@@ -51,6 +51,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import conditions as conds
 import jcs
 
 # The ABI majors this generator knows. Each has its own description directory
@@ -93,6 +94,10 @@ class Spec:
     @property
     def docs_md(self) -> str:
         return f"{self.dir}/docs.md"
+
+    @property
+    def conditions_json(self) -> str:
+        return f"{self.dir}/conditions.json"
 
     @property
     def v0_json(self) -> str:
@@ -756,6 +761,7 @@ class Model:
     major: int = 1
     stability: str | None = None  # generation 2 on: "unstable" until the lock, then "locked"
     inputs: dict[str, InputDoc] = field(default_factory=dict)  # generation 2 on: the input documents (r1)
+    conditions: dict[str, Any] | None = None  # generation 2 on: conditions.json, outside the fingerprint
 
     @property
     def spec(self) -> Spec:
@@ -1331,6 +1337,20 @@ def load(root: Path, major: int = 1) -> Model:
         ):
             problems.append(f"document {document.name}: carries names, but no byte field is a `name`")
 
+    # ---- when a member is there (generation 2 on; scripts/abi-v1/conditions.py)
+    conditions = None
+    if major >= 2:
+        conditions = _read_json(root, sp.conditions_json, problems)
+        if conditions is not None:
+            problems += [
+                f"{sp.conditions_json}: {p}"
+                for p in conds.problems(
+                    {n: d.schema for n, d in documents.items() if d.schema is not None},
+                    conditions,
+                    {n: d.doc for n, d in documents.items()},
+                )
+            ]
+
     # ---- input documents (generation 2 on; the v1 schema admits none)
     inputs: dict[str, InputDoc] = {}
     for name, d in raw.get("inputs", {}).items():
@@ -1790,4 +1810,5 @@ def load(root: Path, major: int = 1) -> Model:
         major=major,
         stability=raw.get("stability"),
         inputs=inputs,
+        conditions=conditions,
     )

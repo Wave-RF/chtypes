@@ -67,7 +67,7 @@ typedef chs_status (*fn_quote_string)(const uint8_t *, size_t, chs_buf **, chs_e
    generation 1's behavior; test_server_profile covers the server itself. */
 typedef chs_status (*fn_schema_create)(const chs_server *, const uint8_t *, size_t, const uint8_t *, size_t,
                                        const uint8_t *, size_t, chs_schema **, chs_error **);
-typedef chs_status (*fn_server_create)(const uint8_t *, size_t, const uint8_t *, size_t, chs_server **, chs_error **);
+typedef chs_status (*fn_server_create)(const uint8_t *, size_t, chs_server **, chs_error **);
 typedef void (*fn_server_free)(chs_server *);
 #define SCHEMA_CREATE(l, sql, n, settings, settings_n, out, err)                                                    \
     (l)->schema_create(NULL, (sql), (n), (settings), (settings_n), NULL, 0, (out), (err))
@@ -600,7 +600,7 @@ static void test_server_profile(lib_t *l) {
         chs_server *server = NULL;
         chs_error *err = NULL;
         size_t n = strlen(cases[i].profile);
-        chs_status st = l->server_create(n ? (const uint8_t *) cases[i].profile : NULL, n, NULL, 0, &server, &err);
+        chs_status st = l->server_create(n ? (const uint8_t *) cases[i].profile : NULL, n, &server, &err);
         CHECK(st == cases[i].want, "chs_server_create, %s: status %d, want %d", cases[i].what, (int) st,
               (int) cases[i].want);
         CHECK((server != NULL) == (cases[i].want == CHS_OK), "chs_server_create, %s: a server iff CHS_OK",
@@ -621,7 +621,7 @@ static void test_server_profile(lib_t *l) {
     long schema_before = live_count(l, "chs_schema");
     chs_server *server = NULL;
     chs_error *err = NULL;
-    CHECK(l->server_create(NULL, 0, NULL, 0, &server, &err) == CHS_OK, "chs_server_create({})");
+    CHECK(l->server_create(NULL, 0, &server, &err) == CHS_OK, "chs_server_create({})");
     chs_schema *schema = NULL;
     CHECK(l->schema_create(server, (const uint8_t *) "x", 1, NULL, 0, NULL, 0, &schema, &err) == CHS_OK,
           "chs_schema_create on a server");

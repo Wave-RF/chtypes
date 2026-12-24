@@ -153,6 +153,13 @@
     "why": "A library still counts the rows a filter drops, or answers nothing for this case yet.",
     "until": "A library answers this case as presence.json says."
   },
+  "insert_result.refused_row": {
+    "state": "planned",
+    "owner": "library",
+    "issue": 511,
+    "why": "No library writes the insert result's refused_row yet.",
+    "until": "A library writes it exactly when refused_at is row, counted over the body's rows."
+  },
   "posture=create": {
     "state": "input-only",
     "owner": "library",
@@ -163,8 +170,8 @@
     "state": "planned",
     "owner": "library",
     "issue": 726,
-    "why": "Libraries give another site today when the INSERT's WHERE throws.",
-    "until": "A library writes it for a throw of the WHERE's own expression."
+    "why": "Libraries give another site today when the call's filter throws.",
+    "until": "A library writes it for a throw of the filter's own expression."
   },
   "schema_description.columns[].default_support": {
     "state": "planned",

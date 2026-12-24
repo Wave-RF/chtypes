@@ -266,7 +266,7 @@ class InsertResult:
     summing to `rows_undecided`; empty when none, and None without a filter), so
     a caller of this call alone can tell why rows were withheld. An `e` row fails
     the call: it is in no count, and the outcome is `rejected` with that row's code
-    and message, `refused_at` `RefusalSite.WHERE` (the INSERT's WHERE threw), a site
+    and message, `refused_at` `RefusalSite.WHERE` (the call's filter threw), a site
     no other result carries: the code alone cannot tell it from a parse error. There
     is no per-row document and no `refused_row`: a reader refusal's row is inside `err_msg`.
     `export_columns` is the output's one column list (None unless the call is

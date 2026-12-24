@@ -523,7 +523,7 @@ def _refusal_site(model) -> list[str]:
         "RefusalSite",
         "RefusalSite is refusal_site: where a document's refusal sits, the call (its settings or its column\n"
         "list), the body outside any row (a header, the framing), one row (RefusedRow), a whole-body step or,\n"
-        "on an insert result only, the INSERT's WHERE, which threw. The spelling is the description's.",
+        "on an insert result only, the call's filter, which threw. The spelling is the description's.",
         values,
     )
     out += _known_method("RefusalSite", [i for i, _ in values], "site")

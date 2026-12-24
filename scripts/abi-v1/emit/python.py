@@ -1405,7 +1405,7 @@ def render_vocab_v2(model: Model) -> str:
             "Where a document's refusal sits: `call` (the call, its settings or its column list),\n"
             "    `body_read` (the body outside any row: a header, the framing), `row` (one row,\n"
             "    `refused_row`), `body_step` (a whole-body step) or, on an insert result only, `where`\n"
-            "    (the INSERT's WHERE threw).",
+            "    (the call's filter threw).",
         )
     )
     parts.append("")

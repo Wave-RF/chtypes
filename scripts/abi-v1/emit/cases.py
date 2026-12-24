@@ -197,8 +197,8 @@ def _schema_recipe(model) -> dict:
 
 
 def _server_recipe(model) -> dict:  # noqa: ARG001 - every recipe takes the model
-    """A server with nothing described: an empty profile and empty options."""
-    return {"fn": "chs_server_create", "args": [{"bytes_hex": ""}, {"bytes_hex": ""}]}
+    """A server with nothing described: an empty profile."""
+    return {"fn": "chs_server_create", "args": [{"bytes_hex": ""}]}
 
 
 def _filter_recipe(model) -> dict:
@@ -534,7 +534,7 @@ def _input_document_cases(model) -> list[dict]:
             "args": _schema_args(
                 model,
                 b"CREATE TABLE t (x Int32)",
-                {"handle": {"fn": "chs_server_create", "args": [{"bytes_hex": FULL_PROFILE.hex()}, {"bytes_hex": ""}]}},
+                {"handle": {"fn": "chs_server_create", "args": [{"bytes_hex": FULL_PROFILE.hex()}]}},
             ),
             "expect": {"status": "CHS_OK"},
         }
@@ -717,7 +717,7 @@ def _server_lifecycle_cases(model) -> list[dict]:
     still answers, and the server goes only with the schema. Empty for ABI v1."""
     if "chs_server" not in model.handles:
         return []
-    server = {"fn": "chs_server_create", "args": [{"bytes_hex": FULL_PROFILE.hex()}, {"bytes_hex": ""}]}
+    server = {"fn": "chs_server_create", "args": [{"bytes_hex": FULL_PROFILE.hex()}]}
     schema = {"fn": "chs_schema_create", "args": _schema_args(model, b"CREATE TABLE t (x Int32)", {"ref": "v"})}
     describe = {"fn": "chs_schema_describe", "args": [{"ref": "s"}]}
     describe_expect = {
