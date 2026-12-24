@@ -25,7 +25,6 @@ __all__ = [
     "ParamEncoding",
     "ServerProfile",
     "Settings",
-    "VerdictBasis",
 ]
 
 BytesIn = bytes | str
@@ -197,13 +196,6 @@ def columns_json(columns: Sequence[BytesIn] | None) -> bytes | None:
 # CHS_INVALID_ARGUMENT, naming it.
 
 
-class VerdictBasis(StrEnum):
-    """`insert_options.verdict_basis`: what row a filter verdict answers for."""
-
-    INPUT = "input"  # the default: the input row
-    EXPORT = "export"  # the row the export would store; a build without it declines
-
-
 class DeferDefaults(StrEnum):
     """`insert_options.defer_defaults`."""
 
@@ -308,7 +300,6 @@ def insert_options_json(
     *,
     insertable_columns: Sequence[BytesIn] | None = None,
     column_defaults: Sequence[ColumnDefault] | None = None,
-    verdict_basis: VerdictBasis | str | None = None,
     defer_defaults: DeferDefaults | str | None = None,
     memory_limit_bytes: int | str | None = None,
     insert_options_extra: Mapping[str, str] | None = None,
@@ -325,8 +316,6 @@ def insert_options_json(
         members["insertable_columns"] = _name_objects(insertable_columns)
     if column_defaults is not None:
         members["column_defaults"] = _column_default_objects(column_defaults)
-    if verdict_basis is not None:
-        members["verdict_basis"] = _enum_text(verdict_basis, "verdict_basis")
     if defer_defaults is not None:
         members["defer_defaults"] = _enum_text(defer_defaults, "defer_defaults")
     if memory_limit_bytes is not None:

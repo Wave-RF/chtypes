@@ -54,7 +54,6 @@ import {
   type ParamEncoding,
   type SettingValue,
   type Settings,
-  type VerdictBasis,
 } from './settings.js';
 
 /** Options of `Library.compileTable`: the profile settings a schema compiles under, and the zone that profile defaults to. */
@@ -88,8 +87,6 @@ export interface RowOptions {
   readonly insertableColumns?: readonly BytesIn[] | undefined;
   /** `insert_options.column_defaults`: per-call DEFAULT overrides. Absent leaves the member out; `[]` is sent as `[]`. */
   readonly columnDefaults?: readonly ColumnDefault[] | undefined;
-  /** `insert_options.verdict_basis`. */
-  readonly verdictBasis?: VerdictBasis | undefined;
   /** `insert_options.defer_defaults`. */
   readonly deferDefaults?: DeferDefaults | undefined;
   /** `insert_options.memory_limit_bytes` (ABI v2): a per-call memory limit in bytes; `0` is no limit. Reaching it is the library's whole-call decline (`call-memory-budget`), with no partial output. */
@@ -141,8 +138,6 @@ export interface EvalOptions {
   readonly insertableColumns?: readonly BytesIn[] | undefined;
   /** `insert_options.column_defaults`: per-call DEFAULT overrides. Absent leaves the member out; `[]` is sent as `[]`. */
   readonly columnDefaults?: readonly ColumnDefault[] | undefined;
-  /** `insert_options.verdict_basis`. */
-  readonly verdictBasis?: VerdictBasis | undefined;
   /** `insert_options.defer_defaults`. */
   readonly deferDefaults?: DeferDefaults | undefined;
   /** `insert_options.memory_limit_bytes` (ABI v2): a per-call memory limit in bytes; `0` is no limit. Reaching it is the library's whole-call decline (`call-memory-budget`), with no partial output. */

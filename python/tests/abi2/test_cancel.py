@@ -246,12 +246,12 @@ def test_the_cancel_id_joins_the_other_options_and_wins_over_an_extra(lib, monke
         schema.row(
             Format.CSV,
             b"1",
-            verdict_basis="export",
+            defer_defaults="server",
             insert_options_extra={"cancel": '"c0000000000000000"'},
             cancel=CancelToken(),
         )
     opts = json.loads(rows[0][-1])
-    assert opts["verdict_basis"] == "export"
+    assert opts["defer_defaults"] == "server"
     assert re.fullmatch("c[0-9a-f]{16}", opts["cancel"]) and opts["cancel"] != "c" + "0" * 16
     sopts = json.loads(schemas[0][-1])
     assert sopts["posture"] == "load" and re.fullmatch("c[0-9a-f]{16}", sopts["cancel"])

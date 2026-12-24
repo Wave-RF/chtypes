@@ -151,7 +151,7 @@ pub use library::Library;
 /// (`docs/reference/bindings-v1.md` §4, the codes).
 pub use ocifetch::constants::code;
 pub use ocifetch::ensure::Resolved;
-pub use options::{ColumnDefault, DeferDefaults, ParamEncoding, VerdictBasis};
+pub use options::{ColumnDefault, DeferDefaults, ParamEncoding};
 pub use raw::RawText;
 pub use registry::{FetchOptions, Registry, RegistryOptions, cache_root, search_dirs};
 pub use result::{

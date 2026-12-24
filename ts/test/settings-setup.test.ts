@@ -101,7 +101,6 @@ describe('the options documents (rule r1)', () => {
             { name: 'a', value: '7' },
             { name: new Uint8Array([0xfe]), value: new Uint8Array([0xff, 0x00]) },
           ],
-          verdictBasis: 'export',
           deferDefaults: 'server',
         }),
       ),
@@ -111,7 +110,6 @@ describe('the options documents (rule r1)', () => {
         { name: 'a', value: '7' },
         { name_b64: '/g==', value_b64: '/wA=' },
       ],
-      verdict_basis: 'export',
       defer_defaults: 'server',
     });
   });
@@ -147,7 +145,7 @@ describe('the options documents (rule r1)', () => {
 
   it('passes a member it has no name for through verbatim as JSON text, and a repeated key keeps the last value', () => {
     expect(encodeInsertOptions({ insertOptionsExtra: { x_future: '{"a":[1,2]}' } }).toString()).toBe('{"x_future":{"a":[1,2]}}');
-    expect(doc(encodeInsertOptions({ verdictBasis: 'input', insertOptionsExtra: { verdict_basis: '"export"' } }))).toEqual({ verdict_basis: 'export' });
+    expect(doc(encodeInsertOptions({ deferDefaults: 'none', insertOptionsExtra: { defer_defaults: '"server"' } }))).toEqual({ defer_defaults: 'server' });
     expect(() => encodeInsertOptions({ insertOptionsExtra: { x: '{not json' } })).toThrow(UsageError);
     expect(() => encodeFilterOptions({ filterOptionsExtra: { x: '' } })).toThrow(UsageError);
   });
@@ -158,7 +156,7 @@ describe('the options documents (rule r1)', () => {
   });
 
   it('validates no member: an unlisted value goes to the library, which refuses it', () => {
-    expect(doc(encodeInsertOptions({ verdictBasis: 'sideways' as never }))).toEqual({ verdict_basis: 'sideways' });
+    expect(doc(encodeInsertOptions({ deferDefaults: 'sideways' as never }))).toEqual({ defer_defaults: 'sideways' });
   });
 });
 

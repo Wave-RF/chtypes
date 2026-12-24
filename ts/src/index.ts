@@ -139,6 +139,6 @@ export {
 } from './schema.js';
 export type { AsyncOptions } from './cancel.js';
 export { Server } from './server.js';
-export { DeferDefaults, ParamEncoding, VerdictBasis } from './settings.js';
+export { DeferDefaults, ParamEncoding } from './settings.js';
 export type { BytesIn, ColumnDefault, ServerProfile, SettingValue, Settings } from './settings.js';
 export { setup, type SetupOptions } from './setup.js';

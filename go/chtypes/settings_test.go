@@ -329,12 +329,11 @@ func TestInsertOptionsDocument(t *testing.T) {
 	c := rowsConfig([]RowsOption{
 		WithInsertableColumns([]string{"a", "\xff"}),
 		WithColumnDefaults([]ColumnDefault{{Name: "n", Value: "v"}, {Name: "\xfe", Value: "\xff"}}),
-		WithVerdictBasis(VerdictBasisExport),
 		WithDeferDefaults(DeferDefaultsServer),
 		WithInsertOption("future_member", []byte(`{"x":[1,2]}`)),
 	})
 	b, err := c.insertOpts.json("insert options")
-	want := `{"column_defaults":[{"name":"n","value":"v"},{"name_b64":"/g==","value_b64":"/w=="}],"defer_defaults":"server","future_member":{"x":[1,2]},"insertable_columns":[{"name":"a"},{"name_b64":"/w=="}],"verdict_basis":"export"}`
+	want := `{"column_defaults":[{"name":"n","value":"v"},{"name_b64":"/g==","value_b64":"/w=="}],"defer_defaults":"server","future_member":{"x":[1,2]},"insertable_columns":[{"name":"a"},{"name_b64":"/w=="}]}`
 	if err != nil || string(b) != want {
 		t.Errorf("insert options = %s, %v, want %s", b, err, want)
 	}

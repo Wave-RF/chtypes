@@ -192,15 +192,6 @@ export function encodeServerProfile(profile: ServerProfile): Buffer {
 // know, or a value that is not one of the member's, with CHS_INVALID_ARGUMENT,
 // naming it.
 
-/** `insert_options.verdict_basis`: what row a filter verdict answers for. */
-export const VerdictBasis = {
-  /** The default: the verdict answers for the input row. */
-  Input: 'input',
-  /** The row the export would store. A build that does not implement it declines it. */
-  Export: 'export',
-} as const;
-export type VerdictBasis = (typeof VerdictBasis)[keyof typeof VerdictBasis];
-
 /** `insert_options.defer_defaults`. */
 export const DeferDefaults = {
   /** The default: no DEFAULT is deferred. */
@@ -231,7 +222,6 @@ export interface InsertOptions {
   readonly insertableColumns?: readonly BytesIn[] | undefined;
   /** Per-call DEFAULT overrides. Absent leaves the member out; `[]` is sent as `[]`. */
   readonly columnDefaults?: readonly ColumnDefault[] | undefined;
-  readonly verdictBasis?: VerdictBasis | undefined;
   readonly deferDefaults?: DeferDefaults | undefined;
   /**
    * `insert_options.memory_limit_bytes` (ABI v2): a per-call memory limit in bytes, honored by every call that takes
@@ -336,7 +326,6 @@ export function encodeInsertOptions(o: InsertOptions, cancelId?: string): Buffer
       o.columnDefaults.map((d) => ({ ...nameObject('insert options', d.name), ...byteMember('insert options', 'value', d.value) })),
     );
   }
-  if (o.verdictBasis !== undefined) doc.set('verdict_basis', o.verdictBasis);
   if (o.deferDefaults !== undefined) doc.set('defer_defaults', o.deferDefaults);
   if (o.memoryLimitBytes !== undefined) doc.set('memory_limit_bytes', memoryLimitText(o.memoryLimitBytes));
   doc.setRaw(o.insertOptionsExtra);

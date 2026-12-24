@@ -3498,12 +3498,6 @@
               "$ref": "#/$defs/column_default"
             }
           },
-          "verdict_basis": {
-            "enum": [
-              "input",
-              "export"
-            ]
-          },
           "memory_limit_bytes": {
             "type": "string",
             "pattern": "^(0|[1-9][0-9]{0,17})$"

@@ -73,7 +73,6 @@ from ._input import (
     ParamEncoding,
     ServerProfile,
     Settings,
-    VerdictBasis,
 )
 from ._setup import setup
 from .errors import (
@@ -233,7 +232,6 @@ __all__ = [
     "UsageError",
     "Value",
     "Verdict",
-    "VerdictBasis",
     "cache_root",
     "open_unverified",
     "search_dirs",

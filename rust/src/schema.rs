@@ -35,8 +35,7 @@ use crate::decode;
 use crate::error::{Error, Result};
 use crate::library::Library;
 use crate::options::{
-    ColumnDefault, DeferDefaults, InsertMembers, ParamEncoding, VerdictBasis, filter_options,
-    name_object,
+    ColumnDefault, DeferDefaults, InsertMembers, ParamEncoding, filter_options, name_object,
 };
 use crate::result::{BatchResult, FilterResult, InsertResult, RowResult, SchemaDescription};
 
@@ -137,7 +136,6 @@ macro_rules! insert_options_document {
                 InsertMembers {
                     insertable_columns: self.insertable_columns.as_deref(),
                     column_defaults: self.column_defaults.as_deref(),
-                    verdict_basis: self.verdict_basis,
                     defer_defaults: self.defer_defaults,
                     memory_limit_bytes: self.memory_limit_bytes,
                     cancel,
@@ -217,8 +215,6 @@ pub struct RowOptions {
     /// overrides. `None` leaves the member out; `Some` of an empty list is sent
     /// as `[]`.
     pub column_defaults: Option<Vec<ColumnDefault>>,
-    /// `insert_options`' `verdict_basis` (ABI v2).
-    pub verdict_basis: Option<VerdictBasis>,
     /// `insert_options`' `defer_defaults` (ABI v2).
     pub defer_defaults: Option<DeferDefaults>,
     /// `insert_options`' `memory_limit_bytes` (ABI v2): a bound, in bytes, on
@@ -257,8 +253,6 @@ pub struct RowsOptions {
     /// overrides. `None` leaves the member out; `Some` of an empty list is sent
     /// as `[]`.
     pub column_defaults: Option<Vec<ColumnDefault>>,
-    /// `insert_options`' `verdict_basis` (ABI v2).
-    pub verdict_basis: Option<VerdictBasis>,
     /// `insert_options`' `defer_defaults` (ABI v2).
     pub defer_defaults: Option<DeferDefaults>,
     /// `insert_options`' `memory_limit_bytes` (ABI v2): a bound, in bytes, on
@@ -323,8 +317,6 @@ pub struct EvalOptions {
     /// overrides. `None` leaves the member out; `Some` of an empty list is sent
     /// as `[]`.
     pub column_defaults: Option<Vec<ColumnDefault>>,
-    /// `insert_options`' `verdict_basis` (ABI v2).
-    pub verdict_basis: Option<VerdictBasis>,
     /// `insert_options`' `defer_defaults` (ABI v2).
     pub defer_defaults: Option<DeferDefaults>,
     /// `insert_options`' `memory_limit_bytes` (ABI v2): a bound, in bytes, on
@@ -366,8 +358,6 @@ pub struct InsertOptions {
     /// overrides. `None` leaves the member out; `Some` of an empty list is sent
     /// as `[]`.
     pub column_defaults: Option<Vec<ColumnDefault>>,
-    /// `insert_options`' `verdict_basis` (ABI v2).
-    pub verdict_basis: Option<VerdictBasis>,
     /// `insert_options`' `defer_defaults` (ABI v2).
     pub defer_defaults: Option<DeferDefaults>,
     /// `insert_options`' `memory_limit_bytes` (ABI v2): a bound, in bytes, on
@@ -728,7 +718,6 @@ mod tests {
                         name: b"b".to_vec(),
                         value: b"7".to_vec(),
                     }]),
-                    verdict_basis: Some(VerdictBasis::Export),
                     defer_defaults: Some(DeferDefaults::Server),
                     memory_limit_bytes: Some(4096),
                     insert_options_extra: vec![("x_future".to_string(), "{\"k\":[1]}".to_string())],
@@ -746,7 +735,7 @@ mod tests {
             concat!(
                 r#"{"column_defaults":[{"name":"b","value":"7"}],"defer_defaults":"server","#,
                 r#""insertable_columns":[{"name":"a"}],"memory_limit_bytes":"4096","#,
-                r#""verdict_basis":"export","x_future":{"k":[1]}}"#
+                r#""x_future":{"k":[1]}}"#
             )
         );
         assert_eq!(rows.insert_options_document(None).unwrap(), want);

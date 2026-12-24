@@ -27,7 +27,6 @@ from chtypes import (
     SchemaError,
     UnsupportedError,
     UsageError,
-    VerdictBasis,
 )
 from chtypes._abi2 import _decls
 
@@ -392,7 +391,6 @@ def test_insert_options_reach_the_four_insert_calls_and_nothing_else(lib, monkey
         kw = {
             "insertable_columns": ["a"],
             "column_defaults": [ColumnDefault("a", "1")],
-            "verdict_basis": VerdictBasis.EXPORT,
             "defer_defaults": DeferDefaults.SERVER,
         }
         schema.row(Format.CSV, b"1", **kw)
@@ -403,7 +401,6 @@ def test_insert_options_reach_the_four_insert_calls_and_nothing_else(lib, monkey
     want = {
         "insertable_columns": [{"name": "a"}],
         "column_defaults": [{"name": "a", "value": "1"}],
-        "verdict_basis": "export",
         "defer_defaults": "server",
     }
     assert json.loads(row[0][-1]) == want and row[1][-1] is None
@@ -484,7 +481,7 @@ def test_insert_marshals_formats_filter_null_and_options(lib, monkeypatch) -> No
             columns=["a", b"\xff"],
             row_filter=flt,
             memory_limit_bytes=4096,
-            verdict_basis=VerdictBasis.EXPORT,
+            defer_defaults="server",
             settings={"x": "y"},
         )
         schema.insert(Format.CSV, bytearray(b"1\n"), None)
@@ -495,7 +492,7 @@ def test_insert_marshals_formats_filter_null_and_options(lib, monkeypatch) -> No
     assert json.loads(settings) == {"x": "y"}
     assert json.loads(columns) == [{"name": "a"}, {"name_b64": "/w=="}]
     assert handle is not None and out_fmt == int(Format.CSV)
-    assert json.loads(options) == {"verdict_basis": "export", "memory_limit_bytes": "4096"}
+    assert json.loads(options) == {"defer_defaults": "server", "memory_limit_bytes": "4096"}
     # no filter is NULL, no output is CHS_EXPORT_NONE (-1), no option is no document
     assert plain[5] is None and plain[6] == -1 and plain[7] is None and plain[2] == b"1\n"
     assert nat[6] == int(Format.NATIVE) and json.loads(nat[7]) == {"memory_limit_bytes": "0"}

@@ -293,18 +293,6 @@ func evalConfig(opts []EvalOption) *callConfig {
 // member: the library refuses a key it does not know, or a value that is not one
 // of the member's, with CHS_INVALID_ARGUMENT, naming it.
 
-// VerdictBasis is insert_options' verdict_basis: what row a filter verdict answers
-// for.
-type VerdictBasis string
-
-const (
-	// VerdictBasisInput is the default: the verdict answers for the input row.
-	VerdictBasisInput VerdictBasis = "input"
-	// VerdictBasisExport answers for the row the export would store. A build
-	// that does not implement it declines it.
-	VerdictBasisExport VerdictBasis = "export"
-)
-
 // DeferDefaults is insert_options' defer_defaults.
 type DeferDefaults string
 
@@ -418,11 +406,6 @@ func WithColumnDefaults(defaults []ColumnDefault) InsertOption {
 		return insertMember{}
 	}
 	return columnDefaultsOpt(defaults)
-}
-
-// WithVerdictBasis sets insert_options' verdict_basis.
-func WithVerdictBasis(b VerdictBasis) InsertOption {
-	return insertMember{"verdict_basis", string(b)}
 }
 
 // WithDeferDefaults sets insert_options' defer_defaults.
