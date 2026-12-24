@@ -104,8 +104,8 @@ func TestCompositeCases(t *testing.T) {
 		}
 	}
 	t.Logf("composite cases: ran %d, accepted %d, refused %d", len(doc.Cases), accepted, refused)
-	if accepted != 3 || refused != 27 {
-		t.Errorf("accepted %d and refused %d, want 3 and 27", accepted, refused)
+	if accepted != 4 || refused != 43 {
+		t.Errorf("accepted %d and refused %d, want 4 and 43", accepted, refused)
 	}
 }
 
@@ -150,6 +150,38 @@ func TestCompositeWycheproofMLDSA65(t *testing.T) {
 	t.Logf("Wycheproof ML-DSA-65: ran %d of %d, accepted %d, refused %d", accepted+refused, doc.NumberOfTests, accepted, refused)
 	if accepted != 79 || refused != 131 || doc.NumberOfTests != 210 {
 		t.Errorf("accepted %d and refused %d of %d, want 79 and 131 of 210", accepted, refused, doc.NumberOfTests)
+	}
+}
+
+// TestCompositeTrustEntries: no trust list takes the Ed25519 half of a table key
+// that has small order, and it takes the others.
+func TestCompositeTrustEntries(t *testing.T) {
+	var doc struct {
+		Cases []struct {
+			Name      string `json:"name"`
+			PublicKey []byte `json:"public_key"`
+			RefusedBy string `json:"refused_by"`
+		} `json:"cases"`
+	}
+	readSignatureFixture(t, "cases.json", &doc)
+	taken, refused := 0, 0
+	for _, c := range doc.Cases {
+		if len(c.PublicKey) != MLDSA65Ed25519SHA512PublicKeyBytes {
+			continue
+		}
+		_, err := parseHexKeys([]string{hex.EncodeToString(c.PublicKey[MLDSA65Ed25519SHA512MLDSAPublicKeyBytes:])})
+		if want := c.RefusedBy == "key"; (err != nil) != want || (want && !strings.Contains(err.Error(), "small order")) {
+			t.Errorf("%s: %v, want refused=%v", c.Name, err, want)
+		}
+		if err == nil {
+			taken++
+		} else {
+			refused++
+		}
+	}
+	t.Logf("trust entries: %d taken, %d refused", taken, refused)
+	if taken == 0 || refused != 14 {
+		t.Errorf("%d taken and %d refused, want some and 14", taken, refused)
 	}
 }
 
@@ -250,8 +282,8 @@ func TestCompositeWithoutMLDSA(t *testing.T) {
 	// The second one has a length no signature has, so only the check can refuse it.
 	for _, signature := range [][]byte{make([]byte, MLDSA65Ed25519SHA512SignatureBytes), nil} {
 		ok, err := verifyComposite(make([]byte, MLDSA65Ed25519SHA512PublicKeyBytes), nil, signature)
-		if ok || !errors.As(err, &unavailable) {
-			t.Fatalf("verifyComposite: verified=%v err=%v, want a *compositeUnavailableError", ok, err)
+		if ok || !errors.As(err, &unavailable) || strings.Contains(err.Error(), "known answer") {
+			t.Fatalf("verifyComposite: verified=%v err=%v, want a *compositeUnavailableError with the library's reason", ok, err)
 		}
 		t.Log(err)
 	}

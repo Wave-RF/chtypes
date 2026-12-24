@@ -10,6 +10,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { UsageError } from '../../src/abi2/index.js';
+import { trustedKeysOfHex } from '../../src/env.js';
 import { CompositeCheck, CompositeUnavailableError, requireComposite, verifyComposite, verifyMlDsa65 } from '../../src/ocifetch/composite.js';
 import {
   MLDSA65_ED25519_SHA512_KNOWN_ANSWER_HIGH_S_HEX,
@@ -33,6 +35,7 @@ interface CaseTable {
     readonly message: string;
     readonly signature: string;
     readonly verifies: boolean;
+    readonly refused_by: string;
   }[];
 }
 interface WycheproofFile {
@@ -74,7 +77,28 @@ describe.skipIf(!present)('the composite signature MLDSA65-Ed25519-SHA512', () =
     const got = doc.cases.map((c) => ({ name: c.name, verifies: verifyComposite(b64(c.public_key), b64(c.message), b64(c.signature)) }));
     expect(got).toEqual(doc.cases.map((c) => ({ name: c.name, verifies: c.verifies })));
     const accepted = got.filter((c) => c.verifies).length;
-    expect([got.length, accepted, got.length - accepted]).toEqual([30, 3, 27]);
+    expect([got.length, accepted, got.length - accepted]).toEqual([47, 4, 43]);
+  });
+
+  it('takes no trust entry of small order, and takes the others', () => {
+    const doc = read('cases.json') as CaseTable;
+    let taken = 0;
+    let refused = 0;
+    for (const c of doc.cases) {
+      const key = b64(c.public_key);
+      if (key.length !== 1984) continue;
+      const entry = [key.subarray(1952).toString('hex')];
+      if (c.refused_by === 'key') {
+        expect(() => trustedKeysOfHex(entry, 'the option'), c.name).toThrow(/the option: .*small order/);
+        expect(() => trustedKeysOfHex(entry, 'the option'), c.name).toThrow(UsageError);
+        refused++;
+      } else {
+        expect(trustedKeysOfHex(entry, 'the option'), c.name).toHaveLength(1);
+        taken++;
+      }
+    }
+    expect(taken).toBeGreaterThan(0);
+    expect(refused).toBe(14);
   });
 
   it("answers Wycheproof's ML-DSA-65 file", () => {

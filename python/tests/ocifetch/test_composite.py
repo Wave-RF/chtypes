@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from chtypes import _ed25519
-from chtypes._ocifetch import _composite
+from chtypes._ocifetch import _composite, _dsse
 from chtypes._ocifetch import _constants as C
 from chtypes._ocifetch._composite import (
     CompositeUnavailableError,
@@ -81,7 +81,28 @@ def test_the_shared_cases() -> None:
     }
     assert got == {c["name"]: c["verifies"] for c in doc["cases"]}
     accepted = sum(got.values())
-    assert (len(got), accepted, len(got) - accepted) == (30, 3, 27)
+    assert (len(got), accepted, len(got) - accepted) == (47, 4, 43)
+
+
+def test_trust_entries_of_small_order() -> None:
+    """No trust list takes the Ed25519 half of a table key that has small order,
+    and it takes the others."""
+    taken = refused = 0
+    for case in _read("cases.json")["cases"]:
+        key = base64.b64decode(case["public_key"])
+        if len(key) != C.MLDSA65_ED25519_SHA512_PUBLIC_KEY_BYTES:
+            continue
+        entry = [key[C.MLDSA65_ED25519_SHA512_MLDSA_PUBLIC_KEY_BYTES :].hex()]
+        if case["refused_by"] == "key":
+            with pytest.raises(ValueError, match="the option holds a bad key: .*small order"):
+                _dsse.trusted_keys_from_hex(entry, "the option")
+            refused += 1
+        else:
+            assert len(_dsse.trusted_keys_from_hex(entry, "the option")) == 1, case["name"]
+            taken += 1
+    print(f"\ntrust entries: {taken} taken, {refused} refused")
+    assert taken > 0
+    assert refused == 14
 
 
 def test_wycheproof_mldsa65() -> None:
@@ -155,15 +176,15 @@ def test_a_known_answer_that_does_not_verify_is_a_configuration_error(
             require_composite()
 
 
-@pytest.mark.parametrize("let_through", ["one bit of the ML-DSA half", "an S past the order"])
+@pytest.mark.parametrize("let_through", ["one-bit", "high-s"])
 def test_a_library_that_accepts_a_changed_signature_is_a_configuration_error(
     unchecked: None, monkeypatch: pytest.MonkeyPatch, let_through: str
 ) -> None:
     signature = bytes.fromhex(C.MLDSA65_ED25519_SHA512_KNOWN_ANSWER_SIGNATURE_HEX)
     high_s = bytes.fromhex(C.MLDSA65_ED25519_SHA512_KNOWN_ANSWER_HIGH_S_HEX)
     changed = {
-        "one bit of the ML-DSA half": bytes([signature[0] ^ 1]) + signature[1:],
-        "an S past the order": signature[:3341] + high_s,
+        "one-bit": bytes([signature[0] ^ 1]) + signature[1:],
+        "high-s": signature[:3341] + high_s,
     }[let_through]
     real = _composite._verify_parts
     monkeypatch.setattr(

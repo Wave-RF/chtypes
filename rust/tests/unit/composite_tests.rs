@@ -10,6 +10,7 @@ use std::sync::atomic::AtomicUsize;
 use base64::Engine as _;
 use serde_json::Value;
 
+use super::super::dsse::TrustedKey;
 use super::*;
 
 fn read(name: &str) -> Option<Value> {
@@ -95,7 +96,31 @@ fn the_shared_cases() {
         if ok { accepted += 1 } else { refused += 1 }
     }
     assert!(wrong.is_empty(), "wrong answers: {wrong:?}");
-    assert_eq!((accepted, refused), (3, 27));
+    assert_eq!((accepted, refused), (4, 43));
+}
+
+/// No trust list takes the Ed25519 half of a table key that has small order, and
+/// it takes the others.
+#[test]
+fn trust_entries_of_small_order() {
+    let Some(doc) = read("cases.json") else {
+        return;
+    };
+    let (mut taken, mut refused) = (0, 0);
+    for case in doc["cases"].as_array().unwrap() {
+        let key = b64(&case["public_key"]);
+        if key.len() != 1984 {
+            continue;
+        }
+        let hex: String = key[1952..].iter().map(|b| format!("{b:02x}")).collect();
+        match (TrustedKey::from_hex(&hex), case["refused_by"] == "key") {
+            (Ok(_), false) => taken += 1,
+            (Err(Error::InvalidInput(m)), true) if m.contains("small order") => refused += 1,
+            (got, _) => panic!("{}: {:?}", case["name"], got.map(|k| k.keyid)),
+        }
+    }
+    assert!(taken > 0);
+    assert_eq!(refused, 14);
 }
 
 #[test]
