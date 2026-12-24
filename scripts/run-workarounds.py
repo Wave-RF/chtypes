@@ -24,7 +24,9 @@ import base64
 import json
 import os
 import pathlib
+import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -396,7 +398,38 @@ def kind_nested_bytes(env, case):
     }
 
 
+def kind_zone_table(env, case):
+    """Every name of the server's `system.time_zones`, asked of the library in
+    a process of its own whose zoneinfo directory is empty."""
+    names = env.sql("SELECT time_zone FROM system.time_zones ORDER BY time_zone FORMAT TSVRaw").split("\n")
+    child = (
+        "import json, sys\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "import chtypes\n"
+        "chtypes.setup(timezone='UTC')\n"
+        "lib = chtypes.Registry(autofetch=False).for_version(sys.argv[2])\n"
+        "schema = lib.compile_table(sys.argv[3])\n"
+        "bad = []\n"
+        "for name in json.load(sys.stdin):\n"
+        "    try:\n"
+        "        r = schema.compile_filter(f\"toHour(at, '{name}') >= 0\").rows(chtypes.Format.JSON_EACH_ROW, sys.argv[4].encode())\n"
+        "        if ''.join(str(v) for v in r.verdicts) != 't':\n"
+        "            bad.append(name)\n"
+        "    except chtypes.ChtypesError:\n"
+        "        bad.append(name)\n"
+        "print(json.dumps(bad))\n"
+    )
+    with tempfile.TemporaryDirectory() as empty:
+        done = subprocess.run(
+            [sys.executable, "-c", child, str(ROOT / "python" / "src"), env.line, case["table"], case["rows"][0]],
+            input=json.dumps(names), capture_output=True, text=True, check=True,
+            env={**os.environ, "TZ": "UTC", "TZDIR": empty},
+        )
+    return {"server": len(names), "library_refused": json.loads(done.stdout)}
+
+
 KINDS = {
+    "zone-table": kind_zone_table,
     "ephemeral": kind_ephemeral,
     "clock": kind_clock,
     "discovery": kind_discovery,

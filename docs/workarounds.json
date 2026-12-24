@@ -2909,6 +2909,182 @@
       }
     },
     {
+      "id": "zone-names-embedded",
+      "place": "zoneinfo",
+      "kind": "zone-table",
+      "quotes": [
+        "is compiled into the library",
+        "with no zoneinfo installed"
+      ],
+      "table": "CREATE TABLE t (id UInt32, at DateTime('UTC')) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"at\":\"2024-01-01 03:00:00\"}"
+      ],
+      "expect": {
+        "server": 598,
+        "library_refused": []
+      },
+      "same": []
+    },
+    {
+      "id": "zone-posix-refused-on-26.10",
+      "place": "zoneinfo",
+      "kind": "create",
+      "quotes": [
+        "The server and the library both refuse `posix/<zone>`, `posixrules` and `localtime` with error 36"
+      ],
+      "table": "CREATE TABLE t (id UInt32, at DateTime('posix/Asia/Tokyo')) ENGINE = MergeTree ORDER BY id",
+      "rows": [],
+      "needs": "zoneinfo",
+      "lines": [
+        "26.10"
+      ],
+      "expect": {
+        "server": 36,
+        "library": "refused 36"
+      },
+      "same": []
+    },
+    {
+      "id": "zone-posixrules-refused-on-26.10",
+      "place": "zoneinfo",
+      "kind": "create",
+      "quotes": [
+        "The server and the library both refuse `posix/<zone>`, `posixrules` and `localtime` with error 36"
+      ],
+      "table": "CREATE TABLE t (id UInt32, at DateTime('posixrules')) ENGINE = MergeTree ORDER BY id",
+      "rows": [],
+      "needs": "zoneinfo",
+      "lines": [
+        "26.10"
+      ],
+      "expect": {
+        "server": 36,
+        "library": "refused 36"
+      },
+      "same": []
+    },
+    {
+      "id": "zone-localtime-refused-on-26.10",
+      "place": "zoneinfo",
+      "kind": "create",
+      "quotes": [
+        "The server and the library both refuse `posix/<zone>`, `posixrules` and `localtime` with error 36"
+      ],
+      "table": "CREATE TABLE t (id UInt32, at DateTime('localtime')) ENGINE = MergeTree ORDER BY id",
+      "rows": [],
+      "needs": "zoneinfo",
+      "lines": [
+        "26.10"
+      ],
+      "expect": {
+        "server": 36,
+        "library": "refused 36"
+      },
+      "same": []
+    },
+    {
+      "id": "zone-posixrules-from-the-copy",
+      "place": "zoneinfo",
+      "kind": "where",
+      "quotes": [
+        "the library agreed with the server image on every name tested"
+      ],
+      "table": "CREATE TABLE t (id UInt32, at DateTime('UTC')) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"at\":\"2024-01-01 03:00:00\"}",
+        "{\"id\":2,\"at\":\"2024-01-01 12:00:00\"}"
+      ],
+      "filter": "toHour(at, 'posixrules') = 22",
+      "needs": "zoneinfo",
+      "lines": [
+        "26.3",
+        "26.8"
+      ],
+      "expect": {
+        "server": "tf",
+        "library": "tf"
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "zone-localtime-from-the-copy",
+      "place": "zoneinfo",
+      "kind": "where",
+      "quotes": [
+        "the library agreed with the server image on every name tested"
+      ],
+      "table": "CREATE TABLE t (id UInt32, at DateTime('UTC')) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"at\":\"2024-01-01 03:00:00\"}",
+        "{\"id\":2,\"at\":\"2024-01-01 12:00:00\"}"
+      ],
+      "filter": "toHour(at, 'localtime') = 3",
+      "needs": "zoneinfo",
+      "lines": [
+        "26.3",
+        "26.8"
+      ],
+      "expect": {
+        "server": "tf",
+        "library": "tf"
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "zone-right-refused",
+      "place": "zoneinfo",
+      "kind": "create",
+      "quotes": [
+        "`right/*` names are refused on every host"
+      ],
+      "table": "CREATE TABLE t (id UInt32, at DateTime('right/UTC')) ENGINE = MergeTree ORDER BY id",
+      "rows": [],
+      "needs": "zoneinfo",
+      "expect": {
+        "server": 36,
+        "library": "refused 36"
+      },
+      "same": []
+    },
+    {
+      "id": "zone-from-the-list-on-26.10",
+      "place": "zoneinfo",
+      "kind": "where",
+      "quotes": [
+        "use a name from `system.time_zones`"
+      ],
+      "table": "CREATE TABLE t (id UInt32, at DateTime('UTC')) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"at\":\"2024-01-01 03:00:00\"}",
+        "{\"id\":2,\"at\":\"2024-01-01 12:00:00\"}"
+      ],
+      "filter": "toHour(at, 'Asia/Tokyo') = 12",
+      "lines": [
+        "26.10"
+      ],
+      "expect": {
+        "server": "tf",
+        "library": "tf"
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
       "id": "memory-discovery",
       "place": "memory-discovery",
       "kind": "discovery",
