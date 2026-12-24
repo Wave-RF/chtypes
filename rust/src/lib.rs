@@ -125,9 +125,14 @@ mod registry_entry_trust_tests;
 #[cfg(test)]
 #[path = "../tests/unit/insert_projection.rs"]
 mod insert_projection_tests;
+// Every document member and option of the ABI under its public name, from the
+// shared fixture: a unit test for the same reason.
 #[cfg(test)]
 #[path = "../tests/unit/insert_stub.rs"]
 mod insert_stub_tests;
+#[cfg(test)]
+#[path = "../tests/unit/member_parity.rs"]
+mod member_parity_tests;
 // `CancelToken` over the stub: a unit test because it reads the raw echo of
 // the options document a cancelable call sent.
 #[cfg(test)]
