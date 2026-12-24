@@ -205,6 +205,8 @@ jobs:
       # list read from the library.
       - name: what the library writes and honors — every rule fires on planted trees
         run: uv run --no-project --python 3.11 scripts/abi-v2/check-emitted.py --selftest
+      - name: the description names only what the library writes and honors
+        run: uv run --no-project --python 3.11 scripts/abi-v2/check-emitted.py --check
       - name: ABI v2's fingerprint and canonical forms, recomputed by an independent RFC 8785 implementation
         run: |
           ours="$(uv run --no-project --python 3.11 scripts/abi-v1/gen.py --major 2 --fingerprint)"

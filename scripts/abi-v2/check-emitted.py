@@ -19,11 +19,16 @@ An item is one of:
                                vocabulary does
   <vocabulary>=<value>         a value of a vocabulary (abi.json's `enums`)
   <input>.<path>[=<value>]     an option, and each value its schema lists
+  <function>=<status>          a status the description lets a function return
+  decline=<id>                 an id of declines.json that some line raises
 
-emitted.json holds `library_commit`, `written` (the items of documents, and the
-vocabulary values the library puts in one) and `honored` (the options, and the
-vocabulary values, the library accepts and acts on; one it declines is not
-honored), and `presence`, what the library did in each case of presence.json: a
+emitted.json holds `library_commit`, `written` (the items of documents, the
+vocabulary values the library puts in one, the statuses and the decline ids) and
+`honored` (the options, and the vocabulary values, the library accepts and acts
+on; one it declines is not honored). Both map each item to its proof: `run <id>`,
+a case of the library's own tests whose answer showed it, or `source <id>`, a
+place in the library's source; an option's value needs a run. So the list is
+never a copy of --print-items. It also holds `presence`, what the library did in each case of presence.json: a
 member a document carries only sometimes, the case, and `present`, `absent` or
 the one number it must be. exceptions.json holds the items that are described and not in that
 list, each with a `state`, an `owner` and a public `issue`:
@@ -31,14 +36,24 @@ list, each with a `state`, an `owner` and a public `issue`:
   undecided   whether the item stays is being decided
   input-only  a vocabulary value a caller may ask for and no document carries
 
-Every mode but --selftest and --print-items ends with one `emitted: verdict:` line
-on stderr naming its exit status.
+Until the first list arrives, --check checks the exceptions and the cases alone
+and says NOT RUN; a description that is not `unstable` fails without a list.
+--check ends with one `emitted: verdict:` line on stderr naming its exit status.
+
+Not checked here: that `library_commit` is the shipped library's and that a proof
+says what its item says (both are the library's own tests to hold), and the
+strings of `capabilities.features`, which the description lists nowhere.
 
 Rules (each has a planted case in --selftest, which asserts the rule's name and a
 non-zero exit status):
-  data         a file that is missing, is not JSON, or is not the shape above
+  data         a file that is missing, is not JSON, or is not the shape above,
+               or a schema keyword this check does not read
+  proof        an item with no proof, an option's value with no run, or one proof
+               for more than half of the items
   unwritten    a described item that is not in the list and has no exception;
                an option value every build declines is one, listed as written or not
+  declined     an honored option value that declines.json names, as
+               `<input>.<path>=<value>`, in the trigger of a decline
   presence     a case the library answered otherwise, or did not answer
   undescribed  an item in the list that the description does not name
   stale        an exception for an item the description does not name, or that
@@ -67,6 +82,11 @@ LISTS = "spec/abi-v2/emitted"
 EMITTED = f"{LISTS}/emitted.json"
 EXCEPTIONS = f"{LISTS}/exceptions.json"
 PRESENCE = f"{LISTS}/presence.json"
+DECLINES = "spec/abi-v2/declines/declines.json"
+PROOF = re.compile(r"^(run|source) [a-z0-9][a-z0-9._-]{2,}$")
+# Every schema keyword walk() reads, or that names no member and no value.
+KEYWORDS = {"$defs", "$ref", "additionalProperties", "allOf", "anyOf", "const", "enum", "items", "maximum", "minLength",
+            "minimum", "oneOf", "pattern", "properties", "propertyNames", "required", "type", "vocabulary"}
 STATES = ("planned", "undecided", "input-only")
 COMMIT = re.compile(r"^[0-9a-f]{40}$")
 # Built from parts so this file does not itself spell a private name (lint-public).
@@ -96,6 +116,8 @@ def walk(name: str, schema: dict) -> set[str]:
     def node(s, path: str, seen: tuple[str, ...]) -> None:
         if not isinstance(s, dict):  # `true`/`false`, a presence rule
             return
+        if set(s) - KEYWORDS:
+            raise Bad(f"{ABI}: {path}: schema keyword {sorted(set(s) - KEYWORDS)} is not read here")
         ref = s.get("$ref")
         if ref is not None:
             if ref in seen:
@@ -125,7 +147,7 @@ def walk(name: str, schema: dict) -> set[str]:
     return {i for i in out if not (i.endswith("_b64") and i[:-4] in out)}
 
 
-def described(abi: dict) -> dict[str, set[str]]:
+def described(abi: dict, declines: dict) -> dict[str, set[str]]:
     """The description's items by kind."""
     docs: set[str] = set()
     for name, d in abi["documents"].items():
@@ -135,54 +157,83 @@ def described(abi: dict) -> dict[str, set[str]]:
     for name, d in abi["inputs"].items():
         options |= walk(name, d["schema"])
     values = {f"{e}={_text(v['value'])}" for e, d in abi["enums"].items() for v in d["values"]}
-    items = {"document": docs, "option": options, "value": values}
+    statuses = {f"{f['name']}={s}" for f in abi["functions"] for s in f.get("may_return", [])}
+    ids = {f"decline={d['id']}" for d in declines["declines"] if d["lines"]}
+    items = {"document": docs, "option": options, "value": values, "status": statuses, "decline": ids}
     for kind, got in items.items():
         if not got:
             raise Bad(f"{ABI}: names no {kind}")
     return items
 
 
-def read_list(data, rel: str, key: str) -> set[str]:
-    v = data.get(key) if isinstance(data, dict) else None
-    if not isinstance(v, list) or not v or not all(isinstance(x, str) for x in v):
-        raise Bad(f"{rel}: `{key}` is not a non-empty list of strings")
-    if len(set(v)) != len(v):
-        raise Bad(f"{rel}: `{key}` repeats an item")
-    return set(v)
+def read_list(data, key: str) -> dict[str, str]:
+    v = data.get(key)
+    if not isinstance(v, dict) or not v or not all(isinstance(x, str) for x in v.values()):
+        raise Bad(f"{EMITTED}: `{key}` is not a non-empty map of items to proofs")
+    return v
+
+
+def answers(got, rel: str) -> dict:
+    if not isinstance(got, dict) or not got or not all(v in ("present", "absent") or type(v) is int for v in got.values()):
+        raise Bad(f"{rel}: a case is not `present`, `absent` or a number")
+    return got
+
+
+def waiting(root: Path, abi: dict) -> bool:
+    """No list has arrived, and the description may still change."""
+    return not (root / EMITTED).exists() and abi.get("stability") == "unstable"
 
 
 def problems(root: Path) -> list[str]:
     try:
         abi = load(root, ABI)
-        items = described(abi)
-        emitted = load(root, EMITTED)
+        catalog = load(root, DECLINES)
+        items = described(abi, catalog)
+        cases = answers(load(root, PRESENCE), PRESENCE)
         exceptions = load(root, EXCEPTIONS)
-        written = read_list(emitted, EMITTED, "written")
-        honored = read_list(emitted, EMITTED, "honored")
-        cases = load(root, PRESENCE)
-        if set(emitted) != {"library_commit", "written", "honored", "presence"} or not COMMIT.match(str(emitted["library_commit"])):
-            raise Bad(f"{EMITTED}: not exactly `library_commit` (40 hex digits), `written`, `honored` and `presence`")
-        for rel, got in ((PRESENCE, cases), (EMITTED, emitted["presence"])):
-            if not isinstance(got, dict) or not got or not all(v in ("present", "absent") or type(v) is int for v in got.values()):
-                raise Bad(f"{rel}: a case is not `present`, `absent` or a number")
         if not isinstance(exceptions, dict):
             raise Bad(f"{EXCEPTIONS}: not an object")
         for item, x in exceptions.items():
             ok = isinstance(x, dict) and set(x) == {"state", "owner", "issue"} and x["state"] in STATES
             if not ok or not isinstance(x["owner"], str) or not x["owner"].strip() or type(x["issue"]) is not int or x["issue"] < 1:
                 raise Bad(f"{EXCEPTIONS}: {item}: not a `state` of {list(STATES)}, an `owner` and a public `issue` number")
+        every = set().union(*items.values())
+        wait = waiting(root, abi)
+        if not wait:
+            emitted = load(root, EMITTED)
+            if not isinstance(emitted, dict) or set(emitted) != {"library_commit", "written", "honored", "presence"} or not COMMIT.match(str(emitted["library_commit"])):
+                raise Bad(f"{EMITTED}: not exactly `library_commit` (40 hex digits), `written`, `honored` and `presence`")
+            proofs = {"written": read_list(emitted, "written"), "honored": read_list(emitted, "honored")}
+            seen = answers(emitted["presence"], EMITTED)
     except Bad as e:
         return [f"data: {e}"]
     except (KeyError, TypeError, AttributeError) as e:
         return [f"data: {ABI}: {type(e).__name__}: {e}"]
 
-    out: list[str] = []
-    every = items["document"] | items["option"] | items["value"]
+    out = [f"presence: {c}: names no described member" for c in sorted(cases) if c.partition(": ")[0] not in items["document"]]
+    out += private_names(root, [EXCEPTIONS, PRESENCE] if wait else [EMITTED, EXCEPTIONS, PRESENCE])
+    if wait:
+        return out + [f"stale: {i}: {ABI} does not name it" for i in sorted(set(exceptions) - every)]
+    written, honored = set(proofs["written"]), set(proofs["honored"])
+    for key, got in proofs.items():
+        for i, p in sorted(got.items()):
+            if not PROOF.match(p):
+                out.append(f"proof: {i}: {p!r} is not `run <id>` or `source <id>`")
+            elif key == "honored" and "=" in i and i in items["option"] and not p.startswith("run "):
+                out.append(f"proof: {i}: an option's value is honored only where a run showed it")
+    used = [*proofs["written"].values(), *proofs["honored"].values()]
+    top = max(set(used), key=used.count)
+    if used.count(top) * 2 > len(used):
+        out.append(f"proof: {top!r} answers for {used.count(top)} of {len(used)} items")
+    for d in catalog["declines"]:
+        for i in sorted(honored & items["option"]):
+            if "=" in i and re.search(rf"(?<![\w.]){re.escape(i)}(?![\w-])", d["trigger"]):
+                out.append(f"declined: {i}: listed as honored, and {DECLINES} declines it ({d['id']})")
     # A document's member must be written and an option honored: one list never
     # answers for the other. A vocabulary value a document can carry must be
     # written; any other vocabulary's value is used either way.
     carried = set(re.findall(r'"vocabulary": "(\w+)"', json.dumps(abi["documents"])))
-    missing = (items["document"] - written) | (items["option"] - honored)
+    missing = ((items["document"] | items["status"] | items["decline"]) - written) | (items["option"] - honored)
     for i in items["value"]:
         if i not in written and (i.partition("=")[0] in carried or i not in honored):
             missing.add(i)
@@ -202,17 +253,19 @@ def problems(root: Path) -> list[str]:
                 out.append(f"input-only: {i}: no option takes that value and has it honored")
         elif abi.get("stability") != "unstable":
             out.append(f"locked: {i}: still {x['state']} ({x['owner']}, issue {x['issue']}), and the description is {abi.get('stability')}")
-    seen = emitted["presence"]
     for c in sorted(set(cases) | set(seen)):
-        if c.partition(": ")[0] not in items["document"]:
-            out.append(f"presence: {c}: names no described member")
-        elif cases.get(c) != seen.get(c):
+        if cases.get(c) != seen.get(c):
             out.append(f"presence: {c}: want {cases.get(c, 'no such case')}, the library gave {seen.get(c, 'no answer')}")
-    for rel in (EMITTED, EXCEPTIONS, PRESENCE):
-        for n, line in enumerate((root / rel).read_text(encoding="utf-8").splitlines(), 1):
-            if PRIVATE.search(line):
-                out.append(f"private: {rel}:{n}: names the artifact producer's private half")
     return out
+
+
+def private_names(root: Path, files: list[str]) -> list[str]:
+    return [
+        f"private: {rel}:{n}: names the artifact producer's private half"
+        for rel in files
+        for n, line in enumerate((root / rel).read_text(encoding="utf-8").splitlines(), 1)
+        if PRIVATE.search(line)
+    ]
 
 
 def check(root: Path) -> int:
@@ -220,12 +273,14 @@ def check(root: Path) -> int:
     for p in bad:
         print(f"emitted: {p}")
     if not bad:
-        n = sum(len(v) for v in described(load(root, ABI)).values())
+        abi = load(root, ABI)
+        n = sum(len(v) for v in described(abi, load(root, DECLINES)).values())
         exc = load(root, EXCEPTIONS)
         for i, x in sorted(exc.items()):
             print(f"emitted: open: {i}: {x['state']} ({x['owner']}, issue {x['issue']})")
         print(f"emitted: {n} described items, {len(exc)} exception(s)")
-    print(f"emitted: verdict: {'FAIL' if bad else 'ok'} (exit {1 if bad else 0})", file=sys.stderr)
+    verdict = "FAIL" if bad else "NOT RUN, no list yet" if waiting(root, abi) else "ok"
+    print(f"emitted: verdict: {verdict} (exit {1 if bad else 0})", file=sys.stderr)
     return 1 if bad else 0
 
 
@@ -257,13 +312,17 @@ def selftest() -> int:
         },
         "build_info": {"schema": {"properties": {"abi": {}}}},
         "inputs": {"opts": {"schema": {"properties": {"posture": {"enum": ["create", "load"]}}}}},
+        "functions": [{"name": "chs_go", "may_return": ["CHS_OK", "CHS_DECLINED"]}, {"name": "chs_free"}],
     }
+    declines = {"declines": [{"id": "no-raw", "trigger": "opts.basis=input, or opts.posture=raw", "lines": ["1"]}, {"id": "dormant", "trigger": "", "lines": []}]}
     good = {
         "library_commit": "0" * 40,
-        "written": ["batch.rows", "batch.rows[].name", "batch.rows[].why", "batch.kind", "batch.kind=array", "batch.posture", "build_info.abi", "reason=wrap", "posture=load", "status=0"],
+        "written": ["batch.rows", "batch.rows[].name", "batch.rows[].why", "batch.kind", "batch.kind=array", "batch.posture", "build_info.abi", "reason=wrap", "posture=load", "status=0", "chs_go=CHS_OK", "chs_go=CHS_DECLINED", "decline=no-raw"],
         "honored": ["opts.posture", "opts.posture=create", "opts.posture=load"],
         "presence": {"batch.kind: a case": "present", "batch.kind: another": 0},
     }
+    for key in ("written", "honored"):
+        good[key] = {item: f"run case-{n}" for n, item in enumerate(good[key])}
     presence = dict(good["presence"])
     exc = {
         "posture=create": {"state": "input-only", "owner": "library", "issue": 1},
@@ -271,7 +330,7 @@ def selftest() -> int:
     }
 
     def drop(key, item):
-        return lambda a, g, x: g[key].remove(item)
+        return lambda a, g, x: g[key].pop(item)
 
     def member(a, g, x):
         a["documents"]["batch"]["schema"]["$defs"]["row"]["properties"]["merged"] = {}
@@ -285,11 +344,14 @@ def selftest() -> int:
     def declined_value(a, g, x):
         # The library reads the value and declines it: listed as written, not honored.
         a["inputs"]["opts"]["schema"]["properties"]["posture"]["enum"].append("raw")
-        g["written"].append("opts.posture=raw")
+        g["written"]["opts.posture=raw"] = "run case-raw"
+
+    def declined_honored(a, g, x):
+        a["inputs"]["opts"]["schema"]["properties"]["posture"]["enum"].append("raw")
+        g["honored"]["opts.posture=raw"] = "run case-raw"
 
     def honored_member(a, g, x):
-        g["written"].remove("batch.kind")
-        g["honored"].append("batch.kind")
+        g["honored"]["batch.kind"] = g["written"].pop("batch.kind")
 
     def no_owner(a, g, x):
         x["reason=later"]["owner"] = " "
@@ -318,17 +380,26 @@ def selftest() -> int:
         ("a member's own value nobody writes", drop("written", "batch.kind=array"), "unwritten: batch.kind=array"),
         ("a member listed only as honored", honored_member, "unwritten: batch.kind"),
         ("a carried value only an option honors", lambda a, g, x: x.pop("posture=create"), "unwritten: posture=create"),
-        ("an undescribed member", lambda a, g, x: g["written"].append("batch.extra"), "undescribed: batch.extra"),
-        ("an exception the library outgrew", lambda a, g, x: g["written"].append("reason=later"), "stale: reason=later"),
+        ("an undescribed member", lambda a, g, x: g["written"].update({"batch.extra": "run case-x"}), "undescribed: batch.extra"),
+        ("an exception the library outgrew", lambda a, g, x: g["written"].update({"reason=later": "run case-x"}), "stale: reason=later"),
         ("an exception nobody describes", gone, "stale: reason=older"),
-        ("input-only, and not honored", lambda a, g, x: (g["honored"].remove("opts.posture=create"), x.update({"opts.posture=create": dict(x["reason=later"])})), "input-only: posture=create"),
+        ("input-only, and not honored", lambda a, g, x: (g["honored"].pop("opts.posture=create"), x.update({"opts.posture=create": dict(x["reason=later"])})), "input-only: posture=create"),
         ("planned at the lock", lambda a, g, x: a.update(stability="locked"), "locked: reason=later"),
         ("no owner", no_owner, "data: "),
         ("no issue", no_issue, "data: "),
         ("no commit", lambda a, g, x: g.update(library_commit="main"), "data: "),
-        ("an empty list", lambda a, g, x: g.update(written=[]), "data: "),
-        ("a repeated item", lambda a, g, x: g["written"].append("batch.kind"), "data: "),
-        ("a missing list", "missing", "data: "),
+        ("an empty list", lambda a, g, x: g.update(written={}), "data: "),
+        ("a bare list of items", lambda a, g, x: g.update(written=list(g["written"])), "data: "),
+        ("an item that is its own proof", lambda a, g, x: g["written"].update({"batch.kind": "batch.kind"}), "proof: batch.kind"),
+        ("one proof for everything", lambda a, g, x: g.update({k: dict.fromkeys(g[k], "run all") for k in ("written", "honored")}), "proof: 'run all'"),
+        ("an option's value only read", lambda a, g, x: g["honored"].update({"opts.posture=load": "source place-1"}), "proof: opts.posture=load"),
+        ("a declined value listed as honored", declined_honored, "declined: opts.posture=raw"),
+        ("a status nobody returns", drop("written", "chs_go=CHS_DECLINED"), "unwritten: chs_go=CHS_DECLINED"),
+        ("a decline nobody raises", drop("written", "decline=no-raw"), "unwritten: decline=no-raw"),
+        ("a keyword the walker does not read", lambda a, g, x: a["documents"]["batch"]["schema"].update(then={}), "data: "),
+        ("no list yet", "missing", "waiting"),
+        ("no list yet, and a stale exception", "missing-stale", "stale: reason=older"),
+        ("no list at the lock", "missing-locked", "data: "),
         ("a private name", private, "private: "),
     ]
     bad = 0
@@ -336,26 +407,30 @@ def selftest() -> int:
         a, g, x = (json.loads(json.dumps(v)) for v in (abi, good, exc))
         if callable(plant):
             plant(a, g, x)
+        elif plant == "missing-stale":
+            gone(a, g, x)
+        elif plant == "missing-locked":
+            a["stability"] = "locked"
         with tempfile.TemporaryDirectory() as t:
             root = Path(t)
-            for rel, v in ((ABI, a), (EMITTED, g), (EXCEPTIONS, x), (PRESENCE, presence)):
+            for rel, v in ((ABI, a), (EMITTED, g), (EXCEPTIONS, x), (PRESENCE, presence), (DECLINES, declines)):
                 (root / rel).parent.mkdir(parents=True, exist_ok=True)
                 (root / rel).write_text(json.dumps(v, indent=2), encoding="utf-8")
-            if plant == "missing":
+            if str(plant).startswith("missing"):
                 (root / EMITTED).unlink()
             me = root / "scripts" / "abi-v2" / Path(__file__).name
             me.parent.mkdir(parents=True)
             shutil.copy(__file__, me)
             r = subprocess.run([sys.executable, str(me), "--check"], capture_output=True, text=True, check=False)
-        code = 0 if want == "ok" else 1
-        said = r.returncode == code and f"(exit {code})" in r.stderr and (want == "ok" or any(line.startswith(f"emitted: {want}") for line in r.stdout.splitlines()))
+        code = 0 if want in ("ok", "waiting") else 1
+        said = r.returncode == code and f"(exit {code})" in r.stderr and (f"verdict: {'ok' if want == 'ok' else 'NOT RUN'}" in r.stderr if code == 0 else any(line.startswith(f"emitted: {want}") for line in r.stdout.splitlines()))
         print(f"  {'ok  ' if said else 'FAIL'} {name}: {want}")
         if not said:
             bad += 1
             print(r.stdout + r.stderr)
     # The real description parses, and yields every kind of item.
-    real = described(load(ROOT, ABI))
-    for i, kind in (("batch.rows[].cols[].stored", "document"), ("insert_options.defer_defaults=server", "option"), ("refusal_site=where", "value")):
+    real = described(load(ROOT, ABI), load(ROOT, DECLINES))
+    for i, kind in (("batch.rows[].cols[].stored", "document"), ("insert_options.defer_defaults=server", "option"), ("refusal_site=where", "value"), ("chs_server_create=CHS_DECLINED", "status"), ("decline=vendored-crash-previously", "decline")):
         if i not in real[kind]:
             bad += 1
             print(f"  FAIL the real description names no {i}")
@@ -373,7 +448,7 @@ def main(argv: list[str]) -> int:
     if argv == ["--selftest"]:
         return selftest()
     if argv == ["--print-items"]:
-        for kind, got in described(load(ROOT, ABI)).items():
+        for kind, got in described(load(ROOT, ABI), load(ROOT, DECLINES)).items():
             print(f"# {kind}: {len(got)}")
             print("\n".join(sorted(got)))
         return 0
