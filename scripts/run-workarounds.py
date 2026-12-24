@@ -217,6 +217,7 @@ def filtered_insert(env, case, rows, settings):
 
 def kind_insert(env, case):
     """A filtered INSERT: the server's, and `rows` and `insert` with the filter.
+    With `server_stored`, the rows the server's INSERT left in the table too.
     With `server_reads_table` the server stores the rows first and answers the
     filter over them: a column the body omits then holds the server's DEFAULT."""
     env.create(case)
@@ -227,6 +228,7 @@ def kind_insert(env, case):
         seen = {"server": stored, "server_insert": f"passed {stored.count('t')}"}
     else:
         whole = filtered_insert(env, case, rows_of(case), server_settings)
+    stored = {"server_stored": server_rows(env)} if case.get("server_stored") else {}
     if whole == "":
         kept = ""
         for row in rows_of(case):
@@ -236,6 +238,7 @@ def kind_insert(env, case):
         seen = {"server": kept, "server_insert": f"passed {kept.count('t')}"}
     elif whole is not None:
         seen = {"server": whole, "server_insert": whole}
+    seen.update(stored)
     each_row, settings = env.chtypes.Format.JSON_EACH_ROW, case.get("call_settings")
     try:
         schema = env.schema(case)

@@ -5111,6 +5111,58 @@
       "same": []
     },
     {
+      "id": "guard-filter-is-not-inputs-where",
+      "place": "guarded-default",
+      "kind": "insert",
+      "quotes": [
+        "`INSERT INTO t SELECT * FROM input(…)`",
+        "`input()` does not compute the `DEFAULT`"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT k = 0 OR intDiv(1, k) > 0) ENGINE = MergeTree ORDER BY k",
+      "rows": [
+        "{\"k\":0}"
+      ],
+      "filter": "x = 1",
+      "input": "k UInt8, x UInt8",
+      "server_stored": true,
+      "expect": {
+        "server": "f",
+        "server_insert": "passed 0",
+        "server_stored": [],
+        "library_rows": 153,
+        "library_insert": "passed 1"
+      },
+      "same": []
+    },
+    {
+      "id": "guard-filter-inputs-where-stores-the-types-default",
+      "place": "guarded-default",
+      "kind": "insert",
+      "quotes": [
+        "the server stores that default"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT k = 0 OR intDiv(1, k) > 0) ENGINE = MergeTree ORDER BY k",
+      "rows": [
+        "{\"k\":0}"
+      ],
+      "filter": "x = 0",
+      "input": "k UInt8, x UInt8",
+      "server_stored": true,
+      "expect": {
+        "server": "t",
+        "server_insert": "passed 1",
+        "server_stored": [
+          [
+            0,
+            0
+          ]
+        ],
+        "library_rows": 153,
+        "library_insert": "passed 0"
+      },
+      "same": []
+    },
+    {
       "id": "context-passed-in",
       "place": "server-context",
       "kind": "context",
