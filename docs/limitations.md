@@ -95,6 +95,21 @@ Everything on the row path is **insert-side** coercion. Never reuse it to fold a
 
 The rules genuinely differ: `256` into a `UInt8` column stores `0`, while `x = 256` over that column promotes and is false for every row. Refuse an operand outside the column type's domain instead — or use [`guides/filters.md`](guides/filters.md), which is the surface that answers comparison questions with ClickHouse's own comparison functions.
 
+## A filter does not see the settings named only on the call
+
+A filter's `WHERE` runs under the settings the filter was created with, on top of the schema's, the server profile's and the process defaults. The settings you pass to a call that uses the filter (`rows`, `insert`, or the filter's own evaluation) are the INSERT's: they decide how the body is parsed and how the table's own expressions run. **They do not reach the `WHERE`, and nothing in the result says so.**
+
+On a server, one `INSERT … SELECT … WHERE` runs under one set of settings, so the same statement can answer differently there. Two examples, each with the setting passed to the call only:
+
+| filter                                                                          | setting                               | this library          | a real server, with the setting |
+| ------------------------------------------------------------------------------- | ------------------------------------- | --------------------- | ------------------------------- |
+| `x IN (NULL)`, over a row whose `x` is `NULL`                                   | `transform_null_in = 1`               | does not keep the row | keeps the row                   |
+| `toDateTime(d, 'UTC') > '1980-01-01 00:00:00'`, over a `Date32` of `2150-01-01` | `date_time_overflow_behavior = throw` | accepts the body      | refuses with error **321**      |
+
+**What to do: if the `WHERE` should see a setting, pass it when you create the filter.** Pass it to the call as well if the INSERT needs it. With the setting given at creation, both filters above answer as the server does. A setting on [the published lists](../spec/abi-v2/where-settings/README.md) that this build's filters cannot honor is declined by name, when the filter is created or when it is evaluated. The exceptions known today are under [Some query-plan settings](#some-query-plan-settings-in-the-calls-or-the-filters-settings-are-not-applied-to-the-filters-plan). A time zone works the same way: a filter keeps the zone it was created in ([`guides/filters.md`](guides/filters.md#a-filter-answers-in-the-zone-it-was-created-in)).
+
+**Measured** on build `20261109.134249` by this repository, through the Python SDK on linux-arm64, against stock servers of `26.3`, `26.8` and `26.10`.
+
 ## Filters are enforcement-grade against a same-platform server, per lifted (line, platform)
 
 **A filter verdict is enforcement-grade relative to a ClickHouse server of the same line, on the same operating system and CPU architecture, for the builds that passed the artifact producer's gate.** Artifact build `20261009.074908` (served on the v2-dev channel to SDK `2.0.0-dev.4`) is the first such build. A `t` verdict is a security claim; anything but a definite `t` is a no. That includes v2's `unknown(n)` verdict member, so a caller that maps an unknown verdict to a pass is wrong by contract. A closed filter is never passed to the library as NULL (which would mean "no filter"): the bindings refuse it.
