@@ -74,6 +74,7 @@ var batchFixtures = map[string]string{
 	"refusal, unlisted site":        `{"outcome":"rejected","code":27,"refused_at":"a_site_nobody_listed","refused_row":"9007199254740991"}`,
 	"export, spans with nulls":      `{"outcome":"accepted","rows_read":3,"rows":[],"row_spans":[{"off":0,"len":5},null,{"off":5,"len":6}],"export_columns":[{"name":"a"},{"name_b64":"/w=="}]}`,
 	"export declined with a reason": `{"outcome":"unsupported","export_declined":"x","export_declined_reason":"export-batch-not-accepted","export_columns":[]}`,
+	"decline ids no catalog lists":  `{"outcome":"unsupported","code":-2,"err":"m","reason":"x-future-batch","rows_read":1,"export_declined":"x","export_declined_reason":"x-future-export","rows":[{"outcome":"unsupported","code":-2,"err":"m","reason":"x-future-row","input_span":{"off":0,"len":3},"cols":[],"verdict":"d","verdict_code":-2,"verdict_err":"v","verdict_reason":"x-future-verdict"}]}`,
 }
 
 // rowFixtures are documents of one row, as decodeRow reads them; each also

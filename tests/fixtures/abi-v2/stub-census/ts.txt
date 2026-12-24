@@ -155,6 +155,7 @@ conformance.test.ts :: abi v2 conformance (ts) loader loader.r2-unknown-members
 conformance.test.ts :: abi v2 conformance (ts) loader loader.r3-unknown-capabilities
 conformance.test.ts :: abi v2 conformance (ts) loader loader.r3-unknown-values
 conformance.test.ts :: abi v2 conformance (ts) loader loader.unbound
+conformance.test.ts :: abi v2 conformance (ts) loader loader.unknown-decline-ids
 conformance.test.ts :: abi v2 conformance (ts) loader loader.value-flags
 conformance.test.ts :: abi v2 conformance (ts) loader the unbound stub (an unresolved external symbol) refuses under RTLD_NOW, on this platform
 conformance.test.ts :: abi v2 conformance (ts) status cancel.chs_block_create.unknown_id
@@ -355,6 +356,7 @@ public-api.test.ts :: the public API over the stub library refuses an unverified
 public-api.test.ts :: the public API over the stub library refuses the zone twice, and a text body, before any call
 public-api.test.ts :: the public API over the stub library returns each byte output as a Buffer and decodes the documents without computing anything
 public-api.test.ts :: the public API over the stub library treats a document that does not decode as the library bug it is: an InternalError
+reader-rules.test.ts :: a decline id no catalog lists (stub unknown-decline-ids) reaches the caller unchanged, with its message, on every path that carries an id
 reader-rules.test.ts :: r2: unknown members are ignored at every level (stub r2-unknown-members) build_info, live_handles and error_code_table decode around their unknown members
 reader-rules.test.ts :: r2: unknown members are ignored at every level (stub r2-unknown-members) schema_description, row, batch, filter_result and discovery decode around their unknown members
 reader-rules.test.ts :: r3: an unlisted value is kept as its unknown(n), for that field alone (stub r3-unknown-values) a call status outside the closed set is unknown(n), and the call still fails as an internal error naming it

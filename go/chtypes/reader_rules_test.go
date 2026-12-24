@@ -228,3 +228,96 @@ func TestR3EveryDescribedVocabulary(t *testing.T) {
 		}
 	}
 }
+
+// A decline id is an open string: any 2.x library may answer one that this SDK
+// has never seen. It reaches the caller unchanged, with its message, as the
+// ordinary decline it is, on every path that carries an id (stub variant
+// "unknown-decline-ids", _stubshared.py's UNKNOWN_DECLINE_DOCS).
+func TestUnknownDeclineIDsReachTheCaller(t *testing.T) {
+	lib := openStub(t, "unknown-decline-ids")
+	message := func(id string) string { return "declined for the reason " + id }
+	declined := func(where, id, reason string, code int32, text string) {
+		t.Helper()
+		if reason != id || code != CodeDeclined || text != message(id) {
+			t.Errorf("%s = (%q, %d, %q); want (%q, %d, %q)", where, reason, code, text, id, CodeDeclined, message(id))
+		}
+	}
+	call := func(where string, err error) {
+		t.Helper()
+		var ue *UnsupportedError
+		if !errors.As(err, &ue) || ue.Reason != "x-future-call" || ue.Message != message("x-future-call") {
+			t.Errorf("%s = %#v; want an *UnsupportedError with the id x-future-call and its message", where, err)
+		}
+	}
+
+	schema, err := lib.CompileTable("CREATE TABLE t (x Int32)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = lib.CompileTable("CREATE TABLE t (x Int32) -- !X:")
+	call("CompileTable", err)
+	_, err = schema.CompileFilter("!X:")
+	call("CompileFilter", err)
+	_, err = lib.ValidateType("!X:")
+	call("ValidateType", err)
+	_, err = lib.DiscoverColumns([]byte("!X:"))
+	call("DiscoverColumns", err)
+	_, err = lib.NewServer(ServerProfile{Timezone: "!X:"})
+	call("NewServer", err)
+
+	d, err := schema.Describe()
+	if err != nil || len(d.Columns) != 1 || d.Columns[0].DefaultSupportReason != "x-future-default-support" {
+		t.Errorf("Describe = %+v, %v; want the column's reason x-future-default-support", d.Columns, err)
+	}
+
+	r, err := schema.Row(JSONEachRow, []byte("{}"))
+	if err != nil || r.Outcome != Unsupported {
+		t.Fatalf("Row = %q, %v; want a declined row", r.Outcome, err)
+	}
+	declined("the row", "x-future-row", r.Reason, r.ErrCode, r.ErrMsg)
+	declined("the row's verdict", "x-future-row-verdict", r.VerdictReason, r.VerdictCode, r.VerdictErr)
+
+	b, err := schema.Rows(JSONEachRow, []byte("{}"), WithExport(JSONEachRow))
+	if err != nil || b.Outcome != Unsupported || len(b.Rows) != 1 || b.Rows[0].Outcome != Unsupported {
+		t.Fatalf("Rows = %+v, %v; want a declined batch with one declined row", b, err)
+	}
+	declined("the batch", "x-future-batch", b.Reason, b.ErrCode, b.ErrMsg)
+	declined("the batch's row", "x-future-batch-row", b.Rows[0].Reason, b.Rows[0].ErrCode, b.Rows[0].ErrMsg)
+	declined("the batch's row's verdict", "x-future-batch-row-verdict", b.Rows[0].VerdictReason, b.Rows[0].VerdictCode, b.Rows[0].VerdictErr)
+	declined("the batch's export", "x-future-export", b.ExportDeclinedReason, CodeDeclined, b.ExportDeclined)
+
+	i, err := schema.Insert(JSONEachRow, []byte("{}"), JSONEachRow)
+	if err != nil || i.Outcome != Unsupported {
+		t.Fatalf("Insert = %q, %v; want a declined insert", i.Outcome, err)
+	}
+	declined("the insert", "x-future-insert", i.Reason, i.ErrCode, i.ErrMsg)
+
+	filter, err := schema.CompileFilter("x > 1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := filter.Rows(JSONEachRow, []byte("{}"))
+	if err != nil || f.Outcome != FilterUnsupported || len(f.Errors) != 1 {
+		t.Fatalf("Filter.Rows = %+v, %v; want a declined call with one declined row", f, err)
+	}
+	declined("the filter call", "x-future-filter", f.Reason, f.ErrCode, f.ErrMsg)
+	declined("the filter's row", "x-future-filter-row", f.Errors[0].Reason, f.Errors[0].Code, f.Errors[0].Msg)
+	block, err := schema.ParseBlock(JSONEachRow, []byte("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err = filter.Eval(block)
+	if err != nil || f.Outcome != FilterUnsupported || len(f.Errors) != 1 {
+		t.Fatalf("Filter.Eval = %+v, %v; want a declined call with one declined row", f, err)
+	}
+	declined("the filter call on a block", "x-future-filter", f.Reason, f.ErrCode, f.ErrMsg)
+	declined("the block's row", "x-future-filter-row", f.Errors[0].Reason, f.Errors[0].Code, f.Errors[0].Msg)
+
+	// The setup's defaults go to the library at an image's first open.
+	resetSetup(t)
+	if err := Setup(SetupOptions{Defaults: map[string]string{"k": "!X:"}}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = OpenUnverified(stubFile(t, "unknown-decline-ids"), true)
+	call("OpenUnverified under declined defaults", err)
+}

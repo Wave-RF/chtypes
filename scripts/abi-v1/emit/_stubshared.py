@@ -717,6 +717,99 @@ def r3_doc(mutation_id: str):
 
 
 
+# A decline whose id this SDK has never seen, variant "unknown-decline-ids"
+# (-DCHS_STUB_UNKNOWN_DECLINE_IDS). A decline id is an open string: any library
+# of this generation may answer one that spec/abi-v2/declines/declines.json does
+# not list, and a binding hands it on unchanged, with its message, as the
+# ordinary decline it is. The variant answers, whatever the call's inputs, the
+# document below for its kind, which carries such an id everywhere the
+# description has room for one, a different id in each place; and any call that
+# may return CHS_DECLINED and whose first text holds UNKNOWN_DECLINE_KEY is
+# declined with UNKNOWN_DECLINE_CALL.
+UNKNOWN_DECLINE_KEY = "!X:"
+UNKNOWN_DECLINE_CALL = "x-future-call"
+
+
+def unknown_decline_message(decline_id: str) -> str:
+    return f"declined for the reason {decline_id}"
+
+
+def _unknown_decline(decline_id: str) -> dict:
+    return {
+        "outcome": "unsupported",
+        "code": -2,
+        "err": unknown_decline_message(decline_id),
+        "reason": decline_id,
+    }
+
+
+def _unknown_decline_row(decline_id: str) -> dict:
+    return {
+        **_unknown_decline(decline_id),
+        "input_span": {"off": 0, "len": 3},
+        "cols": [],
+        "computed": [],
+        "transformed": [],
+        "unknown_fields": [],
+        "verdict": "d",
+        "verdict_code": -2,
+        "verdict_err": unknown_decline_message(f"{decline_id}-verdict"),
+        "verdict_reason": f"{decline_id}-verdict",
+    }
+
+
+_UNKNOWN_DECLINE_FRAMING = {"bom_skipped": False, "container": "stream", "header": None}
+UNKNOWN_DECLINE_DOCS = {
+    "row": _unknown_decline_row("x-future-row"),
+    "batch": {
+        **_unknown_decline("x-future-batch"),
+        "rows_read": 1,
+        "rows_skipped": 0,
+        "rows": [_unknown_decline_row("x-future-batch-row")],
+        "transformed": [],
+        "unsupported_settings": [],
+        "unconsumed": [],
+        "framing": _UNKNOWN_DECLINE_FRAMING,
+        "export_declined": unknown_decline_message("x-future-export"),
+        "export_declined_reason": "x-future-export",
+    },
+    "insert_result": {
+        **_unknown_decline("x-future-insert"),
+        "rows_read": 1,
+        "rows_skipped": 0,
+        "unsupported_settings": [],
+        "framing": _UNKNOWN_DECLINE_FRAMING,
+    },
+    "filter_result": {
+        **_unknown_decline("x-future-filter"),
+        "rows_read": 1,
+        "verdicts": "d",
+        "errors": [
+            {
+                "row": 0,
+                "code": -2,
+                "err": unknown_decline_message("x-future-filter-row"),
+                "reason": "x-future-filter-row",
+            }
+        ],
+        "unsupported_settings": [],
+    },
+    "schema_description": {
+        "filter_declined_settings": [],
+        "columns": [
+            {
+                "name": "x",
+                "type": "Int32",
+                "default_kind": "DEFAULT",
+                "default_expression": "f()",
+                "default_support": "declined",
+                "default_support_reason": "x-future-default-support",
+            }
+        ],
+    },
+}
+
+
 def _doc_src(src: tuple, payload: bytes) -> bytes:
     return src[1] if src[0] == "lit" else payload + src[1]
 
@@ -986,6 +1079,8 @@ def plan(model) -> list[Variant]:
             Variant("null-input", (("CHS_STUB_NULL_INPUT", "1"),), "accepted"),
             # The poison and dup_dropped decode cells: see VALUE_FLAGS_DOCS.
             Variant("value-flags", (("CHS_STUB_VALUE_FLAGS", "1"),), "accepted"),
+            # A decline id no catalog lists: see UNKNOWN_DECLINE_DOCS above.
+            Variant("unknown-decline-ids", (("CHS_STUB_UNKNOWN_DECLINE_IDS", "1"),), "accepted"),
             # The filter-declined settings, and describe's deep-input
             # refusal: see DECLINED and DEEP above.
             Variant("declined-settings", (("CHS_STUB_DECLINED_SETTINGS", "1"),), "accepted"),
