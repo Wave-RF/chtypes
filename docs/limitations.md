@@ -308,7 +308,9 @@ The decline catalog (`spec/abi-v2/declines/declines.json`) gives two reasons, an
 
 ### `chs_preview_insert` can output a row whose filter reads a value the library computed itself
 
-**Over-accept, in build `20261109.134249`, through `chs_preview_insert` only.** A column the body omits gets its `DEFAULT`. When that default is a value the library computes itself (checked: `now()`, `now64()`, `today()`, `rand()` and `generateUUIDv4()`), the library computes its own value, and the server computes a different one when the row is really inserted. A filter that reads such a column therefore has no answer for that row. The specification says such a row is `d` (`drawn-value`) and is withheld, never output. In this build, `chs_preview_insert` judges the row by the library's own value and can output it. Other defaults the library computes itself, rather than reading them from the body, were not checked; treat them the same way. <!-- no-way-round: the ways round are below -->
+**Over-accept, in build `20261109.134249`, through `chs_preview_insert` only.** When the body omits a column with `DEFAULT now()`, `now64()`, `today()`, `rand()` or `generateUUIDv4()`, the library computes a value, and the server computes another one when the row is inserted. A row whose filter reads that value is undecided: `d` (`drawn-value`), never output. In this build, `chs_preview_insert` judges the row by the library's own value and can output it. Other defaults the library computes itself were not checked; treat them the same way. <!-- no-way-round: the ways round are below -->
+
+A column with `MATERIALIZED now()` or `now64()` is affected too. Its value is not in the output, so a stored row can fail the filter. <!-- cases: drawn-value -->
 
 |                                    | a filter that reads an omitted, server-filled column                                   |
 | ---------------------------------- | -------------------------------------------------------------------------------------- |
@@ -324,7 +326,7 @@ Until then: <!-- way-round: drawn-value -->
 
 - preview such bodies with `chs_preview_batch`, which answers those rows `d`; <!-- way-round: drawn-value -->
 - or treat every row `chs_preview_insert` outputs for such a body as undecided: don't rely on its verdict when the filter reads a column the body omits and the server fills itself;
-- or supply the column's value in the body: a row that carries the value gets a verdict on that value.
+- or supply the column's value in the body: a row that carries the value gets a verdict on that value. A `MATERIALIZED` column can't be given one.
 
 ### `chs_preview_insert` can accept a body whose `Nested` arrays differ in size
 

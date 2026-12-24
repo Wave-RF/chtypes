@@ -31,9 +31,9 @@ In each sample, the lines under `1.x` are the 1.1.0 code and the lines under `2.
 
 When a row leaves out a column whose `DEFAULT` is `now()`, `today()`, `rand()` or `generateUUIDv4()`, the library makes up a value, and it is not the one the server will store. 1.x compared that value and answered `t` or `f`. 2.0 answers `d`, "not decided", with the reason `drawn-value` on the row. **If the filter is a row filter, the row is cut**, so it is missing from the export. A filter that does not read the column is not affected.
 
-<!-- way-round: generated-default -->
-
 There are two ways to get a verdict:
+
+<!-- way-round: generated-default -->
 
 - **Send the value in the body.** Then nothing is made up. For `rand()` and `generateUUIDv4()`, where each row needs a value of its own, this is the only way.
 - **Give the call one value for the column** with `column_defaults`. Every row that leaves the column out gets it. This fits `now()` and `today()`, where you usually want one time for the whole INSERT. (A server works the time out once when the INSERT names its columns and leaves this one out. With no column list it works it out again for each block it reads, so one long INSERT can store more than one.)

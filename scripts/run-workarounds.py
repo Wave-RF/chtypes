@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """run-workarounds.py — run every way round a limit that docs/limitations.md
-prints, against this library AND a real ClickHouse server, and compare.
+prints (and those another page prints, which a case names in `page`), against
+this library AND a real ClickHouse server, and compare.
 
 The cases are docs/workarounds.json. Each names a place on the page, the table,
 rows and statement, the answers expected from each side, and in `same` the pairs
@@ -37,6 +38,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -489,7 +491,58 @@ def kind_zone_table(env, case):
     return {"server": len(names), "library_refused": json.loads(done.stdout)}
 
 
+def kind_given_value(env, case):
+    """A filter over a column the body leaves out, whose DEFAULT the server works
+    out itself: `d` until the call is given the value (`column_defaults`). The
+    server is sent the same value in the body; then the bytes `rows` and `insert`
+    export as Native, which must store that value and no other."""
+    J, native = env.chtypes.Format.JSON_EACH_ROW, env.chtypes.Format.NATIVE
+    name, value = case["given"]["name"], case["given"]["value"]
+    sent = [json.dumps({**json.loads(r), name: json.loads(value)}) for r in rows_of(case)]
+    seen = {"server": where_server(env, {**case, "rows": sent}, case["filter"], None)}
+    schema = env.schema(case)
+    f = schema.compile_filter(case["filter"])
+    in_body = b"".join(r.encode() + b"\n" for r in sent)
+    seen["library_in_body"] = "".join(str(v) for v in f.rows(J, in_body).verdicts)
+    given = [env.chtypes.ColumnDefault(name, value)]
+    body = body_of(case)
+    seen["library_without"] = "".join(str(v) for v in f.rows(J, body).verdicts)
+    seen["library"] = "".join(str(v) for v in f.rows(J, body, column_defaults=given).verdicts)
+    for call, out in (
+        ("rows", schema.rows(J, body, export=native, row_filter=f, column_defaults=given).payload),
+        ("insert", schema.insert(J, body, native, row_filter=f, column_defaults=given).output),
+    ):
+        env.sql("TRUNCATE TABLE t")
+        refused = env.sql("INSERT INTO t FORMAT Native", out) if out else ""
+        seen[f"stored_{call}"] = refused if refused != "" else server_rows(env)
+    return seen
+
+
+def kind_reinserted(env, case):
+    """The rows `insert` outputs through a filter, sent to the server some seconds
+    later: how many it stores, and how many of those the filter still keeps.
+    `{soon}` in the filter is a time just after the call and before that INSERT."""
+    env.create(case)
+    soon = int(env.sql("SELECT toUnixTimestamp(now())")) + 3
+    expr, out = case["filter"].replace("{soon}", str(soon)), env.chtypes.Format.JSON_COMPACT_EACH_ROW
+    schema = env.schema(case)
+    f = schema.compile_filter(expr)
+    batch = schema.rows(env.chtypes.Format.JSON_EACH_ROW, body_of(case), row_filter=f)
+    r = schema.insert(env.chtypes.Format.JSON_EACH_ROW, body_of(case), out, row_filter=f)
+    seen = {"library_rows": verdicts(batch.rows) if batch.outcome == "accepted" else outcome(env, batch)}
+    if r.outcome != "accepted":
+        return {**seen, "library_insert": outcome(env, r)}
+    columns = [c.decode() for c in r.export_columns]
+    while int(env.sql("SELECT toUnixTimestamp(now())")) <= soon:
+        time.sleep(0.2)
+    refused = env.sql(f"INSERT INTO t ({', '.join(columns)}) FORMAT JSONCompactEachRow", r.output)
+    stored = refused or env.sql(f"SELECT count(), countIf({expr}) FROM t")
+    return {**seen, "library_insert": f"passed {r.rows_passed}", "output_columns": columns, "server_stored_and_kept": stored}
+
+
 KINDS = {
+    "reinserted": kind_reinserted,
+    "given-value": kind_given_value,
     "zone-table": kind_zone_table,
     "ephemeral": kind_ephemeral,
     "clock": kind_clock,

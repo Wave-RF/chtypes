@@ -1260,6 +1260,73 @@
       "same": []
     },
     {
+      "id": "drawn-value-materialized-now",
+      "place": "drawn-value",
+      "kind": "reinserted",
+      "quotes": [
+        "so a stored row can fail the filter"
+      ],
+      "table": "CREATE TABLE t (id UInt32, m DateTime MATERIALIZED now()) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1}",
+        "{\"id\":2}"
+      ],
+      "filter": "toUnixTimestamp(m) <= {soon}",
+      "expect": {
+        "library_rows": "dd",
+        "library_insert": "passed 2",
+        "output_columns": [
+          "id"
+        ],
+        "server_stored_and_kept": "2\t0"
+      }
+    },
+    {
+      "id": "drawn-value-materialized-now64",
+      "place": "drawn-value",
+      "kind": "reinserted",
+      "quotes": [
+        "so a stored row can fail the filter"
+      ],
+      "table": "CREATE TABLE t (id UInt32, m DateTime64(3) MATERIALIZED now64()) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1}",
+        "{\"id\":2}"
+      ],
+      "filter": "toUnixTimestamp(m) <= {soon}",
+      "expect": {
+        "library_rows": "dd",
+        "library_insert": "passed 2",
+        "output_columns": [
+          "id"
+        ],
+        "server_stored_and_kept": "2\t0"
+      }
+    },
+    {
+      "id": "drawn-value-default-now-in-output",
+      "place": "drawn-value",
+      "kind": "reinserted",
+      "quotes": [
+        "Its value is not in the output"
+      ],
+      "table": "CREATE TABLE t (id UInt32, m DateTime DEFAULT now()) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1}",
+        "{\"id\":2}"
+      ],
+      "filter": "toUnixTimestamp(m) <= {soon}",
+      "expect": {
+        "library_rows": "dd",
+        "library_insert": "passed 2",
+        "output_columns": [
+          "id",
+          "m"
+        ],
+        "server_stored_and_kept": "2\t2"
+      }
+    },
+    {
       "id": "nested-sizes-batch",
       "place": "nested-sizes",
       "kind": "stored",
@@ -5266,6 +5333,110 @@
         "library": "refused 36"
       },
       "same": []
+    },
+    {
+      "id": "given-now-true",
+      "page": "docs/guides/migrating-from-1.x.md",
+      "place": "generated-default",
+      "kind": "given-value",
+      "quotes": [
+        "Send the value in the body",
+        "Give the call one value for the column",
+        "export as `Native`"
+      ],
+      "table": "CREATE TABLE t (x UInt8, ts DateTime('UTC') DEFAULT now()) ENGINE = MergeTree ORDER BY x",
+      "rows": [
+        "{\"x\":1}",
+        "{\"x\":2}"
+      ],
+      "filter": "ts > '2020-01-01 00:00:00'",
+      "given": {
+        "name": "ts",
+        "value": "\"2026-12-24 10:00:00\""
+      },
+      "expect": {
+        "server": "tt",
+        "library_without": "dd",
+        "library": "tt",
+        "stored_rows": [
+          [
+            1,
+            "2026-12-24 10:00:00"
+          ],
+          [
+            2,
+            "2026-12-24 10:00:00"
+          ]
+        ],
+        "stored_insert": [
+          [
+            1,
+            "2026-12-24 10:00:00"
+          ],
+          [
+            2,
+            "2026-12-24 10:00:00"
+          ]
+        ],
+        "library_in_body": "tt"
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ],
+        [
+          "server",
+          "library_in_body"
+        ],
+        [
+          "stored_rows",
+          "stored_insert"
+        ]
+      ]
+    },
+    {
+      "id": "given-now-false",
+      "page": "docs/guides/migrating-from-1.x.md",
+      "place": "generated-default",
+      "kind": "given-value",
+      "quotes": [
+        "Send the value in the body",
+        "Give the call one value for the column",
+        "export as `Native`"
+      ],
+      "table": "CREATE TABLE t (x UInt8, ts DateTime('UTC') DEFAULT now()) ENGINE = MergeTree ORDER BY x",
+      "rows": [
+        "{\"x\":1}",
+        "{\"x\":2}"
+      ],
+      "filter": "ts > '2030-01-01 00:00:00'",
+      "given": {
+        "name": "ts",
+        "value": "\"2026-12-24 10:00:00\""
+      },
+      "expect": {
+        "server": "ff",
+        "library_without": "dd",
+        "library": "ff",
+        "stored_rows": [],
+        "stored_insert": [],
+        "library_in_body": "ff"
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ],
+        [
+          "server",
+          "library_in_body"
+        ],
+        [
+          "stored_rows",
+          "stored_insert"
+        ]
+      ]
     }
   ]
 }
