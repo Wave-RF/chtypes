@@ -1161,11 +1161,24 @@ jobs:
           echo "r5 isolation: $v2 binding(s) at ABI v2 checked" | tee -a "$GITHUB_STEP_SUMMARY"
 
   # The ABI v2 matrix on the other two platforms the staging registry serves
-  # (public issue #558). v1-cache-interop above is the required context and
-  # stays linux-amd64 alone; these legs are separate check runs, named by
-  # platform, and not required. They run the same four real CLIs against the
+  # (public issue #558). v1-cache-interop above stays linux-amd64 alone; these
+  # legs are separate check runs, named by platform, and on `v2` each is
+  # required, like the one above. They run the same four real CLIs against the
   # same staging registry, each through its own platform's build (the real
   # library, ~300 MB unpacked), and print the same tables.
+  #
+  # WITHOUT A macOS BUILD. A fingerprint can have Linux builds and no macOS
+  # one. The darwin-arm64 leg still runs then: it builds the four packages and
+  # CLIs and runs them, as itself and as `nobody`, it runs every selftest below,
+  # and it drives the CLIs through the read-only commands and the refusal of a
+  # line with no macOS build. Only the rows that need a build are left out, and
+  # one line in the log and the summary says so. No step here decides that:
+  # scripts/fetch-v1/interop_platform.py does, from the committed platform list
+  # (PLATFORMS in scripts/release-channel.sh) and the registry together, and
+  # any disagreement is red. A Linux leg has no such way out. What a binding
+  # does with a library on macOS needs no published build and is v1-abi.yml's:
+  # v1-abi-stubs (darwin-arm64) builds the stub libraries there, and the four
+  # v1-abi-conformance darwin-arm64 legs load them, one per binding.
   #
   # The runner labels are the ones v1-abi.yml's stubs and conformance jobs use
   # (ubuntu-24.04-arm, macos-latest). The coarse-clock leg is an LD_PRELOAD
@@ -1342,7 +1355,7 @@ jobs:
           case "$PLATFORM" in
             darwin-*)
               coarse=()
-              echo "v1-cache-interop ($PLATFORM): SKIPPED the coarse-clock leg by name: it is an LD_PRELOAD shim (scripts/fetch-v1/coarse-clock.c), which macOS does not have; the natural-clock concurrency rows run" | tee -a "$GITHUB_STEP_SUMMARY"
+              echo "v1-cache-interop ($PLATFORM): SKIPPED the coarse-clock leg by name: it is an LD_PRELOAD shim (scripts/fetch-v1/coarse-clock.c), which macOS does not have" | tee -a "$GITHUB_STEP_SUMMARY"
               ;;
           esac
           sudo install -d -m 0755 -o "$(id -u)" -g "$(id -g)" /opt/chtypes/v2-dev

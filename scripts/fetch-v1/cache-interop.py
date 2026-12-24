@@ -111,8 +111,11 @@ the record's shape is spec/fetch-v1/schema/verified.schema.json with its
 `schema` constant set to the channel's (r5 changes the number and nothing
 else). Every command names its cache with --cache, so each layout is the
 subroot <cache>/<subroot> (r5). The platform is this host's (linux) unless
---platform names one. The two newest lines the registry lists are HIGH and
-LOW. The parts carry the numbers of the 1.x parts they mirror; a v2 cache has
+--platform names one. The two newest lines with a build at this SDK's
+fingerprint are HIGH and LOW. Whether the parts below run on the platform at
+all is scripts/fetch-v1/interop_platform.py's answer; WITHOUT A BUILD, at the
+end, says what runs when they don't. The parts carry the numbers of the 1.x
+parts they mirror; a v2 cache has
 no 0.x past (part 2), so that part has no row here, named: the 0.x LAYOUT is
 still a fault (part 7).
 
@@ -188,13 +191,31 @@ still a fault (part 7).
      written once, for both). --only-faults runs this part alone, for a
      development run with no concurrency and no line rows.
 
+WITHOUT A BUILD. When the committed platform list doesn't name the platform and
+the registry offers no build of it at this SDK's fingerprint
+(scripts/fetch-v1/interop_platform.py, which refuses every other disagreement
+and never leaves out a Linux platform), nothing above has a library to run on
+except part 5. The run then prints one line that says which rows it left out
+and why, the same line in the step summary, and still drives the four real
+CLIs through:
+
+  - part 5, the read-only commands, whole;
+  - REFUSED ONLINE: each CLI fetches each of the registry's two newest lines
+    into an absent cache. It must exit 4 with CHTYPES_ARTIFACT_UNPUBLISHED and
+    leave no part of a build there (an empty layout is all right: each CLI makes
+    its own before it asks). That is what a user of the platform sees, and a
+    second opinion on the registry's answer: a CLI that does get a build proves
+    that the rows should have run.
+
 The run fails if any cell fails, if a cell that should exist does not, or if
 the registry served other builds at the end than at the start (a mid-run
 publish; rerun). The selftest drives the same code over stand-in CLIs and no
 network: a clean run passes every cell, and three planted defects (a reader
 that cannot read a record, an installer that fails when another got there
 first, a `list` that creates the subroot) each fail exactly the cells they
-reach; on Linux it also proves the shim's control both ways and that a CLI
+reach; without a build, so do two more (a CLI that installs a build the
+registry doesn't offer, one that leaves a blob behind as it refuses); on Linux
+it also proves the shim's control both ways and that a CLI
 the shim never reached is INVALID.
 """
 
@@ -1131,6 +1152,9 @@ VERIFIED_SCHEMA = ROOT / "spec" / "fetch-v1" / "schema" / "verified.schema.json"
 MISSING_EXIT = json.loads((ROOT / "spec" / "fetch-v1" / "constants.json").read_text(encoding="utf-8"))["errors"][
     "CHTYPES_ARTIFACT_MISSING"
 ]
+UNPUBLISHED_EXIT = json.loads((ROOT / "spec" / "fetch-v1" / "constants.json").read_text(encoding="utf-8"))["errors"][
+    "CHTYPES_ARTIFACT_UNPUBLISHED"
+]
 # The interpreters a CLI command line may pass through before the binding's
 # own process image: a wrapper script's shell, or `env`.
 SHELLS = {"bash", "sh", "dash", "zsh", "env"}
@@ -1186,14 +1210,16 @@ def channel_from_script(script: Path = CHANNEL_SCRIPT) -> Channel:
     return ch
 
 
-def _own_fp_lines() -> Any:
-    """scripts/fetch-v1/own_fp_lines.py, loaded by path (this script may run with -I)."""
+def _interop_platform() -> Any:
+    """scripts/fetch-v1/interop_platform.py, loaded by path (this script may run with -I)."""
     import importlib.util
 
-    spec = importlib.util.spec_from_file_location("own_fp_lines", Path(__file__).with_name("own_fp_lines.py"))
+    if "interop_platform" in sys.modules:
+        return sys.modules["interop_platform"]
+    spec = importlib.util.spec_from_file_location("interop_platform", Path(__file__).with_name("interop_platform.py"))
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)
-    sys.modules["own_fp_lines"] = mod
+    sys.modules["interop_platform"] = mod
     spec.loader.exec_module(mod)
     return mod
 
@@ -1204,8 +1230,9 @@ class NotFound(RuntimeError):
 
 class Registry:
     """What the channel's registry serves, read anonymously over its OCI API:
-    its lines, and each line's manifest digest for a platform. Every writer is
-    judged against this, never against another CLI's answer.
+    each line's manifest digest for a platform. Every writer is judged against
+    this, never against another CLI's answer. Which lines there are, and which
+    platforms each one offers, is interop_platform.py's Reader's to say.
 
     `alias_fp` is the fingerprint the CLIs under test speak, on a channel whose
     CLIs resolve a line through its alias tag `<line>--fp-<fp>` before the tag
@@ -1241,21 +1268,6 @@ class Registry:
                 last = e
             time.sleep(2**attempt)
         raise RuntimeError(f"GET {url}: {last}")
-
-    def lines(self) -> list[str]:
-        """The two-part tags the registry lists, newest first."""
-        tags = self._get(f"{self.api}/tags/list", "application/json").get("tags") or []
-        two = [t for t in tags if re.fullmatch(r"[0-9]+\.[0-9]+", t)]
-        return sorted(two, key=lambda t: tuple(int(x) for x in t.split(".")), reverse=True)
-
-    def has_build(self, line: str) -> bool:
-        """Whether the registry serves the line's alias at the SDK's own
-        fingerprint (a listing never shows aliases, so it is asked for)."""
-        try:
-            self._get(f"{self.api}/manifests/{line}--fp-{self.alias_fp}", "application/vnd.oci.image.index.v1+json")
-        except NotFound:
-            return False
-        return True
 
     def index_for(self, line: str) -> Any:
         """The index the CLIs resolve for `line`: the alias tag's when this
@@ -1691,7 +1703,7 @@ def v2_concurrency_cells(
     return cells, totals
 
 
-def v2_read_only_cells(h: V2Harness, names: list[str], lines: tuple[str, str]) -> dict[tuple[str, str], str]:
+def v2_read_only_cells(h: V2Harness, names: list[str], lines: tuple[str, ...]) -> dict[tuple[str, str], str]:
     """Part 5: list (offline and online), verify, where and fetch --offline
     create nothing, on an absent root, an empty root and an empty subroot."""
     cells: dict[tuple[str, str], str] = {}
@@ -1717,7 +1729,7 @@ def v2_read_only_cells(h: V2Harness, names: list[str], lines: tuple[str, str]) -
             elif off.returncode != 0 or off.stdout.strip():
                 why = f"FAIL list --offline exit {off.returncode}, output {off.stdout.strip()[-120:]!r}"
             elif on.returncode != 0 or installed_lines(on) or not all(ln in published for ln in lines):
-                why = f"FAIL list exit {on.returncode}, output {on.stdout.strip()[-160:]!r}, want both of {list(lines)} published and nothing installed"
+                why = f"FAIL list exit {on.returncode}, output {on.stdout.strip()[-160:]!r}, want all of {list(lines)} published and nothing installed"
             elif verified.returncode != 0 or f"verified 0 builds under {layout}" not in verified.stderr:
                 why = f"FAIL verify exit {verified.returncode}, did not say it verified 0 builds under {layout}: {verified.stderr.strip()[-160:]!r}"
             elif where.returncode != 0 or where.stdout.strip() != layout:
@@ -1729,6 +1741,78 @@ def v2_read_only_cells(h: V2Harness, names: list[str], lines: tuple[str, str]) -
             cells[(f"read-only commands: {label}", reader)] = why
             shutil.rmtree(root, ignore_errors=True)
     return cells
+
+
+def build_parts(layout: Path) -> list[str]:
+    """What a cache holds of any build: every file but an empty layout's own
+    two, `oci-layout` and an `index.json` that names no manifest."""
+    held = []
+    for p in sorted(layout.rglob("*")):
+        rel = str(p.relative_to(layout))
+        if p.is_dir() or rel == "oci-layout":
+            continue
+        try:
+            if rel == "index.json" and json.loads(p.read_text(encoding="utf-8"))["manifests"] == []:
+                continue
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        held.append(rel)
+    return held
+
+
+def v2_refused_cells(h: V2Harness, names: list[str], lines: tuple[str, ...]) -> dict[tuple[str, str], str]:
+    """REFUSED ONLINE: a line with no build for the platform is
+    CHTYPES_ARTIFACT_UNPUBLISHED in every CLI, and no part of a build is left."""
+    cells: dict[tuple[str, str], str] = {}
+    for reader in names:
+        for line in lines:
+            root = h.work / f"refused-{reader}-{line}"
+            got = h.fetch(reader, line, root, offline=False)
+            held = build_parts(h.layout(root))
+            if got.returncode == 0:
+                why = f"FAIL fetched {named_dir(got)!r}: there is a build, so the rows that need one should have run"
+            elif got.returncode != UNPUBLISHED_EXIT or first_code(got.stderr) != "CHTYPES_ARTIFACT_UNPUBLISHED":
+                why = f"FAIL exit {got.returncode}, want {UNPUBLISHED_EXIT} with CHTYPES_ARTIFACT_UNPUBLISHED: {first_error(got)}"
+            elif held:
+                why = f"FAIL the refused fetch left {held[:4]} in the cache"
+            else:
+                why = "ok"
+            cells[(f"refused online: {line}", reader)] = why
+            shutil.rmtree(root, ignore_errors=True)
+    return cells
+
+
+def v2_without_a_build(h: V2Harness, names: list[str], plan: Any, ask_again: Callable[[], Any], summary: bool) -> int:
+    """WITHOUT A BUILD (module docstring): the rows that need no published
+    build, and the one line that says which rows were left out and why."""
+    line = f"v1-cache-interop ({h.platform}): {plan.reason}"
+    print(line, flush=True)
+    progress("the read-only commands, and the refusal of a line with no build for this platform")
+    cells = v2_read_only_cells(h, names, plan.lines)
+    cells.update(v2_refused_cells(h, names, plan.lines))
+    out = ""
+    for title, prefix in (("read-only commands \\ reader", "read-only commands: "), ("a line without a build \\ reader", "refused online: ")):
+        out += render_table(title, [r for r in dict.fromkeys(r for (r, _c) in cells) if r.startswith(prefix)], names, cells) + "\n\n"
+    print(out)
+    if summary and os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+            f.write(f"### v1-cache-interop: the ABI v2 rows that need no build\n\n{line}\n\n```\n{out}```\n")
+    bad = [(r, c, v) for (r, c), v in cells.items() if v != "ok"]
+    for r, c, v in bad:
+        print(f"FAILED {r} / {c}: {v}", file=sys.stderr)
+    want = (3 + len(plan.lines)) * len(names)
+    if len(cells) != want:
+        print(f"cache-interop: {len(cells)} cells, expected {want}", file=sys.stderr)
+        return 1
+    try:
+        after = ask_again()
+    except RuntimeError as e:
+        print(f"cache-interop: asked again at the end: {e}", file=sys.stderr)
+        return 1
+    if after != plan:
+        print(f"cache-interop: the registry moved during the run ({plan.offers} at the start, {after.offers} at the end); rerun", file=sys.stderr)
+        return 1
+    return 1 if bad else 0
 
 
 def progress(msg: str) -> None:
@@ -1769,35 +1853,43 @@ def main_run_v2(
     only_faults: bool = False,
     channel: Channel | None = None,
     registry: Any = None,
+    reader: Any = None,
+    listed: tuple[str, ...] | None = None,
     extra_env: dict[str, str] | None = None,
     work_base: Path | None = None,
     summary: bool = True,
 ) -> int:
     """The ABI v2 matrix. Exits 0 only when every cell is ok, every cell that
     should exist does, and the registry served the same builds at the end as
-    at the start."""
+    at the start. `reader` and `listed` are interop_platform.py's two inputs,
+    the registry's offer and the committed platform list."""
     names = [b for b in BINDINGS if b in clis]
     channel = channel or channel_from_script()
-    registry = registry or Registry(channel.base, alias_fp=own_fingerprint() if channel.name.endswith("-dev") else None)
+    fp = own_fingerprint() if channel.name.endswith("-dev") and (registry is None or reader is None) else None
+    registry = registry or Registry(channel.base, alias_fp=fp)
     platform = platform or host_platform()
     if platform is None:
         print("cache-interop: --platform is required on a host the registry has no build for (it serves linux-amd64, linux-arm64 and darwin-arm64)", file=sys.stderr)
         return 2
-    # The two newest lines that have a build at THIS SDK's fingerprint, never
-    # merely the two newest listed (scripts/fetch-v1/own_fp_lines.py).
+    # Whether the platform has the two builds the rows need, by the committed
+    # list and the registry together: the two newest lines that have a build at
+    # THIS SDK's fingerprint, never merely the two newest listed.
     try:
-        lines = _own_fp_lines().select_lines(
-            registry.lines(), registry.has_build if registry.alias_fp else None, need=2, fp=registry.alias_fp or ""
-        )
+        ip = _interop_platform()
+        reader = reader or ip.Reader(channel.base, fp)
+        listed = ip.listed_platforms() if listed is None else listed
+        plan = ip.decide(platform, listed, reader)
     except RuntimeError as e:
         print(f"cache-interop: {e}", file=sys.stderr)
         return 1
-    print(f"cache-interop: fingerprint {registry.alias_fp or '(none: no alias step on this channel)'}; lines with a build at it: {lines}")
-    high, low = lines[0], lines[1]
-    digests = {ln: registry.digest(ln, platform) for ln in (high, low)}
+    offered = {ln: sorted(got) if got else "no build" for ln, got in plan.offers.items()}
+    print(f"cache-interop: fingerprint {reader.fp or '(none: no alias step on this channel)'}; offered at it: {offered}")
+    high, low = plan.lines[0], plan.lines[-1]
+    digests = {ln: registry.digest(ln, platform) for ln in (high, low)} if plan.run else {}
     print(f"cache-interop: ABI v2 matrix: channel {channel.name}, registry {channel.base}, cache subroot {channel.subroot}/, "
           f"record schema {channel.record_schema}, key {channel.key_id}, abi {channel.abi} (scripts/release-channel.sh)")
-    print(f"cache-interop: platform {platform}; lines {high} ({digests[high]}) and {low} ({digests[low]}), read from the registry")
+    if plan.run:
+        print(f"cache-interop: platform {platform}; lines {high} ({digests[high]}) and {low} ({digests[low]}), read from the registry")
     os.umask(UMASK)
     # Resolved, so a path a CLI prints is the path judged on a host whose temp
     # directory is a symlink (darwin's /var is /private/var).
@@ -1808,6 +1900,8 @@ def main_run_v2(
         for b in names:
             v = h.run(b, "--version", timeout=120)
             print(f"cache-interop: {b}: `{shlex.join(clis[b])} --version` exit {v.returncode}: {v.stdout.strip() or v.stderr.strip()[-160:]!r}")
+        if not plan.run:
+            return v2_without_a_build(h, names, plan, lambda: ip.decide(platform, listed, reader), summary)
         faulting = other_user is not None or faults_as_self
         if only_faults:
             # A local development run: the fault rows alone, no concurrency, no lines.
@@ -1942,12 +2036,14 @@ def main_run_v2(
 
 # A stand-in for one ABI v2 CLI, for the selftest only: the same commands and
 # output shapes, a schema-2 record in the subroot, an install by renaming a
-# complete temporary directory, and three planted defects (FAKE_V2_PLANT,
+# complete temporary directory, and the planted defects (FAKE_V2_PLANT,
 # "<defect>:<binding>"): `reader-rejects` reads no record at all,
 # `concurrent` installs on every online fetch by a mkdir that a second
-# installer fails on, `ro-creates` makes the subroot on `list`, and
+# installer fails on, `ro-creates` makes the subroot on `list`,
 # `strict-lax` answers a cache fault under --strict as the default mode does
-# (the fault rows' defect). It reads and faults a cache as the 1.x CLIs do:
+# (the fault rows' defect), `installs-unoffered` installs a build for a platform
+# the registry doesn't offer (config `offered`), and `refusal-writes` leaves a
+# blob behind as it refuses one. It reads and faults a cache as the 1.x CLIs do:
 # an unreadable piece, an unacceptable record and a 0.x layout.
 FAKE_V2_CLI = r'''
 import hashlib, json, os, shutil, sys, time
@@ -2074,6 +2170,14 @@ elif cmd == "fetch":
     if offline or line is None:
         print("chtypes: no installed artifact for %s [CHTYPES_ARTIFACT_MISSING]" % spelling, file=sys.stderr)
         sys.exit(1)
+    if platform not in cfg.get("offered", [platform]) and plant != "installs-unoffered:" + binding:
+        os.makedirs(base)
+        open(os.path.join(layout, "oci-layout"), "w").write('{"imageLayoutVersion": "1.0.0"}')
+        open(os.path.join(layout, "index.json"), "w").write('{"schemaVersion": 2, "manifests": []}')
+        if plant == "refusal-writes:" + binding:
+            open(os.path.join(layout, "blob"), "w").write("a part of a build")
+        print("chtypes: index offers no %s manifest [CHTYPES_ARTIFACT_UNPUBLISHED]" % platform, file=sys.stderr)
+        sys.exit(4)
     final = os.path.join(base, line["digest"].split(":")[1])
     lib = ("fake library " + line["version"]).encode() * 4096
     rec = {"schema": cfg["schema"], "platform": platform, "version": line["version"], "channel": None,
@@ -2109,12 +2213,17 @@ else:
 
 
 class FakeRegistry:
-    """The selftest's registry: fixed lines and digests, no network."""
+    """The selftest's registry, and interop_platform.py's reader of it: fixed
+    lines, platforms and digests, no network."""
 
-    alias_fp = None
+    fp = None
 
-    def __init__(self, served: dict[str, dict[str, str]]) -> None:
+    def __init__(self, served: dict[str, dict[str, str]], platforms: tuple[str, ...] = ("linux-amd64", "linux-arm64", "darwin-arm64")) -> None:
         self.served = served
+        self.platforms = platforms
+
+    def offers(self, line: str) -> dict[str, str]:
+        return {p: self.served[line]["digest"] for p in self.platforms}
 
     def lines(self) -> list[str]:
         return sorted(self.served, key=lambda t: tuple(int(x) for x in t.split(".")), reverse=True)
@@ -2161,10 +2270,6 @@ def selftest_v2() -> None:
     assert probe({"26.9": idx("2")}).digest("26.9", "linux-amd64") == "sha256:" + "2" * 64, "an absent alias falls back"
     assert asked == [f"26.9--fp-{fp}", "26.9"], asked
     asked.clear()
-    # has_build: only a published alias counts, a line's own tag at another fingerprint does not.
-    hb = probe({f"26.9--fp-{fp}": idx("1"), "26.10": idx("3")})
-    assert hb.has_build("26.9") and not hb.has_build("26.10"), "a line with only another fingerprint's tag has no build"
-    asked.clear()
     assert Registry("https://r.example/chtypes/v2").alias_fp is None
     assert re.fullmatch(r"[0-9a-f]{64}", own_fingerprint())
     schema = record_schema_for(ch)
@@ -2202,7 +2307,9 @@ def selftest_v2() -> None:
     }
     fake_channel = Channel(name="v2-dev", base="https://fake.invalid/chtypes/v2-dev", subroot="v2-dev", record_schema=2, key_id="0123456789abcdef", abi=2)
 
-    def run(names: list[str], plant: str, with_system_dir: bool = False, **kw: Any) -> tuple[int, dict[str, str], str]:
+    def run(names: list[str], plant: str, with_system_dir: bool = False, platform: str = "linux-amd64", registry: Any = None,
+            **kw: Any) -> tuple[int, dict[str, str], str]:
+        registry = registry or FakeRegistry(served)
         with tempfile.TemporaryDirectory() as d:
             fake = Path(d) / "fake-chtypes.py"
             fake.write_text(FAKE_V2_CLI)
@@ -2210,15 +2317,15 @@ def selftest_v2() -> None:
             system_dir = Path(d) / "system-dir"
             system_dir.mkdir()
             config.write_text(json.dumps({"subroot": "v2-dev", "schema": 2, "key_id": fake_channel.key_id, "abi": 2, "lines": served,
-                                          "system_dir": str(system_dir) if with_system_dir else None}))
+                                          "offered": list(registry.platforms), "system_dir": str(system_dir) if with_system_dir else None}))
             if with_system_dir:
                 kw["system_dir"] = system_dir
             clis = {b: [sys.executable, str(fake), b] for b in names}
             buf_out, buf_err = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
                 rc = main_run_v2(
-                    clis, platform="linux-amd64", channel=fake_channel, registry=FakeRegistry(served), rounds=1, coarse_rounds=1,
-                    extra_env={"FAKE_V2_CONFIG": str(config), "FAKE_V2_PLANT": plant}, work_base=Path(d), summary=False, **kw,
+                    clis, platform=platform, channel=fake_channel, registry=registry, reader=registry, rounds=1, coarse_rounds=1,
+                    extra_env={"FAKE_V2_CONFIG": str(config), "FAKE_V2_PLANT": plant}, work_base=Path(d), **{"summary": False, **kw},
                 )
             failed = dict(re.findall(r"^FAILED (.+? / (?:go|python|ts|rust|result)): (.*)$", buf_err.getvalue(), re.MULTILINE))
             return rc, failed, buf_out.getvalue() + buf_err.getvalue()
@@ -2278,6 +2385,67 @@ def selftest_v2() -> None:
         if plant.startswith("ro-creates:"):
             assert "created" in failed[must], f"a read-only command that creates a directory names it: {failed[must]}"
 
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        (root / "unpacked" / "sha256").mkdir(parents=True)
+        (root / "oci-layout").write_text("{}")
+        (root / "index.json").write_text('{"manifests": []}')
+        assert build_parts(root) == [], "an empty layout holds no part of a build"
+        (root / "index.json").write_text('{"manifests": [{}]}')
+        assert build_parts(root) == ["index.json"], "an index that names a manifest is a part of a build"
+        (root / "unpacked" / "sha256" / "x").write_text("")
+        assert build_parts(root) == ["index.json", "unpacked/sha256/x"], "so is any other file"
+
+    # Without a build (interop_platform.py's selftest has every row of its
+    # rule; here it is what the run does with the answer). The rows that need a
+    # build are left out only on macOS, only by the list and the registry
+    # together, and what is left still runs.
+    linux, every = ("linux-amd64", "linux-arm64"), ("linux-amd64", "linux-arm64", "darwin-arm64")
+    linux_only = FakeRegistry(served, linux)
+    with tempfile.TemporaryDirectory() as d:
+        summary_file = Path(d) / "summary.md"
+        saved = os.environ.get("GITHUB_STEP_SUMMARY")
+        os.environ["GITHUB_STEP_SUMMARY"] = str(summary_file)
+        try:
+            rc, failed, log_text = run(list(BINDINGS), "", platform="darwin-arm64", registry=linux_only, listed=linux, summary=True)
+        finally:
+            os.environ.pop("GITHUB_STEP_SUMMARY")
+            if saved is not None:
+                os.environ["GITHUB_STEP_SUMMARY"] = saved
+        assert rc == 0 and not failed, f"left out, positive control (rc {rc}):\n{log_text[-3000:]}"
+        said = [ln for ln in log_text.splitlines() if "NOT RUN" in ln]
+        assert len(said) == 1 and said[0].startswith("v1-cache-interop (darwin-arm64): NOT RUN: "), said
+        assert said[0] in summary_file.read_text(encoding="utf-8").splitlines(), "the step summary says the same line"
+    ran = [ln.split(" | ")[0].strip() for ln in log_text.splitlines() if " | " in ln]
+    assert ran == ["read-only commands \\ reader", "read-only commands: absent root", "read-only commands: empty root", "read-only commands: empty subroot",
+                   "a line without a build \\ reader", "refused online: 26.9", "refused online: 26.8"], ran
+    for plant, must in (("installs-unoffered:ts", "refused online: 26.9 / ts"), ("refusal-writes:go", "refused online: 26.8 / go"), ("ro-creates:rust", "read-only commands: absent root / rust")):
+        rc, failed, log_text = run(list(BINDINGS), plant, platform="darwin-arm64", registry=linux_only, listed=linux)
+        assert rc != 0 and must in failed, f"planted {plant}, left out: {must!r} must fail, got {rc}, {sorted(failed)}"
+        assert all(row.endswith(" / " + plant.split(":")[1]) for row in failed), f"planted {plant}: only that binding fails: {sorted(failed)}"
+    class Moving(FakeRegistry):
+        """Offers macOS from the second time it is asked: a publish during the run."""
+
+        listings = 0
+
+        def lines(self) -> list[str]:
+            self.listings += 1
+            return super().lines()
+
+        def offers(self, line: str) -> dict[str, str]:
+            return super().offers(line) | ({"darwin-arm64": self.served[line]["digest"]} if self.listings > 1 else {})
+
+    for what, platform, registry, listed_now, needle in (
+        ("listed, not offered", "darwin-arm64", linux_only, every, "can't be fetched for it"),
+        ("offered, not listed", "darwin-arm64", FakeRegistry(served), linux, "but the registry offers it"),
+        ("a Linux platform that isn't listed", "linux-arm64", linux_only, ("linux-amd64", "darwin-arm64"), "never left out"),
+        ("a Linux platform that isn't listed or offered", "linux-arm64", FakeRegistry(served, ("linux-amd64",)), ("linux-amd64",), "never left out"),
+        ("a Linux platform that isn't offered", "linux-arm64", FakeRegistry(served, ("linux-amd64",)), linux, "can't be fetched for it"),
+        ("a macOS build published during the run", "darwin-arm64", Moving(served, linux), linux, "asked again at the end"),
+    ):
+        rc, failed, log_text = run(["go"], "", platform=platform, registry=registry, listed=listed_now)
+        assert rc != 0 and needle in log_text and not failed, f"{what}: must be red with {needle!r} and no failed cell, got {rc}:\n{log_text[-2000:]}"
+
     # The cache-fault rows (part 7). They fault a cache as its owner, so the
     # stand-in CLIs are denied too; a root user is denied nothing, and the
     # rows' own positive control would call every cell INVALID.
@@ -2321,7 +2489,7 @@ def selftest_v2() -> None:
         with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
             rc = main_run_v2(
                 {"python": [env_cli, "-u", "LD_PRELOAD", sys.executable, str(fake), "python"]},
-                platform="linux-amd64", channel=fake_channel, registry=FakeRegistry(served), rounds=1, coarse_rounds=1,
+                platform="linux-amd64", channel=fake_channel, registry=FakeRegistry(served), reader=FakeRegistry(served), rounds=1, coarse_rounds=1,
                 extra_env={"FAKE_V2_CONFIG": str(config)}, work_base=Path(d), summary=False, coarse_clock=True,
             )
         assert rc != 0 and "INVALID the shim did not reach every CLI process" in buf.getvalue(), buf.getvalue()[-3000:]
