@@ -28,6 +28,7 @@ func decodeBatchReference(raw []byte, payload []byte) (BatchResult, error) {
 		Transformed:          r.transforms(m, "transformed", "$"),
 		Payload:              payload,
 		Spans:                r.rowSpans(m, "row_spans", "$"),
+		RowPositions:         r.rowPositions(m, "row_positions", "$"),
 		ExportColumns:        r.nameList(m, "export_columns", "$"),
 		ExportDeclinedReason: r.text(m, "export_declined_reason", "$"),
 		ExportDeclined:       r.bytes(m, "export_declined", "$"),
@@ -103,7 +104,7 @@ func decodeBatchReference(raw []byte, payload []byte) (BatchResult, error) {
 	// The same declined-export rule as decodeBatchGeneric (the export_declined
 	// document member decides, never the buffer).
 	if res.ExportDeclined != "" {
-		res.Payload, res.Spans, res.ExportColumns = nil, nil, nil
+		res.Payload, res.Spans, res.RowPositions, res.ExportColumns = nil, nil, nil, nil
 	}
 	return res, r.err
 }
