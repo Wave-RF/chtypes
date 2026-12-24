@@ -145,9 +145,8 @@ describe('the options documents (rule r1)', () => {
     expect(encodeInsertOptions({ insertableColumns: undefined })).toHaveLength(0);
   });
 
-  it('passes a member it has no name for through verbatim as JSON text, and a repeated key keeps the last value', () => {
+  it('passes a member it has no name for through verbatim as JSON text', () => {
     expect(encodeInsertOptions({ insertOptionsExtra: { x_future: '{"a":[1,2]}' } }).toString()).toBe('{"x_future":{"a":[1,2]}}');
-    expect(doc(encodeInsertOptions({ verdictBasis: 'input', insertOptionsExtra: { verdict_basis: '"export"' } }))).toEqual({ verdict_basis: 'export' });
     expect(() => encodeInsertOptions({ insertOptionsExtra: { x: '{not json' } })).toThrow(UsageError);
     expect(() => encodeFilterOptions({ filterOptionsExtra: { x: '' } })).toThrow(UsageError);
   });

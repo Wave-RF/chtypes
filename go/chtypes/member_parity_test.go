@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -351,6 +352,52 @@ func TestMemberParityOptions(t *testing.T) {
 	}
 	if len(f.Inputs) != 4 {
 		t.Errorf("the fixture has %d options documents, this test builds 4", len(f.Inputs))
+	}
+}
+
+// An option the binding has no name for never replaces one the call sets itself:
+// over every member of every options document, in both orders, the clash is a
+// *UsageError, and the same key alone still goes through.
+func TestExtraMemberNeverReplacesTheCallsOwn(t *testing.T) {
+	f := loadMemberFixture(t)
+	members := 0
+	for name, want := range f.Inputs {
+		if name == "server_profile" {
+			continue // a struct: it takes no other member
+		}
+		for key := range want {
+			members++
+			raw := rawMember(`"mine"`)
+			for order, sets := range map[string][2]any{"named first": {"x", raw}, "extra first": {raw, "x"}} {
+				var doc optionDoc
+				doc.set(key, sets[0])
+				doc.set(key, sets[1])
+				doc.set(key, "again")
+				var usage *UsageError
+				if b, err := doc.json(name); !errors.As(err, &usage) || !strings.Contains(err.Error(), key) {
+					t.Errorf("%s.%s, %s: %s, %v, want a *UsageError naming the key", name, key, order, b, err)
+				}
+			}
+			var alone optionDoc
+			alone.set(key, raw)
+			if b, err := alone.json(name); err != nil || string(b) != `{"`+key+`":"mine"}` {
+				t.Errorf("%s.%s alone: %s, %v", name, key, b, err)
+			}
+		}
+	}
+	if members < 9 {
+		t.Errorf("only %d members were read", members)
+	}
+	// The public options reach that rule.
+	for name, doc := range map[string]optionDoc{
+		"insert": insertConfig([]InsertCallOption{WithInsertOption("verdict_basis", []byte(`"input"`)), WithVerdictBasis(VerdictBasisExport)}).insertOpts,
+		"schema": compileConfig([]CompileOption{WithPosture(PostureLoad), WithSchemaOption("posture", []byte(`"load"`))}).schemaOpts,
+		"filter": filterConfig([]FilterOption{WithParamEncoding(ParamEncodingRaw), WithFilterOption("param_encoding", []byte(`"raw"`))}).filterOpts,
+	} {
+		var usage *UsageError
+		if b, err := doc.json(name); !errors.As(err, &usage) {
+			t.Errorf("%s options: %s, %v, want a *UsageError", name, b, err)
+		}
 	}
 }
 

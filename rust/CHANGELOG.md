@@ -131,6 +131,7 @@ In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. 
 - Under allow-unsigned, a config blob whose descriptor names more than 4194304 bytes is `CHTYPES_ARTIFACT_CORRUPT` before it is requested, `config blob <digest>'s descriptor names <n> bytes, over the 4194304-byte cap`; one whose descriptor names no size is read under the same cap.
 - `chtypes fetch --all --offline` goes through every installed line for the platform, in numeric order and with no request. A line only untrusted entries hold is reported and fails the command once the others are done; with nothing installed it is `CHTYPES_ARTIFACT_MISSING`, `no build is installed for <platform>; offline`. `chtypes resolve --offline` leaves out a platform only untrusted entries hold, and is `CHTYPES_ARTIFACT_UNTRUSTED` when that leaves nothing.
 - A registry open prints every warning its lookup or fetch returned, once per load; an open of a build already loaded prints none.
+- **Breaking (ABI v2 dev): an option without a name in this binding never replaces one the call sets itself.** A key of `insert_options_extra`, `schema_options_extra` or `filter_options_extra` that the member's own field also sets, or `cancel` when the call has a token, is now `Error::Usage`, and the call is not made; the extra value won, over the call's own token too, so such a call could not be canceled.
 
 ### Removed
 

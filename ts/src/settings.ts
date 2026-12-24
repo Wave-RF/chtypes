@@ -240,7 +240,7 @@ export interface InsertOptions {
    * before any call. Reaching the limit is the library's whole-call decline (`call-memory-budget`), never a rejection.
    */
   readonly memoryLimitBytes?: bigint | number | string | undefined;
-  /** Any other member of `insert_options`: key to its value as JSON text, passed through as given (rule r1). A key also named above keeps this value. Text that is not valid JSON is a `UsageError` before any call. */
+  /** Any other member of `insert_options`: key to its value as JSON text, passed through as given (rule r1). A key the call also sets itself (by the member's own option, or `cancel` by a signal) and text that is not valid JSON are a `UsageError`: the call is not made. */
   readonly insertOptionsExtra?: Readonly<Record<string, string>> | undefined;
 }
 
@@ -273,7 +273,7 @@ function nameObject(what: string, name: BytesIn): Record<string, string> {
   return byteMember(what, 'name', name);
 }
 
-/** The members of an options document under construction, each as its JSON text, by key; a key set twice keeps the last. */
+/** The members of an options document under construction, each as its JSON text, by key. */
 class OptionDoc {
   readonly #members = new Map<string, string>();
   readonly what: string;
@@ -286,12 +286,15 @@ class OptionDoc {
     this.#members.set(key, JSON.stringify(value));
   }
 
-  /** Members given as JSON text, passed through verbatim after a validity check. */
+  /** Members given as JSON text, passed through verbatim after a validity check. Called last: a key the call already set itself is a `UsageError`, never replaced. */
   setRaw(extra: Readonly<Record<string, string>> | undefined): void {
     if (extra === undefined) return;
     for (const [key, text] of Object.entries(extra)) {
       if (hasLoneSurrogate(key)) throw usageError(`${this.what}: ${keyName(key)} is not valid UTF-8, and ${NON_UTF8_HINT}`);
       if (typeof text !== 'string') throw new TypeError(`chtypes: ${this.what}[${JSON.stringify(key)}] must be JSON text (a string), got ${typeof text}`);
+      if (this.#members.has(key)) {
+        throw usageError(`${this.what}: the key ${JSON.stringify(key)} is given twice: the call sets it itself, and an extra member may not replace it`);
+      }
       try {
         JSON.parse(text);
       } catch {
@@ -324,8 +327,7 @@ function memoryLimitText(v: bigint | number | string): string {
 
 /**
  * The `insert_options` document of a call that models an INSERT. `cancelId` is the id of the call's own cancel token
- * (`./cancel.ts`), set only by an asynchronous call given a signal; it is written last, so it replaces a `cancel` key
- * in `insertOptionsExtra`.
+ * (`./cancel.ts`), set only by an asynchronous call given a signal.
  */
 export function encodeInsertOptions(o: InsertOptions, cancelId?: string): Buffer {
   const doc = new OptionDoc('insert options');
@@ -339,8 +341,8 @@ export function encodeInsertOptions(o: InsertOptions, cancelId?: string): Buffer
   if (o.verdictBasis !== undefined) doc.set('verdict_basis', o.verdictBasis);
   if (o.deferDefaults !== undefined) doc.set('defer_defaults', o.deferDefaults);
   if (o.memoryLimitBytes !== undefined) doc.set('memory_limit_bytes', memoryLimitText(o.memoryLimitBytes));
-  doc.setRaw(o.insertOptionsExtra);
   if (cancelId !== undefined) doc.set('cancel', cancelId);
+  doc.setRaw(o.insertOptionsExtra);
   return doc.encode();
 }
 
@@ -356,7 +358,7 @@ export function encodeFilterOptions(o: FilterOptionMembers): Buffer {
 export function encodeSchemaOptions(o: SchemaOptionMembers, cancelId?: string): Buffer {
   const doc = new OptionDoc('schema options');
   if (o.posture !== undefined) doc.set('posture', o.posture);
-  doc.setRaw(o.schemaOptionsExtra);
   if (cancelId !== undefined) doc.set('cancel', cancelId);
+  doc.setRaw(o.schemaOptionsExtra);
   return doc.encode();
 }

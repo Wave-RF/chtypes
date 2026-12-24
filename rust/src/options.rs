@@ -9,10 +9,11 @@
 //! refuses a key it does not know, or a value that is not one of the member's,
 //! with `CHS_INVALID_ARGUMENT`, naming it. A member the binding has no name for
 //! goes through the struct's `*_extra` list as JSON text under its key and is
-//! passed through verbatim; a key set twice keeps the last value (an extra
-//! after the named member), and text that is not valid JSON is
-//! [`Error::Usage`] before any call. A document with no member set is not sent
-//! (length 0, which the library reads as `{}`).
+//! passed through verbatim; one the list gives twice keeps the last value. A
+//! key the call also sets itself (by the member's own field, or `cancel` by a
+//! token) and text that is not valid JSON are [`Error::Usage`]: the call is not
+//! made. A document with no member set is not sent (length 0, which the library
+//! reads as `{}`).
 
 use std::collections::BTreeMap;
 
@@ -128,10 +129,17 @@ impl Doc {
         Ok(())
     }
 
-    /// A member the binding has no name for: its JSON text, passed through as
-    /// given. A later one replaces an earlier one under the same key.
+    /// The members the binding has no name for: each one's JSON text, passed
+    /// through as given. A later one replaces an earlier one under the same key.
+    /// Called last: a key the call already set itself is refused, never replaced.
     fn extras(&mut self, what: &str, extra: &[(String, String)]) -> Result<()> {
+        let own: Vec<String> = self.members.keys().cloned().collect();
         for (key, text) in extra {
+            if own.contains(key) {
+                return Err(Error::usage(format!(
+                    "{what}: the key {key:?} is given twice: the call sets it itself, and an extra member may not replace it"
+                )));
+            }
             if serde_json::from_str::<IgnoredAny>(text).is_err() {
                 return Err(Error::usage(format!(
                     "{what}: the value for key {key:?} is not valid JSON"
@@ -409,7 +417,6 @@ mod tests {
                 "x_future".to_string(),
                 r#"{"a": [1, 2.50, 1e3]}"#.to_string(),
             ),
-            ("verdict_basis".to_string(), r#""export""#.to_string()),
             ("x_future".to_string(), "7".to_string()),
         ];
         let doc = InsertMembers {
@@ -419,9 +426,8 @@ mod tests {
         }
         .document()
         .unwrap();
-        // The extra after the named member replaces it; the repeated extra
-        // keeps its last value; no value is re-encoded.
-        assert_eq!(text(doc), r#"{"verdict_basis":"export","x_future":7}"#);
+        // The repeated extra keeps its last value; no value is re-encoded.
+        assert_eq!(text(doc), r#"{"verdict_basis":"input","x_future":7}"#);
         let doc = filter_options(
             Some(ParamEncoding::Raw),
             &[("y".to_string(), r#"{"a": [1, 2.50, 1e3]}"#.to_string())],

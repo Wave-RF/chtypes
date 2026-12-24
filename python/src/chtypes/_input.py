@@ -272,12 +272,15 @@ def _options_json(
     extra: Mapping[str, str] | None,
     cancel: str | None = None,
 ) -> bytes | None:
-    """The document from the members set (value already JSON-encodable) and the
-    extra members (JSON text, spliced verbatim). A key set twice keeps the last
-    value, and an extra member is set after the named ones. `cancel`, the id of
-    the call's own token, is set last, so an extra `cancel` never replaces it.
-    Nothing set is None (length 0, which the library reads as `{}`)."""
+    """The document from the members set (value already JSON-encodable), then the
+    extra members (JSON text, spliced verbatim). `cancel` is the id of the call's
+    own token. An extra member under a key the call sets itself is a
+    `UsageError`, never a replacement. Nothing set is None (length 0, which the
+    library reads as `{}`)."""
     parts: dict[str, str] = {key: json.dumps(value) for key, value in members.items()}
+    if cancel is not None:
+        parts["cancel"] = json.dumps(cancel)
+    own = frozenset(parts)
     if extra is not None:
         if not isinstance(extra, Mapping):
             raise TypeError(f"{what}_extra must map keys to JSON text")
@@ -286,6 +289,11 @@ def _options_json(
                 raise TypeError(f"{what}_extra maps strings to JSON text only")
             if not _is_utf8(key):
                 raise _refuse_non_utf8(f"{what} options", "key", key)
+            if key in own:
+                raise misuse(
+                    f"{what} options: the key {json.dumps(key)} is given twice: the call sets it"
+                    " itself, and an extra member may not replace it"
+                )
             try:
                 json.loads(text)
             except ValueError:
@@ -293,8 +301,6 @@ def _options_json(
                     f"{what} options: the value for key {json.dumps(key)} is not valid JSON"
                 ) from None
             parts[key] = text
-    if cancel is not None:
-        parts["cancel"] = json.dumps(cancel)
     if not parts:
         return None
     body = ",".join(f"{json.dumps(key)}:{text}" for key, text in parts.items())

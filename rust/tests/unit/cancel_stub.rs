@@ -444,3 +444,50 @@ fn racing_cancels_and_returns_never_fire_a_freed_token() {
     // Back at baseline: every C token the soak created is freed.
     assert_eq!(live_cancels(&f.lib), 0);
 }
+
+/// An extra member named `cancel` never takes the place of the call's own
+/// token: it is misuse, the call is not made (its body would block for ever)
+/// and the token is freed. The same call with another extra member is made, and
+/// is canceled.
+#[test]
+fn an_extra_member_named_cancel_is_refused_on_a_call_with_a_token() {
+    let Some(f) = fixture("an_extra_member_named_cancel_is_refused_on_a_call_with_a_token") else {
+        return;
+    };
+    let token = CancelToken::new();
+    let extra = |key: &str| vec![(key.to_string(), r#""export""#.to_string())];
+    let row = |key: &str| {
+        f.schema.row(
+            Format::JsonEachRow,
+            BLOCK,
+            &RowOptions {
+                cancel: Some(token.clone()),
+                insert_options_extra: extra(key),
+                ..Default::default()
+            },
+        )
+    };
+    let compile = f.lib.compile_table(
+        BLOCK,
+        &CompileOptions {
+            cancel: Some(token.clone()),
+            schema_options_extra: extra("cancel"),
+            ..Default::default()
+        },
+    );
+    for (what, err) in [("row", row("cancel").err()), ("compile", compile.err())] {
+        match err {
+            Some(Error::Usage(e)) => {
+                assert!(e.message.to_lossy().contains("cancel"), "{what}: {e:?}")
+            }
+            other => panic!("{what}: want misuse, got {other:?}"),
+        }
+    }
+    assert_eq!(live_cancels(&f.lib), 0);
+    std::thread::scope(|s| {
+        let call = s.spawn(|| row("verdict_basis").map(|r| format!("{r:?}")));
+        wait_inflight(&f.lib, 1);
+        token.cancel();
+        assert_canceled("row with another option", call.join().unwrap());
+    });
+}

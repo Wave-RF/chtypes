@@ -229,8 +229,10 @@ pub struct RowOptions {
     pub memory_limit_bytes: Option<u64>,
     /// An `insert_options` member this binding has no name for: its key and
     /// its value as JSON text, passed through as given (rule r1). The library
-    /// refuses a key it does not know; text that is not valid JSON is
-    /// [`Error::Usage`]. A key set twice keeps the last value.
+    /// refuses a key it does not know. A key the call also sets itself (by the
+    /// member's own field, or `cancel` by a token) and text that is not valid
+    /// JSON are [`Error::Usage`]: the call is not made. A key this list gives
+    /// twice keeps the last value.
     pub insert_options_extra: Vec<(String, String)>,
     #[doc = cancel_field_doc!()]
     pub cancel: Option<CancelToken>,
@@ -269,8 +271,10 @@ pub struct RowsOptions {
     pub memory_limit_bytes: Option<u64>,
     /// An `insert_options` member this binding has no name for: its key and
     /// its value as JSON text, passed through as given (rule r1). The library
-    /// refuses a key it does not know; text that is not valid JSON is
-    /// [`Error::Usage`]. A key set twice keeps the last value.
+    /// refuses a key it does not know. A key the call also sets itself (by the
+    /// member's own field, or `cancel` by a token) and text that is not valid
+    /// JSON are [`Error::Usage`]: the call is not made. A key this list gives
+    /// twice keeps the last value.
     pub insert_options_extra: Vec<(String, String)>,
     #[doc = cancel_field_doc!()]
     pub cancel: Option<CancelToken>,
@@ -335,8 +339,10 @@ pub struct EvalOptions {
     pub memory_limit_bytes: Option<u64>,
     /// An `insert_options` member this binding has no name for: its key and
     /// its value as JSON text, passed through as given (rule r1). The library
-    /// refuses a key it does not know; text that is not valid JSON is
-    /// [`Error::Usage`]. A key set twice keeps the last value.
+    /// refuses a key it does not know. A key the call also sets itself (by the
+    /// member's own field, or `cancel` by a token) and text that is not valid
+    /// JSON are [`Error::Usage`]: the call is not made. A key this list gives
+    /// twice keeps the last value.
     pub insert_options_extra: Vec<(String, String)>,
     #[doc = cancel_field_doc!()]
     pub cancel: Option<CancelToken>,
@@ -377,8 +383,10 @@ pub struct InsertOptions {
     pub memory_limit_bytes: Option<u64>,
     /// An `insert_options` member this binding has no name for: its key and
     /// its value as JSON text, passed through as given (rule r1). The library
-    /// refuses a key it does not know; text that is not valid JSON is
-    /// [`Error::Usage`]. A key set twice keeps the last value.
+    /// refuses a key it does not know. A key the call also sets itself (by the
+    /// member's own field, or `cancel` by a token) and text that is not valid
+    /// JSON are [`Error::Usage`]: the call is not made. A key this list gives
+    /// twice keeps the last value.
     pub insert_options_extra: Vec<(String, String)>,
     #[doc = cancel_field_doc!()]
     pub cancel: Option<CancelToken>,
