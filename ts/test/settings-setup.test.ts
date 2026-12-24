@@ -129,13 +129,17 @@ describe('the options documents (rule r1)', () => {
     );
   });
 
-  it('memory_limit_bytes is a decimal string: absent leaves it out, 0 is "0", and a bad value is a UsageError before any call', () => {
+  it('memory_limit_bytes is a decimal string, passed as given: absent leaves it out, 0 is "0", and a number that may have lost digits is a UsageError', () => {
     expect(encodeInsertOptions({ memoryLimitBytes: undefined })).toHaveLength(0);
     expect(encodeInsertOptions({ memoryLimitBytes: 0 }).toString()).toBe('{"memory_limit_bytes":"0"}');
     expect(encodeInsertOptions({ memoryLimitBytes: 1048576 }).toString()).toBe('{"memory_limit_bytes":"1048576"}');
     expect(encodeInsertOptions({ memoryLimitBytes: 123456789012345678n }).toString()).toBe('{"memory_limit_bytes":"123456789012345678"}');
     expect(encodeInsertOptions({ memoryLimitBytes: '42', deferDefaults: 'none' }).toString()).toBe('{"defer_defaults":"none","memory_limit_bytes":"42"}');
-    for (const bad of [-1, 1.5, Number.NaN, 2 ** 53, '007', '-3', '1e3', '', 1234567890123456789n, '1234567890123456789']) {
+    // The library judges a value, as it does every option's: the binding only writes it.
+    for (const given of [-1, '007', '-3', '1e3', '', 1234567890123456789n, '1234567890123456789']) {
+      expect(encodeInsertOptions({ memoryLimitBytes: given }).toString()).toBe(`{"memory_limit_bytes":"${given}"}`);
+    }
+    for (const bad of [1.5, Number.NaN, 2 ** 53, 2 ** 64, Number.POSITIVE_INFINITY]) {
       expect(() => encodeInsertOptions({ memoryLimitBytes: bad }), String(bad)).toThrow(UsageError);
     }
   });

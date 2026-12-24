@@ -236,8 +236,8 @@ export interface InsertOptions {
   /**
    * `insert_options.memory_limit_bytes` (ABI v2): a per-call memory limit in bytes, honored by every call that takes
    * the document. Absent leaves the member out; `0` is sent as `"0"` (no limit). The document carries it as a decimal
-   * string of at most 18 digits: a `bigint`, a safe non-negative integer or that string. Anything else is a `UsageError`
-   * before any call. Reaching the limit is the library's whole-call decline (`call-memory-budget`), never a rejection.
+   * string: a `bigint`, a number or that string, passed on as given for the library to judge. A number that is not an
+   * integer JavaScript holds exactly is a `UsageError` before any call. Reaching the limit is the library's whole-call decline (`call-memory-budget`), never a rejection.
    */
   readonly memoryLimitBytes?: bigint | number | string | undefined;
   /** Any other member of `insert_options`: key to its value as JSON text, passed through as given (rule r1). A key the call also sets itself (by the member's own option, or `cancel` by a signal) and text that is not valid JSON are a `UsageError`: the call is not made. */
@@ -312,17 +312,12 @@ class OptionDoc {
   }
 }
 
-/** `memory_limit_bytes` as the document spells it: a decimal string, no sign, no leading zero, at most 18 digits. */
+/** `memory_limit_bytes` as the document spells it, a decimal string: the digits as given, for the library to judge. A number that does not hold an integer exactly is refused here, because its digits may already be lost. */
 function memoryLimitText(v: bigint | number | string): string {
-  let text: string;
-  if (typeof v === 'bigint') text = v.toString();
-  else if (typeof v === 'number') text = Number.isSafeInteger(v) && v >= 0 ? String(v) : '';
-  else if (typeof v === 'string') text = v;
-  else throw new TypeError(`chtypes: insert options: memoryLimitBytes must be a bigint, a number or a decimal string, got ${typeof v}`);
-  if (!/^(0|[1-9][0-9]{0,17})$/.test(text)) {
-    throw usageError('insert options: memoryLimitBytes must be a non-negative integer of at most 18 decimal digits, with no leading zero');
-  }
-  return text;
+  if (typeof v === 'bigint' || typeof v === 'string') return String(v);
+  if (typeof v !== 'number') throw new TypeError(`chtypes: insert options: memoryLimitBytes must be a bigint, a number or a decimal string, got ${typeof v}`);
+  if (!Number.isSafeInteger(v)) throw usageError(`insert options: memoryLimitBytes ${v} is not an integer a JavaScript number holds exactly; pass a bigint or a decimal string`);
+  return String(v);
 }
 
 /**
