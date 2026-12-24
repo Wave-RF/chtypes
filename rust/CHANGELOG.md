@@ -133,7 +133,47 @@ In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. 
 - `chtypes fetch --all --offline` goes through every installed line for the platform, in numeric order and with no request. A line only untrusted entries hold is reported and fails the command once the others are done; with nothing installed it is `CHTYPES_ARTIFACT_MISSING`, `no build is installed for <platform>; offline`. `chtypes resolve --offline` leaves out a platform only untrusted entries hold, and is `CHTYPES_ARTIFACT_UNTRUSTED` when that leaves nothing.
 - A registry open prints every warning its lookup or fetch returned, once per load; an open of a build already loaded prints none.
 - **Breaking (ABI v2 dev): an option without a name in this binding never replaces one the call sets itself.** A key of `insert_options_extra`, `schema_options_extra` or `filter_options_extra` that the member's own field also sets, or `cancel` when the call has a token, is now `Error::Usage`, and the call is not made; the extra value won, over the call's own token too, so such a call could not be canceled.
-- **Breaking (ABI v2 dev): a setting's value is any bytes.** `settings`, `FilterOptions::params`, `SetupOptions::defaults` and `ServerProfile::settings` hold `RawText` values (were `String`), sent as they are, in the `{"b64": ...}` form when they are not valid UTF-8; before, such a value could not be passed. `setting(name, value)`, `param(name, value)` and `default_setting(name, value)` take a `&str`, a `String` or bytes with no conversion. In a literal, write `.into()` for the value where it was `.to_string()`. A value reads back as bytes (`as_bytes`), or as text where it is text (`as_str`).
+- **Breaking (ABI v2 dev): a setting's value is any bytes.** `settings`, `FilterOptions::params` and `SetupOptions::defaults` are `Vec<(String, RawText)>` (were `Vec<(String, String)>`), and so is `ServerProfile::settings`, in its `Option` (was a `BTreeMap<String, String>`). A value is sent as it is, in the `{"b64": ...}` form when it is not valid UTF-8; before, such a value could not be passed. `setting(name, value)`, `param(name, value)` and `default_setting(name, value)` take text or bytes with no conversion. A name given twice in a `ServerProfile` is an `Error::Usage`, as in every other settings list.
+
+  Code that fills the fields, before:
+
+  ```rust
+  let given: Vec<(String, String)> = vec![("max_threads".to_string(), "8".to_string())];
+  let row = RowOptions { settings: given.clone(), ..Default::default() };
+  let filter = FilterOptions { params: vec![("p".to_string(), "1".to_string())], ..Default::default() };
+  let server = ServerProfile { settings: Some(given.into_iter().collect()), ..Default::default() };
+  ```
+
+  After:
+
+  ```rust
+  let given: Vec<(String, String)> = vec![("max_threads".to_string(), "8".to_string())];
+  let row = RowOptions {
+      settings: given.iter().map(|(name, value)| (name.clone(), value.into())).collect(),
+      ..Default::default()
+  };
+  let filter = FilterOptions { params: vec![("p".to_string(), "1".into())], ..Default::default() };
+  // or, one at a time:
+  let filter = FilterOptions::default().param("p", "1");
+  let server = ServerProfile::default().setting("max_threads", "8");
+  ```
+
+  Code that reads them, before:
+
+  ```rust
+  let (name, value) = &row.settings[0];
+  let text: &str = value;
+  let threads = server.settings.as_ref().and_then(|s| s.get("max_threads"));
+  ```
+
+  After:
+
+  ```rust
+  let (name, value) = &row.settings[0];
+  let bytes: &[u8] = value.as_bytes();
+  let text: Option<&str> = value.as_str(); // None when the bytes are not UTF-8
+  let threads = server.settings.as_ref().and_then(|s| s.iter().find(|(name, _)| name == "max_threads"));
+  ```
 - `Display` of an error and of a `RawText` loses nothing: a byte that is not valid UTF-8 prints as `\xff`, where it was replaced by U+FFFD, and a backslash as two, so two different values never print alike. `Debug` of a `RawText` is that of a `str`, with the same `\xff`. `as_bytes()` still holds the exact bytes; compare that, not the printed text.
 
 ### Removed
