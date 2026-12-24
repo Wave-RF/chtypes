@@ -40,7 +40,9 @@ from chtypes import (
     Status,
     UnsupportedError,
     Verdict,
+    _setup,
     library,
+    setup,
 )
 from chtypes._abi2 import _vocab
 
@@ -262,7 +264,9 @@ def test_r3_every_described_vocabulary() -> None:
     assert _vocab.described_vocabulary("no_such_enum", "1") is None
 
 
-def test_unknown_decline_ids_reach_the_caller(open_variant) -> None:
+def test_unknown_decline_ids_reach_the_caller(
+    open_variant, stubs_dir, stubs_manifest, tmp_path
+) -> None:
     """A decline id is an open string: any 2.x library may answer one that this
     SDK has never seen. It reaches the caller unchanged, with its message, as the
     ordinary decline it is, on every path that carries an id (stub variant
@@ -312,7 +316,18 @@ def test_unknown_decline_ids_reach_the_caller(open_variant) -> None:
     declined("x-future-insert", insert.reason, insert.err_code, insert.err_msg)
 
     with schema.compile_filter("x > 1") as flt:
-        f = flt.rows(JSON, b"{}")
-    assert f.outcome is FilterOutcome.UNSUPPORTED
-    declined("x-future-filter", f.reason, f.err_code, f.err_msg)
-    declined("x-future-filter-row", f.errors[0].reason, f.errors[0].code, f.errors[0].msg)
+        answers = [flt.rows(JSON, b"{}"), flt.eval(schema.parse_block(JSON, b"{}"))]
+    for f in answers:
+        assert f.outcome is FilterOutcome.UNSUPPORTED
+        declined("x-future-filter", f.reason, f.err_code, f.err_msg)
+        declined("x-future-filter-row", f.errors[0].reason, f.errors[0].code, f.errors[0].msg)
+
+    # The setup's defaults go to the library at an image's first open.
+    fresh = tmp_path / "declined-defaults.so"
+    shutil.copyfile(stub_path(stubs_dir, stubs_manifest["variants"]["unknown-decline-ids"]), fresh)
+    _setup._reset_for_tests()
+    setup(defaults={"k": "!X:"})
+    with pytest.raises(UnsupportedError) as caught, pytest.warns(UserWarning, match="UNVERIFIED"):
+        library.open_unverified(fresh, allow=True)
+    assert caught.value.reason == "x-future-call"
+    assert caught.value.message == message("x-future-call")

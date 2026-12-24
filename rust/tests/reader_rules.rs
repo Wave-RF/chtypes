@@ -587,7 +587,12 @@ fn unknown_decline_ids_reach_the_caller(dir: &Path, variants: &serde_json::Map<S
         inner.verdict_code,
         &inner.verdict_err,
     );
-    assert_eq!(b.export_declined_reason.as_deref(), Some("x-future-export"));
+    declined(
+        "x-future-export",
+        &b.export_declined_reason,
+        -2,
+        &b.export_declined,
+    );
 
     let i = schema
         .insert(
@@ -603,15 +608,21 @@ fn unknown_decline_ids_reach_the_caller(dir: &Path, variants: &serde_json::Map<S
     let filter = schema
         .compile_filter("x > 1", &FilterOptions::default())
         .expect("compile the filter");
-    let f = filter
-        .rows(Format::JsonEachRow, b"{}", &EvalOptions::default())
-        .expect("a declined filter call is a result");
-    assert_eq!(f.outcome, FilterOutcome::Unsupported);
-    declined("x-future-filter", &f.reason, f.err_code, &f.err_msg);
-    declined(
-        "x-future-filter-row",
-        &f.errors[0].reason,
-        f.errors[0].code,
-        &f.errors[0].msg,
-    );
+    let block = schema
+        .parse_block(Format::JsonEachRow, b"{}", &RowOptions::default())
+        .expect("parse the block");
+    for f in [
+        filter.rows(Format::JsonEachRow, b"{}", &EvalOptions::default()),
+        filter.eval(&block),
+    ] {
+        let f = f.expect("a declined filter call is a result");
+        assert_eq!(f.outcome, FilterOutcome::Unsupported);
+        declined("x-future-filter", &f.reason, f.err_code, &f.err_msg);
+        declined(
+            "x-future-filter-row",
+            &f.errors[0].reason,
+            f.errors[0].code,
+            &f.errors[0].msg,
+        );
+    }
 }

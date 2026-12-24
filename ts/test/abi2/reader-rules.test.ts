@@ -24,7 +24,7 @@
 
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { type LoadedImage, openAbi2, type Predicate } from '../../src/abi2/loader.js';
 import {
   BatchOutcome,
@@ -56,7 +56,8 @@ import {
   verdictAnswered,
   verdictKnown,
 } from '../../src/abi2/index.js';
-import { type Library, libraryOf } from '../../src/library.js';
+import { type Library, libraryOf, openUnverified } from '../../src/library.js';
+import { resetSetupForTests, setup } from '../../src/setup.js';
 
 const STUBS_DIR = process.env.CHTYPES_ABI2_STUBS;
 const stubsAvailable = typeof STUBS_DIR === 'string' && STUBS_DIR.length > 0;
@@ -361,6 +362,23 @@ describe.skipIf(!stubsAvailable)('a decline id no catalog lists (stub unknown-de
   };
 
   it('reaches the caller unchanged, with its message, on every path that carries an id', () => {
+    // The setup's defaults go to the library at an image's first open.
+    resetSetupForTests();
+    setup({ defaults: { k: '!X:' } });
+    vi.stubEnv('CHTYPES_ALLOW_UNVERIFIED_LIBRARY', '1');
+    let refused: unknown;
+    try {
+      openUnverified(path.join(STUBS_DIR as string, 'unknown-decline-ids.so'), { allow: true });
+    } catch (e) {
+      refused = e;
+    } finally {
+      vi.unstubAllEnvs();
+      resetSetupForTests();
+    }
+    expect(refused).toBeInstanceOf(UnsupportedError);
+    expect((refused as UnsupportedError).reason).toBe('x-future-call');
+    expect((refused as UnsupportedError).messageBytes.toString()).toBe(message('x-future-call'));
+
     const lib = openStub('unknown-decline-ids');
     const schema = lib.compileTable('CREATE TABLE t (x Int32)');
     const calls: Record<string, () => unknown> = {
@@ -404,10 +422,12 @@ describe.skipIf(!stubsAvailable)('a decline id no catalog lists (stub unknown-de
     declined('x-future-insert', insert.reason, insert.errCode, insert.errMsg);
 
     const filter = schema.compileFilter('x > 1');
-    const f = filter.rows(Format.JSONEachRow, body('{}'));
-    expect(f.outcome).toBe(FilterOutcome.Unsupported);
-    declined('x-future-filter', f.reason, f.errCode, f.errMsg);
-    declined('x-future-filter-row', f.errors[0]?.reason, f.errors[0]?.code ?? 0, f.errors[0]?.msg);
+    const block = schema.parseBlock(Format.JSONEachRow, body('{}'));
+    for (const f of [filter.rows(Format.JSONEachRow, body('{}')), filter.eval(block)]) {
+      expect(f.outcome).toBe(FilterOutcome.Unsupported);
+      declined('x-future-filter', f.reason, f.errCode, f.errMsg);
+      declined('x-future-filter-row', f.errors[0]?.reason, f.errors[0]?.code ?? 0, f.errors[0]?.msg);
+    }
     filter.close();
     schema.close();
   });

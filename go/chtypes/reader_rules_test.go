@@ -311,4 +311,22 @@ func TestUnknownDeclineIDsReachTheCaller(t *testing.T) {
 	}
 	declined("the filter call", "x-future-filter", f.Reason, f.ErrCode, f.ErrMsg)
 	declined("the filter's row", "x-future-filter-row", f.Errors[0].Reason, f.Errors[0].Code, f.Errors[0].Msg)
+	block, err := schema.ParseBlock(JSONEachRow, []byte("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err = filter.Eval(block)
+	if err != nil || f.Outcome != FilterUnsupported || len(f.Errors) != 1 {
+		t.Fatalf("Filter.Eval = %+v, %v; want a declined call with one declined row", f, err)
+	}
+	declined("the filter call on a block", "x-future-filter", f.Reason, f.ErrCode, f.ErrMsg)
+	declined("the block's row", "x-future-filter-row", f.Errors[0].Reason, f.Errors[0].Code, f.Errors[0].Msg)
+
+	// The setup's defaults go to the library at an image's first open.
+	resetSetup(t)
+	if err := Setup(SetupOptions{Defaults: map[string]string{"k": "!X:"}}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = OpenUnverified(stubFile(t, "unknown-decline-ids"), true)
+	call("OpenUnverified under declined defaults", err)
 }
