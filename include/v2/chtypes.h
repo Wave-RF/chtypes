@@ -4,7 +4,9 @@
  *
  * This header is generated from `spec/abi-v2/abi.json` by `scripts/abi-v1/gen.py --major 2`. Edit
  * the description and regenerate; never edit this file. `docs/reference/abi-v2.md` is the normative
- * reference, and the rules generation 2 is written under (r1 to r9) are in it.
+ * reference, and the rules generation 2 is written under (r1 to r9) are in it. So are the sections
+ * of the string vocabularies (`refusal_site`, for example) and of the result documents
+ * (`document:batch`): the comments here name them and do not repeat them.
  *
  * Stability. Generation 2 is UNSTABLE: its description is still being designed, so
  * `CHS_ABI_FINGERPRINT` moves with every change until the description is locked. Nothing built from
@@ -910,11 +912,12 @@ CHS_API int32_t chs_abi_version(void);
  * feature is a new value and never a new field. `default_generators` in `features` means the
  * library fills admitted generator DEFAULTs and the caller inserts the library's output
  * (`default_generated` under `value_src`). `preview_insert` means `chs_preview_insert` answers a
- * body rather than declining the whole call. An `insert_options` member that a build implements is
- * listed by its path: `insert_options.memory_limit_bytes` when the call honors a limit rather than
- * declining one, and `insert_options.cancel` when a fired token cancels a call rather than the
- * member being declined. A `Native` output is advertised by `export_formats` containing `Native`,
- * never by `features`. A reader keys on these values, never on a build or version number.
+ * body rather than declining the whole call. An input member that a build may leave unimplemented
+ * (rule r9) is listed by its path when the build implements it: for example,
+ * `insert_options.memory_limit_bytes` when the call honors a limit rather than declining one, and
+ * `insert_options.cancel` when a fired token cancels a call rather than the member being declined.
+ * A `Native` output is advertised by `export_formats` containing `Native`, never by `features`. A
+ * reader keys on these values, never on a build or version number.
  *
  * A loader parses it (ASCII only, duplicate keys refused, `schema` equal to 1, every required field
  * of its type), refuses when `abi_fingerprint` differs from its own compiled-in
@@ -942,14 +945,13 @@ CHS_API const char *chs_clickhouse_version(void);
  * chs_abi_revision: The v0 tombstone. It always returns `CHS_ABI_REVISION_TOMBSTONE` (1001). It
  * must never be removed, and its name must never be given another meaning.
  *
- * A sweep of every released binding (every minor from 0.1 to 0.5, in all four languages; [the CI
- * run](https://github.com/Wave-RF/chtypes/actions/runs/36939764841)) measured why: each one calls
- * this symbol whenever it exists and refuses cleanly, naming both numbers, when it returns a
- * revision other than its own, but treats a MISSING symbol as "revision 0, predates the probe" and
- * goes on to call `chs_init`. So this tombstone is what turns every v0 binding away before it can
- * reach any other symbol, and `gen.py --check` refuses a description that reuses a v0 name without
- * it. A binding of generation 1 or later never calls it; the loader resolves it only to prove it is
- * present.
+ * A sweep of every released binding (every minor from 0.1 to 0.5, in all four languages) measured
+ * why: each one calls this symbol whenever it exists and refuses cleanly, naming both numbers, when
+ * it returns a revision other than its own, but treats a MISSING symbol as "revision 0, predates
+ * the probe" and goes on to call `chs_init`. So this tombstone is what turns every v0 binding away
+ * before it can reach any other symbol, and `gen.py --check` refuses a description that reuses a v0
+ * name without it. A binding of generation 1 or later never calls it; the loader resolves it only
+ * to prove it is present.
  *
  * Class: tombstone. Thread: any. Init: any. Always returns CHS_ABI_REVISION_TOMBSTONE (1001).
  */
@@ -1189,9 +1191,11 @@ CHS_API chs_status chs_initialize(const uint8_t *timezone, size_t timezone_len, 
 /*
  * chs_set_defaults: Seeds the settings every later call starts from, as a JSON object whose values
  * are JSON strings, or the object form for bytes (Input values), and a binding never rewrites a
- * value, a boolean included. Each successful call replaces the previous defaults whole. A setting
- * name the server would refuse is refused here, with ClickHouse's own code and message, and nothing
- * is committed. `CHS_DECLINED` means that this build does not take the defaults, and
+ * value, a boolean included. Each successful call replaces the previous defaults whole. The
+ * defaults belong to this library image alone: a call changes nothing in another image of the same
+ * process, so a caller that loads several images sets the defaults of each. A setting name the
+ * server would refuse is refused here, with ClickHouse's own code and message, and nothing is
+ * committed. `CHS_DECLINED` means that this build does not take the defaults, and
  * `chs_error_reason` says why: for example, a default that makes ClickHouse fail or act at random,
  * or defaults an earlier process died on (the crash breaker, rule r8). Nothing is committed then
  * either. `session_timezone` here is the default zone for later calls; it does not change the image
@@ -1199,34 +1203,35 @@ CHS_API chs_status chs_initialize(const uint8_t *timezone, size_t timezone_len, 
  *
  * The library's own knobs are `chtypes_*` settings, and this is the only channel for the
  * process-level ones. Each is an integer or a string given as a JSON string, and no server knows
- * one, so a server profile refuses it (115) and a call's settings carry only the per-call ones. The
- * knobs, their layer, type, default and effect: `chtypes_now_epoch_nanos` (per call, int64
- * nanoseconds since the epoch, default the wall clock: pins the call's clock instant);
- * `chtypes_clock_offset_nanos` (per call, int64, default 0: shifts the instant);
- * `chtypes_max_clock_skew_nanos` (per call, int64, default 0: the skew budget a clock-reading
- * expression may resolve under); `chtypes_default_eval_memory_bytes` (process, int64 bytes, default
- * 268435456, 0 disables: the memory budget for evaluating a DEFAULT, a CHECK, a TTL or a filter, a
- * create call's evaluations included); `chtypes_default_eval_cpu_nanos` (process, int64, default
- * 1000000000, 0 disables: the time budget for the same evaluations, the evaluating thread's CPU
- * time, checked after an evaluation, which it doesn't interrupt; the earlier name
- * `chtypes_default_eval_wall_nanos` is refused on v2 with `CHS_INVALID_ARGUMENT` naming this one);
- * `chtypes_custom_settings_prefixes` (process, string, default this version's shipped server config
- * value, `SQL_` on every supported line, and no prefix for a version whose shipped config names
- * none: the server's `custom_settings_prefixes`, comma-separated). A process knob in a call's
- * settings is declined, named in `unsupported_settings` (`call-setting-process-only-key`), and a
- * clock knob whose value is not an integer likewise (`call-setting-clock-value`). An evaluation
- * that exceeds a budget is declined with that budget's own reason id, never answered:
- * `admission-memory-budget` for the memory budget and `admission-time-budget` for the time budget.
- * The time budget is the evaluating thread's CPU time, not wall time. Each catalog entry states its
- * load dependence. A memory-budget decline is deterministic (`measured`). A time-budget decline
- * depends on load only near the budget: CPU time rose up to x1.03 under load on linux-arm64 and up
- * to x2.0 on linux-amd64 when two busy hardware threads share a core, so a time-budget decline is
- * retry-stable when the evaluation costs more than the budget on an idle core and never happens
- * under about half of it; between half and one times the budget the host's load can decide. Normal
- * evaluations cost about 1000 times less than the 1 s default. A create call declines when what it
- * evaluates passes a budget: `chs_schema_create` for a DEFAULT or a CHECK, for example, and
- * `chs_filter_create` for the filter's constant expressions. The defaults are this description's,
- * not a build's: a build reports nothing about them.
+ * one, so a server profile refuses it (115) and a call's settings carry only the per-call ones. A
+ * `process` knob holds for every later call on this image. The knobs, their layer, type, default
+ * and effect: `chtypes_now_epoch_nanos` (per call, int64 nanoseconds since the epoch, default the
+ * wall clock: pins the call's clock instant); `chtypes_clock_offset_nanos` (per call, int64,
+ * default 0: shifts the instant); `chtypes_max_clock_skew_nanos` (per call, int64, default 0: the
+ * skew budget a clock-reading expression may resolve under); `chtypes_default_eval_memory_bytes`
+ * (process, int64 bytes, default 268435456, 0 disables: the memory budget for evaluating a DEFAULT,
+ * a CHECK, a TTL or a filter, a create call's evaluations included);
+ * `chtypes_default_eval_cpu_nanos` (process, int64, default 1000000000, 0 disables: the time budget
+ * for the same evaluations, the evaluating thread's CPU time, checked after an evaluation, which it
+ * doesn't interrupt; the earlier name `chtypes_default_eval_wall_nanos` is refused on v2 with
+ * `CHS_INVALID_ARGUMENT` naming this one); `chtypes_custom_settings_prefixes` (process, string,
+ * default this version's shipped server config value, `SQL_` on every supported line, and no prefix
+ * for a version whose shipped config names none: the server's `custom_settings_prefixes`,
+ * comma-separated). A process knob in a call's settings is declined, named in
+ * `unsupported_settings` (`call-setting-process-only-key`), and a clock knob whose value is not an
+ * integer likewise (`call-setting-clock-value`). An evaluation that exceeds a budget is declined
+ * with that budget's own reason id, never answered: `admission-memory-budget` for the memory budget
+ * and `admission-time-budget` for the time budget. The time budget is the evaluating thread's CPU
+ * time, not wall time. Each catalog entry states its load dependence. A memory-budget decline is
+ * deterministic (`measured`). A time-budget decline depends on load only near the budget: CPU time
+ * rose up to x1.03 under load on linux-arm64 and up to x2.0 on linux-amd64 when two busy hardware
+ * threads share a core, so a time-budget decline is retry-stable when the evaluation costs more
+ * than the budget on an idle core and never happens under about half of it; between half and one
+ * times the budget the host's load can decide. Normal evaluations cost about 1000 times less than
+ * the 1 s default. A create call declines when what it evaluates goes over a budget:
+ * `chs_schema_create` for a DEFAULT or a CHECK, for example, and `chs_filter_create` for the
+ * filter's constant expressions. The defaults are this description's, not a build's: a build
+ * reports nothing about them.
  *
  * Setup only. The defaults are immutable once this image has created its first `chs_schema` (a
  * filter or a block needs one): from then on the call changes nothing and answers
@@ -1454,10 +1459,10 @@ CHS_API void chs_server_free(chs_server *server);
  * evaluation budgets for memory and CPU time. Past one, the call declines with
  * `admission-memory-budget` or `admission-time-budget`. To lower them, set
  * `chtypes_default_eval_memory_bytes` and `chtypes_default_eval_cpu_nanos` with `chs_set_defaults`;
- * they hold for the whole process. Time is checked after an evaluation: the call promises the
- * decline, not a maximum duration, and one long function call runs to its end. A caller that takes
- * expressions from strangers needs its own limit on the length of the text and on how many creates
- * run at once.
+ * they hold for every later call on this image. Time is checked after an evaluation: the call
+ * promises the decline, not a maximum duration, and one long function call runs to its end. A
+ * caller that takes expressions from strangers needs its own limit on the length of the text and on
+ * how many creates run at once.
  *
  * Class: api. Thread: shared. Init: required. Returns one of: CHS_OK, CHS_REJECTED, CHS_DECLINED,
  * CHS_CANCELED, CHS_INVALID_ARGUMENT, CHS_INTERNAL. Growable (rule r1): an input it gains is a new
@@ -1584,18 +1589,20 @@ CHS_API chs_status chs_preview_row(
  * every row `unsupported`, filter rows `d`, and no export. The same call without the filter is
  * unchanged. `export_format` is `CHS_EXPORT_NONE` or a `chs_format` the build can write
  * (`capabilities.export_formats`; this description defines `JSONCompactEachRow`, with `row_spans`,
- * and `Native`, with `row_positions`); with an export that runs, `out_export` receives the accepted
+ * and `Native`, with `row_positions`), and any other number is a decline of the call
+ * (`export-format-not-serializable`); with an export that runs, `out_export` receives the accepted
  * rows serialized once, an empty buffer when the batch holds no row. When the export is declined
  * (the document carries `export_declined` and `export_declined_reason`), `out_export` is NULL, as
  * it may be when no export is asked for, so a caller tells a declined export from an empty one by
  * `export_declined`, never by the buffer. `doc_flags` chooses which groups the per-row documents
- * carry. `options` (`input:insert_options`) shapes the INSERT the call models, and `{}` is the
- * INSERT it modeled before the document existed. `filter` must have been compiled on `schema`: a
- * filter from another schema handle is `CHS_INVALID_ARGUMENT`, as it is at `chs_filter_eval_block`.
- * The call returns a status other than `CHS_OK` only for misuse, a cancel or an internal error: a
- * decline of the call (the filter's zone differing from the batch's, `preview-batch-zone-mismatch`)
- * and a refusal of its arguments are the document's, with `refused_at` `call` and `reason`. The
- * export's truth table is in `document:batch`.
+ * carry (`CHS_DOC_ALL`), and a bit outside `CHS_DOC_ALL` is `CHS_INVALID_ARGUMENT`. `options`
+ * (`input:insert_options`) shapes the INSERT the call models, and `{}` is the INSERT it modeled
+ * before the document existed. `filter` must have been compiled on `schema`: a filter from another
+ * schema handle is `CHS_INVALID_ARGUMENT`, as it is at `chs_filter_eval_block`. The call returns a
+ * status other than `CHS_OK` only for misuse, a cancel or an internal error: a decline of the call
+ * (the filter's zone differing from the batch's, `preview-batch-zone-mismatch`) and a refusal of
+ * its arguments are the document's, with `refused_at` `call` and `reason`. The export's truth table
+ * is in `document:batch`.
  *
  * Parallel parsing. With `max_parsing_threads` unset, the server's CPU count decides whether it
  * parses the body in parallel segments, so the library reads such a body twice only under the
@@ -1685,11 +1692,12 @@ CHS_API chs_status chs_preview_batch(
  * cancel or an internal error, as `chs_preview_batch` does.
  *
  * The output exists only if the whole call succeeds. `output_format` is `CHS_EXPORT_NONE` or a
- * `chs_format` in `capabilities.export_formats`. With `CHS_EXPORT_NONE` the call validates only:
- * every block step still runs, because they decide the outcome, `out_rows` is NULL and the document
- * carries no `export_*` member. With an output asked for and the outcome `accepted`, `out_rows`
- * receives the output rows in that format (an empty buffer when no row is output) and the document
- * carries `export_columns`. Under any other outcome `out_rows` is NULL and the document carries no
+ * `chs_format` in `capabilities.export_formats`, and any other number is a decline of the call
+ * (`export-format-not-serializable`). With `CHS_EXPORT_NONE` the call validates only: every block
+ * step still runs, because they decide the outcome, `out_rows` is NULL and the document carries no
+ * `export_*` member. With an output asked for and the outcome `accepted`, `out_rows` receives the
+ * output rows in that format (an empty buffer when no row is output) and the document carries
+ * `export_columns`. Under any other outcome `out_rows` is NULL and the document carries no
  * `export_*` member. So `accepted` holds exactly when the output exists, and a caller keeps one
  * check: `accepted` means insert the output. An output this build cannot produce for a body it
  * would otherwise accept (a computed value the output cannot carry, the cases `chs_preview_batch`
@@ -1712,7 +1720,7 @@ CHS_API chs_status chs_preview_batch(
  * `output_format`:
  *
  * - Every member `insert_result` shares with the `batch` document is equal, absent where it is
- *   absent: `outcome`, `code`, `reason`, `refused_at`, `rows_read`, `rows_skipped`,
+ *   absent: `outcome`, `code`, `reason`, `refused_at`, `refused_row`, `rows_read`, `rows_skipped`,
  *   `unsupported_settings`, `framing`, `partition_count`, `export_columns`, `rows_passed` and
  *   `rows_cut`, except as the cases below say. `rows_undecided` is the number of the batch's rows
  *   whose verdict is `d` in an `accepted` batch, and 0 otherwise, and `rows_undecided_reasons`
@@ -1742,12 +1750,12 @@ CHS_API chs_status chs_preview_batch(
  * - Some cases have no counterpart. A body with an `e` row, which the batch answers `accepted` with
  *   that row's `verdict_code` and `verdict_err`, is `rejected` here [`insert.e_row_rejects`]:
  *   `code` and `err` are those of the first `e` row in body order (equal to the batch's
- *   `verdict_code` and `verdict_err` for that row, and to the server's own error exactly),
- *   `refused_at` is `where` when the WHERE's own expression threw, `rows_passed`, `rows_cut` and
- *   `rows_undecided` are 0, `rows_undecided_reasons` is `{}`, `rows_read` is the batch's, and there
- *   is no output. An `e` row decides the call even where the batch's export was declined. A value a
- *   generator DEFAULT draws is drawn per call, so two calls can draw differently; every other
- *   member is the same.
+ *   `verdict_code` and `verdict_err` for that row), `refused_at` is `where` when the WHERE's own
+ *   expression threw, `rows_passed`, `rows_cut` and `rows_undecided` are 0,
+ *   `rows_undecided_reasons` is `{}`, `rows_read` is the batch's, and there is no output. An `e`
+ *   row whose failure keeps the site `row` is named in `refused_row` by its index. An `e` row
+ *   decides the call even where the batch's export was declined. A value a generator DEFAULT draws
+ *   is drawn per call, so two calls can draw differently; every other member is the same.
  * - Only the rows the filter keeps go through the later steps (the partition split, a CHECK, an
  *   insert-time merge). Where the batch is refused and the filter also fails, the two calls can
  *   report different failures (`refusal_site`).
@@ -1882,10 +1890,10 @@ CHS_API chs_status chs_preview_insert(
  * evaluation budgets for memory and CPU time, one budget of each kind for the whole create. Past
  * one, the call declines with `admission-memory-budget` or `admission-time-budget`. To lower them,
  * set `chtypes_default_eval_memory_bytes` and `chtypes_default_eval_cpu_nanos` with
- * `chs_set_defaults`; they hold for the whole process. Time is checked after an evaluation: the
- * call promises the decline, not a maximum duration, and one long function call runs to its end. A
- * caller that takes expressions from strangers needs its own limit on the length of the text and on
- * how many creates run at once. The call can't be canceled.
+ * `chs_set_defaults`; they hold for every later call on this image. Time is checked after an
+ * evaluation: the call promises the decline, not a maximum duration, and one long function call
+ * runs to its end. A caller that takes expressions from strangers needs its own limit on the length
+ * of the text and on how many creates run at once. The call can't be canceled.
  *
  * Class: api. Thread: shared. Init: required. Returns one of: CHS_OK, CHS_REJECTED, CHS_DECLINED,
  * CHS_INVALID_ARGUMENT, CHS_INTERNAL. Growable (rule r1): an input it gains is a new member of its
@@ -1942,8 +1950,8 @@ CHS_API void chs_filter_free(chs_filter *filter);
  * (`input:insert_options`) is that INSERT's, read as `chs_preview_batch` reads it, so the verdict
  * mirrored is `chs_preview_batch`'s over the same body, settings, columns and options.
  *
- * Each row's evaluation has the library's own time and memory limit; a row that passes one is `d`.
- * The call has no limit on its total time, which grows with the number of rows.
+ * Each row's evaluation has the library's own time and memory limit; a row that goes over one is
+ * `d`. The call has no limit on its total time, which grows with the number of rows.
  *
  * Class: api. Thread: shared. Init: required. Returns one of: CHS_OK, CHS_CANCELED,
  * CHS_INVALID_ARGUMENT, CHS_INTERNAL. Growable (rule r1): an input it gains is a new member of its
@@ -2041,8 +2049,8 @@ CHS_API void chs_block_free(chs_block *block);
  * cancelable: it never returns `CHS_CANCELED` (`chs_cancel`). The filter and the block must come
  * from the same schema; a pair from two schemas is `CHS_INVALID_ARGUMENT`.
  *
- * Each row's evaluation has the library's own time and memory limit; a row that passes one is `d`.
- * The call has no limit on its total time, which grows with the number of rows.
+ * Each row's evaluation has the library's own time and memory limit; a row that goes over one is
+ * `d`. The call has no limit on its total time, which grows with the number of rows.
  * `chs_filter_eval_block` can't be canceled: a caller that needs a bound on the time passes fewer
  * rows per block.
  *
