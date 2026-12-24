@@ -1158,7 +1158,7 @@ UNPUBLISHED_EXIT = json.loads((ROOT / "spec" / "fetch-v1" / "constants.json").re
 ]
 # The interpreters a CLI command line may pass through before the binding's
 # own process image: a wrapper script's shell, or `env`.
-SHELLS = {"bash", "sh", "dash", "zsh", "env"}
+SHELLS = {"bash", "sh", "dash", "zsh", "env", "gnuenv"}
 V2_USER_AGENT = "cache-interop.py (Wave-RF/chtypes CI)"
 
 
@@ -2621,6 +2621,13 @@ def selftest() -> None:
         assert observe("list", listed) == expected_answer("list", "none", False, Path(d), None, None)
         silent = cp([], 0, "", "")
         assert observe("verify", silent) != expected_answer("verify", "root-000", False, Path(d), None, Path(d)), "a silent verify is not the answer"
+    # An `env` that is a link to `gnuenv` runs as `gnuenv`: a shim that reached
+    # only that image did not reach the CLI.
+    with tempfile.TemporaryDirectory() as d:
+        log = Path(d) / "shim.log"
+        log.write_text("loaded pid=7 exe=/usr/bin/gnuenv\nrounded pid=7 exe=/usr/bin/gnuenv\n")
+        got = clock_reach(log, [7])[7]
+        assert got == (False, False, "/usr/bin/gnuenv"), f"gnuenv is `env`, not the CLI: {got}"
     selftest_v2()
     print("cache-interop --selftest: OK")
 

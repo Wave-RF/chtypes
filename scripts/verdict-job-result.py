@@ -58,7 +58,11 @@ requires:
     into the next line.
 
 It also requires ci.yml's `checks` job to be `if: always()`, and every job of
-GATE_WORKFLOWS that hands in a job result to be in GATES.
+GATE_WORKFLOWS that hands in a job result to be in GATES. In `checks`, one step,
+and no second one, runs the built-package gate (`check-test-material.py
+--gate`); it is `if: always()`, so an earlier red step does not leave the
+`packages` job unread, and it does not carry `continue-on-error`. Its run text is
+not read here.
 
 It reads these forms; it is not a shell parser.
 """
@@ -78,6 +82,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SELF = "scripts/verdict-job-result.py"
 ALWAYS = "always()"
+PACKAGE_GATE = "check-test-material.py --gate"
 # Read whole, whether or not a row of GATES names them: a gate whose row is gone is still seen.
 GATE_WORKFLOWS = ("v1.yml", "v1-abi.yml", "v1-goldens.yml", "v1-real.yml")
 
@@ -228,12 +233,26 @@ def strings(value: object):
             yield from strings(item)
 
 
+def package_gate_steps(job: dict) -> list[dict]:
+    return [s for s in job.get("steps", []) if PACKAGE_GATE in str(s.get("run", ""))]
+
+
 def wiring_problems(workflows: dict[str, dict]) -> list[str]:
     problems: list[str] = []
     checks = workflows["ci.yml"]["jobs"].get("checks", {})
     if condition_of(checks.get("if")) != ALWAYS:
         problems.append(f"ci.yml: job checks: its `if:` is {checks.get('if')!r}, not {ALWAYS!r}, so it could be "
                         "skipped with the packages job")
+    package_gates = package_gate_steps(checks)
+    if len(package_gates) != 1:
+        problems.append(f"ci.yml: job checks: {len(package_gates)} steps run {PACKAGE_GATE}, not one")
+    else:
+        step = package_gates[0]
+        if condition_of(step.get("if")) != ALWAYS:
+            problems.append(f"ci.yml: job checks: the {PACKAGE_GATE} step's `if:` is {step.get('if')!r}, not "
+                            f"{ALWAYS!r}, so an earlier red step would skip it")
+        if "continue-on-error" in step:
+            problems.append(f"ci.yml: job checks: the {PACKAGE_GATE} step names continue-on-error")
     for file in GATE_WORKFLOWS:
         problems += [f"{file}: job {n}: hands in a job result and is not in GATES"
                      for n, job in workflows[file]["jobs"].items() if n not in GATES
@@ -358,6 +377,21 @@ def selftest() -> int:
     with contextlib.redirect_stderr(out):
         rc = check_wiring(broken)
     expect("--check-wiring, `checks` without its `if:`", (rc, out.getvalue()), 1, "ci.yml: job checks: its `if:` is None")
+    for what, change, text in (
+        ("no `if:`", lambda steps, s: s.pop("if"), "`if:` is None"),
+        (f"`if: !{gh_canceled}()`", lambda steps, s: s.update({"if": f"!{gh_canceled}()"}), f"`if:` is '!{gh_canceled}()'"),
+        ("a further condition", lambda steps, s: s.update({"if": "always() && success()"}), "&& success()', not"),
+        ("continue-on-error", lambda steps, s: s.update({"continue-on-error": True}), "names continue-on-error"),
+        ("the step is gone", lambda steps, s: steps.remove(s), f"0 steps run {PACKAGE_GATE}"),
+        ("two steps", lambda steps, s: steps.append(dict(s)), f"2 steps run {PACKAGE_GATE}"),
+    ):
+        w = copy.deepcopy(real)
+        steps = w["ci.yml"]["jobs"]["checks"]["steps"]
+        change(steps, package_gate_steps(w["ci.yml"]["jobs"]["checks"])[0])
+        got = wiring_problems(w)
+        ran += 1
+        if len(got) != 1 or text not in got[0]:
+            fails.append(f"the package gate, {what}: want one problem saying {text!r}, got {got}")
     unlisted = copy.deepcopy(real)
     unlisted["v1.yml"]["jobs"]["other"] = unlisted["v1.yml"]["jobs"]["v1-parity"]
     ran += 1

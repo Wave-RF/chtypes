@@ -354,8 +354,10 @@ jobs:
       # THE GATE: the `packages` job's result and its status record. A failed,
       # canceled or skipped `packages` job writes no record, and a record for
       # another commit is refused, so this step is red unless every step of
-      # `packages` passed on this commit.
+      # `packages` passed on this commit. `if: always()`: an earlier red step in
+      # this job does not leave `packages` unread.
       - name: "packages — the built packages hold no fixture key and no test switch (the job's result and its status record)"
+        if: always()
         env:
           PACKAGES_RESULT: ${{ needs.packages.result }}
           PACKAGES_STATUS: ${{ needs.packages.outputs.status }}
