@@ -607,5 +607,33 @@ fn printed_text_holds_no_control_character() {
         let (code, out, _) = run(&["where", "--cache", &given]);
         assert_eq!((code, out), (0, format!("{given}/{DEV}\n")), "{id}");
     }
+    // Standard output: fetch prints the directory alone, list prints it in a row.
+    let c = cases
+        .iter()
+        .find(|c| c["id"] == "escape-sequence")
+        .expect("the escape-sequence case");
+    let given = format!("{root}/{}", c["text"].as_str().unwrap());
+    let want = format!("{root}/{}", c["printed"].as_str().unwrap());
+    let entry = install_record(Path::new(&given), 1, "26.8.15.10", "20261001.183455");
+    let entry = entry.to_str().unwrap();
+    let (_, out, err) = run(&[
+        "fetch",
+        "26.8",
+        "--offline",
+        "--platform",
+        "linux-arm64",
+        "--cache",
+        &given,
+    ]);
+    assert_eq!(out, format!("{entry}\n"), "{err}");
+    let (_, out, err) = run(&["list", "--offline", "--cache", &given]);
+    assert_eq!(
+        out,
+        format!(
+            "installed 26.8.15.10 linux-arm64 {want}{}\n",
+            &entry[given.len()..]
+        ),
+        "{err}"
+    );
     std::fs::remove_dir_all(&root).unwrap();
 }

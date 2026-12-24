@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"unicode"
@@ -340,6 +341,18 @@ func TestPrintedTextHoldsNoControlCharacter(t *testing.T) {
 		if err != nil || strings.ContainsFunc(line, unicode.IsControl) || json.Unmarshal([]byte(line), &back) != nil || len(back) != 1 || back[0] != c.Text {
 			t.Errorf("%s: jsonLine = %q, %v", c.ID, line, err)
 		}
+	}
+	// Standard output: fetch prints the directory alone, list prints it in a row.
+	base, key := fixtureBase(t)
+	at := slices.IndexFunc(f.Cases, func(c struct{ ID, Text, Printed string }) bool { return c.ID == "escape-sequence" })
+	given, want := filepath.Join(root, f.Cases[at].Text), filepath.Join(root, f.Cases[at].Printed)
+	env := map[string]string{"CHTYPES_ARTIFACTS_URL": base, "CHTYPES_TRUSTED_KEYS": key, "CHTYPES_CACHE": given, "CHTYPES_TARGET": "linux-arm64"}
+	code, dir, errText := runCLI(t, env, "fetch", "26.8")
+	if code != 0 || !strings.HasPrefix(dir, given+"/") {
+		t.Fatalf("fetch = %d %q %q, want a directory under %q", code, dir, errText, given)
+	}
+	if code, list, errText := runCLI(t, env, "list", "--offline"); code != 0 || !strings.HasSuffix(list, " "+want+strings.TrimPrefix(dir, given)) {
+		t.Errorf("list = %d %q %q, want it to name %q", code, list, errText, want)
 	}
 	var out bytes.Buffer
 	fmt.Fprint(printer{&out}, "a\xff\x1b\\")

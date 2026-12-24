@@ -326,5 +326,12 @@ def test_printed_text_holds_no_control_character(env, tmp_path, monkeypatch, cap
         line = cli._json_line([case["text"]])
         assert not re.search("[\x00-\x1f\x7f-\x9f]", line), case["id"]
         assert json.loads(line) == [case["text"]], case["id"]
+    # Standard output: fetch prints the directory alone, list prints it in a row.
+    case = next(c for c in data["cases"] if c["id"] == "escape-sequence")
+    given, want = f"{tmp_path}/{case['text']}", f"{tmp_path}/{case['printed']}"
+    code, directory, err = run(capsys, "fetch", "26.8", "--cache", given)
+    assert code == 0 and directory.startswith(f"{given}/"), (directory, err)
+    code, out, err = run(capsys, "list", "--offline", "--cache", given)
+    assert code == 0 and out.endswith(f" {want}{directory.removeprefix(given)}"), (out, err)
     # How a str holds the byte 0xff, and half a surrogate pair.
     assert cli.printed("a\udcff\x1b\\\ud800") == "a\\xff\\u{1b}\\\\u{d800}"
