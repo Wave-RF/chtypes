@@ -493,9 +493,9 @@ A `String` value nested inside `Array(String)`, `Map` or `Tuple` carries no raw 
 
 ### Setting and parameter names must be UTF-8
 
-A value of `settings` and `query_params` can be any bytes. A name must be UTF-8, and so must a macro's name and value: another is refused before the call.
+**Fixed for values in 2.0; still present in 1.0.** In 1.0 the values of `settings` and `query_params` must be UTF-8. **Workaround on 1.0:** inline the value as `unhex('<hex>')`, built from hex digits only. In 2.0 a value can be any bytes.
 
-**Workaround:** give a query parameter an ASCII name. ClickHouse's own setting names are ASCII.
+A name must be UTF-8, and so must a macro's name and value: 2.0 refuses another before the call. **Workaround:** give a query parameter an ASCII name. ClickHouse's own setting names are ASCII.
 
 ### Zone names outside ClickHouse's embedded table follow the host
 
