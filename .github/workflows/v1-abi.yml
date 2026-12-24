@@ -705,8 +705,8 @@ jobs:
       # included. The gate relies on the matrix job's one result being `success`
       # only when each leg succeeded, and requires each leg's own report beside
       # it. A continue-on-error in that job would break what it relies on, so
-      # the gate refuses one. A matrix job whose legs all pass hands in
-      # `success`; what one with a failed leg hands in is assumed to differ.
+      # the gate refuses one. A matrix job hands in one result: `success` when
+      # all its legs pass, and not when one of them fails or times out.
       - name: every leg of the matrix has a passing report, for the same cases of its binding's own major, and the job succeeded
         run: |
           for b in go python ts rust; do
