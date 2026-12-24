@@ -43,7 +43,7 @@ npm install @wavehouse/chtypes
 
 ESM only, Node 22.21 or newer. Native calls go through `ffi-rs`, prebuilt for darwin arm64/x64 and linux arm64/x64 (gnu and musl), so there is no build step. The other dependency is `@noble/post-quantum`, plain JavaScript at an exact version, for the composite (post-quantum) signature check, which no channel uses yet.
 
-⚠️ That is the FFI loader's matrix, not the artifact's. chtypes artifacts are published for **darwin-arm64, linux-amd64 and linux-arm64 only** ([`support-v1.md`](support-v1.md#platforms)). On an Intel Mac or a musl distribution the package installs and `ffi-rs` resolves, and then `chtypes fetch <line>` answers `CHTYPES_ARTIFACT_UNPUBLISHED`.
+⚠️ That is the FFI loader's matrix, not the artifact's. chtypes 1.x artifacts are published for **darwin-arm64, linux-amd64 and linux-arm64 only** ([`support-v1.md`](support-v1.md#platforms)), and 2.0 is [Linux only at first](#on-a-mac). On an Intel Mac or a musl distribution the package installs and `ffi-rs` resolves, and then `chtypes fetch <line>` answers `CHTYPES_ARTIFACT_UNPUBLISHED`.
 
 </details>
 
@@ -77,6 +77,58 @@ Before anything lands, the command verifies a Sigstore bundle signed under the r
 Pick a line you actually need. Each artifact is 160–300 MB on disk and about 135–225 MiB resident once loaded on linux (25–65 MiB on darwin-arm64), so fetch the versions your deployments run rather than all of them.
 
 **Or let the first open fetch it.** A registry fetches a missing version on demand when its `autofetch` option is on, or when `CHTYPES_AUTOFETCH=1` is set for the process. It is off by default, because a production process should not begin a 250 MB download inside a request.
+
+## On a Mac
+
+**2.0 is Linux only at first.** 2.0.0 has builds for `linux-amd64` and `linux-arm64`, and none for macOS. The package installs on a Mac, but `chtypes fetch 26.8` and an open that may fetch fail with `CHTYPES_ARTIFACT_UNPUBLISHED`, and the message lists the platforms there are. 1.x has macOS builds, and so do the development versions of 2.0 (`2.0.0-dev`) published so far.
+
+Until there are macOS builds, run your program in a Linux container. From your project's directory:
+
+<details open><summary><b>Go</b></summary>
+
+```sh
+docker run --rm -v "$PWD":/app -w /app \
+  -v clickhouse-types:/cache -e CHTYPES_CACHE=/cache -e CHTYPES_AUTOFETCH=1 \
+  golang:1.27 go run .
+```
+
+</details>
+
+<details><summary><b>Python</b></summary>
+
+```sh
+docker run --rm -v "$PWD":/app -w /app \
+  -v clickhouse-types:/cache -e CHTYPES_CACHE=/cache -e CHTYPES_AUTOFETCH=1 \
+  python:3.14 sh -c 'pip install -r requirements.txt && python app.py'
+```
+
+</details>
+
+<details><summary><b>TypeScript</b></summary>
+
+```sh
+docker run --rm -v "$PWD":/app -v /app/node_modules -w /app \
+  -v clickhouse-types:/cache -e CHTYPES_CACHE=/cache -e CHTYPES_AUTOFETCH=1 \
+  node:24 sh -c 'npm install && node app.mjs'
+```
+
+The second `-v` keeps the container's `node_modules` apart from your Mac's, because the package has a native part.
+
+</details>
+
+<details><summary><b>Rust</b></summary>
+
+```sh
+docker run --rm -v "$PWD":/app -w /app -e CARGO_TARGET_DIR=/tmp/target \
+  -v clickhouse-types:/cache -e CHTYPES_CACHE=/cache -e CHTYPES_AUTOFETCH=1 \
+  rust:1 cargo run
+```
+
+</details>
+
+`CHTYPES_AUTOFETCH=1` lets the first open fetch the build, and the volume `clickhouse-types` keeps it for the next run. The images are Debian-based, because the library needs glibc, which Alpine does not have. The answers are those of a ClickHouse server on Linux.
+
+<!-- TODO(2.0.0): check the message on a Mac against the first Linux-only version, in all four languages, and remove this section when macOS builds are published. -->
 
 ## Check it worked
 

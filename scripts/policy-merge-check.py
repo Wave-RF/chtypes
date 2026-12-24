@@ -267,6 +267,11 @@ design: over-protect rather than under-protect.
                           ALLOWLIST that excuses a result, the same threat
                           model as a lint exemption, protected even though
                           its own job is non-blocking
+  docs/workarounds.json  the cases scripts/run-workarounds.py runs for every
+                          way round a limit that docs/limitations.md prints:
+                          the answers each side is expected to give. Editing
+                          one changes what the page's claims are held to, and
+                          public CI runs none of them against a server
 
 Found by a sweep of every tool a required job runs (`ci.yml`'s `run:` lines
 for `--config`/`-c` flags and each tool's own name, each tool's default
@@ -638,6 +643,9 @@ PROTECTED_GLOBS: tuple[ProtectedGlob, ...] = (
     ProtectedGlob("docs/divergences.json",
                   "the machine-checkable register of known divergences the divergences job reads; an allowlist "
                   "that excuses a result"),
+    ProtectedGlob("docs/workarounds.json",
+                  "the cases behind the ways round docs/limitations.md prints: the answers expected of the library "
+                  "and of a server, which no required job can check without them"),
     # Tool configuration a pull request could ADD, at any depth (#322). None
     # of these exists today; once binding source can merge itself on an
     # unchanged API verdict, adding one beside a harmless source change would
@@ -2654,6 +2662,9 @@ def selftest() -> int:
                  "rust/tests/__selftest_sample__", "ts/test/__selftest_sample__"):
         expect(f"{free} is outside tests/fixtures/ and not protected",
                decide(**_with(files=[{"filename": free, "status": "modified"}], test_counts=equal_counts)), None)
+    expect("an edit to the cases behind the limits page is protected",
+           decide(**_with(files=[{"filename": "docs/workarounds.json", "status": "modified"}],
+                          test_counts=equal_counts)), "protected")
     expect("ts/biome.json alone (lint-ts's own config) is protected",
            decide(**_with(pr=_pr(changed_files=1), files=[{"filename": "ts/biome.json", "status": "modified"}])),
            "protected")

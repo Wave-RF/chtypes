@@ -155,6 +155,12 @@ The violation's message matches the server's in its code, the constraint's name 
 
 > **The CHECK expression itself must return `UInt8`, and a real server passes a row only when that value equals `1` exactly.** 1.0 enforces the same rule on every supported line: a `UInt8` result other than `1` rejects the batch with code 469, and a non-`UInt8` result with code 1, as a real server does. Write `CHECK x = 1`, or another comparison, rather than a bare column.
 
+### A decline's id, and one you don't know
+
+An `unsupported` answer carries a `reason` next to its message: a stable id, such as `expression-reads-storage`, for a program to branch on. So do a declined verdict (`verdict_reason`), a declined export (`export_declined_reason`), a column whose expression this build declines (`default_support_reason`) and the error a declined call raises (its `reason`). [`declines.json`](../../spec/abi-v2/declines/declines.json) lists ids, but the list is open: **any 2.x library can answer an id that your SDK, or your code, has never seen.** Every binding hands it to you unchanged, as a plain string next to the library's message. An unknown id never turns an answer into another kind of answer, or into an internal error.
+
+So look at the outcome, or at the error's class, first: the id only says why. Errors that aren't declines carry ids too, such as `param-not-string` on a usage error and `call-canceled` on a canceled call, and a new id there is still a usage error or a canceled call. When the answer is a decline and you don't know its id, treat it as a decline in general: this build gives no answer, and a server may accept or refuse. Take the path your code has for `unsupported`, and never read it as an acceptance or as ClickHouse's refusal. Log the id and the message; an error's text shows only the message, so read the id from its `reason`. Branch on the ids you know, and always keep a default branch.
+
 ### Too many partitions: a batch-shape 252
 
 A schema whose `CREATE TABLE` declares a `PARTITION BY` answers which partition each stored row lands in (`partition_id` on each row) and how many partitions the batch spans (`partition_count`). There is no separate partition setter in 1.0: the key is part of the one statement you compile ([`reference/bindings-v1.md` §7](../reference/bindings-v1.md#7-what-v0-api-is-deleted-and-why)). A body that would split into more partitions than the call's `max_partitions_per_insert_block` allows — `100` unless a setting says otherwise, `0` meaning unlimited — is refused the way the server refuses it: the batch `outcome` is `rejected` with ClickHouse's own **code 252**, and the rows stay itemized, exactly the shape a `CHECK` violation has. Nothing in any row is wrong; the batch is. The remedy is to split the body by partition, and grouping an accepted batch's export spans by `partition_id` gives exactly those per-partition bodies. On ABI v2 the limit, and `throw_on_max_partitions_per_insert_block`, come from the per-call settings, the server profile and the setup defaults only: one in the compile profile does not reach the INSERT, as a server's CREATE-time settings never reach its INSERT ([`settings.md`](settings.md#the-compile-profile-at-the-insert-abi-v2)).
@@ -234,6 +240,8 @@ Validate with it at the gate, forward only the accepted rows, and the worker's I
 
 When the result carries `engine_rows` (`EngineRows` in Go, `engineRows` in TypeScript), **it, not `rows`, is what the table would end up holding.** The batch-level `transformed` folds in the storage layer's own verdicts alongside it — `ttl_expired` and `ttl_column_expired` are batch facts, not parse facts.
 
+`engine_rows` is what the table would hold only for a call with no filter. With a filter attached, `engine_rows` and `partition_count` also include the rows the filter cut, in the current builds ([`limitations.md`](../limitations.md#under-a-filter-engine_rows-and-partition_count-include-rows-the-filter-cut)).
+
 ## Exporting the accepted rows as wire bytes
 
 Sometimes the point of validating a batch is to forward it. The export channel hands back the accepted rows already serialized, from the **same single call** — never a second pass, never a re-parse.
@@ -295,13 +303,15 @@ Attaching a compiled filter to this same call narrows the export further, to the
 
 `column_defaults` is a per-call list of `{name, value}`. In a cell the server would have filled from the column's DEFAULT, the call uses your `value` instead. The library decides which cells those are, by ClickHouse's own reader and the call's format settings: a field the record omits, a `null` for a non-Nullable column under `input_format_null_as_default`, an empty CSV field under `input_format_csv_empty_as_default`. A field the record supplied is never overridden, and `""` is a value like any other. A cell an override fills reads `default_override` (`Source` in each binding), which is stored, and the export carries it as a present value, so inserting the export needs no override.
 
+Write `value` as the body's format writes the field, so in `JSONEachRow` a string has its JSON quotes.
+
 The binding only passes the list: `name` and `value` are byte strings (UTF-8, else the `name_b64` and `value_b64` forms), the order is kept, and an empty list is sent as `[]`. It validates nothing. An entry that names an unknown, non-insertable, MATERIALIZED or ALIAS column, or a value that does not read as the column's type, is `CHS_INVALID_ARGUMENT` at the call, naming `column_defaults[i]`. A build that does not implement the member declines it. The option exists on the four calls that model an INSERT of a body: row, rows, parse a block and filter rows.
 
 <details open><summary><b>Go</b></summary>
 
 ```go
 batch, err := schema.Rows(chtypes.JSONEachRow, body,
-	chtypes.WithColumnDefaults([]chtypes.ColumnDefault{{Name: "region", Value: "eu"}}))
+	chtypes.WithColumnDefaults([]chtypes.ColumnDefault{{Name: "region", Value: `"eu"`}}))
 // a cell filled from the override: batch.Rows[i].Columns[j].Source == chtypes.SourceDefaultOverride
 ```
 
@@ -311,7 +321,7 @@ batch, err := schema.Rows(chtypes.JSONEachRow, body,
 
 ```python
 batch = schema.rows(
-    Format.JSON_EACH_ROW, body, column_defaults=[ColumnDefault("region", "eu")]
+    Format.JSON_EACH_ROW, body, column_defaults=[ColumnDefault("region", '"eu"')]
 )
 # a cell filled from the override has source == Source.DEFAULT_OVERRIDE
 ```
@@ -322,7 +332,7 @@ batch = schema.rows(
 
 ```ts
 const batch = schema.rows(Format.JSONEachRow, body, {
-  columnDefaults: [{ name: 'region', value: 'eu' }],
+  columnDefaults: [{ name: 'region', value: '"eu"' }],
 });
 // a cell filled from the override has source Source.DefaultOverride
 ```
@@ -333,7 +343,7 @@ const batch = schema.rows(Format.JSONEachRow, body, {
 
 ```rust
 let options = RowsOptions {
-    column_defaults: Some(vec![ColumnDefault { name: b"region".to_vec(), value: b"eu".to_vec() }]),
+    column_defaults: Some(vec![ColumnDefault { name: b"region".to_vec(), value: br#""eu""#.to_vec() }]),
     ..Default::default()
 };
 let batch = schema.rows(Format::JsonEachRow, body, &options)?;
