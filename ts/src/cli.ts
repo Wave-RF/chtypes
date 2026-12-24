@@ -79,6 +79,7 @@ import {
   verifyInstalled,
   withNotes,
 } from './ocifetch/index.js';
+import { printed } from './printed.js';
 
 /** The exit status of a usage error: the one status the error table does not own. */
 export const EXIT_USAGE = 2;
@@ -133,6 +134,16 @@ environment: CHTYPES_ARTIFACTS_URL, CHTYPES_CACHE, CHTYPES_DOWNLOAD_TOKEN, CHTYP
              CHTYPES_ALLOW_UNSIGNED, CHTYPES_TARGET, CHTYPES_CACHE_STRICT
 `;
 
+/** What the commands write to: both outputs through `printed`, and `directory` for a directory alone on its line, as it is: a script opens what it reads there, and the caller gave the cache's root. */
+interface PrintIo extends CliIo {
+  readonly directory: (dir: string) => void;
+}
+
+/** One line of JSON. `JSON.stringify` writes U+007F to U+009F as they are, so they are escaped here. */
+export function jsonLine(doc: unknown): string {
+  return JSON.stringify(doc).replace(/\p{Cc}/gu, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+}
+
 const defaultIo: CliIo = {
   stdout: (text) => process.stdout.write(text),
   stderr: (text) => process.stderr.write(text),
@@ -178,7 +189,12 @@ class CliUsageError extends Error {}
  * return its exit status. Never throws for a user-facing failure: every error
  * is printed to stderr and mapped to its status.
  */
-export async function runCli(argv: readonly string[], io: CliIo = defaultIo): Promise<number> {
+export async function runCli(argv: readonly string[], given: CliIo = defaultIo): Promise<number> {
+  const io: PrintIo = {
+    stdout: (text) => given.stdout(printed(text)),
+    stderr: (text) => given.stderr(printed(text)),
+    directory: (dir) => given.stdout(`${dir}\n`),
+  };
   // -h and --help print the usage to stdout and exit 0 wherever they appear.
   const dashDash = argv.indexOf('--');
   if ((dashDash < 0 ? argv : argv.slice(0, dashDash)).some((a) => a === '-h' || a === '--help')) {
@@ -272,11 +288,11 @@ function fetchOptions(values: Values, forFetch: boolean): FetchV1Options {
   });
 }
 
-function say(io: CliIo, _values: Values, message: string): void {
+function say(io: PrintIo, _values: Values, message: string): void {
   io.stderr(`==> ${message}\n`);
 }
 
-async function cmdFetch(requests: readonly string[], values: Values, io: CliIo): Promise<number> {
+async function cmdFetch(requests: readonly string[], values: Values, io: PrintIo): Promise<number> {
   const options = fetchOptions(values, true);
   let todo: readonly string[] = requests;
   if (values.all) {
@@ -299,7 +315,7 @@ async function cmdFetch(requests: readonly string[], values: Values, io: CliIo):
     try {
       say(io, values, request);
       const r = await ensure(request, options);
-      io.stdout(`${r.dir}\n`);
+      io.directory(r.dir);
       for (const w of r.warnings) io.stderr(`chtypes: warning: ${w}\n`);
       installed += 1;
     } catch (err) {
@@ -337,7 +353,7 @@ async function allLines(options: FetchV1Options): Promise<readonly string[]> {
   return listTags(options);
 }
 
-async function cmdVerify(rest: readonly string[], values: Values, io: CliIo): Promise<number> {
+async function cmdVerify(rest: readonly string[], values: Values, io: PrintIo): Promise<number> {
   noArguments('verify', rest);
   const options = fetchOptions(values, false);
   const root = cacheRoot(options.cacheDir);
@@ -375,7 +391,7 @@ async function cmdVerify(rest: readonly string[], values: Values, io: CliIo): Pr
   return bad === 0 ? EXIT_OK : (ERROR_EXIT_CODES[CODE_ARTIFACT_CORRUPT] ?? EXIT_OTHER);
 }
 
-async function cmdList(rest: readonly string[], values: Values, io: CliIo): Promise<number> {
+async function cmdList(rest: readonly string[], values: Values, io: PrintIo): Promise<number> {
   noArguments('list', rest);
   const options = fetchOptions(values, false);
   const installed = await listInstalled(options);
@@ -386,22 +402,22 @@ async function cmdList(rest: readonly string[], values: Values, io: CliIo): Prom
   return EXIT_OK;
 }
 
-async function cmdWhere(rest: readonly string[], values: Values, io: CliIo): Promise<number> {
+async function cmdWhere(rest: readonly string[], values: Values, io: PrintIo): Promise<number> {
   noArguments('where', rest);
   const options = fetchOptions(values, false);
   // Strict mode checks the root before naming it.
   if (strictMode(options.strictCache)) await probeCache(options);
   // --all: every directory searched (the cache root first), one per line (public issue #530).
   if (values.all) {
-    for (const dir of searchDirs(options)) io.stdout(`${dir}\n`);
+    for (const dir of searchDirs(options)) io.directory(dir);
     return EXIT_OK;
   }
-  io.stdout(`${cacheRoot(options.cacheDir)}\n`);
+  io.directory(cacheRoot(options.cacheDir));
   return EXIT_OK;
 }
 
 /** `chtypes resolve` (public issue #493): what one spelling resolves to on every platform, verified, and nothing installed. */
-async function cmdResolve(rest: readonly string[], values: Values, io: CliIo): Promise<number> {
+async function cmdResolve(rest: readonly string[], values: Values, io: PrintIo): Promise<number> {
   refuseOptions('resolve', values, ['all', 'frozen', 'update', 'lock', 'platform', 'line', 'keep', 'dry-run', ...FETCH_ONLY_REVOCATION_OPTIONS]);
   const [spelling] = rest;
   if (spelling === undefined || rest.length !== 1) throw new CliUsageError(`resolve takes exactly one version spelling (got ${rest.length})`);
@@ -411,7 +427,7 @@ async function cmdResolve(rest: readonly string[], values: Values, io: CliIo): P
   if (values.json === true) {
     // One line, the members in this order, as every binding's CLI prints them.
     const doc = resolutions.map((r) => ({ platform: r.platform, version: r.version, build: r.build, manifest: r.manifest }));
-    io.stdout(`${JSON.stringify(doc)}\n`);
+    io.stdout(`${jsonLine(doc)}\n`);
     return EXIT_OK;
   }
   for (const r of resolutions) io.stdout(`resolved ${r.version} ${r.platform} ${r.build} ${r.manifest}\n`);
@@ -419,7 +435,7 @@ async function cmdResolve(rest: readonly string[], values: Values, io: CliIo): P
 }
 
 /** `chtypes prune` (public issue #494): remove the builds of each line newer installed builds supersede, keeping the newest n per platform, never one in use. */
-async function cmdPrune(rest: readonly string[], values: Values, io: CliIo): Promise<number> {
+async function cmdPrune(rest: readonly string[], values: Values, io: PrintIo): Promise<number> {
   refuseOptions('prune', values, ['all', 'frozen', 'update', 'lock', 'platform', 'offline', 'json', ...FETCH_ONLY_REVOCATION_OPTIONS]);
   if (rest.length > 0) throw new CliUsageError(`prune takes no positional arguments (${rest.join(' ')}); a line is --line <line>`);
   const keepText = values.keep ?? '1';
@@ -451,7 +467,7 @@ function refuseOptions(command: string, values: Values, names: readonly string[]
 }
 
 /** What the cache says about itself in the default mode: a warning per root or entry it could not read, and the 0.x hint. */
-async function sayNotes(io: CliIo, options: FetchV1Options): Promise<void> {
+async function sayNotes(io: PrintIo, options: FetchV1Options): Promise<void> {
   for (const note of await missingNotes(options)) io.stderr(`chtypes: ${note}\n`);
 }
 
@@ -460,7 +476,7 @@ function noArguments(command: string, rest: readonly string[]): void {
 }
 
 /** Print an error and return its exit status. */
-function report(err: unknown, io: CliIo): number {
+function report(err: unknown, io: PrintIo): number {
   if (err instanceof CliUsageError) {
     io.stderr(`chtypes: ${err.message}\n${USAGE}`);
     return EXIT_USAGE;
@@ -517,7 +533,7 @@ if (invokedDirectly()) {
       process.exitCode = code;
     },
     (err: unknown) => {
-      process.stderr.write(`chtypes: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}\n`);
+      process.stderr.write(printed(`chtypes: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}\n`));
       process.exitCode = EXIT_OTHER;
     },
   );

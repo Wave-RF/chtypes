@@ -51,8 +51,10 @@ import (
 	"runtime/debug"
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/wave-rf/chtypes/go/v2/internal/ocifetch"
+	"github.com/wave-rf/chtypes/go/v2/internal/printed"
 )
 
 const usageText = `usage:
@@ -93,7 +95,46 @@ func main() {
 	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
 }
 
+// printer is an output for people: what is written to it prints as
+// printed.Text gives it.
+type printer struct{ w io.Writer }
+
+func (p printer) Write(b []byte) (int, error) {
+	if _, err := io.WriteString(p.w, printed.Text(string(b))); err != nil {
+		return 0, err
+	}
+	return len(b), nil
+}
+
+// printDir prints a directory alone on its line, byte for byte: a script opens
+// what it reads there, and the caller gave the cache's root.
+func printDir(w io.Writer, dir string) {
+	if p, ok := w.(printer); ok {
+		w = p.w
+	}
+	fmt.Fprintln(w, dir)
+}
+
+// jsonLine is v as one line of JSON. encoding/json writes U+007F to U+009F as
+// they are, so they are escaped here.
+func jsonLine(v any) (string, error) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return "", err
+	}
+	var out strings.Builder
+	for _, r := range string(b) {
+		if unicode.IsControl(r) {
+			fmt.Fprintf(&out, `\u%04x`, r)
+		} else {
+			out.WriteRune(r)
+		}
+	}
+	return out.String(), nil
+}
+
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	stdout, stderr = printer{stdout}, printer{stderr}
 	if len(args) == 0 {
 		fmt.Fprint(stderr, usageText)
 		return 2
@@ -349,7 +390,7 @@ func cmdFetch(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		for _, w := range res.Warnings {
 			fmt.Fprintf(stderr, "chtypes: warning: %s\n", w)
 		}
-		fmt.Fprintln(stdout, res.Dir)
+		printDir(stdout, res.Dir)
 	}
 	return refused
 }
@@ -526,11 +567,11 @@ func cmdWhere(args []string, stdout, stderr io.Writer) error {
 			return err
 		}
 		for _, d := range dirs {
-			fmt.Fprintln(stdout, d)
+			printDir(stdout, d)
 		}
 		return nil
 	}
-	fmt.Fprintln(stdout, root)
+	printDir(stdout, root)
 	return nil
 }
 
@@ -568,11 +609,11 @@ func cmdResolve(ctx context.Context, args []string, stdout, stderr io.Writer) er
 		for _, r := range out {
 			doc = append(doc, resolution{Platform: r.Platform, Version: r.Version, Build: r.Build, Manifest: string(r.Manifest)})
 		}
-		b, err := json.Marshal(doc)
+		line, err := jsonLine(doc)
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(stdout, "%s\n", b)
+		fmt.Fprintln(stdout, line)
 		return nil
 	}
 	for _, r := range out {

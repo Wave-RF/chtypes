@@ -18,7 +18,7 @@ from typing import Any
 
 import pytest
 
-from chtypes import ColumnDefault, ServerProfile
+from chtypes import ColumnDefault, ServerProfile, UsageError
 from chtypes import _decode as decode
 from chtypes import _input as encode
 
@@ -153,3 +153,23 @@ def test_every_option_builds_the_member_it_is_named_for() -> None:
         got = builders[name](**given)
         assert got is not None and json.loads(got) == want, name
     assert public_fields(ServerProfile) == set(DATA["inputs"]["server_profile"])
+
+
+@needs_fixture
+def test_an_extra_member_never_replaces_one_the_call_sets() -> None:
+    builders: dict[str, tuple[Callable[..., bytes | None], str]] = {
+        "insert_options": (encode.insert_options_json, "insert_options_extra"),
+        "schema_options": (encode.schema_options_json, "schema_options_extra"),
+        "filter_options": (encode.filter_options_json, "filter_options_extra"),
+    }
+    members = 0
+    for name, (build, extra) in builders.items():
+        for key, value in DATA["inputs"][name].items():
+            members += 1
+            given = {key: CALLER.get(key, lambda v: v)(value)}
+            with pytest.raises(UsageError, match=key):
+                build(**given, **{extra: {key: json.dumps(value)}})
+            # Alone it goes through: the call sets no such member.
+            alone = build(**{extra: {key: json.dumps(value)}})
+            assert alone is not None and json.loads(alone) == {key: value}
+    assert members >= 9

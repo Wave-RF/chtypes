@@ -5,13 +5,14 @@
  * does not own. Nothing here needs a library: a fetch that would need one is refused earlier.
  */
 
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { EXIT_OK, EXIT_USAGE, runCli } from '../src/cli.js';
+import { EXIT_OK, EXIT_USAGE, jsonLine, runCli } from '../src/cli.js';
 import { ERROR_EXIT_CODES } from '../src/ocifetch/constants.gen.js';
+import { printed } from '../src/printed.js';
 import { TEST_KEYS } from './support/fixture-keys.gen.js';
 import { listTags } from '../src/ocifetch/index.js';
 import { useFetchV1ForTests } from './support/active.js';
@@ -223,19 +224,19 @@ describe('against a static tree', () => {
  * `chtypes resolve` (public issue #493) and `chtypes prune` (public issue #494) over the conformance fixtures' `basic`
  * tree, signed with the fixtures' test key, as Go's `go/cmd/chtypes/resolve_prune_test.go` drives them.
  */
-describe('resolve and prune', () => {
-  const basicTree = path.resolve(import.meta.dirname, '../../tests/fixtures/fetch-v1/trees/basic/v2/chtypes/v1');
+const basicTree = path.resolve(import.meta.dirname, '../../tests/fixtures/fetch-v1/trees/basic/v2/chtypes/v1');
 
-  /** The environment every case here runs under: the basic tree, the test key, `cache`, and nothing else set. */
-  function useBasicTree(): void {
-    for (const k of ['CHTYPES_ARTIFACTS_URL', 'CHTYPES_CACHE', 'CHTYPES_TRUSTED_KEYS', 'CHTYPES_ALLOW_UNSIGNED', 'CHTYPES_TARGET', 'CHTYPES_CACHE_STRICT', 'CHTYPES_OFFLINE']) {
-      vi.stubEnv(k, '');
-    }
-    vi.stubEnv('CHTYPES_ARTIFACTS_URL', pathToFileURL(basicTree).href);
-    vi.stubEnv('CHTYPES_TRUSTED_KEYS', TEST_KEYS[0].ed25519Hex);
-    vi.stubEnv('CHTYPES_CACHE', cache);
+/** The environment of a case over the basic tree: that tree, the test key, `cache`, and nothing else set. */
+function useBasicTree(): void {
+  for (const k of ['CHTYPES_ARTIFACTS_URL', 'CHTYPES_CACHE', 'CHTYPES_TRUSTED_KEYS', 'CHTYPES_ALLOW_UNSIGNED', 'CHTYPES_TARGET', 'CHTYPES_CACHE_STRICT', 'CHTYPES_OFFLINE']) {
+    vi.stubEnv(k, '');
   }
+  vi.stubEnv('CHTYPES_ARTIFACTS_URL', pathToFileURL(basicTree).href);
+  vi.stubEnv('CHTYPES_TRUSTED_KEYS', TEST_KEYS[0].ed25519Hex);
+  vi.stubEnv('CHTYPES_CACHE', cache);
+}
 
+describe('resolve and prune', () => {
   it('refuses a missing, extra or refused spelling, an option the command does not take, and a bad --line or --keep, with the usage status and nothing on stdout', async () => {
     useBasicTree();
     for (const argv of [
@@ -328,5 +329,39 @@ describe('resolve and prune', () => {
     expect(listed.out).toContain('installed 26.7.15.5 ');
     expect(listed.out).toContain('installed 26.8.15.10 ');
     expect(await run('prune')).toMatchObject({ code: EXIT_OK, out: '' });
+  });
+});
+
+const PRINTED = path.resolve(import.meta.dirname, '../../tests/fixtures/cli/printed-text.json');
+describe.skipIf(!existsSync(PRINTED) && process.env.CHTYPES_REQUIRE_FIXTURES !== '1')('text from outside', () => {
+  it('prints with its control characters escaped, the same in all four CLIs; a directory alone on its line is the directory', async () => {
+    const data = JSON.parse(readFileSync(PRINTED, 'utf8')) as { schema: string; cases: { id: string; text: string; printed: string }[] };
+    expect(data.schema).toBe('chtypes.cli.printed-text/1');
+    expect(data.cases.length).toBeGreaterThanOrEqual(8);
+    for (const c of data.cases) {
+      const given = `${tmp}/${c.text}`;
+      const want = `${tmp}/${c.printed}`;
+      const plain = await run('verify', '--cache', given);
+      expect(plain.code, c.id).toBe(EXIT_OK);
+      expect(plain.err, c.id).toContain(`verified 0 builds under ${want}\n`);
+      const strict = await run('verify', '--strict', '--cache', given);
+      expect(strict.code, c.id).toBe(1);
+      expect(strict.err, c.id).toContain(`no build is installed under ${want}`);
+      const where = await run('where', '--cache', given);
+      expect(where.out.startsWith(given), c.id).toBe(true);
+      const line = jsonLine([c.text]);
+      expect(line, c.id).not.toMatch(/\p{Cc}/u);
+      expect(JSON.parse(line), c.id).toEqual([c.text]);
+    }
+    // Standard output: fetch prints the directory alone, list prints it in a row.
+    useBasicTree();
+    vi.stubEnv('CHTYPES_TARGET', 'linux-arm64');
+    const c = data.cases.find((x) => x.id === 'escape-sequence') as { text: string; printed: string };
+    const given = `${tmp}/${c.text}`;
+    const fetched = await run('fetch', '26.8', '--cache', given);
+    expect(fetched.out.startsWith(`${given}/`), fetched.err).toBe(true);
+    const list = await run('list', '--offline', '--cache', given);
+    expect(list.out.endsWith(` ${tmp}/${c.printed}${fetched.out.slice(given.length)}`), list.out).toBe(true);
+    expect(printed('a\ud800\u001b\\')).toBe('a\\u{d800}\\u{1b}\\');
   });
 });

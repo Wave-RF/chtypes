@@ -445,3 +445,64 @@ func TestCancelNilContextIsUsage(t *testing.T) {
 		t.Error("a nil arm's finish must return the error unchanged")
 	}
 }
+
+// A call that carries a cancelable context never lets an option named "cancel"
+// take the token's place: it is a *UsageError, the call is not made (the body
+// would block for ever), and the token is freed. Without the clash, the same
+// call is canceled with the option it carries.
+func TestStubExtraCancelMemberIsRefused(t *testing.T) {
+	fx := newCancelFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	member := []byte(`"c0000000000000000"`)
+	body := []byte("!B:1")
+	calls := map[string]func() error{
+		"RowContext": func() error {
+			_, err := fx.schema.RowContext(ctx, CSV, body, WithInsertOption("cancel", member))
+			return err
+		},
+		"RowsContext": func() error {
+			_, err := fx.schema.RowsContext(ctx, CSV, body, WithInsertOption("cancel", member))
+			return err
+		},
+		"InsertContext": func() error {
+			_, err := fx.schema.InsertContext(ctx, CSV, body, CSV, WithInsertOption("cancel", member))
+			return err
+		},
+		"ParseBlockContext": func() error {
+			_, err := fx.schema.ParseBlockContext(ctx, CSV, body, WithInsertOption("cancel", member))
+			return err
+		},
+		"Filter.RowsContext": func() error {
+			_, err := fx.filter.RowsContext(ctx, CSV, body, WithInsertOption("cancel", member))
+			return err
+		},
+		"CompileTableContext": func() error {
+			_, err := fx.lib.CompileTableContext(ctx, string(body), WithSchemaOption("cancel", member))
+			return err
+		},
+	}
+	for name, call := range calls {
+		var usage *UsageError
+		if err := call(); !errors.As(err, &usage) || !strings.Contains(err.Error(), "is given twice") {
+			t.Errorf("%s: %v, want a *UsageError for a key given twice", name, err)
+		}
+	}
+	live, err := fx.lib.LiveHandles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for kind, n := range live {
+		if strings.Contains(kind, "cancel") && n != 0 {
+			t.Errorf("%d %s handles live after the refusals", n, kind)
+		}
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := fx.schema.RowContext(ctx, CSV, body, WithInsertOption("defer_defaults", []byte(`"server"`)))
+		done <- err
+	}()
+	waitInflight(t, fx.lib, 1)
+	cancel()
+	checkCanceled(t, "RowContext with another option", false, <-done, context.Canceled)
+}

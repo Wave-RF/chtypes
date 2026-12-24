@@ -7,13 +7,15 @@
 //! every setting and every macro are the library's to judge, and a refusal is
 //! the library's own error, mapped by the generated table.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde::Serialize;
+use serde_json::{Map, Value as Json};
 
 use crate::abi2::calls_gen::ServerHandle;
 use crate::error::{Error, Result};
+use crate::options::byte_values;
+use crate::raw::RawText;
 
 /// One ClickHouse server, as `input:server_profile` describes it. Every field
 /// is optional, and an absent field is omitted from the document, so the
@@ -29,8 +31,25 @@ pub struct ServerProfile {
     pub timezone: Option<String>,
     /// What the server's profile applies to every query, layered under a
     /// schema's and a call's own settings. `None` omits it: no server settings
-    /// layer. `Some` of an empty map is sent as `{}`.
-    pub settings: Option<BTreeMap<String, String>>,
+    /// layer. `Some` of an empty map is sent as `{}`. A value is any bytes, sent
+    /// exactly as given; [`setting`](Self::setting) takes a `&str`, a `String`
+    /// or bytes as they are, and [`RawText::as_str`] is the checked text of one.
+    ///
+    /// A name given twice is refused by [`Library::new_server`](crate::Library::new_server)
+    /// with [`Error::Usage`], as it is in the settings of a call.
+    pub settings: Option<Vec<(String, RawText)>>,
+}
+
+impl ServerProfile {
+    /// Add one setting. The value is any bytes: text (`&str`, `String`, `&String`)
+    /// or bytes (`&[u8]`, `&[u8; N]`, `Vec<u8>`).
+    #[must_use]
+    pub fn setting(mut self, name: impl Into<String>, value: impl Into<RawText>) -> Self {
+        self.settings
+            .get_or_insert_default()
+            .push((name.into(), value.into()));
+        self
+    }
 }
 
 /// The profile's document, in the description's member order. A `BTreeMap`
@@ -40,7 +59,7 @@ struct ProfileDoc<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     timezone: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    settings: Option<&'a BTreeMap<String, String>>,
+    settings: Option<Map<String, Json>>,
 }
 
 /// The profile document: an empty or absent zone and an absent map are
@@ -48,7 +67,11 @@ struct ProfileDoc<'a> {
 pub(crate) fn server_profile_json(profile: &ServerProfile) -> Result<Vec<u8>> {
     serde_json::to_vec(&ProfileDoc {
         timezone: profile.timezone.as_deref().filter(|z| !z.is_empty()),
-        settings: profile.settings.as_ref(),
+        settings: profile
+            .settings
+            .as_ref()
+            .map(|s| byte_values(s, "server profile settings"))
+            .transpose()?,
     })
     .map_err(|e| Error::internal(format!("the server profile does not encode: {e}")))
 }
@@ -101,10 +124,8 @@ impl Eq for Server {}
 mod tests {
     use super::*;
 
-    fn map(p: &[(&str, &str)]) -> BTreeMap<String, String> {
-        p.iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect()
+    fn map<M: FromIterator<(String, V)>, V: From<&'static str>>(p: &[(&str, &'static str)]) -> M {
+        p.iter().map(|(k, v)| (k.to_string(), V::from(v))).collect()
     }
 
     fn json(p: &ServerProfile) -> String {
@@ -139,7 +160,7 @@ mod tests {
             (
                 "empty settings sent",
                 ServerProfile {
-                    settings: Some(BTreeMap::new()),
+                    settings: Some(Vec::new()),
                     ..Default::default()
                 },
                 r#"{"settings":{}}"#,
@@ -168,6 +189,21 @@ mod tests {
         ];
         for (name, profile, want) in cases {
             assert_eq!(json(&profile), want, "{name}");
+        }
+    }
+
+    /// One name, two values: neither is dropped in silence, whether the setter or
+    /// a literal gave them, and equal values are no exception.
+    #[test]
+    fn a_setting_given_twice_is_misuse() {
+        for second in ["1", "2"] {
+            let twice = ServerProfile::default()
+                .setting("a", "1")
+                .setting("a", second);
+            let Err(Error::Usage(e)) = server_profile_json(&twice) else {
+                panic!("want a usage error")
+            };
+            assert!(e.message.to_lossy().contains("given twice"), "{e}");
         }
     }
 

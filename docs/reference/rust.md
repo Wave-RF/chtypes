@@ -15,7 +15,7 @@ Unix only: the loader is `dlopen`. Minimum supported Rust version 1.87. `cargo d
 
 **One family with the artifact errors.** `Error::ArtifactIncompatible` and `Error::ArtifactCorrupt` carry a `Refusal` (`reason`, `path`, `want`, `got`: a one-sided refusal's finding is in `got`, and the fetch layer's own corruption has an empty `reason`); the fetch layer's codes are one variant each (`ArtifactMissing`, `ArtifactUntrusted`, `ArtifactPinned`, `ArtifactUnpublished`, `SourceUnreachable`, `SourceUnauthorized`, `SourceForbidden`, `SourceIncompatible`, `CacheUnusable`, `SourceRetired`), and `Error::code()` names the `CHTYPES_*` code, one of the `chtypes::code` constants generated from `spec/fetch-v1/constants.json`.
 
-**Bytes are bytes.** A column name, a statement, a message and a rendered value come back as `RawText`: `as_bytes()` is authoritative, `as_str()` is `None` for bytes that are not UTF-8, and `Display` is the one lossy form. Inputs are `impl AsRef<[u8]>`, so `&str`, `&[u8]` and `Vec<u8>` all work. An export is a `Vec<u8>`.
+**Bytes are bytes.** A column name, a statement, a message and a rendered value come back as `RawText`: `as_bytes()` is authoritative, `as_str()` is `None` for bytes that are not UTF-8, and `Display` prints text as it is. When the bytes are not all valid UTF-8, it prints each byte that is not as `\xNN` and a backslash as two. Compare the bytes, not the printed text. `to_lossy()` is the one form that replaces a byte. Inputs are `impl AsRef<[u8]>`, so `&str`, `&[u8]` and `Vec<u8>` all work. An export is a `Vec<u8>`.
 
 ## The operations
 
@@ -69,7 +69,7 @@ The crate ships a `chtypes` binary over the fetch layer (`cargo install chtypes`
 
 ## Options
 
-Every option struct has public fields and `Default`, and is built as `RowOptions { session_timezone: Some(z), ..Default::default() }`. Settings are `Vec<(String, String)>`: values are strings, and only strings, and are never rewritten. The per-call zone is the `session_timezone` key of the settings; passing the option and a settings key of the same name is `Error::Usage`.
+Every option struct has public fields and `Default`, and is built as `RowOptions { session_timezone: Some(z), ..Default::default() }`. Settings and query parameters are `Vec<(String, RawText)>`: a value is any bytes and is never rewritten. `setting(name, value)` and `param(name, value)` add one, and take text (`&str`, `String`, `&String`) or bytes (`&[u8]`, `&[u8; N]`, `Vec<u8>`) as they are (`FilterOptions::default().param("p", "1")`); in a literal, `vec![("p".into(), "1".into())]`. `SetupOptions::default_setting` and `ServerProfile::setting` do the same. A name given twice is `Error::Usage` at the call that takes the options. The per-call zone is the `session_timezone` key of the settings; passing the option and a settings key of the same name is `Error::Usage`.
 
 A filter's zone is its own, fixed when it is compiled (`FilterOptions::session_timezone`); an evaluation's settings (`EvalOptions`, or a block's `RowOptions`) are the body's INSERT settings: they govern its parse and the expressions the INSERT evaluates, never the WHERE.
 

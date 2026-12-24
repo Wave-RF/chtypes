@@ -11,11 +11,13 @@ package chtypes
 // the document, the row or the batch. Nothing is computed.
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"math"
 	"strconv"
+	"unicode/utf8"
 
 	"github.com/wave-rf/chtypes/go/v2/internal/abi2"
 )
@@ -36,11 +38,50 @@ func (r *reader) fail(path, format string, args ...any) {
 }
 
 func parseDocument(doc string, raw []byte) (any, error) {
+	if !isDocumentText(raw) {
+		return nil, internalError("the %s document does not decode: a string in it is not valid UTF-8", doc)
+	}
 	v, err := abi2.DecodeStrictJSON(raw)
 	if err != nil {
 		return nil, internalError("the %s document does not decode: %v", doc, err)
 	}
 	return v, nil
+}
+
+// isDocumentText reports whether every string of a document is text: valid
+// UTF-8, and no \u escape of a surrogate without its other half. encoding/json
+// reads either as U+FFFD with no error, which would be another value.
+func isDocumentText(raw []byte) bool {
+	if !utf8.Valid(raw) {
+		return false
+	}
+	if !bytes.Contains(raw, []byte(`\ud`)) && !bytes.Contains(raw, []byte(`\uD`)) {
+		return true
+	}
+	surrogate := func(i int) (high, low bool) {
+		if i+6 > len(raw) || raw[i] != '\\' || raw[i+1] != 'u' || raw[i+2]|0x20 != 'd' {
+			return false, false
+		}
+		digit := raw[i+3] | 0x20
+		return digit == '8' || digit == '9' || digit == 'a' || digit == 'b', digit >= 'c' && digit <= 'f'
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] != '\\' {
+			continue
+		}
+		switch high, low := surrogate(i); {
+		case low:
+			return false
+		case high:
+			if _, paired := surrogate(i + 6); !paired {
+				return false
+			}
+			i += 11
+		default:
+			i++ // the escaped character, a backslash included
+		}
+	}
+	return true
 }
 
 func (r *reader) object(v any, path string) map[string]any {
@@ -371,6 +412,16 @@ func (r *reader) boolean(m map[string]any, key, path string) bool {
 	return b
 }
 
+// need refuses an object without a member the description says is always there:
+// an absent one must not read as a value the library never gave.
+func (r *reader) need(m map[string]any, path string, keys ...string) {
+	for _, k := range keys {
+		if r.err == nil && m[k] == nil {
+			r.fail(path+"."+k, "missing")
+		}
+	}
+}
+
 // optBool reads a boolean that may be JSON null (unknown): nil for unknown,
 // never false.
 func (r *reader) optBool(m map[string]any, key, path string) *bool {
@@ -408,6 +459,7 @@ func (r *reader) span(v any, path string) *Span {
 	if m == nil {
 		return nil
 	}
+	r.need(m, path, "off", "len")
 	return &Span{Off: r.u64(m, "off", path), Len: r.u64(m, "len", path)}
 }
 
@@ -425,6 +477,23 @@ func (r *reader) rowSpans(m map[string]any, key, path string) []*Span {
 			continue
 		}
 		out = append(out, r.span(e, fmt.Sprintf("%s.%s[%d]", path, key, i)))
+	}
+	return out
+}
+
+// rowPositions reads row_positions: one entry per row, its number in the
+// export's block, and JSON null for a row not exported (nil here).
+func (r *reader) rowPositions(m map[string]any, key, path string) []*uint64 {
+	arr := r.array(r.field(m, key), path+"."+key)
+	if arr == nil {
+		return nil
+	}
+	out := make([]*uint64, len(arr))
+	for i, e := range arr {
+		if e != nil {
+			n := r.u64Of(e, fmt.Sprintf("%s.%s[%d]", path, key, i))
+			out[i] = &n
+		}
 	}
 	return out
 }
@@ -518,9 +587,9 @@ func (r *reader) row(m map[string]any, path string) RowResult {
 				break
 			}
 			// An unlisted src is its unknown(n): kept, never a failure (r3).
-			// An ABSENT src is no value at all, and stays a malformed entry.
-			if r.err == nil && cm["src"] == nil {
-				r.fail(p+".src", "missing")
+			// Every entry carries src and null: one without either is malformed,
+			// and an absent null is never "not NULL".
+			if r.need(cm, p, "src", "null"); r.err != nil {
 				break
 			}
 			src := Source(r.text(cm, "src", p))
@@ -628,6 +697,7 @@ func decodeBatchGeneric(raw []byte, payload []byte) (BatchResult, error) {
 		Transformed:          r.transforms(m, "transformed", "$"),
 		Payload:              payload,
 		Spans:                r.rowSpans(m, "row_spans", "$"),
+		RowPositions:         r.rowPositions(m, "row_positions", "$"),
 		ExportColumns:        r.nameList(m, "export_columns", "$"),
 		ExportDeclined:       r.bytes(m, "export_declined", "$"),
 		ExportDeclinedReason: r.text(m, "export_declined_reason", "$"),
@@ -653,6 +723,10 @@ func decodeBatchGeneric(raw []byte, payload []byte) (BatchResult, error) {
 		res.EngineRows = make([][]EngineCell, 0, len(arr))
 		for i, row := range arr {
 			rp := fmt.Sprintf("$.engine_rows[%d]", i)
+			if row == nil {
+				r.fail(rp, "want a JSON array")
+				break
+			}
 			cells := r.array(row, rp)
 			if cells == nil && r.err == nil {
 				cells = []any{}
@@ -664,6 +738,7 @@ func decodeBatchGeneric(raw []byte, payload []byte) (BatchResult, error) {
 				if cm == nil {
 					break
 				}
+				r.need(cm, p, "null")
 				out = append(out, EngineCell{
 					Column: r.name(cm, "name", p),
 					Text:   r.bytes(cm, "stored", p),
@@ -679,10 +754,10 @@ func decodeBatchGeneric(raw []byte, payload []byte) (BatchResult, error) {
 		res.PartitionCount = &n
 	}
 	res.Framing = r.framing(m, "$")
-	// A declined export has no payload and no spans, whatever buffer the call
-	// returned (decode_batch.go does the same on the production path).
+	// A declined export has no payload, no row map and no columns, whatever the
+	// call returned (decode_batch.go does the same on the production path).
 	if res.ExportDeclined != "" {
-		res.Payload, res.Spans = nil, nil
+		res.Payload, res.Spans, res.RowPositions, res.ExportColumns = nil, nil, nil, nil
 	}
 	return res, r.err
 }
@@ -884,6 +959,7 @@ func decodeErrorCodes(raw []byte) (*ErrorCodeTable, error) {
 		if em == nil {
 			break
 		}
+		r.need(em, p, "code", "name")
 		code, name := r.i32(em, "code", p), r.text(em, "name", p)
 		t.entries = append(t.entries, ErrorCodeEntry{Code: code, Name: name})
 		t.byCode[code] = name
@@ -913,6 +989,8 @@ func decodeBuildInfo(raw []byte) (BuildInfo, error) {
 	}
 	r := &reader{doc: "build_info"}
 	m := r.object(v, "$")
+	r.need(m, "$", "schema", "abi", "abi_fingerprint", "clickhouse_version", "channel", "clickhouse_minor",
+		"clickhouse_commit", "core_commit", "build", "inputs_sha256", "os", "arch", "toolchain", "capabilities")
 	bi := BuildInfo{
 		Schema:            r.int(m, "schema", "$"),
 		ABI:               r.int(m, "abi", "$"),
@@ -935,6 +1013,7 @@ func decodeBuildInfo(raw []byte) (BuildInfo, error) {
 	}
 	if cv := r.field(m, "capabilities"); cv != nil {
 		if cm := r.object(cv, "$.capabilities"); cm != nil {
+			r.need(cm, "$.capabilities", "input_formats", "export_formats", "doc_flags", "features")
 			bi.Capabilities = Capabilities{
 				InputFormats:  r.textList(cm, "input_formats", "$.capabilities"),
 				ExportFormats: r.textList(cm, "export_formats", "$.capabilities"),

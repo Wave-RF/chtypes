@@ -578,8 +578,13 @@ describe('spec batch 2: the schema description members', () => {
   });
 
   it('reads a server settings value in the {"b64": ...} form as its bytes', () => {
-    expect(described.server?.settings?.s).toBe('v');
-    expect([...((described.server?.settings?.t as Buffer | undefined) ?? [])]).toEqual([0xff]);
+    expect(described.server?.settings.s).toBe('v');
+    expect([...((described.server?.settings.t as Buffer | undefined) ?? [])]).toEqual([0xff]);
+  });
+
+  it('reads a server without settings as an empty map, never as undefined, in all four bindings', () => {
+    const d = decodeSchemaDescription(Buffer.from('{"columns":[],"server":{"timezone":"UTC"}}'));
+    expect(d.server?.settings).toEqual({});
   });
 
   it('a create-posture schema and a build that reports no default support carry none of the members', () => {

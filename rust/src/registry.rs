@@ -50,6 +50,7 @@ use crate::ocifetch::ensure::{self, Options, Resolved};
 use crate::ocifetch::hold::{self, HoldState};
 use crate::ocifetch::layout;
 use crate::ocifetch::oci::VersionRequest;
+use crate::ocifetch::printed::printed;
 use crate::setup;
 
 /// What the fetch layer is configured with, under its own names
@@ -517,11 +518,13 @@ impl Registry {
     #[cfg(not(test))]
     fn fetch_waiting(&self, _request: &str) {}
 
-    /// Prints one warning of an open to stderr.
-    fn warn(&self, warning: &str) {
+    /// Prints one warning of an open to stderr. It can name a path or quote a
+    /// registry, so it prints as [`printed`] gives it.
+    pub(crate) fn warn(&self, warning: &str) {
+        let warning = printed(warning);
         #[cfg(test)]
         if let Some(on_warning) = &self.on_warning {
-            on_warning(warning);
+            on_warning(&warning);
         }
         eprintln!("{warning}");
     }

@@ -126,7 +126,8 @@ list!(
     FilterRowError,
     Column,
     DeclinedSetting,
-    DiscoveredColumn
+    DiscoveredColumn,
+    Option<u64>
 );
 
 record! {
@@ -144,7 +145,7 @@ record! {
     Framing { bom_skipped, container, header }
     BatchResult {
         outcome, err_code, err_msg, reason, refused_at, refused_row, rows, rows_read, rows_skipped,
-        transformed, unsupported_settings, engine_rows, payload, spans, export_columns,
+        transformed, unsupported_settings, engine_rows, payload, spans, row_positions, export_columns,
         export_declined, export_declined_reason, rows_passed, rows_cut, partition_count, unconsumed,
         framing,
     }
@@ -361,7 +362,8 @@ fn every_option_builds_the_member_it_is_named_for() {
             ),
             "server_profile" => server_profile_json(&ServerProfile {
                 timezone: Some(text(&want["timezone"])),
-                settings: string_map(&want["settings"]),
+                settings: string_map(&want["settings"])
+                    .map(|m| m.into_iter().map(|(k, v)| (k, v.into())).collect()),
             }),
             other => panic!("this test builds no {other} document"),
         };
@@ -369,4 +371,71 @@ fn every_option_builds_the_member_it_is_named_for() {
         assert_eq!(&got, want, "{name}");
     }
     assert_eq!(inputs.len(), 4);
+}
+
+/// An extra member never replaces one the call sets itself: over every member
+/// of every options document the clash is misuse naming the key, and the same
+/// key alone still goes through.
+#[test]
+fn an_extra_member_never_replaces_one_the_call_sets() {
+    let Some(data) = fixture() else { return };
+    let names = [b"a".to_vec()];
+    let defaults = [ColumnDefault {
+        name: b"a".to_vec(),
+        value: b"1".to_vec(),
+    }];
+    let none = || InsertMembers {
+        insertable_columns: None,
+        column_defaults: None,
+        defer_defaults: None,
+        memory_limit_bytes: None,
+        cancel: None,
+        extra: &[],
+    };
+    let mut members = 0;
+    for (name, want) in data["inputs"].as_object().unwrap() {
+        if name == "server_profile" {
+            continue; // a struct: it takes no other member
+        }
+        for (key, value) in want.as_object().unwrap() {
+            members += 1;
+            let extra = [(key.clone(), value.to_string())];
+            let build = |own: bool| match (name.as_str(), key.as_str()) {
+                ("schema_options", "posture") => {
+                    schema_options(own.then_some(&Posture::Load), None, &extra)
+                }
+                ("schema_options", "cancel") => schema_options(None, own.then_some("c"), &extra),
+                ("filter_options", "param_encoding") => {
+                    filter_options(own.then_some(ParamEncoding::Raw), &extra)
+                }
+                ("insert_options", _) => {
+                    let mut m = InsertMembers {
+                        extra: &extra,
+                        ..none()
+                    };
+                    match key.as_str() {
+                        _ if !own => {}
+                        "insertable_columns" => m.insertable_columns = Some(&names),
+                        "column_defaults" => m.column_defaults = Some(&defaults),
+                        "defer_defaults" => m.defer_defaults = Some(DeferDefaults::Server),
+                        "memory_limit_bytes" => m.memory_limit_bytes = Some(1),
+                        "cancel" => m.cancel = Some("c"),
+                        other => panic!("insert_options.{other} has no option"),
+                    }
+                    m.document()
+                }
+                other => panic!("{other:?} has no option"),
+            };
+            match build(true) {
+                Err(crate::Error::Usage(e)) => assert!(
+                    e.message.to_lossy().contains(key.as_str()),
+                    "{name}.{key}: {e:?}"
+                ),
+                other => panic!("{name}.{key}: {other:?}, want misuse"),
+            }
+            let alone: Json = serde_json::from_slice(&build(false).unwrap()).unwrap();
+            assert_eq!(alone, json!({ key.as_str(): value }), "{name}");
+        }
+    }
+    assert!(members >= 9, "only {members} members were read");
 }

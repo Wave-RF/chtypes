@@ -204,6 +204,8 @@ export interface BatchResult {
   readonly payload: Buffer | undefined;
   /** Each row's place in `payload`, from `row_spans`: one entry per `rows` entry, index-aligned, `null` for a row not exported (a skipped row, or a row a filter cut). `undefined` when absent, and always `undefined` when the export was declined. */
   readonly spans: readonly (Span | null)[] | undefined;
+  /** Each row's number in a `Native` export, from `row_positions`, where no byte range of `payload` holds one row: one entry per `rows` entry, index-aligned, the row's index from 0 in the export's one block, `null` for a row not exported (a skipped row, or a row a filter cut). `undefined` when absent (any other format, which has `spans`), and always `undefined` when the export was declined. */
+  readonly rowPositions: readonly (number | null)[] | undefined;
   /** The export's one column list, in the order every line carries its columns, from `export_columns` (name objects); `undefined` when the document carries none (no export ran). */
   readonly exportColumns: readonly Buffer[] | undefined;
   /** Why an asked-for export was declined, as bytes (`export_declined` or `export_declined_b64`); empty when none was. */
@@ -312,7 +314,7 @@ export interface SchemaServer {
   /** The zone the schema's types bind: the profile's, else the image zone. */
   readonly timezone: string;
   /** The server's settings as the profile gave them; `{}` when it gave none. A value the document carries as `{"b64": ...}` (bytes that are not UTF-8) is a `Buffer` of those bytes; any other is its text. */
-  readonly settings: Readonly<Record<string, string | Buffer>> | undefined;
+  readonly settings: Readonly<Record<string, string | Buffer>>;
 }
 
 /** What ClickHouse's own TableZnodeInfo resolved for a Replicated engine, fully expanded. Both expand DDL bytes, so both are bytes. */
@@ -395,10 +397,26 @@ function bad(doc: string, key: string, want: string, got: unknown): never {
   throw internalError(`the ${doc} document: ${key}: want ${want}, got ${kindOf(got)}`);
 }
 
+const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+/**
+ * A document's text. Bytes that are not UTF-8, and a `\u` escape of a surrogate without its other half, are refused:
+ * both would read as U+FFFD, which is another value.
+ */
+function documentText(bytes: Uint8Array): string {
+  const text = utf8.decode(bytes);
+  if (/\\u[dD][89a-fA-F]/.test(text)) {
+    for (const [, lone] of text.matchAll(/\\(?:u[dD][89abAB]..\\u[dD][c-fC-F]..|(u[dD][89a-fA-F]..)|.)/gs)) {
+      if (lone !== undefined) throw new Error(`the escape \\${lone} is half of a surrogate pair`);
+    }
+  }
+  return text;
+}
+
 /** Parse one document: stock JSON after the duplicate-key scan; any failure is an `InternalError` naming the document. */
 function parseDoc(doc: string, bytes: Uint8Array): unknown {
-  const text = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('utf8');
   try {
+    const text = documentText(bytes);
     return parseStrictJson(text);
   } catch (err) {
     throw internalError(`the ${doc} document does not decode: ${err instanceof Error ? err.message : String(err)}`);
@@ -655,7 +673,12 @@ export function decodeBatch(bytes: Uint8Array, payload: Buffer | undefined): Bat
   const engineRaw = o.engine_rows;
   const exportDeclined = bytesOr(doc, o, 'export_declined');
   const exportColumnsRaw = o.export_columns;
-  // A declined export has no payload and no spans, whatever buffer the call returned: the library
+  const spans = spansRaw === undefined ? undefined : asArray(doc, 'row_spans', spansRaw).map((s) => (s === null ? null : spanOf(doc, 'row_spans[]', s)));
+  const positionsRaw = o.row_positions;
+  const rowPositions =
+    positionsRaw === undefined ? undefined : asArray(doc, 'row_positions', positionsRaw).map((n) => (n === null ? null : intOf(doc, 'row_positions[]', n)));
+  const exportColumns = exportColumnsRaw === undefined ? undefined : bytesListOf(doc, o, 'export_columns');
+  // A declined export has no payload, no row map and no columns, whatever the call returned: the library
   // returns a NULL out_export for it (builds up to 20261011.105019 returned a zero-length buffer), and
   // the document's export_declined decides, never the buffer.
   const declined = exportDeclined.length > 0;
@@ -674,11 +697,9 @@ export function decodeBatch(bytes: Uint8Array, payload: Buffer | undefined): Bat
         ? undefined
         : asArray(doc, 'engine_rows', engineRaw).map((row) => asArray(doc, 'engine_rows[]', row).map((c) => engineCellOf(doc, c))),
     payload: declined ? undefined : payload,
-    spans:
-      spansRaw === undefined || declined
-        ? undefined
-        : asArray(doc, 'row_spans', spansRaw).map((s) => (s === null ? null : spanOf(doc, 'row_spans[]', s))),
-    exportColumns: exportColumnsRaw === undefined || declined ? undefined : bytesListOf(doc, o, 'export_columns'),
+    spans: declined ? undefined : spans,
+    rowPositions: declined ? undefined : rowPositions,
+    exportColumns: declined ? undefined : exportColumns,
     exportDeclined,
     exportDeclinedReason: optStr(doc, o, 'export_declined_reason'),
     rowsPassed: intOr(doc, o, 'rows_passed', 0),
@@ -698,6 +719,7 @@ export function decodeInsert(bytes: Uint8Array, output: Buffer | undefined): Ins
   // The output exists exactly when the outcome is accepted (and an output format was asked for, which is
   // what the caller's buffer says): keyed on the outcome, not on any member of the document.
   const accepted = outcome === 'accepted';
+  const exportColumns = exportColumnsRaw === undefined ? undefined : bytesListOf(doc, o, 'export_columns');
   return {
     outcome,
     errCode: intOr(doc, o, 'code', 0),
@@ -714,7 +736,7 @@ export function decodeInsert(bytes: Uint8Array, output: Buffer | undefined): Ins
     unsupportedSettings: bytesListOf(doc, o, 'unsupported_settings'),
     framing: o.framing === undefined ? undefined : framingOf(doc, o.framing),
     partitionCount: optInt(doc, o, 'partition_count'),
-    exportColumns: exportColumnsRaw === undefined || !accepted ? undefined : bytesListOf(doc, o, 'export_columns'),
+    exportColumns: accepted ? exportColumns : undefined,
     output: accepted ? output : undefined,
   };
 }
@@ -757,7 +779,7 @@ export function decodeSchemaDescription(bytes: Uint8Array): SchemaDescription {
     const so = asObject(doc, '$.server', serverValue);
     server = {
       timezone: strOr(doc, so, 'timezone', ''),
-      settings: byteValueMapOf(doc, so, 'settings', '$.server'),
+      settings: byteValueMapOf(doc, so, 'settings', '$.server') ?? {},
     };
   }
   let replicated: SchemaReplicated | undefined;

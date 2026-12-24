@@ -9,10 +9,11 @@
 //! refuses a key it does not know, or a value that is not one of the member's,
 //! with `CHS_INVALID_ARGUMENT`, naming it. A member the binding has no name for
 //! goes through the struct's `*_extra` list as JSON text under its key and is
-//! passed through verbatim; a key set twice keeps the last value (an extra
-//! after the named member), and text that is not valid JSON is
-//! [`Error::Usage`] before any call. A document with no member set is not sent
-//! (length 0, which the library reads as `{}`).
+//! passed through verbatim; one the list gives twice keeps the last value. A
+//! key the call also sets itself (by the member's own field, or `cancel` by a
+//! token) and text that is not valid JSON are [`Error::Usage`]: the call is not
+//! made. A document with no member set is not sent (length 0, which the library
+//! reads as `{}`).
 
 use std::collections::BTreeMap;
 
@@ -22,6 +23,7 @@ use serde_json::{Map, Value as Json};
 
 use crate::abi2::vocab_gen::Posture;
 use crate::error::{Error, Result};
+use crate::raw::RawText;
 
 /// `insert_options`' `defer_defaults`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -88,6 +90,33 @@ fn put_bytes(o: &mut Map<String, Json>, key: &str, bytes: &[u8]) {
     };
 }
 
+/// One settings or query-parameter value as it travels: a JSON string for valid
+/// UTF-8, `{"b64": <standard base64, padded>}` for any other bytes.
+pub(crate) fn byte_value(value: &RawText) -> Json {
+    use base64::Engine as _;
+    match value.as_str() {
+        Some(s) => Json::String(s.to_string()),
+        None => {
+            let text = base64::engine::general_purpose::STANDARD.encode(value.as_bytes());
+            Json::Object(Map::from_iter([("b64".to_string(), Json::String(text))]))
+        }
+    }
+}
+
+/// Settings, query parameters or defaults as the JSON object that crosses the C
+/// boundary. A key given twice is misuse, raised before any call.
+pub(crate) fn byte_values(pairs: &[(String, RawText)], what: &str) -> Result<Map<String, Json>> {
+    let mut map = Map::new();
+    for (k, v) in pairs {
+        if map.insert(k.clone(), byte_value(v)).is_some() {
+            return Err(Error::usage(format!(
+                "{what}: the key {k:?} is given twice"
+            )));
+        }
+    }
+    Ok(map)
+}
+
 /// A name as the name object the ABI takes: `{"name"}` or `{"name_b64"}`.
 pub(crate) fn name_object(name: &[u8]) -> Json {
     let mut o = Map::new();
@@ -109,10 +138,17 @@ impl Doc {
         Ok(())
     }
 
-    /// A member the binding has no name for: its JSON text, passed through as
-    /// given. A later one replaces an earlier one under the same key.
+    /// The members the binding has no name for: each one's JSON text, passed
+    /// through as given. A later one replaces an earlier one under the same key.
+    /// Called last: a key the call already set itself is refused, never replaced.
     fn extras(&mut self, what: &str, extra: &[(String, String)]) -> Result<()> {
+        let own: Vec<String> = self.members.keys().cloned().collect();
         for (key, text) in extra {
+            if own.contains(key) {
+                return Err(Error::usage(format!(
+                    "{what}: the key {key:?} is given twice: the call sets it itself, and an extra member may not replace it"
+                )));
+            }
             if serde_json::from_str::<IgnoredAny>(text).is_err() {
                 return Err(Error::usage(format!(
                     "{what}: the value for key {key:?} is not valid JSON"
@@ -383,7 +419,6 @@ mod tests {
                 "x_future".to_string(),
                 r#"{"a": [1, 2.50, 1e3]}"#.to_string(),
             ),
-            ("defer_defaults".to_string(), r#""server""#.to_string()),
             ("x_future".to_string(), "7".to_string()),
         ];
         let doc = InsertMembers {
@@ -393,9 +428,8 @@ mod tests {
         }
         .document()
         .unwrap();
-        // The extra after the named member replaces it; the repeated extra
-        // keeps its last value; no value is re-encoded.
-        assert_eq!(text(doc), r#"{"defer_defaults":"server","x_future":7}"#);
+        // The repeated extra keeps its last value; no value is re-encoded.
+        assert_eq!(text(doc), r#"{"defer_defaults":"none","x_future":7}"#);
         let doc = filter_options(
             Some(ParamEncoding::Raw),
             &[("y".to_string(), r#"{"a": [1, 2.50, 1e3]}"#.to_string())],

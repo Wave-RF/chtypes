@@ -58,6 +58,7 @@ In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. 
 - Spec batch 2, the decline and refusal members (ABI v2): `RowResult`, `BatchResult` and `FilterResult` carry `reason` (the catalog id, present where the code is -2, `CHS_CODE_DECLINED`), `refusedAt` (a `RefusalSite`: `Call`, `BodyRead`, `Row`, `BodyStep`) and `refusedRow`; `RowResult.verdictReason`; `FilterRowError.reason`; `BatchResult.exportColumns` and `BatchResult.exportDeclinedReason`. All are `undefined` when the document carries none.
 - Spec batch 2, the schema description (ABI v2): `SchemaDescription.posture`, `Column.defaultSupport` (a `DefaultSupport`: what the build does with the column's expression, absent on a column without one) and `Column.defaultSupportReason` (why it is not evaluated, beside `deferred` and `declined`). A library built before these members reports neither. `Source.DefaultDeferred`, `Source.DefaultOverride` (stored) and `DeclinedTier.ServerRefuses` join the vocabularies.
 - Tests: every member of the ABI's documents and options is read through the real decoders and encoders from one generated fixture (`tests/fixtures/abi-v2/members.json`) and compared, by name and value, with the reference's tables, so a member this binding does not expose, or exposes under another name, fails. The members no binding exposes are listed, with the reason for each, in [`docs/reference/bindings-v1.md`](../docs/reference/bindings-v1.md#what-no-result-carries). No behavior changed.
+- **`BatchResult.rowPositions`: each row's number in a `Native` export.** A Native block stores each column whole, so no byte range of it holds one row and there are no spans; the document's `row_positions` numbers the exported rows from 0 instead, one entry per row and `null` for a row not exported.
 
 ### Changed
 
@@ -136,6 +137,11 @@ In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. 
 - An open prints every warning of the lookup or fetch that answered it on stderr, once per load.
 - A goldens document whose verified signature covers something else is never used as an unsigned one: the call is `CHTYPES_ARTIFACT_CORRUPT` unless another document's own signature verifies.
 - An unsigned build's config blob is read under a 4194304-byte cap, and one whose descriptor names more is `CHTYPES_ARTIFACT_CORRUPT` before any request for it.
+- **Breaking (ABI v2 dev): an option without a name in this binding never replaces one the call sets itself.** A key of `insertOptionsExtra`, `schemaOptionsExtra` or `filterOptionsExtra` that the member's own option also sets, or `cancel` when the call has a `signal`, is a `UsageError`, and the call is not made.
+- `memoryLimitBytes` is passed to the library as given, as in the other bindings: a `bigint` or a decimal string goes digit for digit, and the library, not the binding, refuses one it does not take. A `number` that is not an integer JavaScript holds exactly stays a `UsageError`, because its digits may already be lost.
+- `SchemaServer.settings` is always a map: `{}` when the document carries none, as in the other bindings. Its type no longer includes `undefined`.
+- An error's `message` prints text as it is. When the bytes are not all valid UTF-8, each byte that is not prints as `\xNN` and a backslash as two. Compare the bytes (`messageBytes`), not the printed text.
+- The `chtypes` command prints a control character other than a line feed and a tab as `\u{…}`, in every message, name and path it prints. So do the warnings an open writes on standard error. A directory alone on its line (`fetch`, `where`) stays as it is, for a script to read. `--json` escapes U+007F to U+009F as JSON does the others.
 
 ### Removed
 
@@ -167,6 +173,9 @@ In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. 
 - A signature bundle whose DSSE envelope carries more than 4 signatures (`dsse.max_signatures`) is skipped like any other unreadable bundle, as the Go binding does. The first 4 signatures were read, so such a bundle verified when one of them was a trusted key's.
 - A signature referrer is one layer of the bundle media type (`application/vnd.dev.sigstore.bundle.v0.3+json`): a referrer of the signature artifact type whose one layer has another media type is skipped and the next referrer is tried, as the Python and Rust bindings do. Its layer was read as a bundle whatever its media type. The same holds for the signature of a goldens document and for a pre-seeded layout's referrers.
 - A signature bundle whose JSON repeats a key in any object (the bundle, its DSSE envelope or a signature) is skipped like any other unreadable bundle, and the next referrer is tried, as the Go and Rust bindings do. It was read keeping the last value, so it verified when a trusted key had signed its payload. A revocation bundle that repeats a key is ignored in the same way. A repeated key in a statement a trusted key signed is still `CHTYPES_ARTIFACT_CORRUPT`.
+- A malformed `export_columns` or `row_spans` is an `InternalError` even where the result drops it (a declined export, an insert that was not accepted), as in the other bindings.
+- A string holding a lone surrogate (`'\ud800'`) is a `UsageError` wherever the library takes its bytes: a `CREATE TABLE` statement, a filter expression, a type, a name, a literal, a column name, an extra option's JSON text and the setup time zone. Pass a `Uint8Array` for bytes that are not text.
+- A result document whose strings are not valid UTF-8, or that escapes half of a surrogate pair, is an `InternalError`, in all four bindings. No library writes one: bytes that are not text have their own form.
 
 ## [2.0.0]
 
@@ -216,8 +225,9 @@ The changes since 1.1.0 that a program can notice. This SDK speaks ABI generatio
 - An entry that is not stored has an empty value, and `null` is false. It said that it was null, or, for an `EPHEMERAL` column that the column list names, had the value.
 - A value that the body alone does not decide, such as a date without a year, has the source `input_substituted`. It was `input` ([how](../docs/guides/migrating-from-1.x.md#results-describe-what-the-insert-writes)).
 - Under a filter, `engineRows` and `partitionCount` speak of the kept rows only, and are absent when a row is not decided. They included the cut rows.
+- SQL text with a lone surrogate, half of a UTF-16 pair, is a usage error.
 
-<!-- TODO(2.0.0): when each merges, add its line: A lock is read only with `--frozen`: a lock path alone, and `--offline` with `--lock`, are configuration errors. `CHTYPES_CPU_UNSUPPORTED`, exit status 12: the processor lacks an instruction the build needs. `CHTYPES_ALLOW_UNSUPPORTED_CPU=1` skips the check, and 2.0.0 makes none on macOS. With the check skipped, the process can stop with an illegal instruction, when the library loads or later, in a call. An option name that the binding sets itself is a usage error. `row_positions` is a public option. A registry base with a user name or a password in it is refused, and a download token goes over plain `http` only to loopback. Under Breaking changes: with `frozen`, opening a library answers only with the build the lock pins. `CHTYPES_AUTOFETCH` counts only as exactly `1`; `true`, `yes` and `on` also worked. SQL text with a lone surrogate is a usage error. -->
+<!-- TODO(2.0.0): when each merges, add its line: A lock is read only with `--frozen`: a lock path alone, and `--offline` with `--lock`, are configuration errors. `CHTYPES_CPU_UNSUPPORTED`, exit status 12: the processor lacks an instruction the build needs. `CHTYPES_ALLOW_UNSUPPORTED_CPU=1` skips the check, and 2.0.0 makes none on macOS. With the check skipped, the process can stop with an illegal instruction, when the library loads or later, in a call. A registry base with a user name or a password in it is refused, and a download token goes over plain `http` only to loopback. Under Breaking changes: with `frozen`, opening a library answers only with the build the lock pins. `CHTYPES_AUTOFETCH` counts only as exactly `1`; `true`, `yes` and `on` also worked. -->
 
 ### Added
 
@@ -232,7 +242,8 @@ The changes since 1.1.0 that a program can notice. This SDK speaks ABI generatio
 - A `Uint8Array` is accepted as a settings value or a query-parameter value.
 - `registry.fetch`: install a build and open nothing (#492). `cacheRoot` and `searchDirs`: where a lookup reads (#530).
 - `chtypes resolve` says which build a line resolves to on each platform (#493). `chtypes prune` removes builds that newer ones replace (#494).
-- The `Native` format can be exported, when the library's `capabilities` list it.
+- `insertOptionsExtra`, `schemaOptionsExtra` and `filterOptionsExtra` pass an option this version has no name for, as JSON text. A key the call also sets itself is a usage error.
+- The `Native` format can be exported, when the library's `capabilities` list it. `BatchResult.rowPositions` numbers its rows.
 - `Source.MaterializedDeferred` and `Source.InputSubstituted`, and the reason `materialized-deferred-reader` for a filter that reads a column the library leaves to the server.
 
 ### Fixed

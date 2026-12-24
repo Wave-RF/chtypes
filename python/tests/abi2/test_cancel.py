@@ -239,7 +239,25 @@ def test_a_token_never_fired_changes_nothing_but_the_options_id(
     assert not tok.canceled and _live_cancel(lib) == 0
 
 
-def test_the_cancel_id_joins_the_other_options_and_wins_over_an_extra(lib, monkeypatch) -> None:
+@pytest.mark.parametrize("name", CALLS)
+def test_an_extra_member_named_cancel_is_refused_on_a_cancelable_call(lib, handles, name) -> None:
+    """The body blocks until a fire, so a call that went out would never return."""
+    extra = "schema_options_extra" if name == "compile_table" else "insert_options_extra"
+    tok = CancelToken()
+    with pytest.raises(UsageError, match="is given twice"):
+        handles[name](BLOCK, cancel=tok, **{extra: {"cancel": '"c0000000000000000"'}})
+    assert _live_cancel(lib) == 0
+    # The same call with another extra member is made, and is canceled.
+    other = {"posture": '"load"'} if name == "compile_table" else {"defer_defaults": '"server"'}
+    worker = _Worker(lambda: handles[name](BLOCK, cancel=tok, **{extra: other}))
+    worker.start()
+    _wait_inflight(lib, 1)
+    tok.cancel()
+    worker.join(10)
+    _assert_canceled(worker.error, BLOCKED)
+
+
+def test_the_cancel_id_joins_the_other_options(lib, monkeypatch) -> None:
     rows = _spy(lib, monkeypatch, "preview_row")
     schemas = _spy(lib, monkeypatch, "schema_create")
     with lib.compile_table(CREATE, posture="load", cancel=CancelToken()) as schema:
@@ -247,12 +265,12 @@ def test_the_cancel_id_joins_the_other_options_and_wins_over_an_extra(lib, monke
             Format.CSV,
             b"1",
             defer_defaults="server",
-            insert_options_extra={"cancel": '"c0000000000000000"'},
+            insert_options_extra={"insertable_columns": '["a"]'},
             cancel=CancelToken(),
         )
     opts = json.loads(rows[0][-1])
-    assert opts["defer_defaults"] == "server"
-    assert re.fullmatch("c[0-9a-f]{16}", opts["cancel"]) and opts["cancel"] != "c" + "0" * 16
+    assert opts["defer_defaults"] == "server" and opts["insertable_columns"] == ["a"]
+    assert re.fullmatch("c[0-9a-f]{16}", opts["cancel"])
     sopts = json.loads(schemas[0][-1])
     assert sopts["posture"] == "load" and re.fullmatch("c[0-9a-f]{16}", sopts["cancel"])
 

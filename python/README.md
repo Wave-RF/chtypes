@@ -73,7 +73,7 @@ A bad **row** is a verdict, not an exception: `outcome` becomes `Outcome.REJECTE
 
 ## Things specific to this binding
 
-**A settings value is a string, and only a string.** `settings={"flatten_nested": "0"}`, never `0`: a non-string value is a `TypeError`, and nothing rewrites one for you.
+**A settings value is a string, or bytes.** `settings={"flatten_nested": "0"}`, never `0`: any other value is a `TypeError`, and nothing rewrites one for you.
 
 **`ctypes` releases the GIL for the whole of a foreign call**, so calls on compiled handles run in parallel across threads. The package takes no lock around a call; it keeps a close guard per handle and one setup guard.
 

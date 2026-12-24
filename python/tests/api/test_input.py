@@ -173,13 +173,6 @@ def test_an_unnamed_member_is_passed_through_as_json_text_verbatim() -> None:
     )
     # the JSON text is spliced as given (no re-serialization), after the named members
     assert raw == b'{"defer_defaults":"none","future":{"a": [1, 2.50]},"n":7}'
-    # a key set twice keeps the last value: the extra member wins
-    assert json.loads(
-        insert_options_json(
-            defer_defaults="none", insert_options_extra={"defer_defaults": '"server"'}
-        )
-        or b""
-    ) == {"defer_defaults": "server"}
     with pytest.raises(UsageError) as info:
         insert_options_json(insert_options_extra={"k": "{not json"})
     assert b"not valid JSON" in info.value.message

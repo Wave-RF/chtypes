@@ -38,10 +38,10 @@ export function errorForStatus(status: number, fields: CallErrorFields): Chtypes
     default:
       return new InternalError({
         ...fields,
-        messageBytes: Buffer.from(
-          `chtypes: call status unknown(${status}) is outside the closed set: ${fields.messageBytes.toString('utf8')}`,
-          'utf8',
-        ),
+        messageBytes: Buffer.concat([
+          Buffer.from(`chtypes: call status unknown(${status}) is outside the closed set: `, 'utf8'),
+          fields.messageBytes,
+        ]),
       });
   }
 }

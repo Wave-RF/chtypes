@@ -27,6 +27,7 @@ use crate::abi2::loader::{self, LoadError, LoadInput, Refusal};
 use crate::decode;
 use crate::error::{Error, Result};
 use crate::ocifetch::ensure::Resolved;
+use crate::ocifetch::printed::printed;
 use crate::options;
 use crate::raw::RawText;
 use crate::result::{BuildInfo, Discovery, ErrorCodeTable};
@@ -183,10 +184,7 @@ impl Library {
                 .get_or_insert_with(HashSet::new)
                 .insert(path.to_path_buf())
             {
-                eprintln!(
-                    "chtypes: opening {} WITHOUT a signed statement (an unverified local build)",
-                    path.display()
-                );
+                eprintln!("{}", unverified_notice(path));
             }
         }
         open_image(path, None, None)
@@ -340,9 +338,59 @@ impl Library {
     }
 }
 
+/// What an unverified open says of `path`, once, as [`printed`] gives it.
+fn unverified_notice(path: &Path) -> String {
+    printed(&format!(
+        "chtypes: opening {} WITHOUT a signed statement (an unverified local build)",
+        path.display()
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The line of an unverified open and an open's warnings hold no control
+    /// character: the shared cases of `tests/fixtures/cli/printed-text.json`.
+    #[test]
+    fn a_line_an_open_writes_holds_no_control_character() {
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/cli/printed-text.json");
+        let Ok(bytes) = std::fs::read(&fixture) else {
+            assert!(
+                std::env::var("CHTYPES_REQUIRE_FIXTURES").as_deref() != Ok("1"),
+                "CHTYPES_REQUIRE_FIXTURES=1 and {} is absent",
+                fixture.display()
+            );
+            eprintln!(
+                "SKIP: the shared cases are not in this tree ({})",
+                fixture.display()
+            );
+            return;
+        };
+        let data: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let cases = data["cases"].as_array().unwrap();
+        assert!(cases.len() >= 8);
+        let mut registry = crate::Registry::new(crate::RegistryOptions::default()).unwrap();
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let sink = said.clone();
+        registry.on_warning = Some(Box::new(move |line: &str| {
+            sink.lock().unwrap().push(line.to_string());
+        }));
+        for c in cases {
+            let (text, want) = (c["text"].as_str().unwrap(), c["printed"].as_str().unwrap());
+            registry.warn(&format!("chtypes: {text}"));
+            assert_eq!(
+                said.lock().unwrap().pop().unwrap(),
+                format!("chtypes: {want}")
+            );
+            let line = unverified_notice(Path::new(text));
+            assert!(
+                line.contains(&format!("opening {want} WITHOUT")),
+                "{line:?}"
+            );
+        }
+    }
 
     #[test]
     fn an_unverified_open_needs_both_opt_ins_and_names_what_is_missing() {

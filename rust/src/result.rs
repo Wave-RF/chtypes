@@ -244,6 +244,12 @@ pub struct BatchResult {
     /// one entry per [`BatchResult::rows`] entry, index-aligned, `None` for a
     /// row that was not exported.
     pub spans: Option<Vec<Option<Span>>>,
+    /// Each exported row's number in a `Native` export (`row_positions`), where
+    /// no byte range of [`BatchResult::payload`] holds one row: one entry per
+    /// [`BatchResult::rows`] entry, index-aligned, the row's index from 0 in the
+    /// export's one block, `None` for a row that was not exported. `None` for any
+    /// other format, which has [`BatchResult::spans`], and for a declined export.
+    pub row_positions: Option<Vec<Option<u64>>>,
     /// The export's one column list (`export_columns`, name objects); `None`
     /// when the document carries none.
     pub export_columns: Option<Vec<RawText>>,

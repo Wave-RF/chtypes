@@ -473,17 +473,24 @@ def render_errmap(model) -> str:
         # Rule r3: a status outside the closed set is its unknown(n), and the
         # call still fails, as an internal error naming n (sdk.json's
         # errors.status "unknown" entry).
-        unknown_message = "`chtypes: call status unknown(${status}) is outside the closed set: ${fields.messageBytes.toString('utf8')}`,"
+        message = [
+            "        messageBytes: Buffer.concat([",
+            "          Buffer.from(`chtypes: call status unknown(${status}) is outside the closed set: `, 'utf8'),",
+            "          fields.messageBytes,",
+            "        ]),",
+        ]
     else:
-        unknown_message = "`chtypes: unrecognized call status ${status}: ${fields.messageBytes.toString('utf8')}`,"
+        message = [
+            "        messageBytes: Buffer.from(",
+            "          `chtypes: unrecognized call status ${status}: ${fields.messageBytes.toString('utf8')}`,",
+            "          'utf8',",
+            "        ),",
+        ]
     lines += [
         "    default:",
         "      return new InternalError({",
         "        ...fields,",
-        "        messageBytes: Buffer.from(",
-        f"          {unknown_message}",
-        "          'utf8',",
-        "        ),",
+        *message,
         "      });",
         "  }",
         "}",

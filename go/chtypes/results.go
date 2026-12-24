@@ -178,6 +178,13 @@ type BatchResult struct {
 	// row a filter cut). The slice itself is nil when absent, and always nil when
 	// the export was declined.
 	Spans []*Span
+	// RowPositions is each row's number in a Native export, from row_positions,
+	// where no byte range of Payload holds one row: one entry per Rows entry,
+	// index-aligned, the row's index from 0 in the export's one block, and nil for
+	// a row not exported (a skipped row, or a row a filter cut). The slice itself
+	// is nil when absent (any other format, which has Spans), and always nil when
+	// the export was declined.
+	RowPositions []*uint64
 	// ExportColumns is the export's one column list, in the order every line
 	// carries its columns, from export_columns; nil when the document carries
 	// none (no export ran).

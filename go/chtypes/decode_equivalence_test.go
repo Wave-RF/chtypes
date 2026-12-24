@@ -50,7 +50,7 @@ var batchFixtures = map[string]string{
 	"framing empty":       `{"outcome":"accepted","framing":{}}`,
 	"export declined":     `{"outcome":"rejected","row_spans":[{"off":0,"len":5}],"export_declined":"only accepted batches export"}`,
 	"export declined b64": `{"outcome":"rejected","row_spans":[],"export_declined_b64":"/w=="}`,
-	"rows empty and null": `{"outcome":"accepted","rows":null,"transformed":null,"unconsumed":[],"row_spans":null,"engine_rows":[null,[]]}`,
+	"rows empty and null": `{"outcome":"accepted","rows":null,"transformed":null,"unconsumed":[],"row_spans":null,"engine_rows":[[]]}`,
 	"every top-level field": `{
 	  "outcome": "accepted_poisoned", "code": 0, "err": "",
 	  "rows_read": 2, "rows_skipped": 1,

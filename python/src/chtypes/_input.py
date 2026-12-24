@@ -28,9 +28,20 @@ __all__ = [
 ]
 
 BytesIn = bytes | str
-Settings = Mapping[str, str]
+Settings = Mapping[str, str | bytes]
 
 _ZONE_KEY = "session_timezone"
+
+
+def text_bytes(text: str, what: str) -> bytes:
+    """`text` as UTF-8. A lone surrogate has no UTF-8 bytes: a `UsageError`."""
+    try:
+        return text.encode("utf-8")
+    except UnicodeEncodeError:
+        raise misuse(
+            f"{what} holds a lone surrogate, which has no UTF-8 bytes; pass bytes for "
+            "bytes that are not text"
+        ) from None
 
 
 def to_bytes(value: BytesIn, what: str) -> bytes:
@@ -39,7 +50,7 @@ def to_bytes(value: BytesIn, what: str) -> bytes:
     if isinstance(value, bytes):
         return value
     if isinstance(value, str):
-        return value.encode("utf-8")
+        return text_bytes(value, what)
     if isinstance(value, bytearray | memoryview):
         return bytes(value)
     raise TypeError(f"{what} must be bytes or str, not {type(value).__name__}")
@@ -79,27 +90,33 @@ def _refuse_non_utf8(what: str, part: str, key: str) -> Exception:
     )
 
 
-def _byte_value(text: str, what: str, key: str) -> str | dict[str, str]:
+def _byte_value(value: str | bytes, what: str, key: str) -> str | dict[str, str]:
     """One value of `json_object_byte_values`: the string itself when it is valid
-    UTF-8, else the object form `{"b64": <standard base64>}` of its bytes (a `str`
-    holding the lone surrogates `surrogateescape` makes of undecodable bytes
+    UTF-8 (bytes that are, too), else the object form `{"b64": <standard base64>}`
+    of its bytes (a `str` holding the lone surrogates `surrogateescape` makes of undecodable bytes
     carries those bytes). A surrogate that is not one of those has no bytes to
     carry and is refused."""
-    if _is_utf8(text):
-        return text
+    if not isinstance(value, str):
+        raw = bytes(value)
+        try:
+            return raw.decode("utf-8")
+        except UnicodeDecodeError:
+            return {"b64": base64.b64encode(raw).decode("ascii")}
+    if _is_utf8(value):
+        return value
     try:
-        raw = text.encode("utf-8", "surrogateescape")
+        raw = value.encode("utf-8", "surrogateescape")
     except UnicodeEncodeError:
         raise _refuse_non_utf8(what, "value", key) from None
     return {"b64": base64.b64encode(raw).decode("ascii")}
 
 
-def _string_map(mapping: Mapping[str, str], what: str) -> dict[str, str | dict[str, str]]:
+def _string_map(mapping: Settings, what: str) -> dict[str, str | dict[str, str]]:
     out: dict[str, str | dict[str, str]] = {}
     for key, value in mapping.items():
-        if not isinstance(key, str) or not isinstance(value, str):
+        if not isinstance(key, str) or not isinstance(value, str | bytes | bytearray | memoryview):
             raise TypeError(
-                f"{what} maps strings to strings only; got {type(key).__name__} -> "
+                f"{what} maps strings to strings or bytes only; got {type(key).__name__} -> "
                 f"{type(value).__name__} for {key!r} (a value is never rewritten)"
             )
         # json.dumps would write a lone surrogate as a \udXXX escape, a key the
@@ -140,8 +157,8 @@ def settings_json(
     return _dump(merged) if merged else None
 
 
-def string_map_json(mapping: Mapping[str, str] | None, what: str) -> bytes | None:
-    """A JSON object of string values (default settings, query parameters)."""
+def string_map_json(mapping: Settings | None, what: str) -> bytes | None:
+    """A JSON object of byte values (default settings, query parameters)."""
     if not mapping:
         return None
     return _dump(_string_map(mapping, what))
@@ -248,12 +265,15 @@ def _options_json(
     extra: Mapping[str, str] | None,
     cancel: str | None = None,
 ) -> bytes | None:
-    """The document from the members set (value already JSON-encodable) and the
-    extra members (JSON text, spliced verbatim). A key set twice keeps the last
-    value, and an extra member is set after the named ones. `cancel`, the id of
-    the call's own token, is set last, so an extra `cancel` never replaces it.
-    Nothing set is None (length 0, which the library reads as `{}`)."""
+    """The document from the members set (value already JSON-encodable), then the
+    extra members (JSON text, spliced verbatim). `cancel` is the id of the call's
+    own token. An extra member under a key the call sets itself is a
+    `UsageError`, never a replacement. Nothing set is None (length 0, which the
+    library reads as `{}`)."""
     parts: dict[str, str] = {key: json.dumps(value) for key, value in members.items()}
+    if cancel is not None:
+        parts["cancel"] = json.dumps(cancel)
+    own = frozenset(parts)
     if extra is not None:
         if not isinstance(extra, Mapping):
             raise TypeError(f"{what}_extra must map keys to JSON text")
@@ -262,6 +282,11 @@ def _options_json(
                 raise TypeError(f"{what}_extra maps strings to JSON text only")
             if not _is_utf8(key):
                 raise _refuse_non_utf8(f"{what} options", "key", key)
+            if key in own:
+                raise misuse(
+                    f"{what} options: the key {json.dumps(key)} is given twice: the call sets it"
+                    " itself, and an extra member may not replace it"
+                )
             try:
                 json.loads(text)
             except ValueError:
@@ -269,8 +294,6 @@ def _options_json(
                     f"{what} options: the value for key {json.dumps(key)} is not valid JSON"
                 ) from None
             parts[key] = text
-    if cancel is not None:
-        parts["cancel"] = json.dumps(cancel)
     if not parts:
         return None
     body = ",".join(f"{json.dumps(key)}:{text}" for key, text in parts.items())
