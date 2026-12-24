@@ -43,6 +43,12 @@ So an accepted preview says nothing about whether those views and their target t
 
 If you need to know whether the whole insert would succeed, views included, insert through the server.
 
+## A server's own resource limits are not modeled
+
+A verdict assumes that the server has the resources to run the INSERT. ClickHouse's limits on memory, disk space, time and concurrent queries are not modeled: chtypes takes the settings for them, and no answer says that one was reached. So a server that reaches such a limit refuses an INSERT that chtypes accepts. With a small `max_memory_usage`, for example, the server answers error **241** (`MEMORY_LIMIT_EXCEEDED`). <!-- cases: resource-limits -->
+
+If you depend on such a limit, handle the server's refusal in your program: a preview cannot tell you about it. `memory_limit_bytes`, an option of a chtypes call, limits the library's own memory only.
+
 ## Declined by design
 
 Each of these is `unsupported` — an `UnsupportedError`, `Error::Unsupported`, or the `unsupported` outcome. None of them is a rejection, and none is a defect.

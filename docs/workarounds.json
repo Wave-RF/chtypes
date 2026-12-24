@@ -5437,6 +5437,97 @@
           "stored_insert"
         ]
       ]
+    },
+    {
+      "id": "resource-memory-rows",
+      "place": "resource-limits",
+      "kind": "stored",
+      "quotes": [
+        "error **241**"
+      ],
+      "table": "CREATE TABLE t (id UInt32) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1}"
+      ],
+      "settings": {
+        "max_memory_usage": "1",
+        "max_untracked_memory": "0"
+      },
+      "expect": {
+        "server": 241,
+        "library": [
+          [
+            1
+          ]
+        ]
+      }
+    },
+    {
+      "id": "resource-memory-insert",
+      "place": "resource-limits",
+      "kind": "stored",
+      "quotes": [
+        "error **241**"
+      ],
+      "table": "CREATE TABLE t (id UInt32) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1}"
+      ],
+      "settings": {
+        "max_memory_usage": "1",
+        "max_untracked_memory": "0"
+      },
+      "call": "insert",
+      "expect": {
+        "server": 241,
+        "library": "accepted"
+      }
+    },
+    {
+      "id": "resource-disk",
+      "place": "resource-limits",
+      "kind": "stored",
+      "quotes": [
+        "disk space"
+      ],
+      "table": "CREATE TABLE t (id UInt32) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1}"
+      ],
+      "settings": {
+        "min_free_disk_ratio_to_perform_insert": "1"
+      },
+      "expect": {
+        "server": 243,
+        "library": [
+          [
+            1
+          ]
+        ]
+      }
+    },
+    {
+      "id": "resource-time",
+      "place": "resource-limits",
+      "kind": "stored",
+      "quotes": [
+        "time"
+      ],
+      "table": "CREATE TABLE t (id UInt32) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1}"
+      ],
+      "settings": {
+        "max_execution_time": "0.000001"
+      },
+      "expect": {
+        "server": 159,
+        "library": [
+          [
+            1
+          ]
+        ]
+      }
     }
   ]
 }
