@@ -257,6 +257,16 @@ jobs:
         run: scripts/check-selftests-wired.py --selftest
       - name: every scripts/* --selftest mode is actually invoked by CI, directly or through a verified caller
         run: scripts/check-selftests-wired.py
+      # Every way round a limit that docs/limitations.md prints is a case in
+      # docs/workarounds.json. This job has no server and no library, so it
+      # holds the page and the case file together and plants the runner's
+      # comparison; scripts/run-workarounds.py runs the cases themselves.
+      - name: selftest — a case with no place, a place with no case, unmarked advice and a statement nothing runs are all caught
+        run: scripts/check-workarounds.py --selftest
+      - name: every way round docs/limitations.md prints has a case, and every case a place on the page
+        run: scripts/check-workarounds.py
+      - name: selftest — the workaround runner catches a wrong answer, a broken claim and a run of nothing
+        run: scripts/run-workarounds.py --selftest
       # The vendored signature test vectors are public files copied from their
       # sources (tests/fixtures/signature-v2/vectors/SOURCES.md). The check
       # holds each to its recorded sha256 and to the sha256 the vendoring

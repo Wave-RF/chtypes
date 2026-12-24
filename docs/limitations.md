@@ -22,9 +22,11 @@ The darwin artifacts give exactly the answers ClickHouse itself gives on macOS, 
 
 ## An EPHEMERAL column needs the column list
 
-A server reads an `EPHEMERAL` column only when the INSERT's column list names it. A body does not say whether your INSERT has such a list, so pass the same list to the call: `WithColumns` in Go, `columns=` in Python, `columns` in TypeScript, and the `columns` field of the call's options in Rust (`RowOptions`, `RowsOptions` or `InsertOptions`). Without it, the preview answers for an INSERT with no column list: the `EPHEMERAL` value in the body is not used, and a `DEFAULT` that reads it gets the `EPHEMERAL` column's own default.
+A server reads an `EPHEMERAL` column only when the INSERT's column list names it. A body does not say whether your INSERT has such a list, so pass the same list to the call: `WithColumns` in Go, `columns=` in Python, `columns` in TypeScript, and the `columns` field of the call's options in Rust (`RowOptions`, `RowsOptions` or `InsertOptions`). Without it, the preview answers for an INSERT with no column list: the `EPHEMERAL` value in the body is not used, and a `DEFAULT` that reads it gets the `EPHEMERAL` column's own default. <!-- way-round: ephemeral -->
 
 To find out whether a table has one:
+
+<!-- way-round: ephemeral -->
 
 |            |                                                                                         |
 | ---------- | --------------------------------------------------------------------------------------- |
@@ -58,9 +60,9 @@ Each of these is `unsupported` — an `UnsupportedError`, `Error::Unsupported`, 
 
   That is 35 names on 26.3, 45 on 26.7, and 36 on 26.8 and 26.9.
 
-  **On 26.8 and 26.9 the `AI*` and `ai*` functions are not in this group.** A schema that calls one compiles there: a row that needs its value in a `DEFAULT` or `MATERIALIZED` column is declined, and with an `ALIAS` or `EPHEMERAL` column rows are accepted. What a stock 26.8 or 26.9 server does with such a `CREATE` is not measured, so do not treat a successful compile there as proof that a server accepts it.
+  **On 26.8 and 26.9 the `AI*` and `ai*` functions are not in this group.** A schema that calls one compiles there: a row that needs its value in a `DEFAULT` or `MATERIALIZED` column is declined, and with an `ALIAS` or `EPHEMERAL` column rows are accepted. What a stock 26.8 or 26.9 server does with such a `CREATE` is not measured, so do not treat a successful compile there as proof that a server accepts it. <!-- no-way-round: a caution, with nothing to run -->
 
-  **Two groups are declined that a stock server's `CREATE` accepts** (over-declines, deliberate, fail-closed): `serverUUID` on every line, and the `timeSeries*` functions: 13 names on 26.3 (a stock 26.3 server refuses the three `timeSeriesIdTo*` functions with error 36) and all 17 on 26.7, 26.8 and 26.9. A schema that uses one is declined here even though the server creates the table: fall back to the server for it, and do not treat the decline as a rejection. The rest are functions whose `CREATE` a stock server refuses at default settings: `fuzzQuery` and, on 26.7, the `AI*` and `ai*` functions (344), `neighbor`, `runningAccumulate` and `runningDifference*` (721), the `region*` functions (156), `showCertificate` (1000), and `transactionLatestSnapshot` and `transactionOldestSnapshot` (48).
+  **Two groups are declined that a stock server's `CREATE` accepts** (over-declines, deliberate, fail-closed): `serverUUID` on every line, and the `timeSeries*` functions: 13 names on 26.3 (a stock 26.3 server refuses the three `timeSeriesIdTo*` functions with error 36) and all 17 on 26.7, 26.8 and 26.9. A schema that uses one is declined here even though the server creates the table: fall back to the server for it, and do not treat the decline as a rejection. The rest are functions whose `CREATE` a stock server refuses at default settings: `fuzzQuery` and, on 26.7, the `AI*` and `ai*` functions (344), `neighbor`, `runningAccumulate` and `runningDifference*` (721), the `region*` functions (156), `showCertificate` (1000), and `transactionLatestSnapshot` and `transactionOldestSnapshot` (48). <!-- no-way-round: a caution, with nothing to run -->
 
   `getClientHTTPHeader` is not in this group. At default settings a server refuses it in a column expression with error 446, and so does this library (a rejection, as for the server). A `CHECK` constraint that calls it, for example `CHECK isNotNull(getClientHTTPHeader('X-A'))`, is declined at create: a stock server's `CREATE` accepts that constraint and refuses only at INSERT.
 
@@ -75,15 +77,15 @@ Each of these is `unsupported` — an `UnsupportedError`, `Error::Unsupported`, 
 
   With `input_format_connection_handling` on, such a body is declined even when `max_parsing_threads` is named. A body is also declined when its segments after the first fail with different codes: the server's code then depends on which segment's parser throws first (the artifact producer measured one such body answering 38 on a 26.3 server and 27 on a 26.9 server).
 
-  **To get an exact answer, name the threads:** set `max_parsing_threads` in the server profile or per call (`1` reads serially, as does `input_format_parallel_parsing=0`; a number above 1 reads in segments). The answer is then the way that server reads the body. With default settings and a body under about 10 MiB and a million rows, there is one segment and nothing changes.
+  **To get an exact answer, name the threads:** set `max_parsing_threads` in the server profile or per call (`1` reads serially, as does `input_format_parallel_parsing=0`; a number above 1 reads in segments). The answer is then the way that server reads the body. With default settings and a body under about 10 MiB and a million rows, there is one segment and nothing changes. <!-- way-round: threads -->
 
-  Treat the decline as no answer, never as a rejection.
+  Treat the decline as no answer, never as a rejection. <!-- no-way-round: how to read a decline -->
 
   **Measured** on build `20261012.142240` (v2-dev.13) by this repository, through the Python SDK on darwin-arm64, on all four lines: `k UInt32, x Date`, one good row, four bad, one good, under `input_format_allow_errors_num=2` and `max_insert_block_size=2`, in CSV, TSV, JSONEachRow and JSONCompactEachRow, is declined with the threads not named, refused with 38 under `max_parsing_threads=1` or `input_format_parallel_parsing=0`, and accepted with the two good rows stored under `max_parsing_threads=4` (per call, and for CSV also in the server profile). The artifact producer measured servers of all four lines storing the two good rows of that body.
 
-- **A read-back expression with a masked secret** (`expression-masked-secret`). A definition read back from a server carries the server's masking: a secret argument appears as `'[HIDDEN]'`. Wherever such an expression would be evaluated (a row that needs the column's DEFAULT or MATERIALIZED value, or a filter that reads it), the call declines with `expression-masked-secret`, because the true argument is unknown. A row that supplies the column is answered as usual. To have such a DEFAULT computed, compile the definition with its real argument.
+- **A read-back expression with a masked secret** (`expression-masked-secret`). A definition read back from a server carries the server's masking: a secret argument appears as `'[HIDDEN]'`. Wherever such an expression would be evaluated (a row that needs the column's DEFAULT or MATERIALIZED value, or a filter that reads it), the call declines with `expression-masked-secret`, because the true argument is unknown. A row that supplies the column is answered as usual. To have such a DEFAULT computed, compile the definition with its real argument. <!-- way-round: masked-secret -->
 
-- **A `Native` body with bytes after an empty block** (`native-data-after-end-block`). ClickHouse's Native reader ends the stream at a block of zero columns, so anything after it, whether one trailing byte or whole further blocks, is never read. A server's INSERT stores the blocks before the empty one and silently drops the rest, with no error. The library will not answer as if those bytes were not there, so both `chs_preview_batch` and `chs_preview_insert` decline the body: the outcome is `unsupported` (`CHS_DECLINED`, reason `native-data-after-end-block`), the message gives the offset and length of the bytes left unread, and there is no export or output. The batch document's `unconsumed` still reports that span. Treat the decline as no answer, never as a rejection. To get an answer, send only the bytes up to and including the empty block, or no empty block at all.
+- **A `Native` body with bytes after an empty block** (`native-data-after-end-block`). ClickHouse's Native reader ends the stream at a block of zero columns, so anything after it, whether one trailing byte or whole further blocks, is never read. A server's INSERT stores the blocks before the empty one and silently drops the rest, with no error. The library will not answer as if those bytes were not there, so both `chs_preview_batch` and `chs_preview_insert` decline the body: the outcome is `unsupported` (`CHS_DECLINED`, reason `native-data-after-end-block`), the message gives the offset and length of the bytes left unread, and there is no export or output. The batch document's `unconsumed` still reports that span. Treat the decline as no answer, never as a rejection. To get an answer, send only the bytes up to and including the empty block, or no empty block at all. <!-- way-round: native-empty-block -->
 
   **Measured** by the artifact producer against stock servers of all four lines: a body whose bytes continue after an empty block is stored up to that block, and the rest is dropped without an error.
 
@@ -95,7 +97,7 @@ ClickHouse's `best_effort` date parser accepts a date with no year, such as `28 
 - **In an expression.** The same holds for `parseDateTimeBestEffort('28 Dec')` in a `DEFAULT` or in a filter, and on `26.8` and `26.10` for `toDateTime('28 Dec 10:00:00')` and a `CAST` to `DateTime` too. It holds as well when the function reads the text from a column. A filter that calls `now()` or `today()` is declined. A filter that converts a date with no year in one of these ways is **not** declined, so its verdict can change from one day to the next.
 - **A pinned clock does not help.** `chtypes_now_epoch_nanos` pins `now()` and the other clock functions. It does not change the year chosen here.
 
-**What to do:** write the year. Refuse or rewrite a value or a filter constant that has none before you pass it in, and do not filter on a text column whose dates may have none.
+**What to do:** write the year. Refuse or rewrite a value or a filter constant that has none before you pass it in, and do not filter on a text column whose dates may have none. <!-- way-round: date-year -->
 
 **Measured** on build `20261109.134249` by this repository, through the Python SDK on linux-arm64, against stock servers of `26.3`, `26.8` and `26.10` with the same date and time zone: the library and the server chose the same year in every case.
 
@@ -103,7 +105,7 @@ ClickHouse's `best_effort` date parser accepts a date with no year, such as `28 
 
 Everything on the row path is **insert-side** coercion. Never reuse it to fold a `WHERE`-clause constant.
 
-The rules genuinely differ: `256` into a `UInt8` column stores `0`, while `x = 256` over that column promotes and is false for every row. Refuse an operand outside the column type's domain instead — or use [`guides/filters.md`](guides/filters.md), which is the surface that answers comparison questions with ClickHouse's own comparison functions.
+The rules genuinely differ: `256` into a `UInt8` column stores `0`, while `x = 256` over that column promotes and is false for every row. Refuse an operand outside the column type's domain instead — or use [`guides/filters.md`](guides/filters.md), which is the surface that answers comparison questions with ClickHouse's own comparison functions. <!-- way-round: constants -->
 
 ## A filter does not see the settings named only on the call
 
@@ -111,12 +113,14 @@ A filter's `WHERE` runs under the settings the filter was created with, on top o
 
 On a server, one `INSERT … SELECT … WHERE` runs under one set of settings, so the same statement can answer differently there. Two examples, each with the setting passed to the call only:
 
+<!-- cases: call-settings -->
+
 | filter                                                                          | setting                               | this library          | a real server, with the setting |
 | ------------------------------------------------------------------------------- | ------------------------------------- | --------------------- | ------------------------------- |
 | `x IN (NULL)`, over a row whose `x` is `NULL`                                   | `transform_null_in = 1`               | does not keep the row | keeps the row                   |
 | `toDateTime(d, 'UTC') > '1980-01-01 00:00:00'`, over a `Date32` of `2150-01-01` | `date_time_overflow_behavior = throw` | accepts the body      | refuses with error **321**      |
 
-**What to do: if the `WHERE` should see a setting, pass it when you create the filter.** Pass it to the call as well if the INSERT needs it. With the setting given at creation, the first filter keeps the row, as the server does. The second throws on the row, and `insert` refuses the body with error **321**, as the server does. But `rows` still answers `accepted`: it gives that row the verdict `e` with code 321, and exports the other rows. **Treat one `e` verdict as the server refusing the whole statement**, and check for it before you use the export. A setting on [the published lists](../spec/abi-v2/where-settings/README.md) that this build's filters cannot honor is declined by name, when the filter is created or when it is evaluated. The exceptions known today are under [Some query-plan settings](#some-query-plan-settings-in-the-calls-or-the-filters-settings-are-not-applied-to-the-filters-plan). A filter also keeps the time zone it was created in ([`guides/filters.md`](guides/filters.md#a-filter-answers-in-the-zone-it-was-created-in)). Give the same `session_timezone` to the filter and to the call: `rows` and `insert` decline a call whose zone differs from its filter's ([details](#a-batch-preview-with-a-filter-in-a-different-zone-than-the-batch-is-declined)).
+**What to do: if the `WHERE` should see a setting, pass it when you create the filter.** Pass it to the call as well if the INSERT needs it. With the setting given at creation, the first filter keeps the row, as the server does. The second throws on the row, and `insert` refuses the body with error **321**, as the server does. But `rows` still answers `accepted`: it gives that row the verdict `e` with code 321, and exports the other rows. **Treat one `e` verdict as the server refusing the whole statement**, and check for it before you use the export. A setting on [the published lists](../spec/abi-v2/where-settings/README.md) that this build's filters cannot honor is declined by name, when the filter is created or when it is evaluated. The exceptions known today are under [Some query-plan settings](#some-query-plan-settings-in-the-calls-or-the-filters-settings-are-not-applied-to-the-filters-plan). A filter also keeps the time zone it was created in ([`guides/filters.md`](guides/filters.md#a-filter-answers-in-the-zone-it-was-created-in)). Give the same `session_timezone` to the filter and to the call: `rows` and `insert` decline a call whose zone differs from its filter's ([details](#a-batch-preview-with-a-filter-in-a-different-zone-than-the-batch-is-declined)). <!-- way-round: call-settings -->
 
 **Measured** on build `20261109.134249` by this repository, through the Python SDK on linux-arm64, against stock servers of `26.3`, `26.8` and `26.10`.
 
@@ -151,7 +155,7 @@ The `darwin-arm64` lifts are measured: the producer's differential ran those pai
 
 26.7 and later, and every Linux line, agree with the server. This is a documented platform difference, not a filter over-accept under the same-platform guarantee's terms. The pair is not lifted and has no CHANGELOG lift entry: run it beside your existing enforcement and compare, do not replace, or refuse inputs nested that deep yourself. The committed list is [`spec/abi-v2/documented-platform/documented-platform.tsv`](../spec/abi-v2/documented-platform/documented-platform.tsv). See also [macOS artifacts match ClickHouse on macOS; on 26.3, match the server's platform](#macos-artifacts-match-clickhouse-on-macos-on-263-match-the-servers-platform).
 
-**The date-time/String divergence is declined, not answered, from build `20261010.180314`.** A `Date`- or `DateTime`-family column compared with a `String` constant or a `{p:String}` parameter, in text the server reads differently from the library's comparison, is now refused when the filter is created: the library's `CHS_DECLINED` (each binding's unsupported error) names the reason, `string-reading`, or `equals-fold` for an `AND` of two equals comparisons of one expression with different constants that the comparison matches with one value. Builds before it, `20261009.145808` and earlier, still answer those shapes divergently (see [the Known divergences entry](#a-date-time-column-compared-with-a-string-constant-or-a-pstring-parameter-in-text-the-server-converts-differently)), so the lift applies from `20261010.180314` only. The forms that answer are a typed `{p:DateTime}` parameter and canonical `YYYY-MM-DD hh:mm:ss` text. Treat a declined filter as no filter, never as a pass.
+**The date-time/String divergence is declined, not answered, from build `20261010.180314`.** A `Date`- or `DateTime`-family column compared with a `String` constant or a `{p:String}` parameter, in text the server reads differently from the library's comparison, is now refused when the filter is created: the library's `CHS_DECLINED` (each binding's unsupported error) names the reason, `string-reading`, or `equals-fold` for an `AND` of two equals comparisons of one expression with different constants that the comparison matches with one value. Builds before it, `20261009.145808` and earlier, still answer those shapes divergently (see [the Known divergences entry](#a-date-time-column-compared-with-a-string-constant-or-a-pstring-parameter-in-text-the-server-converts-differently)), so the lift applies from `20261010.180314` only. The forms that answer are a typed `{p:DateTime}` parameter and canonical `YYYY-MM-DD hh:mm:ss` text. Treat a declined filter as no filter, never as a pass. <!-- no-way-round: the forms that answer are in the entry below -->
 
 **Each lift is announced in the CHANGELOG, by `(line, platform)`, as its own entry** — the fixed shape is in [`CONTRIBUTING.md`](../CONTRIBUTING.md#changelog-entries). A pair stays gated until its own CHANGELOG entry says otherwise.
 
@@ -176,7 +180,7 @@ Over-accepts and over-rejects have **no budget** in the differential proof the a
 
 **No budget is a rule about process, not a claim about state.** A non-zero count, in either direction, on any binding against any ClickHouse line, is refused unless a person has named that case and recorded why, with a tracking reference attached. Nothing non-zero passes quietly, and no threshold waves anything through.
 
-**So it does not mean there are none.** The cases known today, in either direction, are listed under [Known divergences](#known-divergences) below, each with the build it was measured on and the workaround until it is fixed. The three that were registered for 0.x (a DEFAULT over `demangle`, a CHECK constraint, and a filter whose result is not a boolean-context type) are fixed in every 1.0 build: this repository measured the `demangle` refusal (446) through the published Go binding on all four supported lines, and the artifact producer measured the filter and CHECK cases on production. Nothing in that list is a promise about tomorrow: the differential proof keeps finding cases, and each one is listed as soon as its server half is measured.
+**So it does not mean there are none.** The cases known today, in either direction, are listed under [Known divergences](#known-divergences) below, each with the build it was measured on and the workaround until it is fixed. The three that were registered for 0.x (a DEFAULT over `demangle`, a CHECK constraint, and a filter whose result is not a boolean-context type) are fixed in every 1.0 build: this repository measured the `demangle` refusal (446) through the published Go binding on all four supported lines, and the artifact producer measured the filter and CHECK cases on production. Nothing in that list is a promise about tomorrow: the differential proof keeps finding cases, and each one is listed as soon as its server half is measured. <!-- no-way-round: a pointer to the list -->
 
 ⚠️ **Zero in both directions is a statement about the verdict, not about the value or the error.** There are two other ways to disagree: both sides accept a row and **store different values**, or both refuse it and **report different codes**. Neither is an accept-or-reject disagreement, so the no-budget rule above does not cover them.
 
@@ -200,11 +204,11 @@ Each entry here is a case where this library and a real ClickHouse server give d
 
 An entry disappears when an artifact stops diverging, or when the disagreement turns out to have been a property of how it was measured rather than of the library. Pin nothing to this list.
 
-⚠️ **"A real server" means a real table engine** — a MergeTree table, the kind a tenant writes to. A `CREATE TEMPORARY TABLE` is `ENGINE=Memory`, has no parts, and accepts values that every ordinary table refuses at part-write time. If you reproduce an entry against a temporary table you will not get the answer recorded here, and the temporary table is the one that is wrong about your production write.
+⚠️ **"A real server" means a real table engine** — a MergeTree table, the kind a tenant writes to. A `CREATE TEMPORARY TABLE` is `ENGINE=Memory`, has no parts, and accepts values that every ordinary table refuses at part-write time. If you reproduce an entry against a temporary table you will not get the answer recorded here, and the temporary table is the one that is wrong about your production write. <!-- no-way-round: which server the list means -->
 
-Every entry here has a machine-checkable twin in [`docs/divergences.json`](divergences.json). The v0 job that drove each one against loaded artifacts is retired with the v0 registry layout, so nothing checks these entries until a v1 replacement lands; treat each as a claim about the build named, and re-measure before relying on it.
+Every entry here has a machine-checkable twin in [`docs/divergences.json`](divergences.json). The v0 job that drove each one against loaded artifacts is retired with the v0 registry layout, so nothing checks these entries until a v1 replacement lands; treat each as a claim about the build named, and re-measure before relying on it. <!-- no-way-round: a caution, with nothing to run -->
 
-**What gets an entry here, and when.** A divergence that changes the verdict or the stored value at default settings (an over-accept, an over-reject, or a row both sides accept but store differently) is listed as soon as the server's answer has been measured on each line it affects, and not before, because a wrong entry is worse than a late one. A divergence that is only a different error code, or that needs a non-default setting to reach, is listed if a published build still shows it seven days after it was found. Until then it's tracked with the artifact producer, whose comparison against real servers keeps finding such cases, and it's usually fixed in the next relink. Every entry is removed on the relink that fixes it.
+**What gets an entry here, and when.** A divergence that changes the verdict or the stored value at default settings (an over-accept, an over-reject, or a row both sides accept but store differently) is listed as soon as the server's answer has been measured on each line it affects, and not before, because a wrong entry is worse than a late one. A divergence that is only a different error code, or that needs a non-default setting to reach, is listed if a published build still shows it seven days after it was found. Until then it's tracked with the artifact producer, whose comparison against real servers keeps finding such cases, and it's usually fixed in the next relink. Every entry is removed on the relink that fixes it. <!-- no-way-round: what the list holds -->
 
 ### The row preview skips the engine's insert-time merge step on Collapsing and Replacing-with-`is_deleted` tables
 
@@ -224,7 +228,7 @@ The batch preview (`chs_preview_batch`) of the same row answers correctly, with 
 
 **Measured**: by the artifact producer, against the production library build `20261004.052404` on the four lines supported at the time (`26.3`, `26.7`, `26.8`, `26.9`), on linux-amd64 and linux-arm64; the server half against the server's single-row INSERT. This entry has no machine check (see its register twin), so it retires on the artifact producer's measured re-run against the production library build that ships the fix, never on a CI result.
 
-On a build with this defect, use the batch preview, even for one row, on `CollapsingMergeTree`, `VersionedCollapsingMergeTree` and `ReplacingMergeTree` with an `is_deleted` column.
+On a build with this defect, use the batch preview, even for one row, on `CollapsingMergeTree`, `VersionedCollapsingMergeTree` and `ReplacingMergeTree` with an `is_deleted` column. <!-- way-round: batch-not-row -->
 
 ### Creating a schema accepts MergeTree-family CREATE statements that a real server refuses
 
@@ -242,7 +246,7 @@ For every other case in the list, the server refuses the CREATE.
 
 **Measured**: by the artifact producer, against the production library build `20261004.052404` on the four lines supported at the time (`26.3`, `26.7`, `26.8`, `26.9`), on linux-amd64 and linux-arm64. A library fix is in progress. This entry has no machine check (see its register twin), so it retires on the artifact producer's measured re-run against the production library build that ships the fix, never on a CI result.
 
-Until then, do not treat a successful schema creation on these engines as proof that the server will accept the CREATE.
+Until then, do not treat a successful schema creation on these engines as proof that the server will accept the CREATE. <!-- no-way-round: a caution, with nothing to run -->
 
 ### A DEFAULT that throws on a row which supplies the column can fail the server's INSERT while this library accepts it
 
@@ -259,7 +263,7 @@ The reverse is an over-reject, and needs a non-default setting, so it is a line 
 
 **Measured**: by the artifact producer, against the production library build `20261004.052404` and its successor `20261006.170903`, on the four lines supported at the time (`26.3`, `26.7`, `26.8`, `26.9`), on linux-amd64 only, with identical results. A library fix is in progress. This entry has no machine check (see its register twin), so it retires on the artifact producer's measured re-run against the production library build that ships the fix, never on a CI result.
 
-Until then, do not trust an accepted batch that mixes rows omitting and rows supplying a DEFAULT column whose expression can throw.
+Until then, do not trust an accepted batch that mixes rows omitting and rows supplying a DEFAULT column whose expression can throw. <!-- no-way-round: a caution, with nothing to run -->
 
 ### A Nullable sorting key is accepted
 
@@ -269,7 +273,7 @@ Until then, do not trust an accepted batch that mixes rows omitting and rows sup
 
 **Measured**: by the artifact producer, against the production library build `20261004.052404` and its successor `20261006.170903`, on the four lines supported at the time (`26.3`, `26.7`, `26.8`, `26.9`), on linux-amd64 only. A library fix is in progress. This entry has no machine check (see its register twin), so it retires on the artifact producer's measured re-run against the production library build that ships the fix, never on a CI result.
 
-Until then, do not treat a successful schema creation with a Nullable sorting key as proof that the server will accept the CREATE.
+Until then, do not treat a successful schema creation with a Nullable sorting key as proof that the server will accept the CREATE. <!-- no-way-round: a caution, with nothing to run -->
 
 ### A clock-reading MATERIALIZED expression reports 1970 in a batch preview when no row omits a Volatile DEFAULT column
 
@@ -281,7 +285,7 @@ With a pinned clock (`chtypes_now_epoch_nanos`) plus `chtypes_clock_offset_nanos
 
 **Measured**: by the artifact producer, against the production library build `20261004.052404` and its successor `20261006.170903`, on the four lines supported at the time (`26.3`, `26.7`, `26.8`, `26.9`), on linux-amd64 only, with identical results. This entry has no machine check (see its register twin), so it retires on the artifact producer's measured re-run against the production library build that ships the fix, never on a CI result.
 
-On a build with this defect, do not trust `computed` clock values from a batch preview unless at least one row omits a Volatile DEFAULT column, or the clock is pinned with no offset.
+On a build with this defect, do not trust `computed` clock values from a batch preview unless at least one row omits a Volatile DEFAULT column, or the clock is pinned with no offset. <!-- way-round: clock -->
 
 ### A projection with no ORDER BY is accepted at schema creation; a real server refuses the CREATE
 
@@ -289,7 +293,7 @@ On a build with this defect, do not trust `computed` clock values from a batch p
 
 **Measured**: by the artifact producer, against the production library build `20261006.170903` and its predecessor `20261004.052404`, on the four lines supported at the time (`26.3`, `26.7`, `26.8`, `26.9`), on linux-amd64 only. A library fix is in progress. This entry has no machine check (see its register twin), so it retires on the artifact producer's measured re-run against the production library build that ships the fix, never on a CI result.
 
-Until then, do not treat a successful schema creation as proof that the server will accept a CREATE whose projections have no `ORDER BY`.
+Until then, do not treat a successful schema creation as proof that the server will accept a CREATE whose projections have no `ORDER BY`. <!-- no-way-round: a caution, with nothing to run -->
 
 ### A date-time column compared with a string constant or a `{p:String}` parameter, in text the server converts differently
 
@@ -300,11 +304,11 @@ The decline catalog (`spec/abi-v2/declines/declines.json`) gives two reasons, an
 - **`string-reading`** (`26.3`, `26.8`, `26.9`, `26.10`): a comparison of a non-String expression with a `String` constant or `{p:String}` parameter whose text the server's own index or analyzer reading reads differently from the comparison. A comparison reads a `String` constant once, with `cast_string_to_date_time_mode`; the server reads the same text again with the default text format in its index analysis, `IN` sets and analyzer, and drops rows the comparison keeps or refuses a query over a key column. The create is declined, naming the column and both readings. Typed parameters and canonical text are answered.
 - **`equals-fold`** (`26.3` only; retires when `26.3` leaves the supported set): an `AND` of two equals comparisons of one expression with different constants that the comparison matches with one value, such as `dt = '2024-06-01 12:00:00' AND dt = '1717243200'`. On the lines whose analyzer folds an `AND` of two equals over different constants to false whatever the comparison reads, the server returns no row where the comparison keeps one; the create is declined. Constants the server's own constant test calls equal are answered.
 
-**Measured** by the artifact producer: direct server `SELECT`s against the library at artifact build `20261009.074908` for the divergence, and the producer's differential on build `20261010.180314` as published for the decline (zero over-accepts, zero over-rejects on every pair). **Safe forms**, which answer on every line: a typed `{p:DateTime}` parameter, and canonical `YYYY-MM-DD hh:mm:ss` text. On a build before `20261010.180314`, RFC 3339 spellings (`…T00:00:00Z`, or with an offset), compact forms and unix timestamps are not safe. The filter enforcement gate for the eleven covered pairs is lifted from build `20261010.180314`; on earlier builds the gate stays on.
+**Measured** by the artifact producer: direct server `SELECT`s against the library at artifact build `20261009.074908` for the divergence, and the producer's differential on build `20261010.180314` as published for the decline (zero over-accepts, zero over-rejects on every pair). **Safe forms**, which answer on every line: a typed `{p:DateTime}` parameter, and canonical `YYYY-MM-DD hh:mm:ss` text. On a build before `20261010.180314`, RFC 3339 spellings (`…T00:00:00Z`, or with an offset), compact forms and unix timestamps are not safe. The filter enforcement gate for the eleven covered pairs is lifted from build `20261010.180314`; on earlier builds the gate stays on. <!-- way-round: datetime-forms -->
 
 ### `chs_preview_insert` can output a row whose filter reads a value the library computed itself
 
-**Over-accept, in build `20261109.134249`, through `chs_preview_insert` only.** A column the body omits gets its `DEFAULT`. When that default is a value the library computes itself (checked: `now()`, `now64()`, `today()`, `rand()` and `generateUUIDv4()`), the library computes its own value, and the server computes a different one when the row is really inserted. A filter that reads such a column therefore has no answer for that row. The specification says such a row is `d` (`drawn-value`) and is withheld, never output. In this build, `chs_preview_insert` judges the row by the library's own value and can output it. Other defaults the library computes itself, rather than reading them from the body, were not checked; treat them the same way.
+**Over-accept, in build `20261109.134249`, through `chs_preview_insert` only.** A column the body omits gets its `DEFAULT`. When that default is a value the library computes itself (checked: `now()`, `now64()`, `today()`, `rand()` and `generateUUIDv4()`), the library computes its own value, and the server computes a different one when the row is really inserted. A filter that reads such a column therefore has no answer for that row. The specification says such a row is `d` (`drawn-value`) and is withheld, never output. In this build, `chs_preview_insert` judges the row by the library's own value and can output it. Other defaults the library computes itself, rather than reading them from the body, were not checked; treat them the same way. <!-- no-way-round: the ways round are below -->
 
 |                                    | a filter that reads an omitted, server-filled column  |
 | ---------------------------------- | ----------------------------------------------------- |
@@ -314,9 +318,9 @@ The decline catalog (`spec/abi-v2/declines/declines.json`) gives two reasons, an
 
 **Measured**: by the artifact producer, against the library build `20261109.134249` on all four lines of this build (`26.3`, `26.8`, `26.9`, `26.10`), linux-amd64, through `chs_preview_insert` and `chs_preview_batch`, against the line's server. Fixed in the code the next build is made from; that build's notes will say so.
 
-Until then:
+Until then: <!-- way-round: drawn-value -->
 
-- preview such bodies with `chs_preview_batch`, which answers those rows `d`;
+- preview such bodies with `chs_preview_batch`, which answers those rows `d`; <!-- way-round: drawn-value -->
 - or treat every row `chs_preview_insert` outputs for such a body as undecided: don't rely on its verdict when the filter reads a column the body omits and the server fills itself;
 - or supply the column's value in the body: a row that carries the value gets a verdict on that value.
 
@@ -332,7 +336,7 @@ Until then:
 
 **Measured**: by the artifact producer, against the library build `20261109.134249` on all four lines of this build (`26.3`, `26.8`, `26.9`, `26.10`), linux-amd64, in `CSV`, `CSVWithNames`, `JSONCompactEachRow`, `JSONEachRow`, `TSV` and `TSVWithNames`, through `chs_preview_insert` and `chs_preview_batch`, against the line's server. Fixed in the code the next build is made from; that build's notes will say so.
 
-Until then, preview such bodies with `chs_preview_batch`, which refuses them as the server does.
+Until then, preview such bodies with `chs_preview_batch`, which refuses them as the server does. <!-- way-round: nested-sizes -->
 
 ### A filter the server refuses before any row is accepted over a body with no rows
 
@@ -345,7 +349,7 @@ Until then, preview such bodies with `chs_preview_batch`, which refuses them as 
 
 **Measured**: by the artifact producer, on linux-amd64, through `chs_preview_batch` and `chs_preview_insert`, at `async_insert` 0 and 1, with the filter written as `` `col` = {p:String} `` and `` `col` > {p:String} ``. It was measured against the library build `20261109.134249` on all four lines of this build (`26.3`, `26.8`, `26.9`, `26.10`), and against the current code on all four lines. The division-by-zero and type-mismatch examples were checked on `26.8`. Not yet fixed; a later build will say so.
 
-Until then, don't take an accepted answer over a body with no rows as proof that the filter is valid. When the filter's validity matters, preview at least one row.
+Until then, don't take an accepted answer over a body with no rows as proof that the filter is valid. When the filter's validity matters, preview at least one row. <!-- way-round: empty-body -->
 
 ### Some query-plan settings in the call's or the filter's settings are not applied to the filter's plan
 
@@ -363,7 +367,7 @@ Until then, don't take an accepted answer over a body with no rows as proof that
 
 **Measured**: by the artifact producer, against the library build `20261109.134249` on all four lines of this build (`26.3`, `26.8`, `26.9`, `26.10`) and against the current code on the same four, linux-amd64, through `chs_preview_batch`, `chs_filter_eval_body` and `chs_filter_eval_block`, against the line's server. `run_query_in_background` does not exist on `26.3` and was measured on `26.8`, `26.9` and `26.10` only. The `limit` / `offset` row is measured on `26.3` only: the `26.8`, `26.9` and `26.10` servers keep every row there, as this library does. Not yet fixed; a later build will say so.
 
-Until then, when a filter or call carries one of these settings, check the statement against your server before relying on an accepted preview.
+Until then, when a filter or call carries one of these settings, check the statement against your server before relying on an accepted preview. <!-- no-way-round: a caution, with nothing to run -->
 
 ### Known wrong refusals in this build
 
@@ -378,6 +382,8 @@ Fixed in the code the next build is made from:
 | a filter over an `Enum` key compared with `OR`                                     | refuses                             | stores the rows | `26.3`, `26.8`, `26.9`, `26.10` |
 
 Not yet fixed:
+
+<!-- cases: insert-checks, table-name, lambda, matcher, alias -->
 
 | what the body or filter does                                                                                                                                                                                                                                                                                                                  | this library                                                                  | a real server                                         | measured on                                                                                        |
 | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- | ----------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
@@ -399,6 +405,8 @@ Not yet fixed:
 
 Refused, but with a different error code than the server's (not yet fixed):
 
+<!-- cases: refused-differently, matcher -->
+
 | what the body or filter does                                                                               | this library                         | a real server                                 | measured on                     |
 | ---------------------------------------------------------------------------------------------------------- | ------------------------------------ | --------------------------------------------- | ------------------------------- |
 | a body whose two rows each fail with a different code                                                      | refuses with error **6**             | refuses with error **153**                    | `26.3`, `26.8`, `26.9`, `26.10` |
@@ -411,17 +419,17 @@ Through which calls: a row that says "refuses the filter" fails when the filter 
 
 The lambda, `ALIAS`, `EPHEMERAL`, matcher, `untuple` and insert-check and table-name rows were measured on build `20261109.134249` by this repository, through the Python SDK on linux-arm64, against stock servers of `26.3`, `26.8` and `26.10`.
 
-For the lambda row, write the element's position or `tupleElement` instead of its name: `arrayExists(x -> x.1 = 1, n)` and `arrayExists(x -> tupleElement(x, 'a') = 1, n)` are answered as the server answers them. So are filters that read the column with no lambda, such as `length(n) = 1`, `has(n.a, 1)` and `n[1].a = 1`. All were measured on the same lines.
+For the lambda row, write the element's position or `tupleElement` instead of its name: `arrayExists(x -> x.1 = 1, n)` and `arrayExists(x -> tupleElement(x, 'a') = 1, n)` are answered as the server answers them. So are filters that read the column with no lambda, such as `length(n) = 1`, `has(n.a, 1)` and `n[1].a = 1`. All were measured on the same lines. <!-- way-round: lambda -->
 
-**Over an unflattened `Nested` column** (`flatten_nested = 0`), a lambda that reads an element, such as `arrayExists(x -> x.a = 1, n)`, is refused with 47 when the filter is created. For a numeric or `String` element, `has(n.a, 1)` asks the same question. `n.a[1] = 1` is answered too, but it is not the same condition: it reads only the first element, and on a row with no element it reads the type's default.
+**Over an unflattened `Nested` column** (`flatten_nested = 0`), a lambda that reads an element, such as `arrayExists(x -> x.a = 1, n)`, is refused with 47 when the filter is created. For a numeric or `String` element, `has(n.a, 1)` asks the same question. `n.a[1] = 1` is answered too, but it is not the same condition: it reads only the first element, and on a row with no element it reads the type's default. <!-- way-round: nested-unflattened -->
 
-For a column named with its table, write the bare column name.
+For a column named with its table, write the bare column name. <!-- way-round: table-name -->
 
-**For a matcher, one way round is measured, for one form only:** a tuple column's bare name directly before `.*` or `.COLUMNS(…)`. Write `tupleElement` for each element the matcher selects, in the tuple's own order: `toString(tupleElement(tu, 'b')) = w` for `toString(tu.*) = w` or `toString(tu.COLUMNS('b')) = w`, and `concat(tupleElement(tu, 'b'), tupleElement(tu, 'c')) = w` for `concat(tu.*) = w`. Each gave the server's answer to the filter it replaces, on the same lines.
+**For a matcher, one way round is measured, for one form only:** a tuple column's bare name directly before `.*` or `.COLUMNS(…)`. Write `tupleElement` for each element the matcher selects, in the tuple's own order: `toString(tupleElement(tu, 'b')) = w` for `toString(tu.*) = w` or `toString(tu.COLUMNS('b')) = w`, and `concat(tupleElement(tu, 'b'), tupleElement(tu, 'c')) = w` for `concat(tu.*) = w`. Each gave the server's answer to the filter it replaces, on the same lines. <!-- way-round: matcher -->
 
-**For every other form there is no rewrite we vouch for:** a matcher behind parentheses, after a tuple built in the filter or any other expression, or on its own, and `untuple`. The server does not always read these as they look: over the one column `tu Tuple(b String)`, `toString(tu.*) = 'p'` keeps the row `p` and `toString((tu).*) = 'p'` keeps none. Name the columns yourself and check the filter against your server.
+**For every other form there is no rewrite we vouch for:** a matcher behind parentheses, after a tuple built in the filter or any other expression, or on its own, and `untuple`. The server does not always read these as they look: over the one column `tu Tuple(b String)`, `toString(tu.*) = 'p'` keeps the row `p` and `toString((tu).*) = 'p'` keeps none. Name the columns yourself and check the filter against your server. <!-- way-round: matcher -->
 
-**For an `ALIAS` column, one way round is measured:** where the column is declared as an integer type and its expression is one integer column, alone or with `+`, `-` or `*` and whole numbers, write the expression with a cast to the declared type: `CAST(k + 1 AS UInt8) = 0` for `z = 0` with `z UInt8 ALIAS k + 1`. Neither column may be `Nullable` or `Bool`, and a whole number is written in digits only and is below 2^64: `3`, not `3.0`, `1.5` or `1e3`. Without the cast the answer can differ: at `k = 255` the server's `z` is `0`, and `k + 1` is `256`. For any other `ALIAS` column there is no rewrite we vouch for: check what you write against your server. That includes every expression that passes through a float, such as `k * 1.5`: converting a value the integer type cannot hold has no defined result. With `z UInt8 ALIAS k * 1.5` and `k = 200`, a stock 26.3 server on linux-arm64 counted the row for `z = 44` on every run, but for `CAST(k * 1.5 AS UInt8) = 44` on the first three runs only.
+**For an `ALIAS` column, one way round is measured:** where the column is declared as an integer type and its expression is one integer column, alone or with `+`, `-` or `*` and whole numbers, write the expression with a cast to the declared type: `CAST(k + 1 AS UInt8) = 0` for `z = 0` with `z UInt8 ALIAS k + 1`. Neither column may be `Nullable` or `Bool`, and a whole number is written in digits only and is below 2^64: `3`, not `3.0`, `1.5` or `1e3`. Without the cast the answer can differ: at `k = 255` the server's `z` is `0`, and `k + 1` is `256`. For any other `ALIAS` column there is no rewrite we vouch for: check what you write against your server. That includes every expression that passes through a float, such as `k * 1.5`: converting a value the integer type cannot hold has no defined result. With `z UInt8 ALIAS k * 1.5` and `k = 200`, a stock 26.3 server on linux-arm64 counted the row for `z = 44` on every run, but for `CAST(k * 1.5 AS UInt8) = 44` on the first three runs only. <!-- way-round: alias -->
 
 Until a row is fixed, an `unsupported` or refused answer for such a body or filter is not proof that the server would refuse it.
 
@@ -437,7 +445,7 @@ Until a row is fixed, an `unsupported` or refused answer for such a body or filt
 
 **Measured**: by the artifact producer, against the library build `20261109.134249` and against the current code, on `26.8`, `26.9` and `26.10`, linux-amd64, with `JSONEachRow` and `JSONCompactEachRow` bodies and `Float32`, `Float64`, `Nullable(Float64)` and `Array(Float64)` columns. Not yet fixed; a later build will say so.
 
-Until then, when your server queues inserts (`async_insert=1`), don't take an accepted preview of a short body as proof that the queued insert will store it if a floating-point value in it is malformed.
+Until then, when your server queues inserts (`async_insert=1`), don't take an accepted preview of a short body as proof that the queued insert will store it if a floating-point value in it is malformed. <!-- no-way-round: a caution, with nothing to run -->
 
 ### Some inserts that exceed the server's partition limit, or hit a check that depends on how rows are grouped into blocks, are accepted
 
@@ -483,7 +491,7 @@ With `(g UInt32, v UInt32) … PARTITION BY g ORDER BY g`, the rows `(1, 5)`, `(
 
 **Measured** on build `20261109.134249` by this repository, through the Python SDK on linux-arm64, against stock servers of `26.3`, `26.8` and `26.10`; and by the artifact producer for `chs_preview_batch` in the current code, on the same lines. Not yet fixed; a later build will say so.
 
-Until then, when a filter is attached, do not read these two fields. If you need them, export the kept rows from the filtered call as `Native`, and preview that payload as a `Native` body, with the same call settings and no filter: its `engine_rows` and `partition_count` are the server's in the cases above. Do not use `JSONCompactEachRow` for this. It writes an infinite or `NaN` float as `null`, and the second preview reads that as `0`, or as `NULL` in a `Nullable` column.
+Until then, when a filter is attached, do not read these two fields. If you need them, export the kept rows from the filtered call as `Native`, and preview that payload as a `Native` body, with the same call settings and no filter: its `engine_rows` and `partition_count` are the server's in the cases above. Do not use `JSONCompactEachRow` for this. It writes an infinite or `NaN` float as `null`, and the second preview reads that as `0`, or as `NULL` in a `Nullable` column. <!-- way-round: cut-rows -->
 
 Cut rows can also make the library refuse the whole body where a server stores the kept rows: see the row about the table's own insert checks under [Known wrong refusals](#known-wrong-refusals-in-this-build).
 
@@ -504,7 +512,7 @@ The same holds for a `DEFAULT` expression. An empty table, a table whose parts d
 
 ### On 26.3, a filtered batch preview declines a row whose float column holds `-0.0` when the filter reads that column
 
-**On `26.3`: a row the server stores is declined, in build 2.0.0-dev.15, through `chs_preview_batch` with a filter and through `chs_filter_eval_block`.** A row whose non-Nullable `Float32` or `Float64` column holds `-0.0` is declined by a batch preview whose filter reads that column, even a filter that every value passes, such as `v >= -1e300`: the preview returns every row, and that row's verdict is `d`, a decline with the reason `float-negative-zero-sparse-default`, instead of an answer. A filtered export leaves the row out and counts it in `rows_cut`. `chs_filter_eval_block` over a parsed block declines it too. A `26.3` server running `INSERT INTO t SELECT * FROM input(…) WHERE <filter>` keeps the row, and so does `chs_preview_insert`.
+**On `26.3`: a row the server stores is declined, in build 2.0.0-dev.15, through `chs_preview_batch` with a filter and through `chs_filter_eval_block`.** A row whose non-Nullable `Float32` or `Float64` column holds `-0.0` is declined by a batch preview whose filter reads that column, even a filter that every value passes, such as `v >= -1e300`: the preview returns every row, and that row's verdict is `d`, a decline with the reason `float-negative-zero-sparse-default`, instead of an answer. A filtered export leaves the row out and counts it in `rows_cut`. `chs_filter_eval_block` over a parsed block declines it too. A `26.3` server running `INSERT INTO t SELECT * FROM input(…) WHERE <filter>` keeps the row, and so does `chs_preview_insert`. <!-- no-way-round: describes a decline -->
 
 The table is `(id UInt32, v Float64, f Float32) ENGINE = MergeTree ORDER BY id`, at `async_insert=0`, with a `JSONEachRow` body of three rows: `{"id":0,"v":-0.0,"f":-0.0}`, `{"id":1,"v":0.0,"f":0.0}` and `{"id":2,"v":1.5,"f":-1.5}`.
 
@@ -556,19 +564,19 @@ A `26.3` server stores `+0.0` for `Values`, `TSV`, `JSONEachRow` and `Native` bo
 
 ## Known gaps in 1.0
 
-Each item is a place where 1.0 does less than you might expect, or answers differently from a server. None of them returns a wrong answer without saying so, and every one is planned. Each entry says what happens, what to do today, and that a fix is planned.
+Each item is a place where 1.0 does less than you might expect, or answers differently from a server. None of them returns a wrong answer without saying so, and every one is planned. Each entry says what happens, what to do today, and that a fix is planned. <!-- no-way-round: introduces the section -->
 
 ### Nested String values carry no raw bytes
 
 A `String` value nested inside `Array(String)`, `Map` or `Tuple` carries no raw `value` bytes, only ClickHouse's rendering of it. A scalar `String` or `FixedString` value always carries its raw bytes, including inside `Nullable` and `LowCardinality`.
 
-**Workaround:** read the rendering for a nested value, or select the nested element as its own scalar column when you need the bytes. **Planned.**
+**Workaround:** read the rendering for a nested value, or select the nested element as its own scalar column when you need the bytes. **Planned.** <!-- way-round: nested-bytes -->
 
 ### Binary input parameters must be UTF-8
 
 The values of `settings` and `query_params` must be UTF-8. A value that is not valid UTF-8 is refused.
 
-**Workaround:** inline the value as `unhex('<hex>')`, built from hex digits only. **Planned:** a byte-safe object form.
+**Workaround:** inline the value as `unhex('<hex>')`, built from hex digits only. **Planned:** a byte-safe object form. <!-- way-round: binary-parameter -->
 
 ### Zone names outside ClickHouse's embedded table follow the host
 
@@ -580,7 +588,7 @@ Every zone in ClickHouse's own embedded table, the 598 names of `system.time_zon
 
 Where the host lacks the file, the library refuses the name with ClickHouse's error 36, as a server whose image lacks it does. `right/*` names are refused on every host, even where the files exist, because ClickHouse's loader rejects leap-second data. When both accept a name, the library and the server render values identically. The library needs glibc. On darwin, the host lookup folds case.
 
-**Workaround:** to answer as the official server image does, give the library host that image's zoneinfo. Copy its `/usr/share/zoneinfo`, or point `TZDIR` at a copy, and copy its `/etc/localtime` for `localtime`. With both in place, the library agreed with the server image on every name tested, on all four lines.
+**Workaround:** to answer as the official server image does, give the library host that image's zoneinfo. Copy its `/usr/share/zoneinfo`, or point `TZDIR` at a copy, and copy its `/etc/localtime` for `localtime`. With both in place, the library agreed with the server image on every name tested, on all four lines. <!-- way-round: zoneinfo -->
 
 ### `SHOW CREATE` of a Memory table is declined
 
@@ -588,33 +596,33 @@ Where the host lacks the file, the library refuses the name with ClickHouse's er
 
 `SHOW CREATE TABLE` text from live 26.3, 26.7, 26.8 and 26.9 servers compiles with the schema call for every MergeTree-family shape measured, which is 28 of the 32 shapes. The 4 `ENGINE = Memory` tables are declined, not mis-compiled.
 
-**Workaround on a build that declines them:** use the discovery calls for those tables.
+**Workaround on a build that declines them:** use the discovery calls for those tables. <!-- way-round: memory-discovery -->
 
 ### A batch preview with a filter in a different zone than the batch is declined
 
-When the filter evaluates in a different time zone than the batch it runs over, the preview is declined. It never answers wrongly.
+When the filter evaluates in a different time zone than the batch it runs over, the preview is declined. It never answers wrongly. <!-- cases: zone -->
 
-**Workaround:** use one zone for both, or evaluate the filter on its own, with its `rows` call, which takes the two zones as they are. The row preview takes no filter. **Planned.**
+**Workaround:** use one zone for both, or evaluate the filter on its own, with its `rows` call, which takes the two zones as they are. The row preview takes no filter. **Planned.** <!-- way-round: zone -->
 
 ### Per-call settings values are not validated the way a server's `SET` validates them
 
 **Fixed in the artifacts, build `20261004.021416` and later** (no SDK change). The artifact producer reports that an invalid value for a per-call setting is now refused with the server's own error code, as a server's `SET` refuses it, and that a filter created with an invalid `session_timezone` is refused at create (code 36). Every tag and line resolves to that build by default.
 
-On the first 1.0 build, `20261003.231921`, which stays fetchable by digest and through a lock that pins it, some invalid values are still accepted. **Workaround on that build:** validate settings values in the caller, or against a server, before relying on a refusal here, or move to the current build: `chtypes fetch <line>` resolves it, and a locked project re-resolves with `chtypes fetch --lock <file> --update`.
+On the first 1.0 build, `20261003.231921`, which stays fetchable by digest and through a lock that pins it, some invalid values are still accepted. **Workaround on that build:** validate settings values in the caller, or against a server, before relying on a refusal here, or move to the current build: `chtypes fetch <line>` resolves it, and a locked project re-resolves with `chtypes fetch --lock <file> --update`. <!-- no-way-round: a 1.0 library only, which the runner cannot drive -->
 
 ### `lossy` on a String holding a raw NUL in TSV
 
 **Fixed on build `20261012.142240` (v2-dev.13); still present in the 1.0 libraries.** For a TSV `String` that contains a raw NUL byte, the third detector reported `value_changed` with `lossy: true` although the bytes are preserved. On build `20261012.142240` it reports no change for a raw NUL in a `String`, an `Array(String)` or an exact-length `FixedString`, nor for a TSV `\x41` escape, and it still reports real changes: a `[NULL]` into `Array(String)` and a `DateTime` reformat (`value_changed`), and a `FixedString` pad (`fixedstring_pad`). On the 1.0 production build `20261007.162307`, a raw NUL in a TSV `String` still reports `value_changed` with `lossy: true`. Both measured by this repository through the Python SDK on darwin-arm64, on all four lines.
 
-On a 1.0 library, **workaround:** compare `value`, the raw bytes, with your input; the bindings never second-guess `lossy`.
+On a 1.0 library, **workaround:** compare `value`, the raw bytes, with your input; the bindings never second-guess `lossy`. <!-- no-way-round: a 1.0 library only, which the runner cannot drive -->
 
 ### No call for a server's version or settings
 
 1.0 has no call that queries a server's version or its changed settings, and no settings reader. The caller supplies both.
 
-**Workaround:** read the version and settings from your own connection and pass them in. **Planned.**
+**Workaround:** read the version and settings from your own connection and pass them in. **Planned.** <!-- way-round: server-context -->
 
-On ABI v2, a table a server already holds was created under that CREATE's own settings, which its `create_table_query` does not carry, so compile such a statement at `posture: load`, as the caller's obligation in [`spec/abi-v2/docs.md`](../spec/abi-v2/docs.md) (`input:schema_options`) requires: compiled at `create` instead, a table created under `flatten_nested = 0` has its `Nested` column read as flattened arrays.
+On ABI v2, a table a server already holds was created under that CREATE's own settings, which its `create_table_query` does not carry, so compile such a statement at `posture: load`, as the caller's obligation in [`spec/abi-v2/docs.md`](../spec/abi-v2/docs.md) (`input:schema_options`) requires: compiled at `create` instead, a table created under `flatten_nested = 0` has its `Nested` column read as flattened arrays. <!-- way-round: server-context -->
 
 ### A time-dependent TTL in a CREATE comes back as an internal error
 
@@ -622,7 +630,7 @@ On ABI v2, a table a server already holds was created under that CREATE's own se
 
 On the 26.9.8.3 library of the 1.0 line, `TTL now() + INTERVAL 1 DAY` in a `CREATE TABLE` returned an `InternalError` (`CHS_INTERNAL`) where a server refuses the statement with its own error (`measured`).
 
-**Workaround on a library with this defect:** treat an internal error from a CREATE whose TTL does not reference a column as that refusal.
+**Workaround on a library with this defect:** treat an internal error from a CREATE whose TTL does not reference a column as that refusal. <!-- way-round: ttl-internal -->
 
 ## Pre-1.0
 
