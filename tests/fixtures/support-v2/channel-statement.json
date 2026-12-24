@@ -1,7 +1,7 @@
 {
  "schema": 1,
  "repository": "chtypes/v2-dev",
- "produced_at": "2026-11-06T12:00:00Z",
+ "produced_at": "2026-12-24T09:00:00Z",
  "lines": {
   "26.3": {
    "state": "supported",
@@ -19,9 +19,9 @@
    "security_md_commit": "9da503327ac5257be4242fcb8720d5317437d869"
   },
   "26.9": {
-   "state": "supported",
-   "since": "2026-09-21",
-   "security_md_commit": "543631e63d6b7f88a6092fa231eea9cdc8e54129"
+   "state": "retired",
+   "since": "2026-12-19",
+   "security_md_commit": "a2452b9ebe9b2c1a34d9edf03d21daf750644675"
   },
   "26.10": {
    "state": "supported",
