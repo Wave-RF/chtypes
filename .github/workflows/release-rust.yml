@@ -86,6 +86,15 @@ jobs:
           tag="$name"
           ver="$(cd rust && cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys;print(json.load(sys.stdin)["packages"][0]["version"])')"
           [ "$tag" = "$ver" ] || { echo "::error::tag rust/v$tag but Cargo.toml says $ver"; exit 1; }
+      # A final release is refused while a tracked file still holds a
+      # TODO(x.y.z) marker for it or an earlier version; a dev pre-release only
+      # counts them (scripts/check-release-todos.py). A dry run runs this too.
+      - name: no TODO(x.y.z) marker is left for this release (a dev pre-release only counts them)
+        env:
+          TAG_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          version="$(scripts/release-channel.sh tag rust "$TAG_NAME")"
+          scripts/check-release-todos.py "$version"
       - run: cd rust && cargo build --locked && cargo test --locked --lib
       # The User-Agent assertion. `user_agent()` is `chtypes-rust/` plus
       # CARGO_PKG_VERSION; the unit test pins that shape (and must have RUN: a

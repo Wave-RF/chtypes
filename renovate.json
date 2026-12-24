@@ -65,6 +65,7 @@
       "rangeStrategy": "update-lockfile"
     }
   ],
+  "osvVulnerabilityAlerts": true,
   "vulnerabilityAlerts": {
     "description": "A security fix opens a pull request even for a package that a rule above disables: without this, such a rule stops it too.",
     "enabled": true

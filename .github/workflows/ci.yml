@@ -244,6 +244,11 @@ jobs:
         run: scripts/release-channel.sh --selftest
       - name: selftest — release-verify's list parser, each of its six checks in both modes, and the stand-in's refusals
         run: scripts/release-verify.sh --selftest
+      # The four release workflows also refuse a final release while a
+      # TODO(x.y.z) marker for it is left in a tracked file. The selftest plants
+      # each fault in a throwaway repository and reads what the check gives.
+      - name: selftest — a marker left for a final release is refused in any tracked file, a dev pre-release counts it, and a run that read no file fails
+        run: scripts/check-release-todos.py --selftest
       # scripts/check-selftests-wired.py is the static check that catches the
       # NEXT unwired selftest before it repeats the three above: every script
       # under scripts/ that declares a --selftest mode must be invoked with it
@@ -257,6 +262,16 @@ jobs:
         run: scripts/check-selftests-wired.py --selftest
       - name: every scripts/* --selftest mode is actually invoked by CI, directly or through a verified caller
         run: scripts/check-selftests-wired.py
+      # Every way round a limit that docs/limitations.md prints is a case in
+      # docs/workarounds.json. This job has no server and no library, so it
+      # holds the page and the case file together and plants the runner's
+      # comparison; scripts/run-workarounds.py runs the cases themselves.
+      - name: selftest — a case with no place, a place with no case, unmarked advice and a statement nothing runs are all caught
+        run: scripts/check-workarounds.py --selftest
+      - name: every way round docs/limitations.md prints has a case, and every case a place on the page
+        run: scripts/check-workarounds.py
+      - name: selftest — the workaround runner catches a wrong answer, a broken claim and a run of nothing
+        run: scripts/run-workarounds.py --selftest
       # The vendored signature test vectors are public files copied from their
       # sources (tests/fixtures/signature-v2/vectors/SOURCES.md). The check
       # holds each to its recorded sha256 and to the sha256 the vendoring

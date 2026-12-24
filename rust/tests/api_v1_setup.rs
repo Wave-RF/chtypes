@@ -87,4 +87,21 @@ fn setup_records_and_a_step_7_failure_is_the_calls_own_error() {
         ),
         "a step 7 failure is never a refusal reason"
     );
+
+    // The failed open unlocked the setup. Defaults the library declines, with an
+    // id this SDK has never seen, reach the caller as that decline.
+    chtypes::setup(SetupOptions {
+        timezone: None,
+        defaults: vec![("k".to_string(), "!X:".into())],
+    })
+    .expect("a corrected setup replaces the unlocked one");
+    let err = Library::open_unverified(dir.join("unknown-decline-ids.so"), true).unwrap_err();
+    let Error::Unsupported(call) = &err else {
+        panic!("declined defaults are a decline, got {err:?}")
+    };
+    assert_eq!(call.reason, "x-future-call");
+    assert_eq!(
+        call.message.as_bytes(),
+        b"declined for the reason x-future-call"
+    );
 }

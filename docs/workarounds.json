@@ -1,0 +1,5584 @@
+{
+  "not_statements": [
+    "k = 255",
+    "k = 200",
+    "flatten_nested = 0",
+    ".COLUMNS(…)",
+    "tu Tuple(b String)",
+    "CAST(k * 1.5 AS UInt8) = 44"
+  ],
+  "schema": 1,
+  "//": "Every way round a limit that docs/limitations.md prints, as a case scripts/run-workarounds.py runs against this library and a real server. `place` is the `<!-- way-round: ... -->` marker on the page; `quotes` are words of that place the case stands for; `expect` is what each side answers today, and `same` the answers that must be equal. scripts/check-workarounds.py keeps the page and this file together.",
+  "lines": [
+    "26.3",
+    "26.8",
+    "26.10"
+  ],
+  "cases": [
+    {
+      "id": "ephemeral-detect",
+      "place": "ephemeral",
+      "kind": "ephemeral",
+      "quotes": [
+        "DefaultKind.EPHEMERAL"
+      ],
+      "table": "CREATE TABLE t (id UInt32, e UInt8 EPHEMERAL 0, v UInt32 DEFAULT e) ENGINE = MergeTree ORDER BY id",
+      "rows": [],
+      "expect": {
+        "server": "EPHEMERAL",
+        "library": "EPHEMERAL"
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "ephemeral-named-kept",
+      "place": "ephemeral",
+      "kind": "stored",
+      "quotes": [
+        "pass the same list to the call"
+      ],
+      "table": "CREATE TABLE t (id UInt32, e UInt8 EPHEMERAL 5, v UInt32 DEFAULT intDiv(100, e)) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"e\":20}"
+      ],
+      "columns": [
+        "id",
+        "e"
+      ],
+      "expect": {
+        "server": [
+          [
+            1,
+            5
+          ]
+        ],
+        "library": [
+          [
+            1,
+            5
+          ]
+        ]
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "ephemeral-named-refused",
+      "place": "ephemeral",
+      "kind": "stored",
+      "quotes": [
+        "pass the same list to the call"
+      ],
+      "table": "CREATE TABLE t (id UInt32, e UInt8 EPHEMERAL 5, v UInt32 DEFAULT intDiv(100, e)) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"e\":0}"
+      ],
+      "columns": [
+        "id",
+        "e"
+      ],
+      "expect": {
+        "server": 153,
+        "library": 153
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "ephemeral-named-row",
+      "place": "ephemeral",
+      "kind": "stored",
+      "quotes": [
+        "pass the same list to the call"
+      ],
+      "table": "CREATE TABLE t (id UInt32, e UInt8 EPHEMERAL 5, v UInt32 DEFAULT intDiv(100, e)) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"e\":20}"
+      ],
+      "call": "row",
+      "columns": [
+        "id",
+        "e"
+      ],
+      "expect": {
+        "server": [
+          [
+            1,
+            5
+          ]
+        ],
+        "library": [
+          [
+            1,
+            5
+          ]
+        ]
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "ephemeral-named-insert",
+      "place": "ephemeral",
+      "kind": "stored",
+      "quotes": [
+        "pass the same list to the call"
+      ],
+      "table": "CREATE TABLE t (id UInt32, e UInt8 EPHEMERAL 5, v UInt32 DEFAULT intDiv(100, e)) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"e\":20}"
+      ],
+      "call": "insert",
+      "columns": [
+        "id",
+        "e"
+      ],
+      "expect": {
+        "server": [
+          [
+            1,
+            5
+          ]
+        ],
+        "library": "accepted"
+      },
+      "same": []
+    },
+    {
+      "id": "ephemeral-list-without",
+      "place": "ephemeral",
+      "kind": "stored",
+      "quotes": [
+        "gets the `EPHEMERAL` column's own default"
+      ],
+      "table": "CREATE TABLE t (id UInt32, e UInt8 EPHEMERAL 5, v UInt32 DEFAULT intDiv(100, e)) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"e\":0}"
+      ],
+      "columns": [
+        "id"
+      ],
+      "expect": {
+        "server": [
+          [
+            1,
+            20
+          ]
+        ],
+        "library": [
+          [
+            1,
+            20
+          ]
+        ]
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "ephemeral-no-list",
+      "place": "ephemeral",
+      "kind": "stored",
+      "quotes": [
+        "Without it, the preview answers for an INSERT with no column list"
+      ],
+      "table": "CREATE TABLE t (id UInt32, e UInt8 EPHEMERAL 5, v UInt32 DEFAULT intDiv(100, e)) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"e\":0}"
+      ],
+      "expect": {
+        "server": [
+          [
+            1,
+            20
+          ]
+        ],
+        "library": [
+          [
+            1,
+            20
+          ]
+        ]
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "threads-one",
+      "place": "threads",
+      "kind": "stored",
+      "quotes": [
+        "max_parsing_threads",
+        "`1` reads serially"
+      ],
+      "table": "CREATE TABLE t (k UInt32, x Date) ENGINE = MergeTree ORDER BY k",
+      "rows": [
+        "{\"k\":1,\"x\":\"2020-01-01\"}",
+        "{\"k\":2,\"x\":\"bad\"}",
+        "{\"k\":3,\"x\":\"bad\"}",
+        "{\"k\":4,\"x\":\"bad\"}",
+        "{\"k\":5,\"x\":\"bad\"}",
+        "{\"k\":6,\"x\":\"2020-01-01\"}"
+      ],
+      "settings": {
+        "input_format_allow_errors_num": "2",
+        "max_insert_block_size": "2",
+        "max_parsing_threads": "1"
+      },
+      "expect": {
+        "server": 38,
+        "library": 38
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "threads-no-parallel",
+      "place": "threads",
+      "kind": "stored",
+      "quotes": [
+        "input_format_parallel_parsing=0"
+      ],
+      "table": "CREATE TABLE t (k UInt32, x Date) ENGINE = MergeTree ORDER BY k",
+      "rows": [
+        "{\"k\":1,\"x\":\"2020-01-01\"}",
+        "{\"k\":2,\"x\":\"bad\"}",
+        "{\"k\":3,\"x\":\"bad\"}",
+        "{\"k\":4,\"x\":\"bad\"}",
+        "{\"k\":5,\"x\":\"bad\"}",
+        "{\"k\":6,\"x\":\"2020-01-01\"}"
+      ],
+      "settings": {
+        "input_format_allow_errors_num": "2",
+        "max_insert_block_size": "2",
+        "input_format_parallel_parsing": "0"
+      },
+      "expect": {
+        "server": 38,
+        "library": 38
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "threads-four",
+      "place": "threads",
+      "kind": "stored",
+      "quotes": [
+        "a number above 1 reads in segments"
+      ],
+      "table": "CREATE TABLE t (k UInt32, x Date) ENGINE = MergeTree ORDER BY k",
+      "rows": [
+        "{\"k\":1,\"x\":\"2020-01-01\"}",
+        "{\"k\":2,\"x\":\"bad\"}",
+        "{\"k\":3,\"x\":\"bad\"}",
+        "{\"k\":4,\"x\":\"bad\"}",
+        "{\"k\":5,\"x\":\"bad\"}",
+        "{\"k\":6,\"x\":\"2020-01-01\"}"
+      ],
+      "settings": {
+        "input_format_allow_errors_num": "2",
+        "max_insert_block_size": "2",
+        "max_parsing_threads": "4"
+      },
+      "expect": {
+        "server": [
+          [
+            1,
+            "2020-01-01"
+          ],
+          [
+            6,
+            "2020-01-01"
+          ]
+        ],
+        "library": [
+          [
+            1,
+            "2020-01-01"
+          ],
+          [
+            6,
+            "2020-01-01"
+          ]
+        ]
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "threads-profile",
+      "place": "threads",
+      "kind": "stored",
+      "quotes": [
+        "server profile"
+      ],
+      "table": "CREATE TABLE t (k UInt32, x Date) ENGINE = MergeTree ORDER BY k",
+      "rows": [
+        "{\"k\":1,\"x\":\"2020-01-01\"}",
+        "{\"k\":2,\"x\":\"bad\"}",
+        "{\"k\":3,\"x\":\"bad\"}",
+        "{\"k\":4,\"x\":\"bad\"}",
+        "{\"k\":5,\"x\":\"bad\"}",
+        "{\"k\":6,\"x\":\"2020-01-01\"}"
+      ],
+      "settings": {
+        "input_format_allow_errors_num": "2",
+        "max_insert_block_size": "2"
+      },
+      "profile_settings": {
+        "max_parsing_threads": "4"
+      },
+      "expect": {
+        "server": [
+          [
+            1,
+            "2020-01-01"
+          ],
+          [
+            6,
+            "2020-01-01"
+          ]
+        ],
+        "library": [
+          [
+            1,
+            "2020-01-01"
+          ],
+          [
+            6,
+            "2020-01-01"
+          ]
+        ]
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "masked-secret",
+      "place": "masked-secret",
+      "kind": "stored",
+      "quotes": [
+        "compile the definition with its real argument"
+      ],
+      "table": "CREATE TABLE t (id UInt32, v String, h String DEFAULT hex(encrypt('aes-128-ecb', '[HIDDEN]'))) ENGINE = MergeTree ORDER BY id",
+      "server_table": "CREATE TABLE t (id UInt32, v String, h String DEFAULT hex(encrypt('aes-128-ecb', v, 'abcdefghijklmnop'))) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"v\":\"p\"}"
+      ],
+      "rewrite": {
+        "table": "CREATE TABLE t (id UInt32, v String, h String DEFAULT hex(encrypt('aes-128-ecb', v, 'abcdefghijklmnop'))) ENGINE = MergeTree ORDER BY id"
+      },
+      "expect": {
+        "server": [
+          [
+            1,
+            "p",
+            "9BC716843571890C529E6E2CB09ADE73"
+          ]
+        ],
+        "library": "unsupported expression-masked-secret",
+        "rewrite_library": [
+          [
+            1,
+            "p",
+            "9BC716843571890C529E6E2CB09ADE73"
+          ]
+        ]
+      },
+      "same": [
+        [
+          "server",
+          "rewrite_library"
+        ]
+      ]
+    },
+    {
+      "id": "native-through-empty-block",
+      "place": "native-empty-block",
+      "kind": "stored",
+      "quotes": [
+        "up to and including the empty block"
+      ],
+      "table": "CREATE TABLE t (x UInt32) ENGINE = MergeTree ORDER BY x",
+      "format": "Native",
+      "body_b64": "AQIBeAZVSW50MzIBAAAAAgAAAAAAAQIBeAZVSW50MzIDAAAABAAAAA==",
+      "rows": [],
+      "rewrite": {
+        "body_b64": "AQIBeAZVSW50MzIBAAAAAgAAAAAA"
+      },
+      "expect": {
+        "server": [
+          [
+            1
+          ],
+          [
+            2
+          ]
+        ],
+        "library": "unsupported native-data-after-end-block",
+        "rewrite_library": [
+          [
+            1
+          ],
+          [
+            2
+          ]
+        ]
+      },
+      "same": [
+        [
+          "server",
+          "rewrite_library"
+        ]
+      ]
+    },
+    {
+      "id": "native-without-empty-block",
+      "place": "native-empty-block",
+      "kind": "stored",
+      "quotes": [
+        "no empty block at all"
+      ],
+      "table": "CREATE TABLE t (x UInt32) ENGINE = MergeTree ORDER BY x",
+      "format": "Native",
+      "body_b64": "AQIBeAZVSW50MzIBAAAAAgAAAAAAAQIBeAZVSW50MzIDAAAABAAAAA==",
+      "rows": [],
+      "rewrite": {
+        "body_b64": "AQIBeAZVSW50MzIBAAAAAgAAAA=="
+      },
+      "expect": {
+        "server": [
+          [
+            1
+          ],
+          [
+            2
+          ]
+        ],
+        "library": "unsupported native-data-after-end-block",
+        "rewrite_library": [
+          [
+            1
+          ],
+          [
+            2
+          ]
+        ]
+      },
+      "same": [
+        [
+          "server",
+          "rewrite_library"
+        ]
+      ]
+    },
+    {
+      "id": "year-in-body",
+      "place": "date-year",
+      "kind": "stored",
+      "quotes": [
+        "write the year"
+      ],
+      "table": "CREATE TABLE t (id UInt32, at DateTime('UTC')) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"at\":\"28 Dec 2025 10:00:00\"}"
+      ],
+      "settings": {
+        "date_time_input_format": "best_effort"
+      },
+      "expect": {
+        "server": [
+          [
+            1,
+            "2025-12-28 10:00:00"
+          ]
+        ],
+        "library": [
+          [
+            1,
+            "2025-12-28 10:00:00"
+          ]
+        ]
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "year-in-filter",
+      "place": "date-year",
+      "kind": "where",
+      "quotes": [
+        "write the year"
+      ],
+      "table": "CREATE TABLE t (id UInt32, at DateTime('UTC')) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"at\":\"2025-12-27 00:00:00\"}",
+        "{\"id\":2,\"at\":\"2025-12-30 00:00:00\"}"
+      ],
+      "filter": "at > parseDateTimeBestEffort('28 Dec 2025 10:00:00')",
+      "expect": {
+        "server": "ft",
+        "library": "ft"
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "constant-as-filter",
+      "place": "constants",
+      "kind": "where",
+      "quotes": [
+        "`x = 256`"
+      ],
+      "table": "CREATE TABLE t (id UInt32, x UInt8) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"x\":0}",
+        "{\"id\":2,\"x\":255}"
+      ],
+      "filter": "x = 256",
+      "expect": {
+        "server": "ff",
+        "library": "ff"
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "constant-as-insert",
+      "place": "constants",
+      "kind": "stored",
+      "quotes": [
+        "stores `0`"
+      ],
+      "table": "CREATE TABLE t (id UInt32, x UInt8) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"x\":256}"
+      ],
+      "expect": {
+        "server": [
+          [
+            1,
+            0
+          ]
+        ],
+        "library": [
+          [
+            1,
+            0
+          ]
+        ]
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "setting-call-only",
+      "place": "call-settings",
+      "kind": "insert",
+      "quotes": [
+        "`x IN (NULL)`"
+      ],
+      "table": "CREATE TABLE t (id UInt32, x Nullable(UInt8)) ENGINE = MergeTree ORDER BY id",
+      "input": "id UInt32, x Nullable(UInt8)",
+      "rows": [
+        "{\"id\":1,\"x\":null}",
+        "{\"id\":2,\"x\":1}"
+      ],
+      "filter": "x IN (NULL)",
+      "server_settings": {
+        "transform_null_in": "1"
+      },
+      "call_settings": {
+        "transform_null_in": "1"
+      },
+      "expect": {
+        "server": "tf",
+        "server_insert": "passed 1",
+        "library_rows": "ff",
+        "library_insert": "passed 0"
+      },
+      "same": []
+    },
+    {
+      "id": "setting-at-creation",
+      "place": "call-settings",
+      "kind": "insert",
+      "quotes": [
+        "pass it when you create the filter",
+        "the first filter keeps the row"
+      ],
+      "table": "CREATE TABLE t (id UInt32, x Nullable(UInt8)) ENGINE = MergeTree ORDER BY id",
+      "input": "id UInt32, x Nullable(UInt8)",
+      "rows": [
+        "{\"id\":1,\"x\":null}",
+        "{\"id\":2,\"x\":1}"
+      ],
+      "filter": "x IN (NULL)",
+      "server_settings": {
+        "transform_null_in": "1"
+      },
+      "filter_settings": {
+        "transform_null_in": "1"
+      },
+      "call_settings": {
+        "transform_null_in": "1"
+      },
+      "expect": {
+        "server": "tf",
+        "server_insert": "passed 1",
+        "library_rows": "tf",
+        "library_insert": "passed 1"
+      },
+      "same": [
+        [
+          "server",
+          "library_rows"
+        ],
+        [
+          "server_insert",
+          "library_insert"
+        ]
+      ]
+    },
+    {
+      "id": "throwing-setting-at-creation",
+      "place": "call-settings",
+      "kind": "insert",
+      "quotes": [
+        "`rows` still answers `accepted`",
+        "**321**",
+        "Treat one `e` verdict as the server refusing the whole statement"
+      ],
+      "table": "CREATE TABLE t (id UInt32, d Date32) ENGINE = MergeTree ORDER BY id",
+      "input": "id UInt32, d Date32",
+      "rows": [
+        "{\"id\":1,\"d\":\"2150-01-01\"}",
+        "{\"id\":2,\"d\":\"2020-01-01\"}"
+      ],
+      "filter": "toDateTime(d, 'UTC') > '1980-01-01 00:00:00'",
+      "server_settings": {
+        "date_time_overflow_behavior": "throw"
+      },
+      "filter_settings": {
+        "date_time_overflow_behavior": "throw"
+      },
+      "call_settings": {
+        "date_time_overflow_behavior": "throw"
+      },
+      "expect": {
+        "server": 321,
+        "server_insert": 321,
+        "library_rows": "e321t",
+        "library_insert": 321
+      },
+      "same": [
+        [
+          "server_insert",
+          "library_insert"
+        ]
+      ]
+    },
+    {
+      "id": "zone-same",
+      "place": "zone",
+      "kind": "insert",
+      "quotes": [
+        "use one zone for both"
+      ],
+      "server_settings": {
+        "session_timezone": "Europe/Kyiv"
+      },
+      "filter_settings": {
+        "session_timezone": "Europe/Kyiv"
+      },
+      "call_settings": {
+        "session_timezone": "Europe/Kyiv"
+      },
+      "table": "CREATE TABLE t (id UInt32, at DateTime('UTC')) ENGINE = MergeTree ORDER BY id",
+      "input": "id UInt32, at DateTime(''UTC'')",
+      "rows": [
+        "{\"id\":1,\"at\":\"2024-01-01 03:00:00\"}",
+        "{\"id\":2,\"at\":\"2024-01-01 04:00:00\"}"
+      ],
+      "filter": "toHour(at) = 3",
+      "expect": {
+        "server": "tf",
+        "server_insert": "passed 1",
+        "library_rows": "tf",
+        "library_insert": "passed 1"
+      },
+      "same": [
+        [
+          "server",
+          "library_rows"
+        ],
+        [
+          "server_insert",
+          "library_insert"
+        ]
+      ]
+    },
+    {
+      "id": "zone-call-only",
+      "place": "zone",
+      "kind": "insert",
+      "quotes": [
+        "When the filter evaluates in a different time zone than the batch it runs over, the preview is declined"
+      ],
+      "server_settings": {
+        "session_timezone": "Europe/Kyiv"
+      },
+      "call_settings": {
+        "session_timezone": "Europe/Kyiv"
+      },
+      "table": "CREATE TABLE t (id UInt32, at DateTime('UTC')) ENGINE = MergeTree ORDER BY id",
+      "input": "id UInt32, at DateTime(''UTC'')",
+      "rows": [
+        "{\"id\":1,\"at\":\"2024-01-01 03:00:00\"}",
+        "{\"id\":2,\"at\":\"2024-01-01 04:00:00\"}"
+      ],
+      "filter": "toHour(at) = 3",
+      "expect": {
+        "server": "tf",
+        "server_insert": "passed 1",
+        "library_rows": "unsupported preview-batch-zone-mismatch",
+        "library_insert": "unsupported preview-batch-zone-mismatch"
+      },
+      "same": []
+    },
+    {
+      "id": "zone-filter-own-evaluation",
+      "place": "zone",
+      "kind": "where",
+      "quotes": [
+        "evaluate the filter on its own"
+      ],
+      "table": "CREATE TABLE t (id UInt32, at DateTime) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"at\":\"2024-01-01 03:00:00\"}",
+        "{\"id\":2,\"at\":\"2024-01-01 05:00:00\"}"
+      ],
+      "filter": "toHour(at) = 3",
+      "call_settings": {
+        "session_timezone": "Europe/Kyiv"
+      },
+      "filter_settings": {
+        "session_timezone": "UTC"
+      },
+      "expect": {
+        "server": "ft",
+        "library": "ft"
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "datetime-typed-parameter",
+      "place": "datetime-forms",
+      "kind": "where",
+      "quotes": [
+        "typed `{p:DateTime}` parameter"
+      ],
+      "table": "CREATE TABLE t (id UInt32, dt DateTime('UTC')) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"dt\":\"2024-06-01 12:00:00\"}",
+        "{\"id\":2,\"dt\":\"2024-06-01 13:00:00\"}"
+      ],
+      "filter": "dt = {p:DateTime}",
+      "params": {
+        "p": "2024-06-01 12:00:00"
+      },
+      "expect": {
+        "server": "tf",
+        "library": "tf"
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "datetime-canonical-text",
+      "place": "datetime-forms",
+      "kind": "where",
+      "quotes": [
+        "canonical `YYYY-MM-DD hh:mm:ss` text"
+      ],
+      "table": "CREATE TABLE t (id UInt32, dt DateTime('UTC')) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"dt\":\"2024-06-01 12:00:00\"}",
+        "{\"id\":2,\"dt\":\"2024-06-01 13:00:00\"}"
+      ],
+      "filter": "dt = '2024-06-01 12:00:00'",
+      "expect": {
+        "server": "tf",
+        "library": "tf"
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "row-preview-collapsing",
+      "place": "batch-not-row",
+      "kind": "stored",
+      "quotes": [
+        "use the batch preview, even for one row"
+      ],
+      "table": "CREATE TABLE t (k UInt32, sign Int8) ENGINE = CollapsingMergeTree(sign) ORDER BY k",
+      "rows": [
+        "{\"k\":1,\"sign\":7}"
+      ],
+      "call": "row",
+      "rewrite": {
+        "call": "batch"
+      },
+      "expect": {
+        "server": 117,
+        "library": 117,
+        "rewrite_library": 117
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ],
+        [
+          "server",
+          "rewrite_library"
+        ]
+      ]
+    },
+    {
+      "id": "row-preview-replacing-is-deleted",
+      "place": "batch-not-row",
+      "kind": "stored",
+      "quotes": [
+        "use the batch preview, even for one row"
+      ],
+      "table": "CREATE TABLE t (k UInt32, ver UInt32, is_deleted UInt8) ENGINE = ReplacingMergeTree(ver, is_deleted) ORDER BY k",
+      "rows": [
+        "{\"k\":1,\"ver\":1,\"is_deleted\":2}"
+      ],
+      "call": "row",
+      "rewrite": {
+        "call": "batch"
+      },
+      "expect": {
+        "server": 117,
+        "library": 117,
+        "rewrite_library": 117
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ],
+        [
+          "server",
+          "rewrite_library"
+        ]
+      ]
+    },
+    {
+      "id": "removed-row-check",
+      "place": "insert-checks",
+      "kind": "insert",
+      "quotes": [
+        "a row that the table itself would refuse"
+      ],
+      "table": "CREATE TABLE t (id UInt32, v UInt32, CONSTRAINT c CHECK v > 0) ENGINE = MergeTree ORDER BY id",
+      "input": "id UInt32, v UInt32",
+      "rows": [
+        "{\"id\":1,\"v\":1}",
+        "{\"id\":2,\"v\":0}"
+      ],
+      "filter": "id = 1",
+      "expect": {
+        "server": "tf",
+        "server_insert": "passed 1",
+        "library_rows": 469,
+        "library_insert": 469
+      },
+      "same": []
+    },
+    {
+      "id": "removed-row-materialized",
+      "place": "insert-checks",
+      "kind": "insert",
+      "quotes": [
+        "a row that the table itself would refuse"
+      ],
+      "table": "CREATE TABLE t (id UInt32, v UInt32, m UInt32 MATERIALIZED intDiv(1, v)) ENGINE = MergeTree ORDER BY id",
+      "input": "id UInt32, v UInt32",
+      "rows": [
+        "{\"id\":1,\"v\":1}",
+        "{\"id\":2,\"v\":0}"
+      ],
+      "filter": "id = 1",
+      "expect": {
+        "server": "tf",
+        "server_insert": "passed 1",
+        "library_rows": 153,
+        "library_insert": 153
+      },
+      "same": []
+    },
+    {
+      "id": "removed-row-partition-key",
+      "place": "insert-checks",
+      "kind": "insert",
+      "quotes": [
+        "a row that the table itself would refuse"
+      ],
+      "table": "CREATE TABLE t (id UInt32, v UInt32) ENGINE = MergeTree PARTITION BY intDiv(1, v) ORDER BY id",
+      "input": "id UInt32, v UInt32",
+      "rows": [
+        "{\"id\":1,\"v\":1}",
+        "{\"id\":2,\"v\":0}"
+      ],
+      "filter": "id = 1",
+      "expect": {
+        "server": "tf",
+        "server_insert": "passed 1",
+        "library_rows": 153,
+        "library_insert": 153
+      },
+      "same": []
+    },
+    {
+      "id": "removed-row-sorting-key",
+      "place": "insert-checks",
+      "kind": "insert",
+      "quotes": [
+        "a row that the table itself would refuse"
+      ],
+      "table": "CREATE TABLE t (id UInt32, v UInt32) ENGINE = MergeTree ORDER BY intDiv(1, v)",
+      "input": "id UInt32, v UInt32",
+      "rows": [
+        "{\"id\":1,\"v\":1}",
+        "{\"id\":2,\"v\":0}"
+      ],
+      "filter": "id = 1",
+      "expect": {
+        "server": "tf",
+        "server_insert": "passed 1",
+        "library_rows": 153,
+        "library_insert": 153
+      },
+      "same": []
+    },
+    {
+      "id": "removed-row-skip-index",
+      "place": "insert-checks",
+      "kind": "insert",
+      "quotes": [
+        "a row that the table itself would refuse"
+      ],
+      "table": "CREATE TABLE t (id UInt32, v UInt32, INDEX i intDiv(1, v) TYPE minmax GRANULARITY 1) ENGINE = MergeTree ORDER BY id",
+      "input": "id UInt32, v UInt32",
+      "rows": [
+        "{\"id\":1,\"v\":1}",
+        "{\"id\":2,\"v\":0}"
+      ],
+      "filter": "id = 1",
+      "expect": {
+        "server": "tf",
+        "server_insert": "passed 1",
+        "library_rows": 153,
+        "library_insert": 153
+      },
+      "same": []
+    },
+    {
+      "id": "removed-row-table-ttl",
+      "place": "insert-checks",
+      "kind": "insert",
+      "quotes": [
+        "a row that the table itself would refuse"
+      ],
+      "table": "CREATE TABLE t (id UInt32, v UInt32, d DateTime) ENGINE = MergeTree ORDER BY id TTL d + toIntervalDay(intDiv(10, v))",
+      "input": "id UInt32, v UInt32, d DateTime",
+      "rows": [
+        "{\"id\":1,\"v\":1,\"d\":\"2030-01-01 00:00:00\"}",
+        "{\"id\":2,\"v\":0,\"d\":\"2030-01-01 00:00:00\"}"
+      ],
+      "filter": "id = 1",
+      "expect": {
+        "server": "tf",
+        "server_insert": "passed 1",
+        "library_rows": 153,
+        "library_insert": 153
+      },
+      "same": []
+    },
+    {
+      "id": "removed-row-sign",
+      "place": "insert-checks",
+      "kind": "insert",
+      "quotes": [
+        "a row that the table itself would refuse"
+      ],
+      "table": "CREATE TABLE t (id UInt32, s Int8) ENGINE = CollapsingMergeTree(s) ORDER BY id",
+      "input": "id UInt32, s Int8",
+      "rows": [
+        "{\"id\":1,\"s\":1}",
+        "{\"id\":2,\"s\":7}"
+      ],
+      "filter": "id = 1",
+      "expect": {
+        "server": "tf",
+        "server_insert": "passed 1",
+        "library_rows": 117,
+        "library_insert": 117
+      },
+      "same": []
+    },
+    {
+      "id": "removed-row-is-deleted",
+      "place": "insert-checks",
+      "kind": "insert",
+      "quotes": [
+        "a row that the table itself would refuse"
+      ],
+      "table": "CREATE TABLE t (id UInt32, v UInt32, d UInt8) ENGINE = ReplacingMergeTree(v, d) ORDER BY id",
+      "input": "id UInt32, v UInt32, d UInt8",
+      "rows": [
+        "{\"id\":1,\"v\":1,\"d\":0}",
+        "{\"id\":2,\"v\":1,\"d\":2}"
+      ],
+      "filter": "id = 1",
+      "expect": {
+        "server": "tf",
+        "server_insert": "passed 1",
+        "library_rows": 117,
+        "library_insert": 117
+      },
+      "same": []
+    },
+    {
+      "id": "removed-row-partitions",
+      "place": "insert-checks",
+      "kind": "insert",
+      "quotes": [
+        "a row that the table itself would refuse"
+      ],
+      "table": "CREATE TABLE t (id UInt32, v UInt32) ENGINE = MergeTree PARTITION BY v ORDER BY id",
+      "input": "id UInt32, v UInt32",
+      "rows": [
+        "{\"id\":1,\"v\":1}",
+        "{\"id\":2,\"v\":0}"
+      ],
+      "filter": "id = 1",
+      "server_settings": {
+        "max_partitions_per_insert_block": "1"
+      },
+      "call_settings": {
+        "max_partitions_per_insert_block": "1"
+      },
+      "expect": {
+        "server": "tf",
+        "server_insert": "passed 1",
+        "library_rows": 252,
+        "library_insert": 252
+      },
+      "same": []
+    },
+    {
+      "id": "clock-all-rows-supply",
+      "place": "clock",
+      "kind": "clock",
+      "quotes": [
+        "at least one row omits a Volatile DEFAULT column"
+      ],
+      "table": "CREATE TABLE t (id UInt32, d DateTime DEFAULT now(), m DateTime MATERIALIZED now()) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"d\":\"2024-01-01 00:00:00\"}"
+      ],
+      "expect": {
+        "server_stores_this_year": "1",
+        "library_years": "real"
+      },
+      "same": []
+    },
+    {
+      "id": "clock-one-row-omits",
+      "place": "clock",
+      "kind": "clock",
+      "quotes": [
+        "at least one row omits a Volatile DEFAULT column"
+      ],
+      "table": "CREATE TABLE t (id UInt32, d DateTime DEFAULT now(), m DateTime MATERIALIZED now()) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1}"
+      ],
+      "expect": {
+        "server_stores_this_year": "1",
+        "library_years": "real"
+      },
+      "same": []
+    },
+    {
+      "id": "drawn-value-supplied",
+      "place": "drawn-value",
+      "kind": "insert",
+      "quotes": [
+        "supply the column's value in the body"
+      ],
+      "table": "CREATE TABLE t (id UInt32, ts DateTime DEFAULT now()) ENGINE = MergeTree ORDER BY id",
+      "input": "id UInt32, ts DateTime",
+      "rows": [
+        "{\"id\":1,\"ts\":\"2024-01-01 00:00:00\"}",
+        "{\"id\":2,\"ts\":\"1990-01-01 00:00:00\"}"
+      ],
+      "filter": "ts > '2000-01-01 00:00:00'",
+      "expect": {
+        "server": "tf",
+        "server_insert": "passed 1",
+        "library_rows": "tf",
+        "library_insert": "passed 1"
+      },
+      "same": [
+        [
+          "server",
+          "library_rows"
+        ],
+        [
+          "server_insert",
+          "library_insert"
+        ]
+      ]
+    },
+    {
+      "id": "drawn-value-omitted",
+      "place": "drawn-value",
+      "kind": "insert",
+      "quotes": [
+        "answers those rows `d`"
+      ],
+      "table": "CREATE TABLE t (id UInt32, ts DateTime DEFAULT now()) ENGINE = MergeTree ORDER BY id",
+      "input": "id UInt32",
+      "rows": [
+        "{\"id\":1}"
+      ],
+      "filter": "ts > '2000-01-01 00:00:00'",
+      "server_reads_table": true,
+      "expect": {
+        "server": "t",
+        "server_insert": "passed 1",
+        "library_rows": "d",
+        "library_insert": "passed 1"
+      },
+      "same": []
+    },
+    {
+      "id": "drawn-value-under-input",
+      "place": "drawn-value",
+      "kind": "insert",
+      "quotes": [
+        "that `WHERE` reads the type's default"
+      ],
+      "table": "CREATE TABLE t (id UInt32, ts DateTime DEFAULT now()) ENGINE = MergeTree ORDER BY id",
+      "input": "id UInt32, ts DateTime",
+      "rows": [
+        "{\"id\":1}"
+      ],
+      "filter": "ts > '2000-01-01 00:00:00'",
+      "expect": {
+        "server": "f",
+        "server_insert": "passed 0",
+        "library_rows": "d",
+        "library_insert": "passed 1"
+      },
+      "same": []
+    },
+    {
+      "id": "drawn-value-materialized-now",
+      "place": "drawn-value",
+      "kind": "reinserted",
+      "quotes": [
+        "so a stored row can fail the filter"
+      ],
+      "table": "CREATE TABLE t (id UInt32, m DateTime MATERIALIZED now()) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1}",
+        "{\"id\":2}"
+      ],
+      "filter": "toUnixTimestamp(m) <= {soon}",
+      "expect": {
+        "library_rows": "dd",
+        "library_insert": "passed 2",
+        "output_columns": [
+          "id"
+        ],
+        "server_stored_and_kept": "2\t0"
+      }
+    },
+    {
+      "id": "drawn-value-materialized-now64",
+      "place": "drawn-value",
+      "kind": "reinserted",
+      "quotes": [
+        "so a stored row can fail the filter"
+      ],
+      "table": "CREATE TABLE t (id UInt32, m DateTime64(3) MATERIALIZED now64()) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1}",
+        "{\"id\":2}"
+      ],
+      "filter": "toUnixTimestamp(m) <= {soon}",
+      "expect": {
+        "library_rows": "dd",
+        "library_insert": "passed 2",
+        "output_columns": [
+          "id"
+        ],
+        "server_stored_and_kept": "2\t0"
+      }
+    },
+    {
+      "id": "drawn-value-default-now-in-output",
+      "place": "drawn-value",
+      "kind": "reinserted",
+      "quotes": [
+        "Its value is not in the output"
+      ],
+      "table": "CREATE TABLE t (id UInt32, m DateTime DEFAULT now()) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1}",
+        "{\"id\":2}"
+      ],
+      "filter": "toUnixTimestamp(m) <= {soon}",
+      "expect": {
+        "library_rows": "dd",
+        "library_insert": "passed 2",
+        "output_columns": [
+          "id",
+          "m"
+        ],
+        "server_stored_and_kept": "2\t2"
+      }
+    },
+    {
+      "id": "nested-sizes-batch",
+      "place": "nested-sizes",
+      "kind": "stored",
+      "quotes": [
+        "preview such bodies with `chs_preview_batch`"
+      ],
+      "table": "CREATE TABLE t (id UInt32, n Nested(a UInt8, b UInt8)) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"n.a\":[1,2],\"n.b\":[1]}"
+      ],
+      "call": "insert",
+      "rewrite": {
+        "call": "batch"
+      },
+      "expect": {
+        "server": 190,
+        "library": "accepted",
+        "rewrite_library": 190
+      },
+      "same": [
+        [
+          "server",
+          "rewrite_library"
+        ]
+      ]
+    },
+    {
+      "id": "empty-body",
+      "place": "empty-body",
+      "kind": "insert",
+      "quotes": [
+        "a body with no rows"
+      ],
+      "rows": [],
+      "expect_on": {
+        "26.3": {
+          "server": 53,
+          "server_insert": 53
+        }
+      },
+      "table": "CREATE TABLE t (id UInt32, f Float32) ENGINE = MergeTree ORDER BY id",
+      "input": "id UInt32, f Float32",
+      "filter": "f = {p:String}",
+      "params": {
+        "p": "abc"
+      },
+      "expect": {
+        "server": 72,
+        "server_insert": 72,
+        "library_rows": "",
+        "library_insert": "passed 0"
+      },
+      "same": []
+    },
+    {
+      "id": "one-row-checks-the-filter",
+      "place": "empty-body",
+      "kind": "insert",
+      "quotes": [
+        "preview at least one row"
+      ],
+      "rows": [
+        "{\"id\":1,\"f\":1}"
+      ],
+      "expect_on": {
+        "26.3": {
+          "server": 53,
+          "server_insert": 53,
+          "library_rows": "e53",
+          "library_insert": 53
+        }
+      },
+      "table": "CREATE TABLE t (id UInt32, f Float32) ENGINE = MergeTree ORDER BY id",
+      "input": "id UInt32, f Float32",
+      "filter": "f = {p:String}",
+      "params": {
+        "p": "abc"
+      },
+      "expect": {
+        "server": 72,
+        "server_insert": 72,
+        "library_rows": "e72",
+        "library_insert": 72
+      },
+      "same": [
+        [
+          "server_insert",
+          "library_insert"
+        ]
+      ]
+    },
+    {
+      "id": "cut-rows-inf",
+      "place": "cut-rows",
+      "kind": "second-preview",
+      "quotes": [
+        "export the kept rows from the filtered call as `Native`"
+      ],
+      "table": "CREATE TABLE t (g UInt32, v Float64) ENGINE = SummingMergeTree PARTITION BY g ORDER BY g",
+      "input": "g UInt32, v Float64",
+      "rows": [
+        "{\"g\":3,\"v\":\"inf\"}",
+        "{\"g\":3,\"v\":2.5}",
+        "{\"g\":4,\"v\":9}"
+      ],
+      "filter": "g = 3",
+      "expect": {
+        "server": [
+          [
+            3,
+            "inf"
+          ]
+        ],
+        "server_partitions": 1,
+        "first": [
+          [
+            3,
+            "inf"
+          ],
+          [
+            4,
+            9
+          ]
+        ],
+        "second": [
+          [
+            3,
+            "inf"
+          ]
+        ],
+        "second_partitions": 1
+      },
+      "same": [
+        [
+          "server",
+          "second"
+        ],
+        [
+          "server_partitions",
+          "second_partitions"
+        ]
+      ]
+    },
+    {
+      "id": "cut-rows-inf-as-json",
+      "place": "cut-rows",
+      "kind": "second-preview",
+      "quotes": [
+        "Do not use `JSONCompactEachRow` for this"
+      ],
+      "table": "CREATE TABLE t (g UInt32, v Float64) ENGINE = SummingMergeTree PARTITION BY g ORDER BY g",
+      "input": "g UInt32, v Float64",
+      "rows": [
+        "{\"g\":3,\"v\":\"inf\"}",
+        "{\"g\":3,\"v\":2.5}",
+        "{\"g\":4,\"v\":9}"
+      ],
+      "filter": "g = 3",
+      "export": "JSONCompactEachRow",
+      "expect": {
+        "server": [
+          [
+            3,
+            "inf"
+          ]
+        ],
+        "server_partitions": 1,
+        "first": [
+          [
+            3,
+            "inf"
+          ],
+          [
+            4,
+            9
+          ]
+        ],
+        "second": [
+          [
+            3,
+            2.5
+          ]
+        ],
+        "second_partitions": 1
+      },
+      "same": []
+    },
+    {
+      "id": "cut-rows-nan",
+      "place": "cut-rows",
+      "kind": "second-preview",
+      "quotes": [
+        "export the kept rows from the filtered call as `Native`"
+      ],
+      "table": "CREATE TABLE t (g UInt32, v Float32) ENGINE = SummingMergeTree PARTITION BY g ORDER BY g",
+      "input": "g UInt32, v Float32",
+      "rows": [
+        "{\"g\":3,\"v\":\"nan\"}",
+        "{\"g\":3,\"v\":2.5}",
+        "{\"g\":4,\"v\":9}"
+      ],
+      "filter": "g = 3",
+      "expect": {
+        "server": [
+          [
+            3,
+            "nan"
+          ]
+        ],
+        "server_partitions": 1,
+        "first": [
+          [
+            3,
+            "nan"
+          ],
+          [
+            4,
+            9
+          ]
+        ],
+        "second": [
+          [
+            3,
+            "nan"
+          ]
+        ],
+        "second_partitions": 1
+      },
+      "same": [
+        [
+          "server",
+          "second"
+        ],
+        [
+          "server_partitions",
+          "second_partitions"
+        ]
+      ]
+    },
+    {
+      "id": "cut-rows-nan-as-json",
+      "place": "cut-rows",
+      "kind": "second-preview",
+      "quotes": [
+        "Do not use `JSONCompactEachRow` for this"
+      ],
+      "table": "CREATE TABLE t (g UInt32, v Float32) ENGINE = SummingMergeTree PARTITION BY g ORDER BY g",
+      "input": "g UInt32, v Float32",
+      "rows": [
+        "{\"g\":3,\"v\":\"nan\"}",
+        "{\"g\":3,\"v\":2.5}",
+        "{\"g\":4,\"v\":9}"
+      ],
+      "filter": "g = 3",
+      "export": "JSONCompactEachRow",
+      "expect": {
+        "server": [
+          [
+            3,
+            "nan"
+          ]
+        ],
+        "server_partitions": 1,
+        "first": [
+          [
+            3,
+            "nan"
+          ],
+          [
+            4,
+            9
+          ]
+        ],
+        "second": [
+          [
+            3,
+            2.5
+          ]
+        ],
+        "second_partitions": 1
+      },
+      "same": []
+    },
+    {
+      "id": "cut-rows-minus-inf-nullable",
+      "place": "cut-rows",
+      "kind": "second-preview",
+      "quotes": [
+        "export the kept rows from the filtered call as `Native`"
+      ],
+      "table": "CREATE TABLE t (g UInt32, v Nullable(Float32)) ENGINE = ReplacingMergeTree ORDER BY g",
+      "input": "g UInt32, v Nullable(Float32)",
+      "rows": [
+        "{\"g\":3,\"v\":\"-inf\"}",
+        "{\"g\":4,\"v\":9}"
+      ],
+      "filter": "g = 3",
+      "expect": {
+        "server": [
+          [
+            3,
+            "-inf"
+          ]
+        ],
+        "server_partitions": 1,
+        "first": [
+          [
+            3,
+            "-inf"
+          ],
+          [
+            4,
+            9
+          ]
+        ],
+        "second": [
+          [
+            3,
+            "-inf"
+          ]
+        ],
+        "second_partitions": null
+      },
+      "same": [
+        [
+          "server",
+          "second"
+        ]
+      ]
+    },
+    {
+      "id": "cut-rows-same-settings",
+      "place": "cut-rows",
+      "kind": "second-preview",
+      "quotes": [
+        "with the same call settings and no filter"
+      ],
+      "table": "CREATE TABLE t (g UInt32, v UInt32) ENGINE = SummingMergeTree PARTITION BY g ORDER BY g",
+      "input": "g UInt32, v UInt32",
+      "rows": [
+        "{\"g\":3,\"v\":5}",
+        "{\"g\":3,\"v\":6}",
+        "{\"g\":4,\"v\":80}"
+      ],
+      "filter": "g = 3",
+      "settings": {
+        "optimize_on_insert": "0"
+      },
+      "expect": {
+        "server": [
+          [
+            3,
+            5
+          ],
+          [
+            3,
+            6
+          ]
+        ],
+        "server_partitions": 1,
+        "first": [
+          [
+            3,
+            5
+          ],
+          [
+            3,
+            6
+          ],
+          [
+            4,
+            80
+          ]
+        ],
+        "second": [
+          [
+            3,
+            5
+          ],
+          [
+            3,
+            6
+          ]
+        ],
+        "second_partitions": 1
+      },
+      "same": [
+        [
+          "server",
+          "second"
+        ],
+        [
+          "server_partitions",
+          "second_partitions"
+        ]
+      ]
+    },
+    {
+      "id": "lambda-nested-position",
+      "place": "lambda",
+      "kind": "where",
+      "quotes": [
+        "arrayExists(x -> x.1 = 1, n)"
+      ],
+      "table": "CREATE TABLE t (id UInt32, n Nested(a UInt8)) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"n\":[{\"a\":1}]}",
+        "{\"id\":2,\"n\":[{\"a\":2}]}"
+      ],
+      "filter": "arrayExists(x -> x.a = 1, n)",
+      "rewrite": "arrayExists(x -> x.1 = 1, n)",
+      "create_settings": {
+        "flatten_nested": "0"
+      },
+      "expect": {
+        "server": "tf",
+        "library": "refused 47",
+        "rewrite_server": "tf",
+        "rewrite_library": "tf"
+      },
+      "same": [
+        [
+          "server",
+          "rewrite_server"
+        ],
+        [
+          "server",
+          "rewrite_library"
+        ]
+      ]
+    },
+    {
+      "id": "lambda-nested-tupleelement",
+      "place": "lambda",
+      "kind": "where",
+      "quotes": [
+        "arrayExists(x -> tupleElement(x, 'a') = 1, n)"
+      ],
+      "table": "CREATE TABLE t (id UInt32, n Nested(a UInt8)) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"n\":[{\"a\":1}]}",
+        "{\"id\":2,\"n\":[{\"a\":2}]}"
+      ],
+      "filter": "arrayExists(x -> x.a = 1, n)",
+      "rewrite": "arrayExists(x -> tupleElement(x, 'a') = 1, n)",
+      "create_settings": {
+        "flatten_nested": "0"
+      },
+      "expect": {
+        "server": "tf",
+        "library": "refused 47",
+        "rewrite_server": "tf",
+        "rewrite_library": "tf"
+      },
+      "same": [
+        [
+          "server",
+          "rewrite_server"
+        ],
+        [
+          "server",
+          "rewrite_library"
+        ]
+      ]
+    },
+    {
+      "id": "lambda-array-of-tuple",
+      "place": "lambda",
+      "kind": "where",
+      "quotes": [
+        "arrayExists(x -> x.1 = 1, n)"
+      ],
+      "table": "CREATE TABLE t (id UInt32, n Array(Tuple(a UInt8))) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"n\":[{\"a\":1}]}",
+        "{\"id\":2,\"n\":[{\"a\":2}]}"
+      ],
+      "filter": "arrayExists(x -> x.a = 1, n)",
+      "rewrite": "arrayExists(x -> x.1 = 1, n)",
+      "expect": {
+        "server": "tf",
+        "library": "refused 47",
+        "rewrite_server": "tf",
+        "rewrite_library": "tf"
+      },
+      "same": [
+        [
+          "server",
+          "rewrite_server"
+        ],
+        [
+          "server",
+          "rewrite_library"
+        ]
+      ]
+    },
+    {
+      "id": "lambda-map-value",
+      "place": "lambda",
+      "kind": "where",
+      "quotes": [
+        "tupleElement"
+      ],
+      "table": "CREATE TABLE t (id UInt32, m Map(String, Tuple(a UInt8))) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"m\":{\"k\":{\"a\":1}}}",
+        "{\"id\":2,\"m\":{\"k\":{\"a\":2}}}"
+      ],
+      "filter": "mapExists((k, v) -> v.a = 1, m)",
+      "rewrite": "mapExists((k, v) -> tupleElement(v, 'a') = 1, m)",
+      "expect": {
+        "server": "tf",
+        "library": "refused 47",
+        "rewrite_server": "tf",
+        "rewrite_library": "tf"
+      },
+      "same": [
+        [
+          "server",
+          "rewrite_server"
+        ],
+        [
+          "server",
+          "rewrite_library"
+        ]
+      ]
+    },
+    {
+      "id": "nested-first",
+      "place": "nested-unflattened",
+      "kind": "where",
+      "quotes": [
+        "`n.a[1] = 1` is answered too",
+        "it reads only the first element"
+      ],
+      "table": "CREATE TABLE t (id UInt32, n Nested(a UInt8)) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"n\":[{\"a\":1}]}",
+        "{\"id\":2,\"n\":[{\"a\":2},{\"a\":1}]}",
+        "{\"id\":3,\"n\":[]}"
+      ],
+      "filter": "n.a[1] = 1",
+      "create_settings": {
+        "flatten_nested": "0"
+      },
+      "expect": {
+        "server": "tff",
+        "library": "tff"
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "nested-length",
+      "place": "lambda",
+      "kind": "where",
+      "quotes": [
+        "`length(n) = 1`"
+      ],
+      "table": "CREATE TABLE t (id UInt32, n Nested(a UInt8)) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"n\":[{\"a\":1}]}",
+        "{\"id\":2,\"n\":[{\"a\":2},{\"a\":1}]}",
+        "{\"id\":3,\"n\":[]}"
+      ],
+      "filter": "length(n) = 1",
+      "create_settings": {
+        "flatten_nested": "0"
+      },
+      "expect": {
+        "server": "tff",
+        "library": "tff"
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "nested-index-on-the-lambda-paragraph",
+      "place": "lambda",
+      "kind": "where",
+      "quotes": [
+        "`n[1].a = 1`"
+      ],
+      "table": "CREATE TABLE t (id UInt32, n Nested(a UInt8)) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"n\":[{\"a\":1}]}",
+        "{\"id\":2,\"n\":[{\"a\":2},{\"a\":1}]}",
+        "{\"id\":3,\"n\":[]}"
+      ],
+      "filter": "n[1].a = 1",
+      "create_settings": {
+        "flatten_nested": "0"
+      },
+      "expect": {
+        "server": "tff",
+        "library": "tff"
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "nested-first-empty",
+      "place": "nested-unflattened",
+      "kind": "where",
+      "quotes": [
+        "on a row with no element it reads the type's default"
+      ],
+      "table": "CREATE TABLE t (id UInt32, n Nested(a UInt8)) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"n\":[{\"a\":1}]}",
+        "{\"id\":2,\"n\":[{\"a\":2},{\"a\":1}]}",
+        "{\"id\":3,\"n\":[]}"
+      ],
+      "filter": "n.a[1] = 0",
+      "create_settings": {
+        "flatten_nested": "0"
+      },
+      "expect": {
+        "server": "fft",
+        "library": "fft"
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "nested-lambda-position",
+      "place": "nested-unflattened",
+      "kind": "where",
+      "quotes": [
+        "use the same two forms",
+        "`arrayExists(x -> x.1 = 1, n)`"
+      ],
+      "table": "CREATE TABLE t (id UInt32, n Nested(a UInt8)) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"n\":[{\"a\":1}]}",
+        "{\"id\":2,\"n\":[{\"a\":2},{\"a\":1}]}",
+        "{\"id\":3,\"n\":[]}"
+      ],
+      "filter": "arrayExists(x -> x.a = 1, n)",
+      "rewrite": "arrayExists(x -> x.1 = 1, n)",
+      "create_settings": {
+        "flatten_nested": "0"
+      },
+      "expect": {
+        "server": "ttf",
+        "library": "refused 47",
+        "rewrite_server": "ttf",
+        "rewrite_library": "ttf"
+      },
+      "same": [
+        [
+          "server",
+          "rewrite_server"
+        ],
+        [
+          "server",
+          "rewrite_library"
+        ]
+      ]
+    },
+    {
+      "id": "nested-lambda-tupleelement",
+      "place": "nested-unflattened",
+      "kind": "where",
+      "quotes": [
+        "`arrayExists(x -> tupleElement(x, 'a') = 1, n)`"
+      ],
+      "table": "CREATE TABLE t (id UInt32, n Nested(a UInt8)) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"n\":[{\"a\":1}]}",
+        "{\"id\":2,\"n\":[{\"a\":2},{\"a\":1}]}",
+        "{\"id\":3,\"n\":[]}"
+      ],
+      "filter": "arrayExists(x -> x.a = 1, n)",
+      "rewrite": "arrayExists(x -> tupleElement(x, 'a') = 1, n)",
+      "create_settings": {
+        "flatten_nested": "0"
+      },
+      "expect": {
+        "server": "ttf",
+        "library": "refused 47",
+        "rewrite_server": "ttf",
+        "rewrite_library": "ttf"
+      },
+      "same": [
+        [
+          "server",
+          "rewrite_server"
+        ],
+        [
+          "server",
+          "rewrite_library"
+        ]
+      ]
+    },
+    {
+      "id": "nested-position-negative",
+      "place": "nested-unflattened",
+      "kind": "where",
+      "quotes": [
+        "use the same two forms"
+      ],
+      "table": "CREATE TABLE t (id UInt32, n Nested(a UInt64)) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"n\":[{\"a\":\"18446744073709551615\"}]}",
+        "{\"id\":2,\"n\":[{\"a\":\"1\"}]}"
+      ],
+      "filter": "arrayExists(x -> x.a = -1, n)",
+      "rewrite": "arrayExists(x -> x.1 = -1, n)",
+      "create_settings": {
+        "flatten_nested": "0"
+      },
+      "expect": {
+        "server": "ff",
+        "library": "refused 47",
+        "rewrite_server": "ff",
+        "rewrite_library": "ff"
+      },
+      "same": [
+        [
+          "server",
+          "rewrite_server"
+        ],
+        [
+          "server",
+          "rewrite_library"
+        ]
+      ]
+    },
+    {
+      "id": "nested-tupleelement-negative",
+      "place": "nested-unflattened",
+      "kind": "where",
+      "quotes": [
+        "use the same two forms"
+      ],
+      "table": "CREATE TABLE t (id UInt32, n Nested(a UInt64)) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"n\":[{\"a\":\"18446744073709551615\"}]}",
+        "{\"id\":2,\"n\":[{\"a\":\"1\"}]}"
+      ],
+      "filter": "arrayExists(x -> x.a = -1, n)",
+      "rewrite": "arrayExists(x -> tupleElement(x, 'a') = -1, n)",
+      "create_settings": {
+        "flatten_nested": "0"
+      },
+      "expect": {
+        "server": "ff",
+        "library": "refused 47",
+        "rewrite_server": "ff",
+        "rewrite_library": "ff"
+      },
+      "same": [
+        [
+          "server",
+          "rewrite_server"
+        ],
+        [
+          "server",
+          "rewrite_library"
+        ]
+      ]
+    },
+    {
+      "id": "nested-position-null",
+      "place": "nested-unflattened",
+      "kind": "where",
+      "quotes": [
+        "use the same two forms"
+      ],
+      "table": "CREATE TABLE t (id UInt32, n Nested(a Nullable(UInt8))) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"n\":[{\"a\":null}]}",
+        "{\"id\":2,\"n\":[{\"a\":1}]}"
+      ],
+      "filter": "arrayExists(x -> x.a = NULL, n)",
+      "rewrite": "arrayExists(x -> x.1 = NULL, n)",
+      "create_settings": {
+        "flatten_nested": "0"
+      },
+      "expect": {
+        "server": "ff",
+        "library": "refused 47",
+        "rewrite_server": "ff",
+        "rewrite_library": "ff"
+      },
+      "same": [
+        [
+          "server",
+          "rewrite_server"
+        ],
+        [
+          "server",
+          "rewrite_library"
+        ]
+      ]
+    },
+    {
+      "id": "nested-tupleelement-null",
+      "place": "nested-unflattened",
+      "kind": "where",
+      "quotes": [
+        "use the same two forms"
+      ],
+      "table": "CREATE TABLE t (id UInt32, n Nested(a Nullable(UInt8))) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"n\":[{\"a\":null}]}",
+        "{\"id\":2,\"n\":[{\"a\":1}]}"
+      ],
+      "filter": "arrayExists(x -> x.a = NULL, n)",
+      "rewrite": "arrayExists(x -> tupleElement(x, 'a') = NULL, n)",
+      "create_settings": {
+        "flatten_nested": "0"
+      },
+      "expect": {
+        "server": "ff",
+        "library": "refused 47",
+        "rewrite_server": "ff",
+        "rewrite_library": "ff"
+      },
+      "same": [
+        [
+          "server",
+          "rewrite_server"
+        ],
+        [
+          "server",
+          "rewrite_library"
+        ]
+      ]
+    },
+    {
+      "id": "nested-position-decimal",
+      "place": "nested-unflattened",
+      "kind": "where",
+      "quotes": [
+        "use the same two forms"
+      ],
+      "table": "CREATE TABLE t (id UInt32, n Nested(a Decimal(9, 2))) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"n\":[{\"a\":\"1.23\"}]}",
+        "{\"id\":2,\"n\":[{\"a\":\"2\"}]}"
+      ],
+      "filter": "arrayExists(x -> x.a = 1.23, n)",
+      "rewrite": "arrayExists(x -> x.1 = 1.23, n)",
+      "create_settings": {
+        "flatten_nested": "0"
+      },
+      "expect": {
+        "server": "tf",
+        "library": "refused 47",
+        "rewrite_server": "tf",
+        "rewrite_library": "tf"
+      },
+      "same": [
+        [
+          "server",
+          "rewrite_server"
+        ],
+        [
+          "server",
+          "rewrite_library"
+        ]
+      ]
+    },
+    {
+      "id": "nested-tupleelement-decimal",
+      "place": "nested-unflattened",
+      "kind": "where",
+      "quotes": [
+        "use the same two forms"
+      ],
+      "table": "CREATE TABLE t (id UInt32, n Nested(a Decimal(9, 2))) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"n\":[{\"a\":\"1.23\"}]}",
+        "{\"id\":2,\"n\":[{\"a\":\"2\"}]}"
+      ],
+      "filter": "arrayExists(x -> x.a = 1.23, n)",
+      "rewrite": "arrayExists(x -> tupleElement(x, 'a') = 1.23, n)",
+      "create_settings": {
+        "flatten_nested": "0"
+      },
+      "expect": {
+        "server": "tf",
+        "library": "refused 47",
+        "rewrite_server": "tf",
+        "rewrite_library": "tf"
+      },
+      "same": [
+        [
+          "server",
+          "rewrite_server"
+        ],
+        [
+          "server",
+          "rewrite_library"
+        ]
+      ]
+    },
+    {
+      "id": "nested-lambda",
+      "place": "nested-unflattened",
+      "kind": "where",
+      "quotes": [
+        "arrayExists(x -> x.a = 1, n)"
+      ],
+      "table": "CREATE TABLE t (id UInt32, n Nested(a UInt8)) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"n\":[{\"a\":1}]}",
+        "{\"id\":2,\"n\":[{\"a\":2},{\"a\":1}]}",
+        "{\"id\":3,\"n\":[]}"
+      ],
+      "filter": "arrayExists(x -> x.a = 1, n)",
+      "create_settings": {
+        "flatten_nested": "0"
+      },
+      "expect": {
+        "server": "ttf",
+        "library": "refused 47"
+      },
+      "same": []
+    },
+    {
+      "id": "qualified-column",
+      "place": "table-name",
+      "kind": "where",
+      "quotes": [
+        "write the bare column name"
+      ],
+      "table": "CREATE TABLE t (w String) ENGINE = MergeTree ORDER BY w",
+      "rows": [
+        "{\"w\":\"p\"}",
+        "{\"w\":\"q\"}"
+      ],
+      "filter": "t.w = 'p'",
+      "rewrite": "w = 'p'",
+      "expect": {
+        "server": "tf",
+        "library": "refused 47",
+        "rewrite_server": "tf",
+        "rewrite_library": "tf"
+      },
+      "same": [
+        [
+          "server",
+          "rewrite_server"
+        ],
+        [
+          "server",
+          "rewrite_library"
+        ]
+      ]
+    },
+    {
+      "id": "matcher-tuple-star",
+      "place": "matcher",
+      "kind": "where",
+      "quotes": [
+        "`toString(tu.*) = w`",
+        "toString(tupleElement(tu, 'b')) = w"
+      ],
+      "table": "CREATE TABLE t (id UInt32, tu Tuple(b String), w String) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"tu\":{\"b\":\"p\"},\"w\":\"p\"}",
+        "{\"id\":2,\"tu\":{\"b\":\"x\"},\"w\":\"q\"}"
+      ],
+      "filter": "toString(tu.*) = w",
+      "rewrite": "toString(tupleElement(tu, 'b')) = w",
+      "expect": {
+        "server": "tf",
+        "library": "refused 47",
+        "rewrite_server": "tf",
+        "rewrite_library": "tf"
+      },
+      "same": [
+        [
+          "server",
+          "rewrite_server"
+        ],
+        [
+          "server",
+          "rewrite_library"
+        ]
+      ]
+    },
+    {
+      "id": "matcher-tuple-columns",
+      "place": "matcher",
+      "kind": "where",
+      "quotes": [
+        "`toString(tu.COLUMNS('b')) = w`",
+        "toString(tupleElement(tu, 'b')) = w"
+      ],
+      "table": "CREATE TABLE t (id UInt32, tu Tuple(b String), w String) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"tu\":{\"b\":\"p\"},\"w\":\"p\"}",
+        "{\"id\":2,\"tu\":{\"b\":\"x\"},\"w\":\"q\"}"
+      ],
+      "filter": "toString(tu.COLUMNS('b')) = w",
+      "rewrite": "toString(tupleElement(tu, 'b')) = w",
+      "expect": {
+        "server": "tf",
+        "library": "refused 47",
+        "rewrite_server": "tf",
+        "rewrite_library": "tf"
+      },
+      "same": [
+        [
+          "server",
+          "rewrite_server"
+        ],
+        [
+          "server",
+          "rewrite_library"
+        ]
+      ]
+    },
+    {
+      "id": "matcher-tuple-two-elements",
+      "place": "matcher",
+      "kind": "where",
+      "quotes": [
+        "`concat(tu.*) = w`",
+        "concat(tupleElement(tu, 'b'), tupleElement(tu, 'c')) = w"
+      ],
+      "table": "CREATE TABLE t (id UInt32, tu Tuple(b String, c String), w String) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"tu\":{\"b\":\"p\",\"c\":\"1\"},\"w\":\"p1\"}",
+        "{\"id\":2,\"tu\":{\"b\":\"x\",\"c\":\"2\"},\"w\":\"q\"}"
+      ],
+      "filter": "concat(tu.*) = w",
+      "rewrite": "concat(tupleElement(tu, 'b'), tupleElement(tu, 'c')) = w",
+      "expect": {
+        "server": "tf",
+        "library": "refused 47",
+        "rewrite_server": "tf",
+        "rewrite_library": "tf"
+      },
+      "same": [
+        [
+          "server",
+          "rewrite_server"
+        ],
+        [
+          "server",
+          "rewrite_library"
+        ]
+      ]
+    },
+    {
+      "id": "matcher-parenthesized",
+      "place": "matcher",
+      "kind": "where",
+      "quotes": [
+        "`toString((tu).*) = 'p'`"
+      ],
+      "table": "CREATE TABLE t (tu Tuple(b String)) ENGINE = MergeTree ORDER BY tu",
+      "rows": [
+        "{\"tu\":{\"b\":\"p\"}}",
+        "{\"tu\":{\"b\":\"q\"}}"
+      ],
+      "filter": "toString((tu).*) = 'p'",
+      "expect": {
+        "server": "ff",
+        "library": "refused 47"
+      },
+      "same": []
+    },
+    {
+      "id": "matcher-parenthesized-bare-pair",
+      "place": "matcher",
+      "kind": "where",
+      "quotes": [
+        "`toString(tu.*) = 'p'`"
+      ],
+      "table": "CREATE TABLE t (tu Tuple(b String)) ENGINE = MergeTree ORDER BY tu",
+      "rows": [
+        "{\"tu\":{\"b\":\"p\"}}",
+        "{\"tu\":{\"b\":\"q\"}}"
+      ],
+      "filter": "toString(tu.*) = 'p'",
+      "rewrite": "toString(tupleElement(tu, 'b')) = 'p'",
+      "expect": {
+        "server": "tf",
+        "library": "refused 47",
+        "rewrite_server": "tf",
+        "rewrite_library": "tf"
+      },
+      "same": [
+        [
+          "server",
+          "rewrite_server"
+        ],
+        [
+          "server",
+          "rewrite_library"
+        ]
+      ]
+    },
+    {
+      "id": "matcher-parenthesized-columns",
+      "place": "matcher",
+      "kind": "where",
+      "quotes": [
+        "`toString((tu).COLUMNS('b')) = 'p'`"
+      ],
+      "table": "CREATE TABLE t (tu Tuple(b String)) ENGINE = MergeTree ORDER BY tu",
+      "rows": [
+        "{\"tu\":{\"b\":\"p\"}}",
+        "{\"tu\":{\"b\":\"q\"}}"
+      ],
+      "filter": "toString((tu).COLUMNS('b')) = 'p'",
+      "expect": {
+        "server": 42,
+        "library": "refused 47"
+      },
+      "same": []
+    },
+    {
+      "id": "matcher-built-one-column",
+      "place": "matcher",
+      "kind": "where",
+      "quotes": [
+        "`toString(tuple('p').*) = w`"
+      ],
+      "table": "CREATE TABLE t (w String) ENGINE = MergeTree ORDER BY w",
+      "rows": [
+        "{\"w\":\"p\"}",
+        "{\"w\":\"q\"}"
+      ],
+      "filter": "toString(tuple('p').*) = w",
+      "expect": {
+        "server": "tt",
+        "library": "refused 47"
+      },
+      "same": []
+    },
+    {
+      "id": "matcher-built-two-columns",
+      "place": "matcher",
+      "kind": "where",
+      "quotes": [
+        "`toString(tuple('q').*) = w`"
+      ],
+      "table": "CREATE TABLE t (id UInt32, w String) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"w\":\"p\"}",
+        "{\"id\":2,\"w\":\"q\"}"
+      ],
+      "filter": "toString(tuple('q').*) = w",
+      "expect": {
+        "server": 42,
+        "library": "refused 47"
+      },
+      "same": []
+    },
+    {
+      "id": "matcher-built-cast",
+      "place": "matcher",
+      "kind": "where",
+      "quotes": [
+        "toString(CAST(tuple('q'), 'Tuple(a String)').COLUMNS('w')) = w"
+      ],
+      "table": "CREATE TABLE t (id UInt32, w String) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"w\":\"p\"}",
+        "{\"id\":2,\"w\":\"q\"}"
+      ],
+      "filter": "toString(CAST(tuple('q'), 'Tuple(a String)').COLUMNS('w')) = w",
+      "expect": {
+        "server": "tt",
+        "library": "refused 47"
+      },
+      "same": []
+    },
+    {
+      "id": "matcher-on-its-own",
+      "place": "matcher",
+      "kind": "where",
+      "quotes": [
+        "`toString(COLUMNS('^v$')) = w`"
+      ],
+      "table": "CREATE TABLE t (v UInt64, w String) ENGINE = MergeTree ORDER BY v",
+      "rows": [
+        "{\"v\":7,\"w\":\"7\"}",
+        "{\"v\":8,\"w\":\"x\"}"
+      ],
+      "filter": "toString(COLUMNS('^v$')) = w",
+      "expect": {
+        "server": "tf",
+        "library": "refused 47"
+      },
+      "same": []
+    },
+    {
+      "id": "untuple",
+      "place": "matcher",
+      "kind": "where",
+      "quotes": [
+        "`toString(untuple(tuple(v))) = w`",
+        "`untuple`"
+      ],
+      "table": "CREATE TABLE t (v UInt64, w String) ENGINE = MergeTree ORDER BY v",
+      "rows": [
+        "{\"v\":7,\"w\":\"7\"}",
+        "{\"v\":8,\"w\":\"x\"}"
+      ],
+      "filter": "toString(untuple(tuple(v))) = w",
+      "expect": {
+        "server": "tf",
+        "library": "refused 47"
+      },
+      "same": []
+    },
+    {
+      "id": "matcher-subcolumn",
+      "place": "matcher",
+      "kind": "where",
+      "quotes": [
+        "any other expression"
+      ],
+      "table": "CREATE TABLE t (id UInt32, o Tuple(i Tuple(b String)), w String) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"o\":{\"i\":{\"b\":\"p\"}},\"w\":\"p\"}",
+        "{\"id\":2,\"o\":{\"i\":{\"b\":\"x\"}},\"w\":\"q\"}"
+      ],
+      "filter": "toString(o.i.*) = w",
+      "expect": {
+        "server": "tf",
+        "library": "refused 47"
+      },
+      "same": []
+    },
+    {
+      "id": "matcher-expression",
+      "place": "matcher",
+      "kind": "where",
+      "quotes": [
+        "any other expression"
+      ],
+      "table": "CREATE TABLE t (id UInt32, o Tuple(i Tuple(b String)), w String) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"o\":{\"i\":{\"b\":\"p\"}},\"w\":\"p\"}",
+        "{\"id\":2,\"o\":{\"i\":{\"b\":\"x\"}},\"w\":\"q\"}"
+      ],
+      "filter": "toString(tupleElement(o, 'i').*) = w",
+      "expect": {
+        "server": 42,
+        "library": "refused 47"
+      },
+      "same": []
+    },
+    {
+      "id": "filter-names-alias",
+      "place": "alias",
+      "kind": "where",
+      "quotes": [
+        "a filter that names an `ALIAS` column, or a subcolumn of one: `z = 2` with `z UInt64 ALIAS k + 1`"
+      ],
+      "table": "CREATE TABLE t (id UInt32, k UInt64, z UInt64 ALIAS k + 1) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"k\":1}",
+        "{\"id\":2,\"k\":3}"
+      ],
+      "filter": "z = 2",
+      "expect": {
+        "server": "tf",
+        "library": "refused 47"
+      },
+      "same": []
+    },
+    {
+      "id": "filter-names-ephemeral",
+      "place": "refused-differently",
+      "kind": "where",
+      "quotes": [
+        "a filter that names an `EPHEMERAL` column"
+      ],
+      "table": "CREATE TABLE t (id UInt32, e UInt8 EPHEMERAL 0) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1}"
+      ],
+      "filter": "e = 0",
+      "expect": {
+        "server": 16,
+        "library": "refused 47"
+      },
+      "same": []
+    },
+    {
+      "id": "alias-cast-wraps",
+      "place": "alias",
+      "kind": "where",
+      "quotes": [
+        "CAST(k + 1 AS UInt8) = 0"
+      ],
+      "table": "CREATE TABLE t (id UInt32, k UInt32, z UInt8 ALIAS k + 1) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"k\":255}",
+        "{\"id\":2,\"k\":3}"
+      ],
+      "filter": "z = 0",
+      "rewrite": "CAST(k + 1 AS UInt8) = 0",
+      "expect": {
+        "server": "tf",
+        "library": "refused 47",
+        "rewrite_server": "tf",
+        "rewrite_library": "tf"
+      },
+      "same": [
+        [
+          "server",
+          "rewrite_server"
+        ],
+        [
+          "server",
+          "rewrite_library"
+        ]
+      ]
+    },
+    {
+      "id": "alias-cast-read",
+      "place": "alias",
+      "kind": "where",
+      "quotes": [
+        "where the column is declared as an integer type"
+      ],
+      "table": "CREATE TABLE t (id UInt32, p Int64, z UInt8 ALIAS p) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"p\":300}",
+        "{\"id\":2,\"p\":-1}"
+      ],
+      "filter": "z = 44",
+      "rewrite": "CAST(p AS UInt8) = 44",
+      "expect": {
+        "server": "tf",
+        "library": "refused 47",
+        "rewrite_server": "tf",
+        "rewrite_library": "tf"
+      },
+      "same": [
+        [
+          "server",
+          "rewrite_server"
+        ],
+        [
+          "server",
+          "rewrite_library"
+        ]
+      ]
+    },
+    {
+      "id": "alias-cast-product",
+      "place": "alias",
+      "kind": "where",
+      "quotes": [
+        "write the expression with a cast to the declared type"
+      ],
+      "table": "CREATE TABLE t (id UInt32, k Int32, z Int8 ALIAS k * 3) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"k\":100}",
+        "{\"id\":2,\"k\":3}"
+      ],
+      "filter": "z = 44",
+      "rewrite": "CAST(k * 3 AS Int8) = 44",
+      "expect": {
+        "server": "tf",
+        "library": "refused 47",
+        "rewrite_server": "tf",
+        "rewrite_library": "tf"
+      },
+      "same": [
+        [
+          "server",
+          "rewrite_server"
+        ],
+        [
+          "server",
+          "rewrite_library"
+        ]
+      ]
+    },
+    {
+      "id": "alias-cast-difference",
+      "place": "alias",
+      "kind": "where",
+      "quotes": [
+        "write the expression with a cast to the declared type"
+      ],
+      "table": "CREATE TABLE t (id UInt32, k UInt32, z UInt16 ALIAS k - 1) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"k\":0}",
+        "{\"id\":2,\"k\":3}"
+      ],
+      "filter": "z = 65535",
+      "rewrite": "CAST(k - 1 AS UInt16) = 65535",
+      "expect": {
+        "server": "tf",
+        "library": "refused 47",
+        "rewrite_server": "tf",
+        "rewrite_library": "tf"
+      },
+      "same": [
+        [
+          "server",
+          "rewrite_server"
+        ],
+        [
+          "server",
+          "rewrite_library"
+        ]
+      ]
+    },
+    {
+      "id": "alias-cast-large",
+      "place": "alias",
+      "kind": "where",
+      "quotes": [
+        "below 2^64"
+      ],
+      "table": "CREATE TABLE t (id UInt32, k Int128, z UInt64 ALIAS k + 18446744073709551615) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"k\":1}",
+        "{\"id\":2,\"k\":3}"
+      ],
+      "filter": "z = 0",
+      "rewrite": "CAST(k + 18446744073709551615 AS UInt64) = 0",
+      "expect": {
+        "server": "tf",
+        "library": "refused 47",
+        "rewrite_server": "tf",
+        "rewrite_library": "tf"
+      },
+      "same": [
+        [
+          "server",
+          "rewrite_server"
+        ],
+        [
+          "server",
+          "rewrite_library"
+        ]
+      ]
+    },
+    {
+      "id": "alias-bool-source",
+      "place": "alias",
+      "kind": "where",
+      "quotes": [
+        "Neither column may be `Nullable` or `Bool`"
+      ],
+      "table": "CREATE TABLE t (id UInt32, k Bool, z UInt8 ALIAS k) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"k\":true}",
+        "{\"id\":2,\"k\":false}"
+      ],
+      "filter": "toString(z) = '1'",
+      "expect": {
+        "server": "tf",
+        "library": "refused 47"
+      },
+      "same": [],
+      "expect_on": {
+        "26.3": {
+          "server": "ff"
+        }
+      }
+    },
+    {
+      "id": "alias-through-float",
+      "place": "alias",
+      "kind": "where",
+      "quotes": [
+        "That includes every expression that passes through a float"
+      ],
+      "table": "CREATE TABLE t (id UInt32, k UInt8, z UInt8 ALIAS k * 1.5) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"k\":200}",
+        "{\"id\":2,\"k\":3}"
+      ],
+      "filter": "z = 44",
+      "expect": {
+        "server": "tf",
+        "library": "refused 47"
+      },
+      "same": []
+    },
+    {
+      "id": "alias-without-cast",
+      "place": "alias",
+      "kind": "where",
+      "quotes": [
+        "`k + 1` is `256`"
+      ],
+      "table": "CREATE TABLE t (id UInt32, k UInt32, z UInt8 ALIAS k + 1) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"k\":255}",
+        "{\"id\":2,\"k\":3}"
+      ],
+      "filter": "k + 1 = 0",
+      "expect": {
+        "server": "ff",
+        "library": "ff"
+      },
+      "same": []
+    },
+    {
+      "id": "alias-of-alias",
+      "place": "alias",
+      "kind": "where",
+      "quotes": [
+        "For any other `ALIAS` column there is no rewrite we vouch for"
+      ],
+      "table": "CREATE TABLE t (id UInt32, k UInt32, z UInt8 ALIAS k + 1, zz UInt16 ALIAS z + 1) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"k\":255}",
+        "{\"id\":2,\"k\":3}"
+      ],
+      "filter": "zz = 1",
+      "expect": {
+        "server": "tf",
+        "library": "refused 47"
+      },
+      "same": []
+    },
+    {
+      "id": "alias-nullable-source",
+      "place": "alias",
+      "kind": "where",
+      "quotes": [
+        "For any other `ALIAS` column there is no rewrite we vouch for"
+      ],
+      "table": "CREATE TABLE t (id UInt32, n Nullable(UInt8), z UInt8 ALIAS n) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"n\":null}",
+        "{\"id\":2,\"n\":3}"
+      ],
+      "filter": "z = 3",
+      "expect": {
+        "server": 349,
+        "library": "refused 47"
+      },
+      "same": [],
+      "expect_on": {
+        "26.10": {
+          "server": "ft"
+        }
+      }
+    },
+    {
+      "id": "alias-string",
+      "place": "alias",
+      "kind": "where",
+      "quotes": [
+        "For any other `ALIAS` column there is no rewrite we vouch for"
+      ],
+      "table": "CREATE TABLE t (id UInt32, s String, z String ALIAS concat(s, 'q')) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"s\":\"a\"}",
+        "{\"id\":2,\"s\":\"b\"}"
+      ],
+      "filter": "z = 'aq'",
+      "expect": {
+        "server": "tf",
+        "library": "refused 47"
+      },
+      "same": []
+    },
+    {
+      "id": "nested-string-own-column",
+      "place": "nested-bytes",
+      "kind": "nested-bytes",
+      "quotes": [
+        "read the rendering",
+        "as its own scalar column"
+      ],
+      "table": "CREATE TABLE t (id UInt32, a Array(String), a1 String MATERIALIZED a[1]) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"a\":[\"a\\u0000b\"]}"
+      ],
+      "expect": {
+        "server_rendering": [
+          "a\u0000b"
+        ],
+        "library_rendering": [
+          "a\u0000b"
+        ],
+        "library_nested_bytes": null,
+        "server_scalar_bytes": "610062",
+        "library_scalar_bytes": "610062"
+      },
+      "same": [
+        [
+          "server_rendering",
+          "library_rendering"
+        ],
+        [
+          "server_scalar_bytes",
+          "library_scalar_bytes"
+        ]
+      ]
+    },
+    {
+      "id": "unhex-inline",
+      "place": "binary-parameter",
+      "kind": "where",
+      "quotes": [
+        "`unhex('<hex>')`"
+      ],
+      "table": "CREATE TABLE t (id UInt32, s String) ENGINE = MergeTree ORDER BY id",
+      "rows_b64": [
+        "eyJpZCI6MSwicyI6Iv/+In0=",
+        "eyJpZCI6MiwicyI6ImFiIn0="
+      ],
+      "rows": [],
+      "filter": "s = unhex('fffe')",
+      "expect": {
+        "server": "tf",
+        "library": "tf"
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "zone-name-with-server-zoneinfo",
+      "place": "zoneinfo",
+      "kind": "where",
+      "quotes": [
+        "point `TZDIR` at a copy"
+      ],
+      "needs": "zoneinfo",
+      "table": "CREATE TABLE t (id UInt32, at DateTime('UTC')) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"at\":\"2024-01-01 03:00:00\"}",
+        "{\"id\":2,\"at\":\"2024-01-01 12:00:00\"}"
+      ],
+      "filter": "toHour(at, 'posix/Asia/Tokyo') = 12",
+      "expect": {
+        "server": "tf",
+        "library": "tf"
+      },
+      "same": [],
+      "expect_on": {
+        "26.10": {
+          "server": 36,
+          "library": "ee"
+        }
+      }
+    },
+    {
+      "id": "zone-names-embedded",
+      "place": "zoneinfo",
+      "kind": "zone-table",
+      "quotes": [
+        "is compiled into the library",
+        "with no zoneinfo installed"
+      ],
+      "table": "CREATE TABLE t (id UInt32, at DateTime('UTC')) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"at\":\"2024-01-01 03:00:00\"}"
+      ],
+      "expect": {
+        "server": 598,
+        "library_refused": []
+      },
+      "same": []
+    },
+    {
+      "id": "zone-posix-refused-on-26.10",
+      "place": "zoneinfo",
+      "kind": "create",
+      "quotes": [
+        "The server and the library both refuse `posix/<zone>`, `posixrules` and `localtime` with error 36"
+      ],
+      "table": "CREATE TABLE t (id UInt32, at DateTime('posix/Asia/Tokyo')) ENGINE = MergeTree ORDER BY id",
+      "rows": [],
+      "needs": "zoneinfo",
+      "lines": [
+        "26.10"
+      ],
+      "expect": {
+        "server": 36,
+        "library": "refused 36"
+      },
+      "same": []
+    },
+    {
+      "id": "zone-posixrules-refused-on-26.10",
+      "place": "zoneinfo",
+      "kind": "create",
+      "quotes": [
+        "The server and the library both refuse `posix/<zone>`, `posixrules` and `localtime` with error 36"
+      ],
+      "table": "CREATE TABLE t (id UInt32, at DateTime('posixrules')) ENGINE = MergeTree ORDER BY id",
+      "rows": [],
+      "needs": "zoneinfo",
+      "lines": [
+        "26.10"
+      ],
+      "expect": {
+        "server": 36,
+        "library": "refused 36"
+      },
+      "same": []
+    },
+    {
+      "id": "zone-localtime-refused-on-26.10",
+      "place": "zoneinfo",
+      "kind": "create",
+      "quotes": [
+        "The server and the library both refuse `posix/<zone>`, `posixrules` and `localtime` with error 36"
+      ],
+      "table": "CREATE TABLE t (id UInt32, at DateTime('localtime')) ENGINE = MergeTree ORDER BY id",
+      "rows": [],
+      "needs": "zoneinfo",
+      "lines": [
+        "26.10"
+      ],
+      "expect": {
+        "server": 36,
+        "library": "refused 36"
+      },
+      "same": []
+    },
+    {
+      "id": "zone-posixrules-from-the-copy",
+      "place": "zoneinfo",
+      "kind": "where",
+      "quotes": [
+        "the library agreed with the server image on every name tested"
+      ],
+      "table": "CREATE TABLE t (id UInt32, at DateTime('UTC')) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"at\":\"2024-01-01 03:00:00\"}",
+        "{\"id\":2,\"at\":\"2024-01-01 12:00:00\"}"
+      ],
+      "filter": "toHour(at, 'posixrules') = 22",
+      "needs": "zoneinfo",
+      "lines": [
+        "26.3",
+        "26.8"
+      ],
+      "expect": {
+        "server": "tf",
+        "library": "tf"
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "zone-localtime-from-the-copy",
+      "place": "zoneinfo",
+      "kind": "where",
+      "quotes": [
+        "the library agreed with the server image on every name tested"
+      ],
+      "table": "CREATE TABLE t (id UInt32, at DateTime('UTC')) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"at\":\"2024-01-01 03:00:00\"}",
+        "{\"id\":2,\"at\":\"2024-01-01 12:00:00\"}"
+      ],
+      "filter": "toHour(at, 'localtime') = 3",
+      "needs": "zoneinfo",
+      "lines": [
+        "26.3",
+        "26.8"
+      ],
+      "expect": {
+        "server": "tf",
+        "library": "tf"
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "zone-right-refused",
+      "place": "zoneinfo",
+      "kind": "create",
+      "quotes": [
+        "`right/*` names are refused on every host"
+      ],
+      "table": "CREATE TABLE t (id UInt32, at DateTime('right/UTC')) ENGINE = MergeTree ORDER BY id",
+      "rows": [],
+      "needs": "zoneinfo",
+      "expect": {
+        "server": 36,
+        "library": "refused 36"
+      },
+      "same": []
+    },
+    {
+      "id": "zone-from-the-list-on-26.10",
+      "place": "zoneinfo",
+      "kind": "where",
+      "quotes": [
+        "use a name from `system.time_zones`"
+      ],
+      "table": "CREATE TABLE t (id UInt32, at DateTime('UTC')) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"at\":\"2024-01-01 03:00:00\"}",
+        "{\"id\":2,\"at\":\"2024-01-01 12:00:00\"}"
+      ],
+      "filter": "toHour(at, 'Asia/Tokyo') = 12",
+      "lines": [
+        "26.10"
+      ],
+      "expect": {
+        "server": "tf",
+        "library": "tf"
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "memory-discovery",
+      "place": "memory-discovery",
+      "kind": "discovery",
+      "quotes": [
+        "use the discovery calls"
+      ],
+      "table": "CREATE TABLE t (id UInt32, s String) ENGINE = Memory",
+      "rows": [],
+      "expect": {
+        "show_create": "compiled",
+        "server": [
+          "id",
+          "s"
+        ],
+        "library": [
+          "id",
+          "s"
+        ]
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "guard-if-omitted",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "if(k = 0, 0, intDiv(1, k))"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT if(k = 0, 0, intDiv(1, k))) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [
+        "{\"k\":0}"
+      ],
+      "expect": {
+        "server": [
+          [
+            0,
+            0
+          ]
+        ],
+        "library": 153
+      },
+      "same": []
+    },
+    {
+      "id": "guard-if-supplied",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "if(k = 0, 0, intDiv(1, k))"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT if(k = 0, 0, intDiv(1, k))) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [
+        "{\"k\":0,\"x\":0}"
+      ],
+      "expect": {
+        "server": [
+          [
+            0,
+            0
+          ]
+        ],
+        "library": [
+          [
+            0,
+            0
+          ]
+        ]
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "guard-if-insert",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "if(k = 0, 0, intDiv(1, k))"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT if(k = 0, 0, intDiv(1, k))) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [
+        "{\"k\":0}"
+      ],
+      "call": "insert-rows",
+      "expect": {
+        "server": [
+          [
+            0,
+            0
+          ]
+        ],
+        "library": [
+          [
+            0,
+            0
+          ]
+        ]
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "guard-if-insert-filter",
+      "place": "guarded-default",
+      "kind": "insert",
+      "quotes": [
+        "if(k = 0, 0, intDiv(1, k))"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT if(k = 0, 0, intDiv(1, k))) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [
+        "{\"k\":0}"
+      ],
+      "filter": "x = 0",
+      "server_reads_table": true,
+      "expect": {
+        "server": "t",
+        "server_insert": "passed 1",
+        "library_rows": 153,
+        "library_insert": "passed 1"
+      },
+      "same": [
+        [
+          "server_insert",
+          "library_insert"
+        ]
+      ]
+    },
+    {
+      "id": "guard-if-materialized",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "if(k = 0, 0, intDiv(1, k))"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 MATERIALIZED if(k = 0, 0, intDiv(1, k))) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [
+        "{\"k\":0}"
+      ],
+      "expect": {
+        "server": 153,
+        "library": 153
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "guard-multiif-omitted",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "multiIf(k = 0, 0, intDiv(1, k))"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT multiIf(k = 0, 0, intDiv(1, k))) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [
+        "{\"k\":0}"
+      ],
+      "expect": {
+        "server": [
+          [
+            0,
+            0
+          ]
+        ],
+        "library": 153
+      },
+      "same": []
+    },
+    {
+      "id": "guard-multiif-supplied",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "multiIf(k = 0, 0, intDiv(1, k))"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT multiIf(k = 0, 0, intDiv(1, k))) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [
+        "{\"k\":0,\"x\":0}"
+      ],
+      "expect": {
+        "server": [
+          [
+            0,
+            0
+          ]
+        ],
+        "library": [
+          [
+            0,
+            0
+          ]
+        ]
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "guard-multiif-insert",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "multiIf(k = 0, 0, intDiv(1, k))"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT multiIf(k = 0, 0, intDiv(1, k))) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [
+        "{\"k\":0}"
+      ],
+      "call": "insert-rows",
+      "expect": {
+        "server": [
+          [
+            0,
+            0
+          ]
+        ],
+        "library": [
+          [
+            0,
+            0
+          ]
+        ]
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "guard-multiif-insert-filter",
+      "place": "guarded-default",
+      "kind": "insert",
+      "quotes": [
+        "multiIf(k = 0, 0, intDiv(1, k))"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT multiIf(k = 0, 0, intDiv(1, k))) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [
+        "{\"k\":0}"
+      ],
+      "filter": "x = 0",
+      "server_reads_table": true,
+      "expect": {
+        "server": "t",
+        "server_insert": "passed 1",
+        "library_rows": 153,
+        "library_insert": "passed 1"
+      },
+      "same": [
+        [
+          "server_insert",
+          "library_insert"
+        ]
+      ]
+    },
+    {
+      "id": "guard-multiif-materialized",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "multiIf(k = 0, 0, intDiv(1, k))"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 MATERIALIZED multiIf(k = 0, 0, intDiv(1, k))) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [
+        "{\"k\":0}"
+      ],
+      "expect": {
+        "server": 153,
+        "library": 153
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "guard-and-omitted",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "k != 0 AND intDiv(1, k) > 0"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT k != 0 AND intDiv(1, k) > 0) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [
+        "{\"k\":0}"
+      ],
+      "expect": {
+        "server": [
+          [
+            0,
+            0
+          ]
+        ],
+        "library": 153
+      },
+      "same": []
+    },
+    {
+      "id": "guard-and-supplied",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "k != 0 AND intDiv(1, k) > 0"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT k != 0 AND intDiv(1, k) > 0) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [
+        "{\"k\":0,\"x\":0}"
+      ],
+      "expect": {
+        "server": [
+          [
+            0,
+            0
+          ]
+        ],
+        "library": [
+          [
+            0,
+            0
+          ]
+        ]
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "guard-and-insert",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "k != 0 AND intDiv(1, k) > 0"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT k != 0 AND intDiv(1, k) > 0) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [
+        "{\"k\":0}"
+      ],
+      "call": "insert-rows",
+      "expect": {
+        "server": [
+          [
+            0,
+            0
+          ]
+        ],
+        "library": [
+          [
+            0,
+            0
+          ]
+        ]
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "guard-and-insert-filter",
+      "place": "guarded-default",
+      "kind": "insert",
+      "quotes": [
+        "k != 0 AND intDiv(1, k) > 0"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT k != 0 AND intDiv(1, k) > 0) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [
+        "{\"k\":0}"
+      ],
+      "filter": "x = 0",
+      "server_reads_table": true,
+      "expect": {
+        "server": "t",
+        "server_insert": "passed 1",
+        "library_rows": 153,
+        "library_insert": "passed 1"
+      },
+      "same": [
+        [
+          "server_insert",
+          "library_insert"
+        ]
+      ]
+    },
+    {
+      "id": "guard-and-materialized",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "k != 0 AND intDiv(1, k) > 0"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 MATERIALIZED k != 0 AND intDiv(1, k) > 0) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [
+        "{\"k\":0}"
+      ],
+      "expect": {
+        "server": 153,
+        "library": 153
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "guard-or-omitted",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "k = 0 OR intDiv(1, k) > 0"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT k = 0 OR intDiv(1, k) > 0) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [
+        "{\"k\":0}"
+      ],
+      "expect": {
+        "server": [
+          [
+            0,
+            1
+          ]
+        ],
+        "library": 153
+      },
+      "same": []
+    },
+    {
+      "id": "guard-or-supplied",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "k = 0 OR intDiv(1, k) > 0"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT k = 0 OR intDiv(1, k) > 0) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [
+        "{\"k\":0,\"x\":1}"
+      ],
+      "expect": {
+        "server": [
+          [
+            0,
+            1
+          ]
+        ],
+        "library": [
+          [
+            0,
+            1
+          ]
+        ]
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "guard-or-insert",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "k = 0 OR intDiv(1, k) > 0"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT k = 0 OR intDiv(1, k) > 0) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [
+        "{\"k\":0}"
+      ],
+      "call": "insert-rows",
+      "expect": {
+        "server": [
+          [
+            0,
+            1
+          ]
+        ],
+        "library": [
+          [
+            0,
+            1
+          ]
+        ]
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "guard-or-insert-filter",
+      "place": "guarded-default",
+      "kind": "insert",
+      "quotes": [
+        "k = 0 OR intDiv(1, k) > 0"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT k = 0 OR intDiv(1, k) > 0) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [
+        "{\"k\":0}"
+      ],
+      "filter": "x = 0",
+      "server_reads_table": true,
+      "expect": {
+        "server": "f",
+        "server_insert": "passed 0",
+        "library_rows": 153,
+        "library_insert": "passed 0"
+      },
+      "same": [
+        [
+          "server_insert",
+          "library_insert"
+        ]
+      ]
+    },
+    {
+      "id": "guard-or-materialized",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "k = 0 OR intDiv(1, k) > 0"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 MATERIALIZED k = 0 OR intDiv(1, k) > 0) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [
+        "{\"k\":0}"
+      ],
+      "expect": {
+        "server": 153,
+        "library": 153
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "guard-throwif-omitted",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "if(k = 0, 0, throwIf(k = 0))"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT if(k = 0, 0, throwIf(k = 0))) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [
+        "{\"k\":0}"
+      ],
+      "expect": {
+        "server": [
+          [
+            0,
+            0
+          ]
+        ],
+        "library": 395
+      },
+      "same": []
+    },
+    {
+      "id": "guard-throwif-supplied",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "if(k = 0, 0, throwIf(k = 0))"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT if(k = 0, 0, throwIf(k = 0))) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [
+        "{\"k\":0,\"x\":0}"
+      ],
+      "expect": {
+        "server": [
+          [
+            0,
+            0
+          ]
+        ],
+        "library": [
+          [
+            0,
+            0
+          ]
+        ]
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "guard-throwif-insert",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "if(k = 0, 0, throwIf(k = 0))"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT if(k = 0, 0, throwIf(k = 0))) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [
+        "{\"k\":0}"
+      ],
+      "call": "insert-rows",
+      "expect": {
+        "server": [
+          [
+            0,
+            0
+          ]
+        ],
+        "library": [
+          [
+            0,
+            0
+          ]
+        ]
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "guard-throwif-insert-filter",
+      "place": "guarded-default",
+      "kind": "insert",
+      "quotes": [
+        "if(k = 0, 0, throwIf(k = 0))"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT if(k = 0, 0, throwIf(k = 0))) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [
+        "{\"k\":0}"
+      ],
+      "filter": "x = 0",
+      "server_reads_table": true,
+      "expect": {
+        "server": "t",
+        "server_insert": "passed 1",
+        "library_rows": 395,
+        "library_insert": "passed 1"
+      },
+      "same": [
+        [
+          "server_insert",
+          "library_insert"
+        ]
+      ]
+    },
+    {
+      "id": "guard-throwif-materialized",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "if(k = 0, 0, throwIf(k = 0))"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 MATERIALIZED if(k = 0, 0, throwIf(k = 0))) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [
+        "{\"k\":0}"
+      ],
+      "expect": {
+        "server": 395,
+        "library": 395
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "guard-parse-omitted",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "if(k = 'none', 0, toUInt64(k))"
+      ],
+      "table": "CREATE TABLE t (k String, x UInt64 DEFAULT if(k = 'none', 0, toUInt64(k))) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [
+        "{\"k\":\"none\"}"
+      ],
+      "expect": {
+        "server": [
+          [
+            "none",
+            0
+          ]
+        ],
+        "library": 6
+      },
+      "same": []
+    },
+    {
+      "id": "guard-parse-supplied",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "if(k = 'none', 0, toUInt64(k))"
+      ],
+      "table": "CREATE TABLE t (k String, x UInt64 DEFAULT if(k = 'none', 0, toUInt64(k))) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [
+        "{\"k\":\"none\",\"x\":0}"
+      ],
+      "expect": {
+        "server": [
+          [
+            "none",
+            0
+          ]
+        ],
+        "library": [
+          [
+            "none",
+            0
+          ]
+        ]
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "guard-parse-insert",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "if(k = 'none', 0, toUInt64(k))"
+      ],
+      "table": "CREATE TABLE t (k String, x UInt64 DEFAULT if(k = 'none', 0, toUInt64(k))) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [
+        "{\"k\":\"none\"}"
+      ],
+      "call": "insert-rows",
+      "expect": {
+        "server": [
+          [
+            "none",
+            0
+          ]
+        ],
+        "library": [
+          [
+            "none",
+            0
+          ]
+        ]
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "guard-parse-insert-filter",
+      "place": "guarded-default",
+      "kind": "insert",
+      "quotes": [
+        "if(k = 'none', 0, toUInt64(k))"
+      ],
+      "table": "CREATE TABLE t (k String, x UInt64 DEFAULT if(k = 'none', 0, toUInt64(k))) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [
+        "{\"k\":\"none\"}"
+      ],
+      "filter": "x = 0",
+      "server_reads_table": true,
+      "expect": {
+        "server": "t",
+        "server_insert": "passed 1",
+        "library_rows": 6,
+        "library_insert": "passed 1"
+      },
+      "same": [
+        [
+          "server_insert",
+          "library_insert"
+        ]
+      ]
+    },
+    {
+      "id": "guard-parse-materialized",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "if(k = 'none', 0, toUInt64(k))"
+      ],
+      "table": "CREATE TABLE t (k String, x UInt64 MATERIALIZED if(k = 'none', 0, toUInt64(k))) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [
+        "{\"k\":\"none\"}"
+      ],
+      "expect": {
+        "server": 6,
+        "library": 6
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "guard-row-call",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "a row leaves out a column whose `DEFAULT` guards"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT if(k = 0, 0, intDiv(1, k))) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [
+        "{\"k\":0}"
+      ],
+      "call": "row",
+      "expect": {
+        "server": [
+          [
+            0,
+            0
+          ]
+        ],
+        "library": 153
+      },
+      "same": []
+    },
+    {
+      "id": "guard-eval-body",
+      "place": "guarded-default",
+      "kind": "where",
+      "quotes": [
+        "if(k = 0, 0, intDiv(1, k))"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT if(k = 0, 0, intDiv(1, k))) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [
+        "{\"k\":0}"
+      ],
+      "filter": "x = 0",
+      "expect": {
+        "server": "t",
+        "library": "rejected 153"
+      },
+      "same": []
+    },
+    {
+      "id": "guard-eval-block",
+      "place": "guarded-default",
+      "kind": "where",
+      "quotes": [
+        "if(k = 0, 0, intDiv(1, k))"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT if(k = 0, 0, intDiv(1, k))) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [
+        "{\"k\":0}"
+      ],
+      "filter": "x = 0",
+      "call": "block",
+      "expect": {
+        "server": "t",
+        "library": "rejected 153"
+      },
+      "same": []
+    },
+    {
+      "id": "guard-whole-batch",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "One such row is enough to refuse a whole batch"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT if(k = 0, 0, intDiv(1, k))) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [
+        "{\"k\":0}",
+        "{\"k\":1}"
+      ],
+      "expect": {
+        "server": [
+          [
+            0,
+            0
+          ],
+          [
+            1,
+            1
+          ]
+        ],
+        "library": 153
+      },
+      "same": []
+    },
+    {
+      "id": "guard-supplied-in-the-row-only",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "Write the column's value in each such row"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT if(k = 0, 0, intDiv(1, k))) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [
+        "{\"k\":0,\"x\":0}",
+        "{\"k\":1}"
+      ],
+      "expect": {
+        "server": [
+          [
+            0,
+            0
+          ],
+          [
+            1,
+            1
+          ]
+        ],
+        "library": [
+          [
+            0,
+            0
+          ],
+          [
+            1,
+            1
+          ]
+        ]
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "guard-supplied-value-is-stored",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "a server stores what you wrote"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT if(k = 0, 0, intDiv(1, k))) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [
+        "{\"k\":0,\"x\":5}"
+      ],
+      "expect": {
+        "server": [
+          [
+            0,
+            5
+          ]
+        ],
+        "library": [
+          [
+            0,
+            5
+          ]
+        ]
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "guard-engine-memory",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "`Memory`"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT if(k = 0, 0, intDiv(1, k))) ENGINE = Memory",
+      "rows": [
+        "{\"k\":0}"
+      ],
+      "call": "insert-rows",
+      "expect": {
+        "server": [
+          [
+            0,
+            0
+          ]
+        ],
+        "library": 153
+      },
+      "same": []
+    },
+    {
+      "id": "guard-engine-log",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "`Log`"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT if(k = 0, 0, intDiv(1, k))) ENGINE = Log",
+      "rows": [
+        "{\"k\":0}"
+      ],
+      "call": "insert-rows",
+      "expect": {
+        "server": [
+          [
+            0,
+            0
+          ]
+        ],
+        "library": 153
+      },
+      "same": []
+    },
+    {
+      "id": "guard-engine-tinylog",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "`TinyLog`"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT if(k = 0, 0, intDiv(1, k))) ENGINE = TinyLog",
+      "rows": [
+        "{\"k\":0}"
+      ],
+      "call": "insert-rows",
+      "expect": {
+        "server": [
+          [
+            0,
+            0
+          ]
+        ],
+        "library": 153
+      },
+      "same": []
+    },
+    {
+      "id": "guard-engine-stripelog",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "`StripeLog`"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT if(k = 0, 0, intDiv(1, k))) ENGINE = StripeLog",
+      "rows": [
+        "{\"k\":0}"
+      ],
+      "call": "insert-rows",
+      "expect": {
+        "server": [
+          [
+            0,
+            0
+          ]
+        ],
+        "library": 153
+      },
+      "same": []
+    },
+    {
+      "id": "guard-engine-replacingmergetree",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "`ReplacingMergeTree`"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT if(k = 0, 0, intDiv(1, k))) ENGINE = ReplacingMergeTree ORDER BY tuple()",
+      "rows": [
+        "{\"k\":0}"
+      ],
+      "call": "insert-rows",
+      "expect": {
+        "server": [
+          [
+            0,
+            0
+          ]
+        ],
+        "library": [
+          [
+            0,
+            0
+          ]
+        ]
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "guard-engine-aggregatingmergetree",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "`AggregatingMergeTree`"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT if(k = 0, 0, intDiv(1, k))) ENGINE = AggregatingMergeTree ORDER BY tuple()",
+      "rows": [
+        "{\"k\":0}"
+      ],
+      "call": "insert-rows",
+      "expect": {
+        "server": [
+          [
+            0,
+            0
+          ]
+        ],
+        "library": [
+          [
+            0,
+            0
+          ]
+        ]
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "guard-engine-collapsingmergetree",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "`CollapsingMergeTree`"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT if(k = 0, 0, intDiv(1, k)), sign Int8 DEFAULT 1) ENGINE = CollapsingMergeTree(sign) ORDER BY tuple()",
+      "rows": [
+        "{\"k\":0}"
+      ],
+      "call": "insert-rows",
+      "expect": {
+        "server": [
+          [
+            0,
+            0,
+            1
+          ]
+        ],
+        "library": [
+          [
+            0,
+            0,
+            1
+          ]
+        ]
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "guard-engine-versionedcollapsingmergetree",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "`VersionedCollapsingMergeTree`"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT if(k = 0, 0, intDiv(1, k)), sign Int8 DEFAULT 1, ver UInt8) ENGINE = VersionedCollapsingMergeTree(sign, ver) ORDER BY tuple()",
+      "rows": [
+        "{\"k\":0}"
+      ],
+      "call": "insert-rows",
+      "expect": {
+        "server": [
+          [
+            0,
+            0,
+            1,
+            0
+          ]
+        ],
+        "library": [
+          [
+            0,
+            0,
+            1,
+            0
+          ]
+        ]
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "guard-engine-summingmergetree",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "`SummingMergeTree`",
+        "a `SummingMergeTree` table stores no row whose summed columns are all zero"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT if(k = 0, 0, intDiv(1, k))) ENGINE = SummingMergeTree ORDER BY tuple()",
+      "rows": [
+        "{\"k\":0}"
+      ],
+      "call": "insert-rows",
+      "expect": {
+        "server": [],
+        "library": [
+          [
+            0,
+            0
+          ]
+        ]
+      },
+      "same": []
+    },
+    {
+      "id": "guard-body-jsoncompacteachrow",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "`JSONCompactEachRow`"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT if(k = 0, 0, intDiv(1, k))) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [],
+      "call": "insert-rows",
+      "format": "JSONCompactEachRow",
+      "body_b64": "WzAsIG51bGxdCg==",
+      "expect": {
+        "server": [
+          [
+            0,
+            0
+          ]
+        ],
+        "library": [
+          [
+            0,
+            0
+          ]
+        ]
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "guard-body-csv",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "`CSV`"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT if(k = 0, 0, intDiv(1, k))) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [],
+      "call": "insert-rows",
+      "format": "CSV",
+      "body_b64": "MCwK",
+      "expect": {
+        "server": [
+          [
+            0,
+            0
+          ]
+        ],
+        "library": [
+          [
+            0,
+            0
+          ]
+        ]
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "guard-body-csvwithnames",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "`CSVWithNames`"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT if(k = 0, 0, intDiv(1, k))) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [],
+      "call": "insert-rows",
+      "format": "CSVWithNames",
+      "body_b64": "ImsiCjAK",
+      "expect": {
+        "server": [
+          [
+            0,
+            0
+          ]
+        ],
+        "library": [
+          [
+            0,
+            0
+          ]
+        ]
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "guard-body-tsv",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "`TSV`"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT if(k = 0, 0, intDiv(1, k))) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [],
+      "call": "insert-rows",
+      "format": "TSV",
+      "body_b64": "MAlcTgo=",
+      "expect": {
+        "server": [
+          [
+            0,
+            0
+          ]
+        ],
+        "library": [
+          [
+            0,
+            0
+          ]
+        ]
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "guard-body-tsvwithnames",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "`TSVWithNames`"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT if(k = 0, 0, intDiv(1, k))) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [],
+      "call": "insert-rows",
+      "format": "TSVWithNames",
+      "body_b64": "awowCg==",
+      "expect": {
+        "server": [
+          [
+            0,
+            0
+          ]
+        ],
+        "library": [
+          [
+            0,
+            0
+          ]
+        ]
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "guard-body-values",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "`Values`"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT if(k = 0, 0, intDiv(1, k))) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [],
+      "call": "insert-rows",
+      "format": "Values",
+      "body_b64": "KDAsIERFRkFVTFQp",
+      "expect": {
+        "server": [
+          [
+            0,
+            0
+          ]
+        ],
+        "library": 153
+      },
+      "same": []
+    },
+    {
+      "id": "guard-body-native",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "`Native`"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT if(k = 0, 0, intDiv(1, k))) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [],
+      "call": "insert-rows",
+      "format": "Native",
+      "body_b64": "AQEBawVVSW50OAA=",
+      "expect": {
+        "server": [
+          [
+            0,
+            0
+          ]
+        ],
+        "library": 153
+      },
+      "same": []
+    },
+    {
+      "id": "guard-body-rowbinarywithdefaults",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "`RowBinaryWithDefaults`"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT if(k = 0, 0, intDiv(1, k))) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [],
+      "call": "insert-rows",
+      "format": "RowBinaryWithDefaults",
+      "body_b64": "AAAB",
+      "expect": {
+        "server": [
+          [
+            0,
+            0
+          ]
+        ],
+        "library": 153
+      },
+      "same": []
+    },
+    {
+      "id": "guard-body-rowbinarywithnamesandtypesanddefaults",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "`RowBinaryWithNamesAndTypesAndDefaults`"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT if(k = 0, 0, intDiv(1, k))) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [],
+      "call": "insert-rows",
+      "lines": [
+        "26.8",
+        "26.10"
+      ],
+      "format": "RowBinaryWithNamesAndTypesAndDefaults",
+      "body_b64": "AgFrAXgFVUludDgFVUludDgAAAE=",
+      "expect": {
+        "server": [
+          [
+            0,
+            0
+          ]
+        ],
+        "library": 153
+      },
+      "same": []
+    },
+    {
+      "id": "guard-written-memory",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "so write the value"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT if(k = 0, 0, intDiv(1, k))) ENGINE = Memory",
+      "rows": [
+        "{\"k\":0,\"x\":0}"
+      ],
+      "call": "insert-rows",
+      "expect": {
+        "server": [
+          [
+            0,
+            0
+          ]
+        ],
+        "library": [
+          [
+            0,
+            0
+          ]
+        ]
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "guard-written-values",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "so write the value"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT if(k = 0, 0, intDiv(1, k))) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [],
+      "call": "insert-rows",
+      "format": "Values",
+      "body_b64": "KDAsIDAp",
+      "expect": {
+        "server": [
+          [
+            0,
+            0
+          ]
+        ],
+        "library": [
+          [
+            0,
+            0
+          ]
+        ]
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "guard-null-is-not-a-value",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "a `null` is not a value"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT if(k = 0, 0, intDiv(1, k))) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [
+        "{\"k\":0,\"x\":null}"
+      ],
+      "expect": {
+        "server": [
+          [
+            0,
+            0
+          ]
+        ],
+        "library": 153
+      },
+      "same": []
+    },
+    {
+      "id": "guard-column-list-batch",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "column list, passed to the call, leaves the column out"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT if(k = 0, 0, intDiv(1, k))) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [
+        "{\"k\":0}"
+      ],
+      "columns": [
+        "k"
+      ],
+      "expect": {
+        "server": 153,
+        "library": 153
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "guard-column-list-row",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "column list, passed to the call, leaves the column out"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT if(k = 0, 0, intDiv(1, k))) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [
+        "{\"k\":0}"
+      ],
+      "columns": [
+        "k"
+      ],
+      "call": "row",
+      "expect": {
+        "server": 153,
+        "library": 153
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "guard-column-list-insert",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "column list, passed to the call, leaves the column out"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT if(k = 0, 0, intDiv(1, k))) ENGINE = MergeTree ORDER BY tuple()",
+      "rows": [
+        "{\"k\":0}"
+      ],
+      "columns": [
+        "k"
+      ],
+      "call": "insert-rows",
+      "expect": {
+        "server": 153,
+        "library": 153
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "guard-merge-replacing",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "share a sorting key",
+        "`ReplacingMergeTree`"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT k = 0 OR intDiv(1, k) > 0) ENGINE = ReplacingMergeTree ORDER BY k",
+      "rows": [
+        "{\"k\":0}",
+        "{\"k\":0}"
+      ],
+      "call": "insert-rows",
+      "expect": {
+        "server": [
+          [
+            0,
+            1
+          ]
+        ],
+        "library": [
+          [
+            0,
+            1
+          ],
+          [
+            0,
+            1
+          ]
+        ]
+      },
+      "same": []
+    },
+    {
+      "id": "guard-merge-aggregating",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "share a sorting key",
+        "`AggregatingMergeTree`"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT k = 0 OR intDiv(1, k) > 0) ENGINE = AggregatingMergeTree ORDER BY k",
+      "rows": [
+        "{\"k\":0}",
+        "{\"k\":0}"
+      ],
+      "call": "insert-rows",
+      "expect": {
+        "server": [
+          [
+            0,
+            1
+          ]
+        ],
+        "library": [
+          [
+            0,
+            1
+          ],
+          [
+            0,
+            1
+          ]
+        ]
+      },
+      "same": []
+    },
+    {
+      "id": "guard-merge-summing",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "share a sorting key",
+        "or other sums"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT k = 0 OR intDiv(1, k) > 0) ENGINE = SummingMergeTree ORDER BY k",
+      "rows": [
+        "{\"k\":0}",
+        "{\"k\":0}"
+      ],
+      "call": "insert-rows",
+      "expect": {
+        "server": [
+          [
+            0,
+            2
+          ]
+        ],
+        "library": [
+          [
+            0,
+            1
+          ],
+          [
+            0,
+            1
+          ]
+        ]
+      },
+      "same": []
+    },
+    {
+      "id": "guard-merge-collapsing",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "share a sorting key",
+        "`CollapsingMergeTree`"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT k = 0 OR intDiv(1, k) > 0, sign Int8 DEFAULT 1) ENGINE = CollapsingMergeTree(sign) ORDER BY k",
+      "rows": [
+        "{\"k\":0}",
+        "{\"k\":0}"
+      ],
+      "call": "insert-rows",
+      "expect": {
+        "server": [
+          [
+            0,
+            1,
+            1
+          ]
+        ],
+        "library": [
+          [
+            0,
+            1,
+            1
+          ],
+          [
+            0,
+            1,
+            1
+          ]
+        ]
+      },
+      "same": []
+    },
+    {
+      "id": "guard-merge-versionedcollapsing",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "share a sorting key",
+        "`VersionedCollapsingMergeTree`"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT k = 0 OR intDiv(1, k) > 0, sign Int8, ver UInt8) ENGINE = VersionedCollapsingMergeTree(sign, ver) ORDER BY k",
+      "rows": [
+        "{\"k\":0,\"sign\":1}",
+        "{\"k\":0,\"sign\":-1}"
+      ],
+      "call": "insert-rows",
+      "expect": {
+        "server": [],
+        "library": [
+          [
+            0,
+            1,
+            -1,
+            0
+          ],
+          [
+            0,
+            1,
+            1,
+            0
+          ]
+        ]
+      },
+      "same": []
+    },
+    {
+      "id": "guard-merge-distinct-keys",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "Rows with distinct keys agree"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT k = 0 OR intDiv(1, k) > 0) ENGINE = SummingMergeTree ORDER BY k",
+      "rows": [
+        "{\"k\":0}",
+        "{\"k\":1}"
+      ],
+      "call": "insert-rows",
+      "expect": {
+        "server": [
+          [
+            0,
+            1
+          ],
+          [
+            1,
+            1
+          ]
+        ],
+        "library": [
+          [
+            0,
+            1
+          ],
+          [
+            1,
+            1
+          ]
+        ]
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "guard-merge-off",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "`optimize_on_insert=0`"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT k = 0 OR intDiv(1, k) > 0) ENGINE = SummingMergeTree ORDER BY k",
+      "rows": [
+        "{\"k\":0}",
+        "{\"k\":0}"
+      ],
+      "call": "insert-rows",
+      "settings": {
+        "optimize_on_insert": "0"
+      },
+      "expect": {
+        "server": [
+          [
+            0,
+            1
+          ],
+          [
+            0,
+            1
+          ]
+        ],
+        "library": [
+          [
+            0,
+            1
+          ],
+          [
+            0,
+            1
+          ]
+        ]
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "guard-merge-off-all-zero",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "`optimize_on_insert=0`"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT if(k = 0, 0, intDiv(1, k))) ENGINE = SummingMergeTree ORDER BY k",
+      "rows": [
+        "{\"k\":0}"
+      ],
+      "call": "insert-rows",
+      "settings": {
+        "optimize_on_insert": "0"
+      },
+      "expect": {
+        "server": [
+          [
+            0,
+            0
+          ]
+        ],
+        "library": [
+          [
+            0,
+            0
+          ]
+        ]
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "guard-merge-filter-passes-gone",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "it judges the rows before the merge"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT k = 0 OR intDiv(1, k) > 0) ENGINE = SummingMergeTree ORDER BY k",
+      "rows": [
+        "{\"k\":0}",
+        "{\"k\":0}"
+      ],
+      "call": "insert-rows",
+      "filter": "x = 1",
+      "expect": {
+        "server": [],
+        "library": [
+          [
+            0,
+            1
+          ],
+          [
+            0,
+            1
+          ]
+        ]
+      },
+      "same": []
+    },
+    {
+      "id": "guard-merge-filter-misses-sum",
+      "place": "guarded-default",
+      "kind": "stored",
+      "quotes": [
+        "it judges the rows before the merge"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT k = 0 OR intDiv(1, k) > 0) ENGINE = SummingMergeTree ORDER BY k",
+      "rows": [
+        "{\"k\":0}",
+        "{\"k\":0}"
+      ],
+      "call": "insert-rows",
+      "filter": "x = 2",
+      "expect": {
+        "server": [
+          [
+            0,
+            2
+          ]
+        ],
+        "library": []
+      },
+      "same": []
+    },
+    {
+      "id": "guard-filter-is-not-inputs-where",
+      "place": "guarded-default",
+      "kind": "insert",
+      "quotes": [
+        "`INSERT INTO t SELECT * FROM input(…)`",
+        "`input()` does not compute the `DEFAULT`"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT k = 0 OR intDiv(1, k) > 0) ENGINE = MergeTree ORDER BY k",
+      "rows": [
+        "{\"k\":0}"
+      ],
+      "filter": "x = 1",
+      "input": "k UInt8, x UInt8",
+      "server_stored": true,
+      "expect": {
+        "server": "f",
+        "server_insert": "passed 0",
+        "server_stored": [],
+        "library_rows": 153,
+        "library_insert": "passed 1"
+      },
+      "same": []
+    },
+    {
+      "id": "guard-filter-inputs-where-stores-the-types-default",
+      "place": "guarded-default",
+      "kind": "insert",
+      "quotes": [
+        "the server stores that default"
+      ],
+      "table": "CREATE TABLE t (k UInt8, x UInt8 DEFAULT k = 0 OR intDiv(1, k) > 0) ENGINE = MergeTree ORDER BY k",
+      "rows": [
+        "{\"k\":0}"
+      ],
+      "filter": "x = 0",
+      "input": "k UInt8, x UInt8",
+      "server_stored": true,
+      "expect": {
+        "server": "t",
+        "server_insert": "passed 1",
+        "server_stored": [
+          [
+            0,
+            0
+          ]
+        ],
+        "library_rows": 153,
+        "library_insert": "passed 0"
+      },
+      "same": []
+    },
+    {
+      "id": "context-passed-in",
+      "place": "server-context",
+      "kind": "context",
+      "quotes": [
+        "read the version and settings from your own connection"
+      ],
+      "table": "CREATE TABLE t (id UInt32, at DateTime('UTC')) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1,\"at\":\"2024-01-01T03:00:00Z\"}"
+      ],
+      "session": {
+        "date_time_input_format": "best_effort"
+      },
+      "expect": {
+        "same_line": true,
+        "server": [
+          [
+            1,
+            "2024-01-01 03:00:00"
+          ]
+        ],
+        "library": [
+          [
+            1,
+            "2024-01-01 03:00:00"
+          ]
+        ]
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "posture-load",
+      "place": "server-context",
+      "kind": "load",
+      "quotes": [
+        "`posture: load`"
+      ],
+      "table": "CREATE TABLE t (id UInt32, n Nested(a UInt8)) ENGINE = MergeTree ORDER BY id",
+      "create_settings": {
+        "flatten_nested": "0"
+      },
+      "rows": [],
+      "expect": {
+        "server": [
+          "id",
+          "n"
+        ],
+        "library_create": [
+          "id",
+          "n.a"
+        ],
+        "library_load": [
+          "id",
+          "n"
+        ]
+      },
+      "same": [
+        [
+          "server",
+          "library_load"
+        ]
+      ]
+    },
+    {
+      "id": "ttl-clock",
+      "place": "ttl-internal",
+      "kind": "create",
+      "quotes": [
+        "treat an internal error from a CREATE"
+      ],
+      "table": "CREATE TABLE t (id UInt32, d DateTime) ENGINE = MergeTree ORDER BY id TTL now() + INTERVAL 1 DAY",
+      "rows": [],
+      "expect": {
+        "server": 36,
+        "library": "refused 36"
+      },
+      "same": []
+    },
+    {
+      "id": "given-now-true",
+      "page": "docs/guides/migrating-from-1.x.md",
+      "place": "generated-default",
+      "kind": "given-value",
+      "quotes": [
+        "Send the value in the body",
+        "Give the call one value for the column",
+        "export as `Native`"
+      ],
+      "table": "CREATE TABLE t (x UInt8, ts DateTime('UTC') DEFAULT now()) ENGINE = MergeTree ORDER BY x",
+      "rows": [
+        "{\"x\":1}",
+        "{\"x\":2}"
+      ],
+      "filter": "ts > '2020-01-01 00:00:00'",
+      "given": {
+        "name": "ts",
+        "value": "\"2026-12-24 10:00:00\""
+      },
+      "expect": {
+        "server": "tt",
+        "library_without": "dd",
+        "library": "tt",
+        "stored_rows": [
+          [
+            1,
+            "2026-12-24 10:00:00"
+          ],
+          [
+            2,
+            "2026-12-24 10:00:00"
+          ]
+        ],
+        "stored_insert": [
+          [
+            1,
+            "2026-12-24 10:00:00"
+          ],
+          [
+            2,
+            "2026-12-24 10:00:00"
+          ]
+        ],
+        "library_in_body": "tt"
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ],
+        [
+          "server",
+          "library_in_body"
+        ],
+        [
+          "stored_rows",
+          "stored_insert"
+        ]
+      ]
+    },
+    {
+      "id": "given-now-false",
+      "page": "docs/guides/migrating-from-1.x.md",
+      "place": "generated-default",
+      "kind": "given-value",
+      "quotes": [
+        "Send the value in the body",
+        "Give the call one value for the column",
+        "export as `Native`"
+      ],
+      "table": "CREATE TABLE t (x UInt8, ts DateTime('UTC') DEFAULT now()) ENGINE = MergeTree ORDER BY x",
+      "rows": [
+        "{\"x\":1}",
+        "{\"x\":2}"
+      ],
+      "filter": "ts > '2030-01-01 00:00:00'",
+      "given": {
+        "name": "ts",
+        "value": "\"2026-12-24 10:00:00\""
+      },
+      "expect": {
+        "server": "ff",
+        "library_without": "dd",
+        "library": "ff",
+        "stored_rows": [],
+        "stored_insert": [],
+        "library_in_body": "ff"
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ],
+        [
+          "server",
+          "library_in_body"
+        ],
+        [
+          "stored_rows",
+          "stored_insert"
+        ]
+      ]
+    },
+    {
+      "id": "resource-memory-rows",
+      "place": "resource-limits",
+      "kind": "stored",
+      "quotes": [
+        "goes over `max_memory_usage`, for example, gets error **241**"
+      ],
+      "table": "CREATE TABLE t (id UInt32) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1}"
+      ],
+      "settings": {
+        "max_memory_usage": "1",
+        "max_untracked_memory": "0"
+      },
+      "expect": {
+        "server": 241,
+        "library": [
+          [
+            1
+          ]
+        ]
+      }
+    },
+    {
+      "id": "resource-memory-insert",
+      "place": "resource-limits",
+      "kind": "stored",
+      "quotes": [
+        "goes over `max_memory_usage`, for example, gets error **241**"
+      ],
+      "table": "CREATE TABLE t (id UInt32) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1}"
+      ],
+      "settings": {
+        "max_memory_usage": "1",
+        "max_untracked_memory": "0"
+      },
+      "call": "insert",
+      "expect": {
+        "server": 241,
+        "library": "accepted"
+      }
+    },
+    {
+      "id": "resource-disk",
+      "place": "resource-limits",
+      "kind": "stored",
+      "quotes": [
+        "`min_free_disk_ratio_to_perform_insert` asks for gets **243**"
+      ],
+      "table": "CREATE TABLE t (id UInt32) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1}"
+      ],
+      "settings": {
+        "min_free_disk_ratio_to_perform_insert": "1"
+      },
+      "expect": {
+        "server": 243,
+        "library": [
+          [
+            1
+          ]
+        ]
+      }
+    },
+    {
+      "id": "resource-time",
+      "place": "resource-limits",
+      "kind": "stored",
+      "quotes": [
+        "`max_execution_time` gets **159**"
+      ],
+      "table": "CREATE TABLE t (id UInt32) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1}"
+      ],
+      "settings": {
+        "max_execution_time": "0.000001"
+      },
+      "expect": {
+        "server": 159,
+        "library": [
+          [
+            1
+          ]
+        ]
+      }
+    },
+    {
+      "id": "resource-memory-untracked",
+      "place": "resource-limits",
+      "kind": "stored",
+      "quotes": [
+        "a small INSERT can succeed under a `max_memory_usage` that is far too low for it"
+      ],
+      "table": "CREATE TABLE t (id UInt32) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1}"
+      ],
+      "settings": {
+        "max_memory_usage": "1"
+      },
+      "expect": {
+        "server": [
+          [
+            1
+          ]
+        ],
+        "library": [
+          [
+            1
+          ]
+        ]
+      }
+    },
+    {
+      "id": "resource-time-break",
+      "place": "resource-limits",
+      "kind": "stored",
+      "quotes": [
+        "can store fewer rows than you sent, or none"
+      ],
+      "table": "CREATE TABLE t (id UInt32) ENGINE = MergeTree ORDER BY id",
+      "rows": [
+        "{\"id\":1}"
+      ],
+      "settings": {
+        "max_execution_time": "0.000001",
+        "timeout_overflow_mode": "break"
+      },
+      "expect": {
+        "server": [],
+        "library": [
+          [
+            1
+          ]
+        ]
+      }
+    }
+  ]
+}
