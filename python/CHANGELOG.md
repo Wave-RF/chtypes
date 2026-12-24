@@ -196,8 +196,9 @@ The changes since 1.1.0 that a program can notice. This SDK speaks ABI generatio
 - `chtypes.errors.misuse` and `chtypes.errors.internal` → removed: catch `UsageError` and `InternalError` (#499).
 - The result classes have new fields. Code that builds one by hand, in a test for example, must name every field.
 - A setting's name that is not valid UTF-8 is a usage error.
+- An option you pass by name (`insert_options_extra`, `schema_options_extra` or `filter_options_extra`) that the binding sets itself is a usage error.
 
-<!-- TODO(2.0.0): when each merges, add its line: A lock is read only with `--frozen`: a lock path alone, and `--offline` with `--lock`, are configuration errors. `CHTYPES_CPU_UNSUPPORTED`, exit status 12: the processor lacks an instruction the build needs. `CHTYPES_ALLOW_UNSUPPORTED_CPU=1` skips the check, and 2.0.0 makes none on macOS. With the check skipped, the process can stop with an illegal instruction, when the library loads or later, in a call. Under Added: the source value `materialized_deferred` and the reason `materialized-deferred-reader`, for a `MATERIALIZED` column that is not computed. Check that `macros` has left the server profile. An option name that the binding sets itself is a usage error. `row_positions` is a public option. A registry base with a user name or a password in it is refused, and a download token goes over plain `http` only to loopback. Under Breaking changes: the reasons `Reason.TTL_EXPIRED` and `Reason.TTL_COLUMN_EXPIRED` are gone, because the preview never reports a later merge. A `MATERIALIZED` column that reads a clock or a generator is no longer in `computed`: its source is `materialized_deferred`. A column that is not stored no longer says it is null. With `frozen`, opening a library answers only with the build the lock pins. Under a filter, `engine_rows` and `partition_count` cover the kept rows only, and can be absent. `CHTYPES_AUTOFETCH` counts only as exactly `1`; `true`, `yes` and `on` also worked. -->
+<!-- TODO(2.0.0): when each merges, add its line: A lock is read only with `--frozen`: a lock path alone, and `--offline` with `--lock`, are configuration errors. `CHTYPES_CPU_UNSUPPORTED`, exit status 12: the processor lacks an instruction the build needs. `CHTYPES_ALLOW_UNSUPPORTED_CPU=1` skips the check, and 2.0.0 makes none on macOS. With the check skipped, the process can stop with an illegal instruction, when the library loads or later, in a call. Under Added: the source value `materialized_deferred` and the reason `materialized-deferred-reader`, for a `MATERIALIZED` column that is not computed. Check that `macros` has left the server profile. A registry base with a user name or a password in it is refused, and a download token goes over plain `http` only to loopback. Under Breaking changes: the reasons `Reason.TTL_EXPIRED` and `Reason.TTL_COLUMN_EXPIRED` are gone, because the preview never reports a later merge. A `MATERIALIZED` column that reads a clock or a generator is no longer in `computed`: its source is `materialized_deferred`. A column that is not stored no longer says it is null. With `frozen`, opening a library answers only with the build the lock pins. Under a filter, `engine_rows` and `partition_count` cover the kept rows only, and can be absent. `CHTYPES_AUTOFETCH` counts only as exactly `1`; `true`, `yes` and `on` also worked. -->
 
 ### Added
 
@@ -209,10 +210,10 @@ The changes since 1.1.0 that a program can notice. This SDK speaks ABI generatio
 - `CallError.reason`, and `reason`, `refused_at` and `refused_row` on the results: a fixed id for every decline, and where it happened (an insert result has no refused row; its message names it).
 - `Value.null_input`, `Value.poison` and `Value.dup_dropped`.
 - A filter takes settings of its own. Before, every one but `session_timezone` was declined. One it cannot honor gives every row `d`, and the result names it.
-- A `str` that holds undecodable bytes (`surrogateescape`) is accepted as a settings value or a query-parameter value.
+- `bytes`, or a `str` that holds undecodable bytes (`surrogateescape`), is accepted as a settings value or a query-parameter value.
 - `Registry.fetch`: install a build and open nothing (#492). `cache_root` and `search_dirs`: where a lookup reads (#530).
 - `chtypes resolve` says which build a line resolves to on each platform (#493). `chtypes prune` removes builds that newer ones replace (#494).
-- The `Native` format can be exported, when the library's `capabilities` list it.
+- The `Native` format can be exported, when the library's `capabilities` list it. `BatchResult.row_positions` numbers its rows.
 
 ### Fixed
 
