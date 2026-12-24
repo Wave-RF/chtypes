@@ -18,7 +18,12 @@ import threading
 from chtypes import _ed25519
 from chtypes._ocifetch import _constants as C
 
-__all__ = ["CompositeUnavailableError", "require_composite", "verify_composite"]
+__all__ = [
+    "CompositeUnavailableError",
+    "require_composite",
+    "small_order_key",
+    "verify_composite",
+]
 
 
 class CompositeUnavailableError(ValueError):
@@ -28,7 +33,7 @@ class CompositeUnavailableError(ValueError):
     def __init__(self, missing: str) -> None:
         super().__init__(
             f"chtypes: cannot verify {C.SIGNATURE_ALGORITHM_MLDSA65_ED25519_SHA512} signatures: "
-            f"{missing}; install cryptography 48.0.0 or later from its published wheels, or build "
+            f"{missing}; install cryptography 48.0.1 or later from its published wheels, or build "
             "it against OpenSSL 3.5 or later"
         )
 
@@ -38,32 +43,47 @@ _checked = False
 
 
 def require_composite() -> None:
-    """The capability check: the known answer in the constants must verify
-    through the code that verifies artifacts. A caller runs it before any
-    request. Only a pass is remembered; a failure is raised every time."""
+    """The capability check: the code that verifies artifacts must accept the
+    known answer in the constants and refuse two changed copies of it. A caller
+    runs it before any request. Only a pass is remembered; a failure is raised
+    every time."""
     global _checked
     with _lock:
         if _checked:
             return
-        if not _verify_parts(
-            bytes.fromhex(C.MLDSA65_ED25519_SHA512_KNOWN_ANSWER_PUBLIC_KEY_HEX),
-            bytes.fromhex(C.MLDSA65_ED25519_SHA512_KNOWN_ANSWER_MESSAGE_HEX),
-            bytes.fromhex(C.MLDSA65_ED25519_SHA512_KNOWN_ANSWER_SIGNATURE_HEX),
-        ):
+        public_key = bytes.fromhex(C.MLDSA65_ED25519_SHA512_KNOWN_ANSWER_PUBLIC_KEY_HEX)
+        message = bytes.fromhex(C.MLDSA65_ED25519_SHA512_KNOWN_ANSWER_MESSAGE_HEX)
+        signature = bytes.fromhex(C.MLDSA65_ED25519_SHA512_KNOWN_ANSWER_SIGNATURE_HEX)
+        high_s = bytes.fromhex(C.MLDSA65_ED25519_SHA512_KNOWN_ANSWER_HIGH_S_HEX)
+        if not _verify_parts(public_key, message, signature):
             raise CompositeUnavailableError("its known answer does not verify")
+        # One bit of the ML-DSA half, then the Ed25519 half with the group's
+        # order added to its S, which RFC 8032 refuses.
+        one_bit = bytes([signature[0] ^ 1]) + signature[1:]
+        for changed in (one_bit, signature[: -len(high_s)] + high_s):
+            if _verify_parts(public_key, message, changed):
+                raise CompositeUnavailableError("a changed copy of its known answer verifies")
         _checked = True
 
 
 def verify_composite(public_key: bytes, message: bytes, signature: bytes) -> bool:
     """Whether `signature` is a composite signature of `message` by
-    `public_key`. A key or signature of the wrong length does not verify.
+    `public_key`. A key or signature of the wrong length, and a key whose
+    Ed25519 half has small order, do not verify.
     Raises only `CompositeUnavailableError`."""
     require_composite()
     return _verify_parts(public_key, message, signature)
 
 
+def small_order_key(public_key: bytes) -> bool:
+    """Whether the Ed25519 key that ends a raw public key, a whole Ed25519 key or
+    a composite one, names a point of small order. Anyone can sign for such a
+    key, so no trust list may hold one."""
+    return public_key[-C.ED25519_PUBLIC_KEY_BYTES :].hex() in C.ED25519_REFUSED_PUBLIC_KEYS_HEX
+
+
 def _verify_parts(public_key: bytes, message: bytes, signature: bytes) -> bool:
-    if len(public_key) != C.MLDSA65_ED25519_SHA512_PUBLIC_KEY_BYTES:
+    if len(public_key) != C.MLDSA65_ED25519_SHA512_PUBLIC_KEY_BYTES or small_order_key(public_key):
         return False
     if len(signature) != C.MLDSA65_ED25519_SHA512_SIGNATURE_BYTES:
         return False

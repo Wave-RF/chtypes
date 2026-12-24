@@ -6,6 +6,7 @@ package ocifetch
 // accepts nothing proves nothing about its refusals.
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/mldsa"
 	"crypto/sha512"
@@ -103,8 +104,8 @@ func TestCompositeCases(t *testing.T) {
 		}
 	}
 	t.Logf("composite cases: ran %d, accepted %d, refused %d", len(doc.Cases), accepted, refused)
-	if accepted != 3 || refused != 27 {
-		t.Errorf("accepted %d and refused %d, want 3 and 27", accepted, refused)
+	if accepted != 4 || refused != 43 {
+		t.Errorf("accepted %d and refused %d, want 4 and 43", accepted, refused)
 	}
 }
 
@@ -152,33 +153,118 @@ func TestCompositeWycheproofMLDSA65(t *testing.T) {
 	}
 }
 
-// TestCompositeCapabilityCheck: the known answer is really verified, a verifier
-// that cannot do it is a configuration error every time, and only a pass is
-// remembered.
+// TestCompositeTrustEntries: no trust list takes the Ed25519 half of a table key
+// that has small order, and it takes the others.
+func TestCompositeTrustEntries(t *testing.T) {
+	var doc struct {
+		Cases []struct {
+			Name      string `json:"name"`
+			PublicKey []byte `json:"public_key"`
+			RefusedBy string `json:"refused_by"`
+		} `json:"cases"`
+	}
+	readSignatureFixture(t, "cases.json", &doc)
+	taken, refused := 0, 0
+	for _, c := range doc.Cases {
+		if len(c.PublicKey) != MLDSA65Ed25519SHA512PublicKeyBytes {
+			continue
+		}
+		_, err := parseHexKeys([]string{hex.EncodeToString(c.PublicKey[MLDSA65Ed25519SHA512MLDSAPublicKeyBytes:])})
+		if want := c.RefusedBy == "key"; (err != nil) != want || (want && !strings.Contains(err.Error(), "small order")) {
+			t.Errorf("%s: %v, want refused=%v", c.Name, err, want)
+		}
+		if err == nil {
+			taken++
+		} else {
+			refused++
+		}
+	}
+	t.Logf("trust entries: %d taken, %d refused", taken, refused)
+	if taken == 0 || refused != 14 {
+		t.Errorf("%d taken and %d refused, want some and 14", taken, refused)
+	}
+}
+
+// knownAnswer is what the capability check verifies, by the check's own order:
+// the known signature, then its two changed copies.
+func knownAnswer(t *testing.T) (publicKey []byte, signatures [3][]byte) {
+	t.Helper()
+	unhex := func(s string) []byte {
+		b, err := hex.DecodeString(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	signature := unhex(MLDSA65Ed25519SHA512KnownAnswerSignatureHex)
+	oneBit := slices.Clone(signature)
+	oneBit[0] ^= 1
+	highS := slices.Concat(signature[:3341], unhex(MLDSA65Ed25519SHA512KnownAnswerHighSHex))
+	return unhex(MLDSA65Ed25519SHA512KnownAnswerPublicKeyHex), [3][]byte{signature, oneBit, highS}
+}
+
+// TestCompositeCapabilityCheck: the known answer and its two changed copies are
+// really verified, a verifier that gets one wrong is a configuration error every
+// time, and only a pass is remembered.
 func TestCompositeCapabilityCheck(t *testing.T) {
+	publicKey, signatures := knownAnswer(t)
 	unsupported := errors.New("not supported here")
-	var c compositeCheck
 	calls := 0
+	v := &compositeVerifier{}
+	accepting := func(accepted ...[]byte) func(_, _, _ []byte) (bool, error) {
+		return func(pk, _, signature []byte) (bool, error) {
+			calls++
+			return bytes.Equal(pk, publicKey) && slices.ContainsFunc(accepted, func(a []byte) bool { return bytes.Equal(a, signature) }), nil
+		}
+	}
 	for range 2 {
-		err := c.require(func(_, _, _ []byte) (bool, error) { calls++; return false, unsupported })
-		if !errors.Is(err, unsupported) {
+		v.verify = func(_, _, _ []byte) (bool, error) { calls++; return false, unsupported }
+		if err := v.require(); !errors.Is(err, unsupported) {
 			t.Fatalf("a library that reports no support: %v, want its own error", err)
 		}
-		var unavailable *compositeUnavailableError
-		err = c.require(func(_, _, _ []byte) (bool, error) { calls++; return false, nil })
-		if !errors.As(err, &unavailable) || !strings.Contains(err.Error(), "known answer does not verify") {
-			t.Fatalf("a known answer that does not verify: %v", err)
+		for _, c := range []struct {
+			name, want string
+			verify     func(_, _, _ []byte) (bool, error)
+		}{
+			{"nothing verifies", "its known answer does not verify", accepting()},
+			{"one bit of the ML-DSA half is let through", "a changed copy", accepting(signatures[0], signatures[1])},
+			{"an S past the group order is let through", "a changed copy", accepting(signatures[0], signatures[2])},
+		} {
+			v.verify = c.verify
+			err := v.require()
+			var unavailable *compositeUnavailableError
+			if !errors.As(err, &unavailable) || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("%s: %v, want a *compositeUnavailableError with %q", c.name, err, c.want)
+			}
 		}
 	}
-	if calls != 4 {
-		t.Fatalf("the verifier ran %d times over four failing checks, want 4", calls)
+	if calls != 14 {
+		t.Fatalf("the verifier ran %d times over eight failing checks, want 14", calls)
 	}
-	accept := func(pk, _, _ []byte) (bool, error) {
-		calls++
-		return len(pk) == MLDSA65Ed25519SHA512PublicKeyBytes, nil
+	v.verify = accepting(signatures[0])
+	if err := errors.Join(v.require(), v.require()); err != nil || calls != 17 {
+		t.Fatalf("a pass: err=%v after %d calls, want nil after 17 (it is remembered)", err, calls)
 	}
-	if err := errors.Join(c.require(accept), c.require(accept)); err != nil || calls != 5 {
-		t.Fatalf("a pass: err=%v after %d calls, want nil after 5 (it is remembered)", err, calls)
+}
+
+// TestCompositeVerifyRunsTheCheck: with a verifier that fails the capability
+// check, no signature gets an answer, only the check's error.
+func TestCompositeVerifyRunsTheCheck(t *testing.T) {
+	shipped := composite
+	t.Cleanup(func() { composite = shipped })
+	publicKey, signatures := knownAnswer(t)
+	for _, answer := range []bool{false, true} {
+		composite = &compositeVerifier{verify: func(_, _, _ []byte) (bool, error) { return answer, nil }}
+		for _, signature := range [][]byte{nil, signatures[0]} {
+			ok, err := verifyComposite(publicKey, nil, signature)
+			var unavailable *compositeUnavailableError
+			if ok || !errors.As(err, &unavailable) {
+				t.Errorf("a verifier that always answers %v: verified=%v err=%v, want a *compositeUnavailableError", answer, ok, err)
+			}
+		}
+		if err := requireComposite(); err == nil {
+			t.Errorf("a verifier that always answers %v passes requireComposite", answer)
+		}
 	}
 }
 
@@ -193,9 +279,12 @@ func TestCompositeWithoutMLDSA(t *testing.T) {
 	if err := requireComposite(); !errors.As(err, &unavailable) {
 		t.Fatalf("requireComposite: %v, want a *compositeUnavailableError", err)
 	}
-	ok, err := verifyComposite(make([]byte, MLDSA65Ed25519SHA512PublicKeyBytes), nil, make([]byte, MLDSA65Ed25519SHA512SignatureBytes))
-	if ok || !errors.As(err, &unavailable) {
-		t.Fatalf("verifyComposite: verified=%v err=%v, want a *compositeUnavailableError", ok, err)
+	// The second one has a length no signature has, so only the check can refuse it.
+	for _, signature := range [][]byte{make([]byte, MLDSA65Ed25519SHA512SignatureBytes), nil} {
+		ok, err := verifyComposite(make([]byte, MLDSA65Ed25519SHA512PublicKeyBytes), nil, signature)
+		if ok || !errors.As(err, &unavailable) || strings.Contains(err.Error(), "known answer") {
+			t.Fatalf("verifyComposite: verified=%v err=%v, want a *compositeUnavailableError with the library's reason", ok, err)
+		}
+		t.Log(err)
 	}
-	t.Log(err)
 }

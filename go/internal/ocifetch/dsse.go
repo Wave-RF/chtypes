@@ -14,6 +14,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"strconv"
 )
 
@@ -77,6 +78,14 @@ func pae(payloadType string, payload []byte) []byte {
 func keyIDFor(pub ed25519.PublicKey) string {
 	sum := sha256.Sum256(pub)
 	return hex.EncodeToString(sum[:8])
+}
+
+// smallOrderKey reports whether the Ed25519 key that ends a raw public key, a
+// whole Ed25519 key or a composite one, names a point of small order. Anyone can
+// sign for such a key, so no trust list may hold one.
+func smallOrderKey(publicKey []byte) bool {
+	edKey := publicKey[max(0, len(publicKey)-Ed25519PublicKeyBytes):]
+	return slices.Contains(Ed25519RefusedPublicKeysHex, hex.EncodeToString(edKey))
 }
 
 // bundleVerifyResult is the outcome of checking one candidate bundle's

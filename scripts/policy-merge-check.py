@@ -249,44 +249,19 @@ design: over-protect rather than under-protect.
                           configure the required `ts` job's build and
                           typecheck steps (`tsc -p tsconfig.json` /
                           `tsc -p tsconfig.test.json` in ts/package.json)
-  tests/fixtures/fetch-v1/**
-                          the v1 conformance fixtures: the signing keys, the
-                          route trees and OCI layouts, the scripted HTTP
-                          responses, and cases.json's outcome for each. A
-                          diff editing a refusal case and its outcome
-                          together could turn "fetch refuses" into "fetch
-                          accepts" in all four suites with the same test
-                          count and no verification code touched.
-                          Unconditional. (The v0 fetch fixtures, which were
-                          excused when byte-identical to a release-signed
-                          served asset, were deleted with v0, #431.)
-  tests/fixtures/fetch-v2/**
-                          the same for generation 2: the production channel's
-                          cases, and the only revocation cases. Unconditional.
-  tests/fixtures/api-surface/**
-                          hand-written packages, no served source: the
-                          api-surface job's fixture proof runs every pinned
-                          tool on the pull request's OWN copy of them before
-                          it prints any verdict, so editing them could make
-                          the proof pass for a tool blind to the very change
-                          the same pull request makes — the judge that
-                          excuses binding source, weakened by its own
-                          defendant. Unconditional.
-  tests/fixtures/abi-v2/stub-census/**
-                          the stub census's pinned lists
-                          (scripts/abi-v1/stub_census.py): every stub-backed
-                          test a conformance run must pass, by name. A diff
-                          dropping a test and its line together would leave
-                          the census passing, the judge weakened by its own
-                          defendant. A pull request that adds or removes a
-                          stub-backed test updates the list in the same pull
-                          request, with the reason, under review.
-  tests/fixtures/signature-v2/**
-                          the composite signature's cases, each with its own
-                          outcome, and the vendored vectors: a diff editing a
-                          bad signature's outcome could make every binding
-                          accept it. Unconditional.
-                          Unconditional.
+  tests/fixtures/**       every test fixture, at any depth, a folder added later
+                          included. A fixture carries the outcome a suite or a
+                          gate asserts, so editing it can change the verdict
+                          without touching a line of code: a refusal case and
+                          its expected outcome rewritten together turn "fetch
+                          refuses" into "fetch accepts" in all four suites with
+                          the same test count; a stub test dropped from its
+                          pinned list leaves the stub census passing; and the
+                          api-surface job's fixture proof runs on the pull
+                          request's OWN copy of its packages, so editing them
+                          could pass a tool blind to the change beside them.
+                          One entry for the whole directory, so a new folder
+                          never waits for somebody to list it. Unconditional.
   docs/divergences.json  the machine-checkable register of known divergences
                           the (non-required) `divergences` job reads — an
                           ALLOWLIST that excuses a result, the same threat
@@ -320,11 +295,8 @@ deliberately NOT protected: the protected gates (`checks`) judge them, and
 `test-counts` catches a test removed or turned into a skip. The tours'
 manifests and lockfiles are the exception, unconditional above: users copy
 and run the tours, so a dependency bump there is reviewed like a binding's.
-Fixtures that decide an outcome by themselves
-are the exception (chtypes#344): tests/fixtures/fetch-v1/**,
-tests/fixtures/fetch-v2/**, tests/fixtures/api-surface/**,
-tests/fixtures/abi-v2/stub-census/** and tests/fixtures/signature-v2/**, all
-unconditional, above.
+Fixtures decide outcomes by themselves, so they
+are the exception too (chtypes#344): tests/fixtures/**, unconditional, above.
 
 ================================================================================
 THE PWN-REQUEST RULE — THE ONE THING THIS FILE MUST NEVER BREAK
@@ -646,44 +618,20 @@ PROTECTED_GLOBS: tuple[ProtectedGlob, ...] = (
     ProtectedGlob("ts/tsconfig.json", "configures the required ts job's build step (tsc -p tsconfig.json)"),
     ProtectedGlob("ts/tsconfig.test.json",
                   "configures the required ts job's typecheck step (tsc -p tsconfig.test.json)"),
-    # Fixtures that carry their own outcomes (chtypes#344): a diff that edits
-    # a refusal case AND the outcome the suites assert for it turns "fetch
+    # Fixtures carry their own outcomes (chtypes#344): a diff that edits a
+    # refusal case AND the outcome the suites assert for it turns "fetch
     # refuses" into "fetch accepts" in all four bindings at once, with the
-    # same test count and no verification code touched. Unconditional: the
-    # artifact producer does not yet publish this shape (the v1 fetch-layer
-    # plan's §9/A17), so there is no signed release asset to excuse a
-    # re-import against. It carries outcome-bearing cases (cases.json's
-    # `expect` block) plus the test and "other" signing keys. (The v0 fetch
-    # fixtures this entry was modeled on, excused when byte-identical to a
-    # release-signed served asset, were deleted with v0, #431.)
-    ProtectedGlob("tests/fixtures/fetch-v1/**",
-                  "the v1 conformance fixtures: the test and other-key signing keys, the route trees and OCI "
-                  "layouts, the scripted HTTP responses, and cases.json's outcome for each"),
-    ProtectedGlob("tests/fixtures/fetch-v2/**",
-                  "the generation-2 conformance fixtures: the production channel's signing keys, route trees, OCI "
-                  "layouts and scripted HTTP responses, the revocation cases, and cases.json's outcome for each"),
-    # Hand-written test data with no served source: the packages the
-    # api-surface job's fixture proof runs every pinned tool on before it
-    # prints any verdict (scripts/api-surface.py's prove(), on the pull
-    # request's OWN copy of this tree). A pull request that edited them
-    # could make the proof pass for a tool that cannot see its own change,
-    # and so weaken the judge that excuses binding source.
-    ProtectedGlob("tests/fixtures/api-surface/**",
-                  "the api-surface job's fixture proof: the packages each pinned API tool must read as changed or "
-                  "unchanged before any verdict is trusted"),
-    # The stub census's pinned lists (scripts/abi-v1/stub_census.py): which
-    # stub-backed tests each binding's conformance run must pass, by name. A
-    # pull request that dropped a test and its line together would pass its
-    # own census, so the lists are judge, reviewed like the census itself.
-    ProtectedGlob("tests/fixtures/abi-v2/stub-census/**",
-                  "the stub census's pinned lists: every stub-backed test a conformance run must pass, by name; "
-                  "a pull request that adds or removes one updates its list in the same pull request, with the "
-                  "reason"),
-    # The composite signature's cases carry their own outcomes too, and the
-    # vendored vectors beside them are what every binding's check is held to.
-    ProtectedGlob("tests/fixtures/signature-v2/**",
-                  "the composite signature's test cases and vendored vectors: which signatures every binding must "
-                  "accept and which it must refuse"),
+    # same test count and no verification code touched. The same holds for
+    # every other folder here: test signing keys, vectors, recorded registries,
+    # the stub census's pinned lists (a test and its line dropped together
+    # would pass the census) and the api-surface job's proof packages (read
+    # from the pull request's OWN tree, scripts/api-surface.py's prove()). One
+    # entry for the whole directory, so a folder added later is held from its
+    # first file. Unconditional.
+    ProtectedGlob("tests/fixtures/**",
+                  "the test fixtures, which carry the outcomes the suites and gates assert: test signing keys, "
+                  "cases and vectors, recorded registries and responses, the stub census's pinned test lists and "
+                  "the API judge's proof packages"),
     # Excuses a result rather than configuring a tool — same threat model as
     # a lint exemption, protected even though its own job (divergences) is
     # non-blocking.
@@ -909,10 +857,9 @@ def is_test_or_fixture_path(path: str) -> bool:
         docs/guides/fetch-v1.md §10). The fixture-reading TEST files
         themselves already match one of the rules above; this entry is for
         the fixture DATA under tests/fixtures/ itself.
-        tests/fixtures/fetch-v1/, tests/fixtures/fetch-v2/,
-        tests/fixtures/api-surface/, tests/fixtures/abi-v2/stub-census/ and
-        tests/fixtures/signature-v2/ are unconditionally protected, so none
-        ever reaches it.
+        All of tests/fixtures/ is unconditionally protected, and `protected`
+        is decided first, so `decide` never gets this far for one; the prefix
+        stays so that this predicate still answers for the fixtures by itself.
 """
     if path.startswith("go/") and path.endswith("_test.go"):
         return True
@@ -2684,6 +2631,29 @@ def selftest() -> int:
     expect("a go test file is the *_test.go exception, not protected (test-counts holds too)",
            decide(**_with(files=[{"filename": "go/chtypes/client_test.go", "status": "modified"}],
                           test_counts=_tc(dict(ALL_SUITE_GOOD), dict(ALL_SUITE_GOOD)))), None)
+    # Fixtures: everything under tests/fixtures/ is held, at any depth, a folder
+    # added later included. The counts are equal, so nothing but `protected` can
+    # refuse these.
+    for folder in ("abi-v1", "abi-v2", "cache-roots", "close-linked-issues", "fetch-v2", "goldens-v1",
+                   "parity-surface", "retired-message", "revocation-statement", "revoked-410", "signature-v2",
+                   "support-v2", "__selftest_sample__"):
+        for held in (f"tests/fixtures/{folder}/__selftest_sample__",
+                     f"tests/fixtures/{folder}/__selftest_sample__/__selftest_sample__/__selftest_sample__"):
+            expect(f"an edit to {held} is protected",
+                   decide(**_with(files=[{"filename": held, "status": "modified"}], test_counts=equal_counts)),
+                   "protected")
+    expect("a file directly under tests/fixtures/ is protected",
+           decide(**_with(files=[{"filename": "tests/fixtures/__selftest_sample__", "status": "added"}],
+                          test_counts=equal_counts)), "protected")
+    expect("a rename out of tests/fixtures/ counts by its old path",
+           decide(**_with(files=[{"filename": "docs/__selftest_sample__", "status": "renamed",
+                                  "previous_filename": "tests/fixtures/support-v2/__selftest_sample__"}],
+                          test_counts=equal_counts)), "protected")
+    for free in ("tests/__selftest_sample__", "tests/fixtures-__selftest_sample__/__selftest_sample__",
+                 "docs/tests/fixtures/__selftest_sample__", "python/tests/__selftest_sample__",
+                 "rust/tests/__selftest_sample__", "ts/test/__selftest_sample__"):
+        expect(f"{free} is outside tests/fixtures/ and not protected",
+               decide(**_with(files=[{"filename": free, "status": "modified"}], test_counts=equal_counts)), None)
     expect("ts/biome.json alone (lint-ts's own config) is protected",
            decide(**_with(pr=_pr(changed_files=1), files=[{"filename": "ts/biome.json", "status": "modified"}])),
            "protected")

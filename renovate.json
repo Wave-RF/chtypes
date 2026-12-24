@@ -48,15 +48,25 @@
       "allowedVersions": "<0.9.0"
     },
     {
-      "description": "The libraries that verify the ML-DSA-65 half of a composite signature are pinned to an exact version. Neither has had an independent audit, so an update is a pull request of its own that re-runs the signature tests, never an automatic one.",
+      "description": "The libraries that verify the ML-DSA-65 half of a composite signature are pinned to an exact version. Neither has had an independent audit, so an update is a pull request of its own that re-runs the signature tests, never an automatic one. A security fix still opens a pull request (vulnerabilityAlerts below).",
       "matchManagers": ["npm", "cargo"],
       "matchPackageNames": ["@noble/post-quantum", "ml-dsa"],
       "enabled": false
+    },
+    {
+      "description": "sha2 0.11.1 and later need Rust 1.88, above the minimum Rust this crate supports (rust-version in rust/Cargo.toml). Remove this rule when that minimum reaches 1.88.",
+      "matchManagers": ["cargo"],
+      "matchPackageNames": ["sha2"],
+      "allowedVersions": "<0.11.1"
     },
     {
       "description": "Python requirements here are minimums (ruff>=0.14), which no new version falls outside, so Renovate's default for pyproject.toml never updates uv.lock. Update the locked version instead, as it already does for the Rust and npm lockfiles.",
       "matchManagers": ["pep621"],
       "rangeStrategy": "update-lockfile"
     }
-  ]
+  ],
+  "vulnerabilityAlerts": {
+    "description": "A security fix opens a pull request even for a package that a rule above disables: without this, such a rule stops it too.",
+    "enabled": true
+  }
 }

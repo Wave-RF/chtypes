@@ -11,6 +11,7 @@
 import { createHash } from 'node:crypto';
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 import {
+  MLDSA65_ED25519_SHA512_KNOWN_ANSWER_HIGH_S_HEX,
   MLDSA65_ED25519_SHA512_KNOWN_ANSWER_MESSAGE_HEX,
   MLDSA65_ED25519_SHA512_KNOWN_ANSWER_PUBLIC_KEY_HEX,
   MLDSA65_ED25519_SHA512_KNOWN_ANSWER_SIGNATURE_HEX,
@@ -22,7 +23,7 @@ import {
   MLDSA65_ED25519_SHA512_SIGNATURE_BYTES,
   SIGNATURE_ALGORITHM_MLDSA65_ED25519_SHA512,
 } from './constants.gen.js';
-import { verifyEd25519 } from './dsse.js';
+import { isSmallOrderKey, verifyEd25519 } from './dsse.js';
 
 /** This installation cannot verify composite signatures at all: a configuration error, never "this signature does not verify". */
 export class CompositeUnavailableError extends Error {
@@ -37,23 +38,31 @@ export class CompositeUnavailableError extends Error {
 
 type Verify = (publicKey: Buffer, message: Buffer, signature: Buffer) => boolean;
 
-/** Remembers a known answer that verified. A failure is not remembered, so every call reports it. */
+/** Remembers a check that passed. A failure is not remembered, so every call reports it. */
 export class CompositeCheck {
   private passed = false;
 
   require(verify: Verify): void {
     if (this.passed) return;
+    const publicKey = Buffer.from(MLDSA65_ED25519_SHA512_KNOWN_ANSWER_PUBLIC_KEY_HEX, 'hex');
+    const message = Buffer.from(MLDSA65_ED25519_SHA512_KNOWN_ANSWER_MESSAGE_HEX, 'hex');
+    const signature = Buffer.from(MLDSA65_ED25519_SHA512_KNOWN_ANSWER_SIGNATURE_HEX, 'hex');
+    const highS = Buffer.from(MLDSA65_ED25519_SHA512_KNOWN_ANSWER_HIGH_S_HEX, 'hex');
+    // One bit of the ML-DSA half, then the Ed25519 half with the group's order
+    // added to its S, which RFC 8032 refuses.
+    const oneBit = Buffer.from(signature);
+    oneBit[0]! ^= 1;
+    const changed = [oneBit, Buffer.concat([signature.subarray(0, -highS.length), highS])];
     let ok: boolean;
+    let changedOk: boolean;
     try {
-      ok = verify(
-        Buffer.from(MLDSA65_ED25519_SHA512_KNOWN_ANSWER_PUBLIC_KEY_HEX, 'hex'),
-        Buffer.from(MLDSA65_ED25519_SHA512_KNOWN_ANSWER_MESSAGE_HEX, 'hex'),
-        Buffer.from(MLDSA65_ED25519_SHA512_KNOWN_ANSWER_SIGNATURE_HEX, 'hex'),
-      );
+      ok = verify(publicKey, message, signature);
+      changedOk = ok && changed.some((s) => verify(publicKey, message, s));
     } catch (err) {
       throw new CompositeUnavailableError(`its known answer cannot be checked (${String(err)})`, { cause: err });
     }
     if (!ok) throw new CompositeUnavailableError('its known answer does not verify');
+    if (changedOk) throw new CompositeUnavailableError('a changed copy of its known answer verifies');
     this.passed = true;
   }
 }
@@ -61,21 +70,22 @@ export class CompositeCheck {
 const checked = new CompositeCheck();
 
 /**
- * The capability check: the known answer in the constants must verify through
- * the code that verifies artifacts. A caller runs it before any request.
+ * The capability check: the code that verifies artifacts must accept the known
+ * answer in the constants and refuse two changed copies of it. A caller runs it
+ * before any request.
  */
 export function requireComposite(): void {
   checked.require(verifyParts);
 }
 
-/** Whether `signature` is a composite signature of `message` by `publicKey`. A key or signature of the wrong length does not verify. */
+/** Whether `signature` is a composite signature of `message` by `publicKey`. A key or signature of the wrong length, and a key whose Ed25519 half has small order, do not verify. */
 export function verifyComposite(publicKey: Buffer, message: Buffer, signature: Buffer): boolean {
   requireComposite();
   return verifyParts(publicKey, message, signature);
 }
 
 function verifyParts(publicKey: Buffer, message: Buffer, signature: Buffer): boolean {
-  if (publicKey.length !== MLDSA65_ED25519_SHA512_PUBLIC_KEY_BYTES) return false;
+  if (publicKey.length !== MLDSA65_ED25519_SHA512_PUBLIC_KEY_BYTES || isSmallOrderKey(publicKey)) return false;
   if (signature.length !== MLDSA65_ED25519_SHA512_SIGNATURE_BYTES) return false;
   const mldsaKey = publicKey.subarray(0, MLDSA65_ED25519_SHA512_MLDSA_PUBLIC_KEY_BYTES);
   const edKey = publicKey.subarray(MLDSA65_ED25519_SHA512_MLDSA_PUBLIC_KEY_BYTES);

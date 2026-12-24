@@ -186,7 +186,7 @@ ALLOWED_USES = frozenset({
     "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
     "actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
     "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
-    "actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc",
+    "actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e",
     "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333",
     "actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5",
     "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",

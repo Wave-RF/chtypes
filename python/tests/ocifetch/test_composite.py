@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from chtypes import _ed25519
-from chtypes._ocifetch import _composite
+from chtypes._ocifetch import _composite, _dsse
 from chtypes._ocifetch import _constants as C
 from chtypes._ocifetch._composite import (
     CompositeUnavailableError,
@@ -35,6 +35,18 @@ def _read(name: str) -> dict:
             pytest.fail(f"CHTYPES_REQUIRE_FIXTURES=1: {reason}")
         pytest.skip(f"SKIPPED: {reason}")
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_the_cryptography_these_tests_load() -> None:
+    """CI runs this file at the oldest supported and the newest cryptography,
+    and names the version each run must have loaded."""
+    import cryptography
+    from cryptography.hazmat.backends.openssl import backend
+
+    loaded = cryptography.__version__
+    print(f"\nloaded cryptography {loaded}, {backend.openssl_version_text()}")
+    expected = os.environ.get("CHTYPES_EXPECT_CRYPTOGRAPHY")
+    assert expected is None or loaded == expected
 
 
 def test_the_rfc_vector() -> None:
@@ -69,7 +81,28 @@ def test_the_shared_cases() -> None:
     }
     assert got == {c["name"]: c["verifies"] for c in doc["cases"]}
     accepted = sum(got.values())
-    assert (len(got), accepted, len(got) - accepted) == (30, 3, 27)
+    assert (len(got), accepted, len(got) - accepted) == (47, 4, 43)
+
+
+def test_trust_entries_of_small_order() -> None:
+    """No trust list takes the Ed25519 half of a table key that has small order,
+    and it takes the others."""
+    taken = refused = 0
+    for case in _read("cases.json")["cases"]:
+        key = base64.b64decode(case["public_key"])
+        if len(key) != C.MLDSA65_ED25519_SHA512_PUBLIC_KEY_BYTES:
+            continue
+        entry = [key[C.MLDSA65_ED25519_SHA512_MLDSA_PUBLIC_KEY_BYTES :].hex()]
+        if case["refused_by"] == "key":
+            with pytest.raises(ValueError, match="the option holds a bad key: .*small order"):
+                _dsse.trusted_keys_from_hex(entry, "the option")
+            refused += 1
+        else:
+            assert len(_dsse.trusted_keys_from_hex(entry, "the option")) == 1, case["name"]
+            taken += 1
+    print(f"\ntrust entries: {taken} taken, {refused} refused")
+    assert taken > 0
+    assert refused == 14
 
 
 def test_wycheproof_mldsa65() -> None:
@@ -115,11 +148,11 @@ def test_a_library_without_mldsa65_is_a_configuration_error(
     with monkeypatch.context() as patch:
         patch.setattr(mldsa, "MLDSA65PublicKey", Unsupported)
         for _ in range(2):  # a failure is not remembered as an answer
-            with pytest.raises(CompositeUnavailableError, match="no ML-DSA-65.*48.0.0 or later"):
+            with pytest.raises(CompositeUnavailableError, match="no ML-DSA-65.*48.0.1 or later"):
                 verify_composite(b"", b"", b"")
         monkeypatch.setattr(_composite, "_checked", True)
         with pytest.raises(CompositeUnavailableError):  # after a pass too
-            verify_composite(bytes(1984), b"", bytes(3373))
+            verify_composite(b"\x02" * 1984, b"", bytes(3373))
     monkeypatch.setattr(_composite, "_checked", False)
     require_composite()
     assert _composite._checked is True
@@ -141,6 +174,25 @@ def test_a_known_answer_that_does_not_verify_is_a_configuration_error(
     for _ in range(2):
         with pytest.raises(CompositeUnavailableError, match="known answer does not verify"):
             require_composite()
+
+
+@pytest.mark.parametrize("let_through", ["one-bit", "high-s"])
+def test_a_library_that_accepts_a_changed_signature_is_a_configuration_error(
+    unchecked: None, monkeypatch: pytest.MonkeyPatch, let_through: str
+) -> None:
+    signature = bytes.fromhex(C.MLDSA65_ED25519_SHA512_KNOWN_ANSWER_SIGNATURE_HEX)
+    high_s = bytes.fromhex(C.MLDSA65_ED25519_SHA512_KNOWN_ANSWER_HIGH_S_HEX)
+    changed = {
+        "one-bit": bytes([signature[0] ^ 1]) + signature[1:],
+        "high-s": signature[:3341] + high_s,
+    }[let_through]
+    real = _composite._verify_parts
+    monkeypatch.setattr(
+        _composite, "_verify_parts", lambda key, message, s: s == changed or real(key, message, s)
+    )
+    for _ in range(2):
+        with pytest.raises(CompositeUnavailableError, match="a changed copy of its known answer"):
+            verify_composite(b"", b"", b"")
 
 
 def test_importing_chtypes_does_not_import_cryptography() -> None:
