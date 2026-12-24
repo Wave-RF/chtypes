@@ -29,8 +29,9 @@ func (e *compositeUnavailableError) Error() string {
 }
 
 // verifyComposite reports whether signature is a composite signature of message
-// by publicKey. A key or signature of the wrong length does not verify. The
-// error is only ever a *compositeUnavailableError.
+// by publicKey. A key or signature of the wrong length, and a key whose Ed25519
+// half has small order, do not verify. The error is only ever a
+// *compositeUnavailableError.
 func verifyComposite(publicKey, message, signature []byte) (bool, error) {
 	if err := compositeChecked.require(verifyCompositeParts); err != nil {
 		return false, err
@@ -77,6 +78,9 @@ func (c *compositeCheck) require(verify func(publicKey, message, signature []byt
 
 func verifyCompositeParts(publicKey, message, signature []byte) (bool, error) {
 	if len(publicKey) != MLDSA65Ed25519SHA512PublicKeyBytes || len(signature) != MLDSA65Ed25519SHA512SignatureBytes {
+		return false, nil
+	}
+	if smallOrderKey(publicKey) {
 		return false, nil
 	}
 	mldsaKey, edKey := publicKey[:MLDSA65Ed25519SHA512MLDSAPublicKeyBytes], publicKey[MLDSA65Ed25519SHA512MLDSAPublicKeyBytes:]

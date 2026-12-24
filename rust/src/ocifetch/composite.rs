@@ -13,6 +13,7 @@ use ml_dsa::{EncodedVerifyingKey, MlDsa65};
 use sha2::{Digest, Sha512};
 
 use super::constants as c;
+use super::dsse::small_order_key;
 use super::error::{Error, Result};
 
 /// Remembers a known answer that verified. A failure is not remembered, so
@@ -54,8 +55,8 @@ pub fn require_composite() -> Result<()> {
 }
 
 /// Whether `signature` is a composite signature of `message` by `public_key`.
-/// A key or signature of the wrong length does not verify. The one error is
-/// [`require_composite`]'s.
+/// A key or signature of the wrong length, and a key whose Ed25519 half has
+/// small order, do not verify. The one error is [`require_composite`]'s.
 pub fn verify_composite(public_key: &[u8], message: &[u8], signature: &[u8]) -> Result<bool> {
     require_composite()?;
     Ok(verify_parts(public_key, message, signature))
@@ -64,6 +65,7 @@ pub fn verify_composite(public_key: &[u8], message: &[u8], signature: &[u8]) -> 
 fn verify_parts(public_key: &[u8], message: &[u8], signature: &[u8]) -> bool {
     if public_key.len() != c::MLDSA65_ED25519_SHA512_PUBLIC_KEY_BYTES
         || signature.len() != c::MLDSA65_ED25519_SHA512_SIGNATURE_BYTES
+        || small_order_key(public_key)
     {
         return false;
     }

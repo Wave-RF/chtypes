@@ -26,6 +26,7 @@ from dataclasses import dataclass
 
 from chtypes import _ed25519
 from chtypes._ocifetch import _constants as C
+from chtypes._ocifetch._composite import small_order_key
 from chtypes._ocifetch._errors import ArtifactCorruptError
 
 __all__ = [
@@ -103,6 +104,8 @@ def _hex_to_bytes(s: str) -> bytes:
     b = bytes.fromhex(s)
     if len(b) != 32:
         raise ValueError(f"expected a 32-byte ed25519 key, got {len(b)} bytes")
+    if small_order_key(b):
+        raise ValueError("an ed25519 public key of small order: anyone can sign for it")
     return b
 
 

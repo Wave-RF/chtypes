@@ -18,7 +18,12 @@ import threading
 from chtypes import _ed25519
 from chtypes._ocifetch import _constants as C
 
-__all__ = ["CompositeUnavailableError", "require_composite", "verify_composite"]
+__all__ = [
+    "CompositeUnavailableError",
+    "require_composite",
+    "small_order_key",
+    "verify_composite",
+]
 
 
 class CompositeUnavailableError(ValueError):
@@ -56,14 +61,22 @@ def require_composite() -> None:
 
 def verify_composite(public_key: bytes, message: bytes, signature: bytes) -> bool:
     """Whether `signature` is a composite signature of `message` by
-    `public_key`. A key or signature of the wrong length does not verify.
+    `public_key`. A key or signature of the wrong length, and a key whose
+    Ed25519 half has small order, do not verify.
     Raises only `CompositeUnavailableError`."""
     require_composite()
     return _verify_parts(public_key, message, signature)
 
 
+def small_order_key(public_key: bytes) -> bool:
+    """Whether the Ed25519 key that ends a raw public key, a whole Ed25519 key or
+    a composite one, names a point of small order. Anyone can sign for such a
+    key, so no trust list may hold one."""
+    return public_key[-C.ED25519_PUBLIC_KEY_BYTES :].hex() in C.ED25519_REFUSED_PUBLIC_KEYS_HEX
+
+
 def _verify_parts(public_key: bytes, message: bytes, signature: bytes) -> bool:
-    if len(public_key) != C.MLDSA65_ED25519_SHA512_PUBLIC_KEY_BYTES:
+    if len(public_key) != C.MLDSA65_ED25519_SHA512_PUBLIC_KEY_BYTES or small_order_key(public_key):
         return False
     if len(signature) != C.MLDSA65_ED25519_SHA512_SIGNATURE_BYTES:
         return False

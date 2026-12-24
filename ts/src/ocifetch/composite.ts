@@ -22,7 +22,7 @@ import {
   MLDSA65_ED25519_SHA512_SIGNATURE_BYTES,
   SIGNATURE_ALGORITHM_MLDSA65_ED25519_SHA512,
 } from './constants.gen.js';
-import { verifyEd25519 } from './dsse.js';
+import { isSmallOrderKey, verifyEd25519 } from './dsse.js';
 
 /** This installation cannot verify composite signatures at all: a configuration error, never "this signature does not verify". */
 export class CompositeUnavailableError extends Error {
@@ -68,14 +68,14 @@ export function requireComposite(): void {
   checked.require(verifyParts);
 }
 
-/** Whether `signature` is a composite signature of `message` by `publicKey`. A key or signature of the wrong length does not verify. */
+/** Whether `signature` is a composite signature of `message` by `publicKey`. A key or signature of the wrong length, and a key whose Ed25519 half has small order, do not verify. */
 export function verifyComposite(publicKey: Buffer, message: Buffer, signature: Buffer): boolean {
   requireComposite();
   return verifyParts(publicKey, message, signature);
 }
 
 function verifyParts(publicKey: Buffer, message: Buffer, signature: Buffer): boolean {
-  if (publicKey.length !== MLDSA65_ED25519_SHA512_PUBLIC_KEY_BYTES) return false;
+  if (publicKey.length !== MLDSA65_ED25519_SHA512_PUBLIC_KEY_BYTES || isSmallOrderKey(publicKey)) return false;
   if (signature.length !== MLDSA65_ED25519_SHA512_SIGNATURE_BYTES) return false;
   const mldsaKey = publicKey.subarray(0, MLDSA65_ED25519_SHA512_MLDSA_PUBLIC_KEY_BYTES);
   const edKey = publicKey.subarray(MLDSA65_ED25519_SHA512_MLDSA_PUBLIC_KEY_BYTES);
