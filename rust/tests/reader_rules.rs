@@ -28,8 +28,9 @@
 use std::path::{Path, PathBuf};
 
 use chtypes::{
-    CompileOptions, DefaultKind, Error, EvalOptions, FilterOptions, FilterOutcome, Format, Library,
-    MergeReason, Outcome, Reason, RowOptions, RowsOptions, Source, Status, Verdict,
+    CompileOptions, DefaultKind, Error, EvalOptions, FilterOptions, FilterOutcome, Format,
+    InsertOptions, Library, MergeReason, Outcome, RawText, Reason, RowOptions, RowsOptions,
+    ServerProfile, Source, Status, Verdict,
 };
 use serde_json::Value;
 
@@ -80,6 +81,7 @@ fn the_reader_rules_and_the_dev_fingerprint_over_the_v2_stub() {
     r3_unknown_values_are_kept(&dir, &variants);
     r3_unknown_status_is_internal_naming_it(&dir, &variants);
     r3_unknown_capabilities_are_kept(&dir, &variants);
+    unknown_decline_ids_reach_the_caller(&dir, &variants);
     r6_another_fingerprint_is_refused_with_the_rules_message(&dir, &variants);
 }
 
@@ -499,4 +501,117 @@ fn r6_another_fingerprint_is_refused_with_the_rules_message(
     assert_eq!(err.code(), Some("CHTYPES_ARTIFACT_INCOMPATIBLE"));
     assert_eq!(err.to_string(), want);
     assert_eq!(refusal.dev_message().as_deref(), Some(want.as_str()));
+}
+
+/// A decline id is an open string: any 2.x library may answer one that this SDK
+/// has never seen. It reaches the caller unchanged, with its message, as the
+/// ordinary decline it is, on every path that carries an id (stub variant
+/// `unknown-decline-ids`, `_stubshared.py`'s `UNKNOWN_DECLINE_DOCS`).
+fn unknown_decline_ids_reach_the_caller(dir: &Path, variants: &serde_json::Map<String, Value>) {
+    fn message(id: &str) -> String {
+        format!("declined for the reason {id}")
+    }
+    #[track_caller]
+    fn declined(id: &str, reason: &Option<String>, code: i32, text: &RawText) {
+        assert_eq!(
+            (reason.as_deref(), code, text.as_bytes()),
+            (Some(id), -2, message(id).as_bytes())
+        );
+    }
+    #[track_caller]
+    fn call<T>(answer: Result<T, Error>) {
+        let Err(Error::Unsupported(e)) = answer else {
+            panic!("want a decline, not {:?}", answer.err())
+        };
+        assert_eq!(e.reason, "x-future-call");
+        assert_eq!(e.message.as_bytes(), message("x-future-call").as_bytes());
+    }
+
+    let lib = open(dir, variants, "unknown-decline-ids");
+    let schema = lib
+        .compile_table("CREATE TABLE t (x Int32)", &CompileOptions::default())
+        .expect("compile the table");
+    call(lib.compile_table(
+        "CREATE TABLE t (x Int32) -- !X:",
+        &CompileOptions::default(),
+    ));
+    call(schema.compile_filter("!X:", &FilterOptions::default()));
+    call(lib.validate_type("!X:"));
+    call(lib.discover_columns(b"!X:"));
+    call(lib.new_server(&ServerProfile {
+        timezone: Some("!X:".into()),
+        ..ServerProfile::default()
+    }));
+
+    let d = schema.describe().expect("describe");
+    assert_eq!(
+        d.columns[0].default_support_reason.as_deref(),
+        Some("x-future-default-support")
+    );
+
+    let r = schema
+        .row(Format::JsonEachRow, b"{}", &RowOptions::default())
+        .expect("a declined row is a result");
+    assert_eq!(r.outcome, Outcome::Unsupported);
+    declined("x-future-row", &r.reason, r.err_code, &r.err_msg);
+    declined(
+        "x-future-row-verdict",
+        &r.verdict_reason,
+        r.verdict_code,
+        &r.verdict_err,
+    );
+
+    let b = schema
+        .rows(
+            Format::JsonEachRow,
+            b"{}",
+            &RowsOptions {
+                export: Some(Format::JsonEachRow),
+                ..RowsOptions::default()
+            },
+        )
+        .expect("a declined batch is a result");
+    assert_eq!(b.outcome.as_str(), "unsupported");
+    declined("x-future-batch", &b.reason, b.err_code, &b.err_msg);
+    let inner = &b.rows[0];
+    assert_eq!(inner.outcome, Outcome::Unsupported);
+    declined(
+        "x-future-batch-row",
+        &inner.reason,
+        inner.err_code,
+        &inner.err_msg,
+    );
+    declined(
+        "x-future-batch-row-verdict",
+        &inner.verdict_reason,
+        inner.verdict_code,
+        &inner.verdict_err,
+    );
+    assert_eq!(b.export_declined_reason.as_deref(), Some("x-future-export"));
+
+    let i = schema
+        .insert(
+            Format::JsonEachRow,
+            b"{}",
+            Some(Format::JsonEachRow),
+            &InsertOptions::default(),
+        )
+        .expect("a declined insert is a result");
+    assert_eq!(i.outcome.as_str(), "unsupported");
+    declined("x-future-insert", &i.reason, i.err_code, &i.err_msg);
+
+    let filter = schema
+        .compile_filter("x > 1", &FilterOptions::default())
+        .expect("compile the filter");
+    let f = filter
+        .rows(Format::JsonEachRow, b"{}", &EvalOptions::default())
+        .expect("a declined filter call is a result");
+    assert_eq!(f.outcome, FilterOutcome::Unsupported);
+    declined("x-future-filter", &f.reason, f.err_code, &f.err_msg);
+    declined(
+        "x-future-filter-row",
+        &f.errors[0].reason,
+        f.errors[0].code,
+        &f.errors[0].msg,
+    );
 }

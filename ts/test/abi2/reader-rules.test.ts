@@ -51,6 +51,7 @@ import {
   Status,
   statusKnown,
   statusName,
+  UnsupportedError,
   Verdict,
   verdictAnswered,
   verdictKnown,
@@ -346,5 +347,68 @@ describe('r3: every enum the description defines has its unknown(n) member', () 
     // transform_reason's fallback is value_changed (lossy); filter_verdict's is d (not answered).
     expect(reasonLossy('x_future_reason')).toBe(true);
     expect(verdictAnswered('x')).toBe(false);
+  });
+});
+
+// A decline id is an open string: any 2.x library may answer one that this SDK
+// has never seen. It reaches the caller unchanged, with its message, as the
+// ordinary decline it is, on every path that carries an id (stub variant
+// `unknown-decline-ids`, _stubshared.py's UNKNOWN_DECLINE_DOCS).
+describe.skipIf(!stubsAvailable)('a decline id no catalog lists (stub unknown-decline-ids)', () => {
+  const message = (id: string): string => `declined for the reason ${id}`;
+  const declined = (id: string, reason: string | undefined, code: number, text: Buffer | undefined): void => {
+    expect([reason, code, text?.toString()]).toEqual([id, -2, message(id)]);
+  };
+
+  it('reaches the caller unchanged, with its message, on every path that carries an id', () => {
+    const lib = openStub('unknown-decline-ids');
+    const schema = lib.compileTable('CREATE TABLE t (x Int32)');
+    const calls: Record<string, () => unknown> = {
+      compileTable: () => lib.compileTable('CREATE TABLE t (x Int32) -- !X:'),
+      compileFilter: () => schema.compileFilter('!X:'),
+      validateType: () => lib.validateType('!X:'),
+      discoverColumns: () => lib.discoverColumns(body('!X:')),
+      newServer: () => lib.newServer({ timezone: '!X:' }),
+    };
+    for (const [name, call] of Object.entries(calls)) {
+      let caught: unknown;
+      try {
+        call();
+      } catch (e) {
+        caught = e;
+      }
+      expect(caught, name).toBeInstanceOf(UnsupportedError);
+      expect((caught as UnsupportedError).reason, name).toBe('x-future-call');
+      expect((caught as UnsupportedError).messageBytes.toString(), name).toBe(message('x-future-call'));
+    }
+
+    expect(schema.describe().columns[0]?.defaultSupportReason).toBe('x-future-default-support');
+
+    const row = schema.row(Format.JSONEachRow, body('{}'));
+    expect(row.outcome).toBe(Outcome.Unsupported);
+    declined('x-future-row', row.reason, row.errCode, row.errMsg);
+    declined('x-future-row-verdict', row.verdictReason, row.verdictCode, row.verdictErr);
+
+    const batch = schema.rows(Format.JSONEachRow, body('{}'), { exportFormat: Format.JSONEachRow });
+    expect(batch.outcome).toBe(BatchOutcome.Unsupported);
+    declined('x-future-batch', batch.reason, batch.errCode, batch.errMsg);
+    const inner = batch.rows[0];
+    if (inner === undefined) throw new Error('the batch lost its row');
+    expect(inner.outcome).toBe(Outcome.Unsupported);
+    declined('x-future-batch-row', inner.reason, inner.errCode, inner.errMsg);
+    declined('x-future-batch-row-verdict', inner.verdictReason, inner.verdictCode, inner.verdictErr);
+    declined('x-future-export', batch.exportDeclinedReason, -2, batch.exportDeclined);
+
+    const insert = schema.insert(Format.JSONEachRow, body('{}'), Format.JSONEachRow);
+    expect(insert.outcome).toBe(BatchOutcome.Unsupported);
+    declined('x-future-insert', insert.reason, insert.errCode, insert.errMsg);
+
+    const filter = schema.compileFilter('x > 1');
+    const f = filter.rows(Format.JSONEachRow, body('{}'));
+    expect(f.outcome).toBe(FilterOutcome.Unsupported);
+    declined('x-future-filter', f.reason, f.errCode, f.errMsg);
+    declined('x-future-filter-row', f.errors[0]?.reason, f.errors[0]?.code ?? 0, f.errors[0]?.msg);
+    filter.close();
+    schema.close();
   });
 });
