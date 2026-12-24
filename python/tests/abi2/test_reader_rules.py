@@ -283,7 +283,6 @@ def test_unknown_decline_ids_reach_the_caller(
     row = schema.row(JSON, b"{}")
     assert row.outcome is Outcome.UNSUPPORTED
     declined("x-future-row", row.reason, row.err_code, row.err_msg)
-    declined("x-future-row-verdict", row.verdict_reason, row.verdict_code, row.verdict_err)
 
     batch = schema.rows(JSON, b"{}", export=JSON)
     assert batch.outcome == "unsupported"

@@ -743,29 +743,40 @@ def _unknown_decline(decline_id: str) -> dict:
     }
 
 
-def _unknown_decline_row(decline_id: str) -> dict:
-    return {
-        **_unknown_decline(decline_id),
-        "input_span": {"off": 0, "len": 3},
-        "cols": [],
-        "computed": [],
-        "transformed": [],
-        "unknown_fields": [],
-        "verdict": "d",
-        "verdict_code": -2,
-        "verdict_err": unknown_decline_message(f"{decline_id}-verdict"),
-        "verdict_reason": f"{decline_id}-verdict",
-    }
+def _unknown_decline_call(decline_id: str) -> dict:
+    # A document says where its call was refused; a batch's row doesn't.
+    return {**_unknown_decline(decline_id), "refused_at": "call"}
+
+
+_UNKNOWN_DECLINE_ROW = {
+    "input_span": {"off": 0, "len": 3},
+    "cols": [],
+    "computed": [],
+    "transformed": [],
+    "unknown_fields": [],
+}
 
 
 _UNKNOWN_DECLINE_FRAMING = {"bom_skipped": False, "container": "stream", "header": None}
 UNKNOWN_DECLINE_DOCS = {
-    "row": _unknown_decline_row("x-future-row"),
+    # A single row takes no filter, so only a batch's row has a verdict.
+    "row": {**_unknown_decline_call("x-future-row"), **_UNKNOWN_DECLINE_ROW},
     "batch": {
-        **_unknown_decline("x-future-batch"),
+        **_unknown_decline_call("x-future-batch"),
         "rows_read": 1,
         "rows_skipped": 0,
-        "rows": [_unknown_decline_row("x-future-batch-row")],
+        "rows_passed": 0,
+        "rows_cut": 0,
+        "rows": [
+            {
+                **_unknown_decline("x-future-batch-row"),
+                **_UNKNOWN_DECLINE_ROW,
+                "verdict": "d",
+                "verdict_code": -2,
+                "verdict_err": unknown_decline_message("x-future-batch-row-verdict"),
+                "verdict_reason": "x-future-batch-row-verdict",
+            }
+        ],
         "transformed": [],
         "unsupported_settings": [],
         "unconsumed": [],
@@ -774,14 +785,14 @@ UNKNOWN_DECLINE_DOCS = {
         "export_declined_reason": "x-future-export",
     },
     "insert_result": {
-        **_unknown_decline("x-future-insert"),
+        **_unknown_decline_call("x-future-insert"),
         "rows_read": 1,
         "rows_skipped": 0,
         "unsupported_settings": [],
         "framing": _UNKNOWN_DECLINE_FRAMING,
     },
     "filter_result": {
-        **_unknown_decline("x-future-filter"),
+        **_unknown_decline_call("x-future-filter"),
         "rows_read": 1,
         "verdicts": "d",
         "errors": [
@@ -802,6 +813,7 @@ UNKNOWN_DECLINE_DOCS = {
                 "type": "Int32",
                 "default_kind": "DEFAULT",
                 "default_expression": "f()",
+                "default_is_literal": False,
                 "default_support": "declined",
                 "default_support_reason": "x-future-default-support",
             }

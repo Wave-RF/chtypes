@@ -386,7 +386,6 @@ describe.skipIf(!stubsAvailable)('a decline id no catalog lists (stub unknown-de
     const row = schema.row(Format.JSONEachRow, body('{}'));
     expect(row.outcome).toBe(Outcome.Unsupported);
     declined('x-future-row', row.reason, row.errCode, row.errMsg);
-    declined('x-future-row-verdict', row.verdictReason, row.verdictCode, row.verdictErr);
 
     const batch = schema.rows(Format.JSONEachRow, body('{}'), { exportFormat: Format.JSONEachRow });
     expect(batch.outcome).toBe(BatchOutcome.Unsupported);

@@ -516,12 +516,6 @@ fn unknown_decline_ids_reach_the_caller(dir: &Path, variants: &serde_json::Map<S
         .expect("a declined row is a result");
     assert_eq!(r.outcome, Outcome::Unsupported);
     declined("x-future-row", &r.reason, r.err_code, &r.err_msg);
-    declined(
-        "x-future-row-verdict",
-        &r.verdict_reason,
-        r.verdict_code,
-        &r.verdict_err,
-    );
 
     let b = schema
         .rows(

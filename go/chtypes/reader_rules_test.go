@@ -275,7 +275,6 @@ func TestUnknownDeclineIDsReachTheCaller(t *testing.T) {
 		t.Fatalf("Row = %q, %v; want a declined row", r.Outcome, err)
 	}
 	declined("the row", "x-future-row", r.Reason, r.ErrCode, r.ErrMsg)
-	declined("the row's verdict", "x-future-row-verdict", r.VerdictReason, r.VerdictCode, r.VerdictErr)
 
 	b, err := schema.Rows(JSONEachRow, []byte("{}"), WithExport(JSONEachRow))
 	if err != nil || b.Outcome != Unsupported || len(b.Rows) != 1 || b.Rows[0].Outcome != Unsupported {
