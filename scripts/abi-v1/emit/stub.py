@@ -43,6 +43,12 @@ exercised against real memory).
     returns that status with an error carrying those fields and an empty
     column. This is how one cases.json case per `may_return` entry is
     produced without the stub knowing anything about ClickHouse.
+  * ONE ARGUMENT'S BYTES (generation 2). When the first `bytes_in` argument is
+    exactly `!A:<parameter name>`, the function returns CHS_REJECTED with that
+    `bytes_in` parameter's bytes as the message, exactly as they arrived and
+    before anything reads them. The echo below carries only a length and a
+    hash, and a function that mints a handle has no echo at all; this is how a
+    test sees the document a binding wrote.
   * ECHO. Absent an injected status, a function that produces an
     `out_handle` whose type is `chs_buf` fills it with a small JSON object
     `{"fn": "<this function's name>", "out": "<the out parameter's name>",
@@ -1297,6 +1303,26 @@ def _status_injection(fn) -> list[str]:
     ]
 
 
+def _argument_bytes(model, fn) -> list[str]:
+    """Generation 2: `!A:<parameter>` as the first bytes_in argument answers
+    CHS_REJECTED with that bytes_in parameter's bytes as the message. After the
+    status injection, before anything reads an input document."""
+    args = [p for p in fn.params if p.kind == "bytes_in"]
+    if model.abi < 2 or not args or fn.returns.kind != "status":
+        return []
+    first = args[0].name
+    body = []
+    for p in args:
+        body += [
+            f"    if (chs_stub_slice_eq({first}, {first}_len, {_c_str('!A:' + p.name)})) {{",
+            '        chs_stub_set_err(err, chs_stub_make_error(CHS_REJECTED, 0, "", 0, '
+            f'{p.name}_len == 0 ? "" : (const char *) {p.name}, {p.name}_len));',
+            "        return CHS_REJECTED;",
+            "    }",
+        ]
+    return body
+
+
 def _one_create(fn) -> list[str]:
     """The stub's stand-in for the one-CREATE rule (_stubshared.ONE_CREATE):
     after the input checks and any status injection, a `;` followed by
@@ -1856,6 +1882,7 @@ def _gen_generic(model, fn) -> str:
     body += [f"    (void) {cp.name};" for cp in fn.c_params]
     body += _input_checks(model, fn)
     body += _status_injection(fn)
+    body += _argument_bytes(model, fn)
     body += _input_documents(model, fn)
     body += _cancel(model, fn)
     body += _cancel_probe(model, fn)
