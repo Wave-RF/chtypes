@@ -1548,28 +1548,25 @@ def test_a_signed_build_removed_every_time_is_missing(
 
 
 def test_a_build_that_goes_in_again_is_the_calls_own(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host, prod_v2: None
 ) -> None:
-    """The first time, the call keeps another installer's signed entry, and an
-    untrusted one replaces that. The second time it installs its own build, which
-    is not checked as another installer's is."""
-    tree = build_tree(tmp_path / "registry")
+    """The first time, the call keeps another installer's signed entry, which is
+    removed before it is read back. The second time it installs its own build
+    into the empty place, so it makes no installed-build revocation check, which
+    is for another installer's: the listing is asked for once, to find the
+    signature."""
+    tree = build_tree(tmp_path / "registry", abi=2)
+    server = host(tree.root)
     cache = tmp_path / "cache"
     entry = entry_dir(cache, tree)
-    installs = _taken_after_installs(monkeypatch, 1, lambda: plant(cache, tree, None))
-    _Renames(monkeypatch, entry).before_install.append(lambda: plant(cache, tree, tree.keyid))
-    checked: list[Path] = []
-    real = _ensure._check_kept_install
-
-    def check(how, ctx, resolved):  # noqa: ANN001, ANN202
-        checked.append(resolved.dir)
-        return real(how, ctx, resolved)
-
-    monkeypatch.setattr(_ensure, "_check_kept_install", check)
-    resolved = ensure(Request("26.8"), options(tree, cache))
+    installs = _taken_after_installs(monkeypatch, 1, lambda: None)
+    monkeypatch.setattr(_ensure, "_READ_BACK_S", 0.05)
+    other = resolve_cache_root(cache)
+    _Renames(monkeypatch, entry).before_install.append(lambda: plant(other, tree, tree.keyid))
+    resolved = ensure(Request("26.8"), options(tree, cache, bases=(server.base,)))
     assert installs[0] == 2 and resolved.signed_by == tree.keyid
     assert _library(entry, tree) == tree.library_bytes
-    assert checked == []
+    assert [r.split("/")[0] for r in server.requests].count("referrers") == 1
 
 
 def _denies_moves(entry: Path) -> None:
