@@ -111,6 +111,8 @@ preview at 10:30:00.120  ts = 2026-01-15 10:30:00
 INSERT   at 10:30:01.4   ts = 2026-01-15 10:30:01   ← what actually landed
 ```
 
+The same holds for a value your body did supply but does not fully determine, such as a date written without a year, whose year comes from the clock. Its entry has the source `input_substituted`: send the exported value, not the original text.
+
 For tests, pin the instant so the answer is reproducible — the per-call setting `chtypes_now_epoch_nanos` takes a 19-digit nanosecond epoch, as a **string** ([`settings.md`](settings.md) on why it must never be a number). One batch is one clock instant, by construction, so every volatile DEFAULT in a body resolves to the same value.
 
 Two related settings bound the same clock: `chtypes_clock_offset_nanos` carries a measured server-minus-client offset, and `chtypes_max_clock_skew_nanos` refuses substitution altogether past a budget you set, answering `unsupported` rather than substituting a value you would not trust.

@@ -215,6 +215,13 @@
     "why": "The member left the description, and libraries still write it.",
     "until": "A library stops writing it."
   },
+  "value_src=input_substituted": {
+    "state": "planned",
+    "owner": "library",
+    "issue": 511,
+    "why": "The value is described, and the list does not have it.",
+    "until": "The list has the value."
+  },
   "value_src=materialized_deferred": {
     "state": "planned",
     "owner": "library",

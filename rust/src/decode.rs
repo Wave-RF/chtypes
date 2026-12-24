@@ -1020,6 +1020,7 @@ mod tests {
             ("input", true),
             ("default", true),
             ("default_substituted", true),
+            ("input_substituted", true),
             ("default_generated", true),
             ("absent", true),
             ("materialized_input", true),

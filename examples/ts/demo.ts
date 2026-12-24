@@ -448,8 +448,8 @@ function section6(lib: Library): void {
     blank();
 
     kv('values[]', `${r.values.length} stored of ${r.columns.length} entries`);
-    kv('substituted', 'columns whose source is default_substituted');
-    for (const v of r.columns.filter((c) => c.source === 'default_substituted')) {
+    kv('substituted', 'columns whose source is default_substituted or input_substituted');
+    for (const v of r.columns.filter((c) => c.source === 'default_substituted' || c.source === 'input_substituted')) {
       kv(`  ${v.column.toString()}`, `${text(v)}   (insert the library's output so the server stores THIS value)`);
     }
     blank();

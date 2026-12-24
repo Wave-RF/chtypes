@@ -579,6 +579,7 @@ def test_default_override_decodes_as_a_stored_value_source() -> None:
         ("input", True),
         ("default", True),
         ("default_substituted", True),
+        ("input_substituted", True),
         ("default_generated", True),
         ("absent", True),
         ("materialized_input", True),

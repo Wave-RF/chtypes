@@ -306,11 +306,12 @@ func reportRow(i int, want string, row chtypes.RowResult, transforms []chtypes.T
 	}
 
 	// The caller's obligation: a volatile DEFAULT the library resolved from its
-	// own clock, or a generated one, is only the stored value if the server is
+	// own clock, a generated one, or an input the body does not fully determine
+	// (a date without a year), is only the stored value if the server is
 	// never asked to evaluate it, so insert the library's export, or send the
 	// column explicitly.
 	for _, v := range row.Values {
-		if v.Source == chtypes.SourceDefaultSubstituted || v.Source == chtypes.SourceDefaultGenerated {
+		if v.Source == chtypes.SourceDefaultSubstituted || v.Source == chtypes.SourceInputSubstituted || v.Source == chtypes.SourceDefaultGenerated {
 			fmt.Printf("   %s %s = %s\n", strings.ToUpper(string(v.Source)), v.Column, v.Text)
 			fmt.Printf("      -> MUST be sent as an explicit column (or insert the export), or stored != preview\n")
 		}

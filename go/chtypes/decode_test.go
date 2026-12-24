@@ -545,7 +545,7 @@ func TestDecodeSchemaDescriptionBatch2(t *testing.T) {
 // no Computed entry; and is_stored in the document is the fact of its src.
 func TestAnEntryThatIsNotStoredShowsNoValue(t *testing.T) {
 	facts := map[Source]bool{
-		SourceInput: true, SourceDefault: true, SourceDefaultSubstituted: true, SourceDefaultGenerated: true,
+		SourceInput: true, SourceDefault: true, SourceDefaultSubstituted: true, SourceInputSubstituted: true, SourceDefaultGenerated: true,
 		SourceAbsent: true, SourceMaterializedInput: true, SourceDefaultOverride: true,
 		SourceSkipped: false, SourceEphemeralInput: false, SourceDefaultExprUnsupported: false,
 		SourceDefaultVolatileUnresolved: false, SourceDefaultPending: false, SourceDefaultDeferred: false,
