@@ -1,7 +1,6 @@
 package main
 
 import (
-	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
@@ -401,13 +400,13 @@ func buildTrustReferrerCases(fs *FileSet) []Case {
 
 	// bundle-second-signature-other-size: one referrer, one bundle. Its
 	// envelope carries two signatures, in this order: a 100-byte value under
-	// another keyid, then the test key's ed25519 signature under its own.
+	// another keyid, then the test key's signature under its own.
 	art, statement := mk(12)
 	otherSize, err := hex.DecodeString(fakeHex("bundle-second-signature-other-size", 200))
 	if err != nil {
 		panic(err)
 	}
-	valid := ed25519Sign(testKey, statement)
+	valid := dsseSign(testKey, statement)
 	attachSignatureReferrer(tree, art.ManifestDesc, bundleOf(testKey.KeyID, dssePayloadType, statement, []dsseSignature{
 		{KeyID: fakeHex("bundle-second-signature-other-size-keyid", 16), Sig: base64.StdEncoding.EncodeToString(otherSize)},
 		{KeyID: testKey.KeyID, Sig: base64.StdEncoding.EncodeToString(valid)},
@@ -506,8 +505,8 @@ func buildTrustReferrerRefusedCases(fs *FileSet) []Case {
 // buildTrustSignatureCapCases builds the "trust-signature-cap" tree: one
 // platform manifest whose only referrer is one bundle. Its envelope carries
 // one signature more than dsse.max_signatures, in this order: the test key's
-// ed25519 signature under its own keyid, then 64-byte values under other
-// keyids.
+// signature under its own keyid, then values of that signature's length under
+// other keyids.
 func buildTrustSignatureCapCases(fs *FileSet) []Case {
 	tree := NewTree("trust-signature-cap")
 	art := buildPlatformArtifact(tree, testKey, "linux-arm64", "26.8.4.1", "20260804.000001", "lts",
@@ -515,12 +514,11 @@ func buildTrustSignatureCapCases(fs *FileSet) []Case {
 	subjectName := libraryNameFor(art.PlatformKey) + "-" + art.PlatformKey + ".tar.zst"
 	statement := buildStatement(subjectName, digestHexPart(art.LayerDesc.Digest), C.PredicateTypes.Artifact, art.Predicate)
 
-	signatures := []dsseSignature{
-		{KeyID: testKey.KeyID, Sig: base64.StdEncoding.EncodeToString(ed25519Sign(testKey, statement))},
-	}
+	own := dsseSign(testKey, statement)
+	signatures := []dsseSignature{{KeyID: testKey.KeyID, Sig: base64.StdEncoding.EncodeToString(own)}}
 	for i := 1; i <= C.DSSE.MaxSignatures; i++ {
 		seed := "bundle-over-signature-cap-only-" + strconv.Itoa(i)
-		other, err := hex.DecodeString(fakeHex(seed, 2*ed25519.SignatureSize))
+		other, err := hex.DecodeString(fakeHex(seed, 2*len(own)))
 		if err != nil {
 			panic(err)
 		}
@@ -682,10 +680,10 @@ func otherShapeBundle() []byte {
 	}{MediaType: otherBundleMediaType})
 }
 
-// ed25519Sign is key's signature over the PAE of the in-toto payloadType and
+// dsseSign is key's signature over the PAE of the in-toto payloadType and
 // statementJSON: the signature signBundle puts in a bundle.
-func ed25519Sign(key SigningKey, statementJSON []byte) []byte {
-	return ed25519.Sign(key.Private, pae(dssePayloadType, statementJSON))
+func dsseSign(key SigningKey, statementJSON []byte) []byte {
+	return key.Private.sign(pae(dssePayloadType, statementJSON))
 }
 
 // unknownPredicateMember is a predicate member no binding names: the
