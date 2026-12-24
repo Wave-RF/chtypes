@@ -151,8 +151,11 @@ lzo, or a zip method the standard library lacks), is REFUSED, never skipped.
 
 THE KEY SET. Every file under tests/fixtures named `public.hex` or
 `key.pub.hex`, found by name and decoded (lowercase hex only), plus
-spec/fetch-v1/constants.json `test_keys[].ed25519_hex`. A key is class `test`
-when constants.json lists it, else `untrusted`. Keys are printed by their key
+spec/fetch-v1/constants.json `test_keys[]`: each entry's `public_key_hex` or
+`ed25519_hex`, exactly one of them. A key is class `test` when constants.json
+lists it, else `untrusted`. A 1,984-byte key is an ML-DSA-65 key followed by an
+Ed25519 key, and each half is searched for as a key of its own, because code
+that verifies with it holds the halves apart. Keys are printed by their key
 id (the first 16 hex digits of sha256 over the key's bytes), never whole.
 Below KEY_FILES_FLOOR files or DISTINCT_KEYS_FLOOR distinct keys the run is
 REFUSED, so a moved fixture folder fails loudly instead of passing on an empty
@@ -330,6 +333,11 @@ CONSTANTS = os.path.join("spec", "fetch-v1", "constants.json")
 # distinct keys (one test key, two untrusted ones).
 KEY_FILES_FLOOR = 5
 DISTINCT_KEYS_FLOOR = 3
+# A composite MLDSA65-Ed25519-SHA512 public key, and where its Ed25519 half starts.
+COMPOSITE_KEY_BYTES = 1984
+COMPOSITE_ED25519_AT = 1952
+# The members of a `test_keys` entry that may hold its key.
+TEST_KEY_MEMBERS = ("public_key_hex", "ed25519_hex")
 
 # A name that says private key. Matched on the base name, in any case, and
 # never opened.
@@ -520,7 +528,7 @@ GUARDS = (
     "source-test-constraint", "source-outputs",
     "allowlist-reason", "allowlist-anchor", "allowlist-range", "allowlist-path", "allowlist-name",
     "tar-irregular", "zip-unreadable", "go-outside", "go-list-failed", "usage-only", "gate-sha",
-    "key-symlink", "ci-plant-changed", "decimal-split", "decimal-period", "decimal-gaps",
+    "key-symlink", "key-halves", "key-member", "ci-plant-changed", "decimal-split", "decimal-period", "decimal-gaps",
 )
 DISABLED: set[str] = set()
 
@@ -608,9 +616,12 @@ def load_keys(root: str, problems: list[str]) -> list[Key]:
         if not isinstance(entries, list) or not entries:
             raise ValueError("test_keys is not a non-empty list")
         for i, e in enumerate(entries):
-            h = e["ed25519_hex"]
+            held = [m for m in TEST_KEY_MEMBERS if m in e]
+            if len(held) != 1 and on("key-member"):
+                raise ValueError(f"test_keys[{i}] holds {len(held)} of {', '.join(TEST_KEY_MEMBERS)}, not one")
+            h = e[held[0]]
             if not isinstance(h, str) or not re.fullmatch(r"(?:[0-9a-f]{2}){16,}", h):
-                raise ValueError(f"test_keys[{i}].ed25519_hex is not lowercase hex")
+                raise ValueError(f"test_keys[{i}].{held[0]} is not lowercase hex")
             raw = bytes.fromhex(h)
             test_raw.add(raw)
             found.setdefault(raw, []).append(f"{CONSTANTS} test_keys[{i}]")
@@ -624,7 +635,14 @@ def load_keys(root: str, problems: list[str]) -> list[Key]:
             problems.append(f"keys: {files} key files under {KEY_DIR}, below the floor of {KEY_FILES_FLOOR}")
         if len(keys) < DISTINCT_KEYS_FLOOR:
             problems.append(f"keys: {len(keys)} distinct keys, below the floor of {DISTINCT_KEYS_FLOOR}")
-    return keys
+    return keys + (halves_of(keys) if on("key-halves") else [])
+
+
+def halves_of(keys: list[Key]) -> list[Key]:
+    """The two keys inside each composite key, neither counted as a fixture key."""
+    return [Key(raw, keyid_of(raw), k.cls, (f"the {half} half of {k.keyid}",))
+            for k in keys if len(k.raw) == COMPOSITE_KEY_BYTES
+            for half, raw in (("ML-DSA-65", k.raw[:COMPOSITE_ED25519_AT]), ("Ed25519", k.raw[COMPOSITE_ED25519_AT:]))]
 
 
 def b64_cores(raw: bytes, urlsafe: bool) -> tuple[bytes, ...]:
@@ -1542,7 +1560,7 @@ def run_check(root: str, paths: dict[str, str], only: list[str] | None) -> Resul
     sums: list[tuple[str, str]] = []
     keys = load_keys(root, problems)
     needles = needles_of(keys)
-    lines.append(f"keys: {len(keys)} distinct fixture keys from {root}")
+    lines.append(f"keys: {len(keys)} distinct fixture keys and composite halves from {root}")
     for k in keys:
         lines.append(f"key {k.keyid} {len(k.raw)} bytes class={k.cls} from {', '.join(k.sources)}")
     problems.extend(allowlist_problems(root, HOOK_ALLOWLIST))
@@ -1867,7 +1885,8 @@ def det_bytes(label: str, n: int) -> bytes:
 K_TEST = det_bytes("selftest test key", 32)
 K_OTHER = det_bytes("selftest other key", 32)
 K_REVOKE = det_bytes("selftest revocation key", 32)
-K_LONG = det_bytes("selftest composite key", 1984)
+K_LONG = det_bytes("selftest composite key", COMPOSITE_KEY_BYTES)
+K_LONG_HALVES = (K_LONG[:COMPOSITE_ED25519_AT], K_LONG[COMPOSITE_ED25519_AT:])
 
 
 def make_root(base: str) -> str:
@@ -2125,6 +2144,9 @@ def plants() -> list[Plant]:
                    "FAIL", (f" key hex {kr}",), ("key-hex",)))
     P.append(Plant("a 1,984-byte key", "wheel", {w: K_LONG.hex().encode()}, K_LONG.hex().encode(),
                    "FAIL", (f" key hex {kl}",), ("key-hex",)))
+    for label, raw in zip(("ML-DSA-65", "Ed25519"), K_LONG_HALVES):
+        P.append(Plant(f"the {label} half of a composite key", "wheel", {w: b"k = " + raw.hex().encode() + b"\n"},
+                       raw.hex().encode(), "FAIL", (f" key hex {keyid_of(raw)}",), ("key-halves",)))
     # One plant per encoding.
     up = th.upper().encode()
     split = ('"' + '" "'.join(th[i:i + 8] for i in range(0, 64, 8)) + '"\n').encode()
@@ -2552,13 +2574,36 @@ def selftest() -> int:
         probs: list[str] = []
         keys = load_keys(root, probs)
         expect(not probs, f"keys: the fabricated root refused: {probs}")
-        expect({k.keyid for k in keys} == {keyid_of(k) for k in (K_TEST, K_OTHER, K_REVOKE, K_LONG)}, "keys: the set")
+        expect({k.keyid for k in keys} == {keyid_of(k) for k in (K_TEST, K_OTHER, K_REVOKE, K_LONG, *K_LONG_HALVES)},
+               "keys: the set")
         expect([k.cls for k in keys if k.raw == K_TEST] == ["test"], "keys: the test key's class")
         try:
             read_public(os.path.join(root, "tests/fixtures/fetch-v1/test-key/private.pem"))
             expect(False, "read_public opened a private.pem")
         except PermissionError:
             pass
+        # A test_keys entry of either shape is read; one with both key members,
+        # or with neither, is refused.
+        entry = {"keyid": keyid_of(K_TEST), "algorithm": "Ed25519", "public_key_hex": K_TEST.hex()}
+        shaped = os.path.join(tmp, "shaped")
+        shutil.copytree(root, shaped)
+        for label, e, held in (("the newer shape", entry, 1),
+                               ("both members", {**entry, "ed25519_hex": K_OTHER.hex()}, 2),
+                               ("neither member", {"keyid": keyid_of(K_TEST)}, 0)):
+            with open(os.path.join(shaped, CONSTANTS), "w") as f:
+                json.dump({"test_keys": [e]}, f)
+            probs = []
+            keys = load_keys(shaped, probs)
+            if held == 1:
+                expect(not probs and [k.cls for k in keys if k.raw == K_TEST] == ["test"], f"keys: {label}: {probs}")
+                continue
+            expect(any(f"test_keys[0] holds {held} of " in p for p in probs), f"keys: {label} is refused: {probs}")
+            if held == 2:
+                DISABLED.add("key-member")
+                probs = []
+                load_keys(shaped, probs)
+                mutant("key-member", not probs, "a test_keys entry with both key members")
+                DISABLED.discard("key-member")
         # Below the floor, and a malformed key file.
         low = os.path.join(tmp, "low")
         shutil.copytree(root, low)

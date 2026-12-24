@@ -47,12 +47,29 @@ type constantsFile struct {
 			Ed25519Hex string `json:"ed25519_hex"`
 		} `json:"release_keys"`
 	} `json:"trust"`
-	TestKeys []struct {
-		KeyID            string `json:"keyid"`
-		Ed25519Hex       string `json:"ed25519_hex"`
-		TrustedByDefault bool   `json:"trusted_by_default"`
-	} `json:"test_keys"`
-	DSSE struct {
+	// SignatureAlgorithms are the algorithms a channel may name, by name.
+	SignatureAlgorithms map[string]struct {
+		PublicKeyBytes      int    `json:"public_key_bytes"`
+		SignatureBytes      int    `json:"signature_bytes"`
+		Prefix              string `json:"prefix"`
+		Label               string `json:"label"`
+		Prehash             string `json:"prehash"`
+		ContextHex          string `json:"context_hex"`
+		MLDSAPublicKeyBytes int    `json:"mldsa_public_key_bytes"`
+		MLDSASignatureBytes int    `json:"mldsa_signature_bytes"`
+		KnownAnswer         struct {
+			PublicKeyHex string `json:"public_key_hex"`
+			MessageHex   string `json:"message_hex"`
+			SignatureHex string `json:"signature_hex"`
+		} `json:"known_answer"`
+	} `json:"signature_algorithms"`
+	ProdV2 struct {
+		// SignatureAlgorithm is what the production channel verifies, and so
+		// what the generation-2 corpus is signed with (corpusAlgorithm).
+		SignatureAlgorithm string `json:"signature_algorithm"`
+	} `json:"prod_v2"`
+	TestKeys []testKeyEntry `json:"test_keys"`
+	DSSE     struct {
 		// MaxSignatures is the most signatures an envelope may carry.
 		MaxSignatures int `json:"max_signatures"`
 	} `json:"dsse"`
@@ -71,6 +88,30 @@ type constantsFile struct {
 		// installed build's entry (revocationcases.go).
 		RevocationRecord string `json:"revocation_record"`
 	} `json:"cache"`
+}
+
+// testKeyEntry is one test_keys entry: {keyid, algorithm, public_key_hex}, or
+// {keyid, ed25519_hex}, whose algorithm is Ed25519.
+type testKeyEntry struct {
+	KeyID            string `json:"keyid"`
+	Algorithm        string `json:"algorithm"`
+	PublicKeyHex     string `json:"public_key_hex"`
+	Ed25519Hex       string `json:"ed25519_hex"`
+	TrustedByDefault bool   `json:"trusted_by_default"`
+}
+
+func (k testKeyEntry) algorithm() string {
+	if k.Algorithm == "" {
+		return algorithmEd25519
+	}
+	return k.Algorithm
+}
+
+func (k testKeyEntry) publicKeyHex() string {
+	if k.PublicKeyHex == "" {
+		return k.Ed25519Hex
+	}
+	return k.PublicKeyHex
 }
 
 func loadConstants(repoRoot string) constantsFile {

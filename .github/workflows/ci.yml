@@ -687,6 +687,27 @@ jobs:
           python3 scripts/abi-v1/majors.py assert-identity ts "$RUNNER_TEMP/abi-identity.log"
       - name: suite — the artifact tests skip by name, the rest runs
         run: scripts/check-suite.sh --no-artifacts ts
+      # The composite-signature tests, by name: the suite above prints counts and
+      # one line a test. The tests that passed in these two files must be exactly
+      # the ones named here: vitest also exits 0 when some were skipped.
+      - name: the composite signature tests, by name
+        run: |
+          LC_ALL=C sort > "$RUNNER_TEMP/composite.want" <<'WANT'
+          test/ocifetch/composite-unavailable.test.ts > an ML-DSA library that refuses everything > is a configuration error, from every call
+          test/ocifetch/composite-unavailable.test.ts > an ML-DSA library that accepts everything > is a configuration error, from every call
+          test/ocifetch/composite-unavailable.test.ts > an ML-DSA library that throws > is a configuration error, from every call
+          test/ocifetch/composite.test.ts > the composite signature MLDSA65-Ed25519-SHA512 > verifies the RFC's vector, and refuses the one under another context
+          test/ocifetch/composite.test.ts > the composite signature MLDSA65-Ed25519-SHA512 > answers every shared case
+          test/ocifetch/composite.test.ts > the composite signature MLDSA65-Ed25519-SHA512 > takes no trust entry of small order, and takes the others
+          test/ocifetch/composite.test.ts > the composite signature MLDSA65-Ed25519-SHA512 > answers Wycheproof's ML-DSA-65 file
+          test/ocifetch/composite.test.ts > the capability check > needs the known answer accepted and both changed copies refused, and remembers only a pass
+          test/ocifetch/composite.test.ts > the capability check > passes with the installed library
+          WANT
+          rc=0
+          (cd ts && NO_COLOR=1 ./node_modules/.bin/vitest run --reporter=verbose test/ocifetch/composite.test.ts test/ocifetch/composite-unavailable.test.ts) > "$RUNNER_TEMP/composite.log" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/composite.log"
+          [ "$rc" -eq 0 ] || { echo "::error::vitest exited $rc on the composite tests"; exit 1; }
+          sed -n -E 's/^ +✓ (.*) [0-9]+ms$/\1/p' "$RUNNER_TEMP/composite.log" | LC_ALL=C sort | diff "$RUNNER_TEMP/composite.want" - || { echo "::error::the composite tests that passed are not the ones this step names (< did not pass, > not named)"; exit 1; }
       - name: CLI parity — this binding's chtypes command line matches the shared expectation
         run: scripts/check-cli-parity.sh ts
 
@@ -718,6 +739,22 @@ jobs:
           python3 scripts/abi-v1/majors.py assert-identity rust "$RUNNER_TEMP/abi-identity.log"
       - name: suite — the artifact tests skip by name, the rest runs
         run: scripts/check-suite.sh --no-artifacts rust
+      # The composite-signature tests, by name: the suite above reads counts. The
+      # tests that passed in that module must be exactly the ones named here:
+      # cargo test also exits 0 when some were ignored or the filter matched none.
+      - name: the composite signature tests, by name
+        run: |
+          printf 'test ocifetch::composite::tests::%s ... ok\n' \
+            the_rfc_vector \
+            the_shared_cases \
+            trust_entries_of_small_order \
+            wycheproof_mldsa65 \
+            the_capability_check | LC_ALL=C sort > "$RUNNER_TEMP/composite.want"
+          rc=0
+          (cd rust && cargo test --locked --lib -- ocifetch::composite::tests::) > "$RUNNER_TEMP/composite.log" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/composite.log"
+          [ "$rc" -eq 0 ] || { echo "::error::cargo test exited $rc on the composite tests"; exit 1; }
+          grep -E '^test .* \.\.\. ok$' "$RUNNER_TEMP/composite.log" | LC_ALL=C sort | diff "$RUNNER_TEMP/composite.want" - || { echo "::error::the composite tests that passed are not the ones this step names (< did not pass, > not named)"; exit 1; }
       - name: CLI parity — this binding's chtypes command line matches the shared expectation
         run: scripts/check-cli-parity.sh rust
 

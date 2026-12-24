@@ -45,20 +45,25 @@ const bundleMediaType = "application/vnd.dev.sigstore.bundle.v0.3+json" // media
 // read as plainly as a hex key id should.
 
 // KeyID is go/internal/ocifetch/dsse.go's keyIDFor: the first 16 hex characters of
-// sha256 over the raw 32-byte ed25519 public key. Kept in sync by hand
+// sha256 over the raw public key bytes. Kept in sync by hand
 // (never generated) because this one algorithm is a single line, pinned in
 // spec/fetch-v1/constants.json's trust.keyid_algorithm, and copied here only
 // so the generator needs no dependency on the bindings it fixtures.
-func KeyID(pub ed25519.PublicKey) string {
+func KeyID(pub []byte) string {
 	sum := sha256.Sum256(pub)
 	return hex.EncodeToString(sum[:8])
 }
 
-// SigningKey is one loaded ed25519 key pair plus its derived key id.
+// SigningKey is one key pair, of either algorithm (composite.go), plus its
+// derived key id. Public is the raw public key.
 type SigningKey struct {
 	KeyID   string
-	Private ed25519.PrivateKey
-	Public  ed25519.PublicKey
+	Private signer
+	Public  []byte
+}
+
+func newSigningKey(private signer, public []byte) SigningKey {
+	return SigningKey{KeyID: KeyID(public), Private: private, Public: public}
 }
 
 func loadSigningKey(pemPath string) SigningKey {
@@ -78,8 +83,7 @@ func loadSigningKey(pemPath string) SigningKey {
 	if !ok {
 		panic(fmt.Sprintf("genfixtures: %s is not an ed25519 key", pemPath))
 	}
-	pub := priv.Public().(ed25519.PublicKey)
-	return SigningKey{KeyID: KeyID(pub), Private: priv, Public: pub}
+	return newSigningKey(ed25519Signer{priv}, priv.Public().(ed25519.PublicKey))
 }
 
 // pae is the DSSE pre-authentication encoding:
@@ -182,8 +186,8 @@ type SigstoreBundle struct {
 // only by the trust-fixture cases that need an off-model hint or signer;
 // every normal case goes through buildSignedArtifact/buildSignedReferrer
 // below.
-func signBundle(hint string, priv ed25519.PrivateKey, statementJSON []byte) []byte {
-	sig := ed25519.Sign(priv, pae(dssePayloadType, statementJSON))
+func signBundle(hint string, priv signer, statementJSON []byte) []byte {
+	sig := priv.sign(pae(dssePayloadType, statementJSON))
 	b := SigstoreBundle{
 		MediaType: bundleMediaType,
 		VerificationMaterial: verificationMaterial{
@@ -203,9 +207,11 @@ func signBundle(hint string, priv ed25519.PrivateKey, statementJSON []byte) []by
 // signature does not verify under it (bad-signature: UNTRUSTED, same
 // bucket as a signature from nobody we trust, because "signed, but the
 // bytes do not check out" and "not signed by anyone we trust" are the same
-// failure from a verifier's point of view).
-func signBundleCorruptSignature(hint string, priv ed25519.PrivateKey, statementJSON []byte) []byte {
-	sig := ed25519.Sign(priv, pae(dssePayloadType, statementJSON))
+// failure from a verifier's point of view). The byte is the first, so of a
+// composite signature it breaks the ML-DSA half alone; compositecases.go
+// breaks the other.
+func signBundleCorruptSignature(hint string, priv signer, statementJSON []byte) []byte {
+	sig := priv.sign(pae(dssePayloadType, statementJSON))
 	corrupt := append([]byte(nil), sig...)
 	corrupt[0] ^= 0xFF
 	b := SigstoreBundle{
@@ -239,9 +245,17 @@ func bundleOf(hint, payloadType string, payload []byte, signatures []dsseSignatu
 	return canonicalJSON(b)
 }
 
+// bundleSignedBy renders a bundle over statementJSON that names the test key and
+// carries whatever sign answers for the message.
+func bundleSignedBy(sign func(message []byte) []byte, statementJSON []byte) []byte {
+	sig := sign(pae(dssePayloadType, statementJSON))
+	return bundleOf(testKey.KeyID, dssePayloadType, statementJSON,
+		[]dsseSignature{{KeyID: testKey.KeyID, Sig: base64.StdEncoding.EncodeToString(sig)}})
+}
+
 // signBundleAs is signBundle with the envelope's payloadType named by the
 // caller: the signature covers the PAE of that payloadType and statementJSON.
-func signBundleAs(hint string, priv ed25519.PrivateKey, payloadType string, statementJSON []byte) []byte {
-	sig := ed25519.Sign(priv, pae(payloadType, statementJSON))
+func signBundleAs(hint string, priv signer, payloadType string, statementJSON []byte) []byte {
+	sig := priv.sign(pae(payloadType, statementJSON))
 	return bundleOf(hint, payloadType, statementJSON, []dsseSignature{{Sig: base64.StdEncoding.EncodeToString(sig)}})
 }
