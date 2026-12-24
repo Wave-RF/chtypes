@@ -42,6 +42,7 @@
 
 import { realpathSync, statSync } from 'node:fs';
 import type { JsExternal } from 'ffi-rs';
+import { printed } from '../printed.js';
 import { type BuildInfo, decodeBuildInfo } from './buildinfo.js';
 import { Calls } from './calls.gen.js';
 import { ABI_FINGERPRINT, ABI_VERSION, CROSS_CHECK, DESCRIBED_SYMBOLS, SYMBOL } from './decls.gen.js';
@@ -350,7 +351,7 @@ function warnUnverifiedOnce(path: string): void {
   if (warnedPaths.has(path)) return;
   warnedPaths.add(path);
   console.warn(
-    `chtypes: ${path} was opened UNVERIFIED (${UNVERIFIED_ENV}=1): no predicate was checked. ` +
+    `chtypes: ${printed(path)} was opened UNVERIFIED (${UNVERIFIED_ENV}=1): no predicate was checked. ` +
       'Never use this path for an artifact that came from anywhere but a local, trusted build.',
   );
 }

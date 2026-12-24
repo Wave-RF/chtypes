@@ -136,7 +136,7 @@ In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. 
 - `memoryLimitBytes` is passed to the library as given, as in the other bindings: a `bigint` or a decimal string goes digit for digit, and the library, not the binding, refuses one it does not take. A `number` that is not an integer JavaScript holds exactly stays a `UsageError`, because its digits may already be lost.
 - `SchemaServer.settings` is always a map: `{}` when the document carries none, as in the other bindings. Its type no longer includes `undefined`.
 - An error's `message` no longer prints U+FFFD for a byte that is not valid UTF-8. Text prints as it is. When the bytes are not all valid UTF-8, each byte that is not prints as `\xNN` and a backslash as two. Compare the bytes (`messageBytes`), not the printed text.
-- The `chtypes` command prints a control character other than a line feed and a tab as `\u{…}`, in every message, name and path it prints, so text from a registry or a file cannot drive a terminal. A directory alone on its line (`fetch`, `where`) stays as it is, for a script to read. `--json` escapes U+007F to U+009F as JSON does the others.
+- The `chtypes` command prints a control character other than a line feed and a tab as `\u{…}`, in every message, name and path it prints, so text from a registry or a file cannot drive a terminal. So do the warnings an open writes on standard error. A directory alone on its line (`fetch`, `where`) stays as it is, for a script to read. `--json` escapes U+007F to U+009F as JSON does the others.
 
 ### Removed
 

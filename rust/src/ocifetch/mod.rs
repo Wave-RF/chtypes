@@ -55,6 +55,7 @@ pub mod layout;
 pub mod lock;
 pub mod oci;
 // `chtypes prune` (public issue #494).
+pub mod printed;
 pub mod prune;
 pub mod referrers;
 // `chtypes resolve` (public issue #493).

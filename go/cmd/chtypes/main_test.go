@@ -342,7 +342,7 @@ func TestPrintedTextHoldsNoControlCharacter(t *testing.T) {
 		}
 	}
 	var out bytes.Buffer
-	fmt.Fprint(printed{&out}, "a\xff\x1b\\")
+	fmt.Fprint(printer{&out}, "a\xff\x1b\\")
 	if got := out.String(); got != `a\xff\u{1b}\` {
 		t.Errorf("bytes that are not text print as %q", got)
 	}

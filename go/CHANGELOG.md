@@ -131,7 +131,7 @@ In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. 
 - Test-only channel selectors and the fixture test key are no longer compiled into the module; the module's own tests select them with the `chtypes_testseams` build tag.
 - **Breaking (ABI v2 dev): an option without a name in this binding never replaces one the call sets itself.** A `WithInsertOption`, `WithSchemaOption` or `WithFilterOption` under a key that the member's own option also sets, or under `cancel` when the context can be canceled, is now a `*UsageError`, and the call is not made; the last one given won, and the context's own token won over a `cancel` option.
 - `Error()` no longer prints U+FFFD for a byte that is not valid UTF-8. Text prints as it is. When the bytes are not all valid UTF-8, each byte that is not prints as `\xNN` and a backslash as two. Compare the bytes (`Message`), not the printed text.
-- The `chtypes` command prints a control character other than a line feed and a tab as `\u{…}`, in every message, name and path it prints, so text from a registry or a file cannot drive a terminal. A directory alone on its line (`fetch`, `where`) stays as it is, for a script to read. `--json` escapes U+007F to U+009F as JSON does the others.
+- The `chtypes` command prints a control character other than a line feed and a tab as `\u{…}`, in every message, name and path it prints, so text from a registry or a file cannot drive a terminal. So do the warnings an open writes on standard error. A directory alone on its line (`fetch`, `where`) stays as it is, for a script to read. `--json` escapes U+007F to U+009F as JSON does the others.
 
 ### Removed
 

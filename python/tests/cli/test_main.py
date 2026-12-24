@@ -324,6 +324,7 @@ def test_printed_text_holds_no_control_character(env, tmp_path, monkeypatch, cap
         code, out, _ = run(capsys, "where", "--cache", given)
         assert code == 0 and out.startswith(given), (case["id"], out)
         line = cli._json_line([case["text"]])
-        assert not cli._NOT_PRINTED.search(line) and json.loads(line) == [case["text"]], case["id"]
+        assert not re.search("[\x00-\x1f\x7f-\x9f]", line), case["id"]
+        assert json.loads(line) == [case["text"]], case["id"]
     # How a str holds the byte 0xff, and half a surrogate pair.
-    assert cli._printed("a\udcff\x1b\\\ud800") == "a\\xff\\u{1b}\\\\u{d800}"
+    assert cli.printed("a\udcff\x1b\\\ud800") == "a\\xff\\u{1b}\\\\u{d800}"

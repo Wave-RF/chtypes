@@ -79,6 +79,7 @@ import {
   verifyInstalled,
   withNotes,
 } from './ocifetch/index.js';
+import { printed } from './printed.js';
 
 /** The exit status of a usage error: the one status the error table does not own. */
 export const EXIT_USAGE = 2;
@@ -136,14 +137,6 @@ environment: CHTYPES_ARTIFACTS_URL, CHTYPES_CACHE, CHTYPES_DOWNLOAD_TOKEN, CHTYP
 /** What the commands write to: both outputs through `printed`, and `directory` for a directory alone on its line, as it is: a script opens what it reads there, and the caller gave the cache's root. */
 interface PrintIo extends CliIo {
   readonly directory: (dir: string) => void;
-}
-
-/**
- * `text` for people: a control character as `\\u{…}`, so that a name or a message from outside cannot drive a terminal.
- * A line feed, a tab and a backslash print as they are. Half a surrogate pair, which has no UTF-8, is escaped too.
- */
-export function printed(text: string): string {
-  return text.replace(/[\p{Cc}\p{Cs}]/gu, (c) => (c === '\n' || c === '\t' ? c : `\\u{${(c.codePointAt(0) as number).toString(16)}}`));
 }
 
 /** One line of JSON. `JSON.stringify` writes U+007F to U+009F as they are, so they are escaped here. */

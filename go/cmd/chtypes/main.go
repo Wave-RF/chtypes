@@ -52,9 +52,9 @@ import (
 	"sort"
 	"strings"
 	"unicode"
-	"unicode/utf8"
 
 	"github.com/wave-rf/chtypes/go/v2/internal/ocifetch"
+	"github.com/wave-rf/chtypes/go/v2/internal/printed"
 )
 
 const usageText = `usage:
@@ -95,27 +95,12 @@ func main() {
 	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
 }
 
-// printed is an output for people: a control character in what is written to it
-// prints as \u{…} and a byte that is not valid UTF-8 as \xNN, so that a name or
-// a message from outside cannot drive a terminal. A line feed, a tab and a
-// backslash print as they are.
-type printed struct{ w io.Writer }
+// printer is an output for people: what is written to it prints as
+// printed.Text gives it.
+type printer struct{ w io.Writer }
 
-func (p printed) Write(b []byte) (int, error) {
-	var out strings.Builder
-	for rest := b; len(rest) > 0; {
-		r, n := utf8.DecodeRune(rest)
-		switch {
-		case r == utf8.RuneError && n == 1:
-			fmt.Fprintf(&out, `\x%02x`, rest[0])
-		case unicode.IsControl(r) && r != '\n' && r != '\t':
-			fmt.Fprintf(&out, `\u{%x}`, r)
-		default:
-			out.Write(rest[:n])
-		}
-		rest = rest[n:]
-	}
-	if _, err := io.WriteString(p.w, out.String()); err != nil {
+func (p printer) Write(b []byte) (int, error) {
+	if _, err := io.WriteString(p.w, printed.Text(string(b))); err != nil {
 		return 0, err
 	}
 	return len(b), nil
@@ -124,7 +109,7 @@ func (p printed) Write(b []byte) (int, error) {
 // printDir prints a directory alone on its line, byte for byte: a script opens
 // what it reads there, and the caller gave the cache's root.
 func printDir(w io.Writer, dir string) {
-	if p, ok := w.(printed); ok {
+	if p, ok := w.(printer); ok {
 		w = p.w
 	}
 	fmt.Fprintln(w, dir)
@@ -149,7 +134,7 @@ func jsonLine(v any) (string, error) {
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	stdout, stderr = printed{stdout}, printed{stderr}
+	stdout, stderr = printer{stdout}, printer{stderr}
 	if len(args) == 0 {
 		fmt.Fprint(stderr, usageText)
 		return 2

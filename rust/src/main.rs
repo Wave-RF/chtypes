@@ -36,6 +36,7 @@ use ocifetch::constants;
 use ocifetch::ensure::{self, Options, Resolved};
 use ocifetch::error::Error;
 use ocifetch::oci::VersionRequest;
+use ocifetch::printed::printed;
 
 /// The one status this program owns: a usage error. Everything else is the
 /// fetch layer's table.
@@ -85,21 +86,6 @@ staging dev channel and trusts only its key; --lock, --frozen and --update are
 refused; CHTYPES_ARTIFACTS_URL, CHTYPES_TRUSTED_KEYS and CHTYPES_ALLOW_UNSIGNED
 are ignored (spec/abi-v2/docs.md, rule r6).
 ";
-
-/// `text` for people: a control character as `\u{…}`, so that a name or a message
-/// from outside cannot drive a terminal. A line feed, a tab and a backslash
-/// print as they are.
-fn printed(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        if c.is_control() && c != '\n' && c != '\t' {
-            out.extend(c.escape_unicode());
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
 
 /// A line on stderr, through [`printed`].
 macro_rules! say {
