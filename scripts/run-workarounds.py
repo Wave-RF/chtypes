@@ -169,11 +169,17 @@ def where_server(env, case, expr, params):
 
 
 def where_library(env, case, expr, params):
+    """A filter's verdicts over the body, or (`call`: block) over its parsed block."""
     try:
-        f = env.schema(case).compile_filter(expr, params=params, settings=case.get("filter_settings"))
+        schema = env.schema(case)
+        f = schema.compile_filter(expr, params=params, settings=case.get("filter_settings"))
     except env.chtypes.ChtypesError as e:
         return env.refusal(e)
-    r = f.rows(env.chtypes.Format.JSON_EACH_ROW, body_of(case), settings=case.get("call_settings"))
+    form, body, settings = env.chtypes.Format.JSON_EACH_ROW, body_of(case), case.get("call_settings")
+    if case.get("call") == "block":
+        r = f.eval(schema.parse_block(form, body, settings=settings))
+    else:
+        r = f.rows(form, body, settings=settings)
     if r.outcome != "ok":
         return f"{r.outcome} {r.err_code}"
     return "".join(str(v) for v in r.verdicts)
@@ -261,7 +267,8 @@ def stored_server(env, case, body, settings):
 
 def stored_library(env, case, body, settings):
     """What the library says: a batch preview's rows, or one row's (`call`: row),
-    or only the outcome of `chs_preview_insert` (`call`: insert)."""
+    or of `chs_preview_insert` only the outcome (`call`: insert) or the rows it
+    outputs (`call`: insert-rows)."""
     form = fmt(env, case.get("format", "JSONEachRow"))
     try:
         kw = {}
@@ -277,6 +284,12 @@ def stored_library(env, case, body, settings):
     if case.get("call") == "insert":
         r = schema.insert(form, body, None, settings=settings, **named)
         return "accepted" if r.outcome == "accepted" else outcome(env, r)
+    if case.get("call") == "insert-rows":
+        out = env.chtypes.Format.JSON_COMPACT_EACH_ROW
+        r = schema.insert(form, body, out, settings=settings, **named)
+        if r.outcome != "accepted":
+            return outcome(env, r)
+        return sorted((json.loads(line) for line in r.output.splitlines()), key=json.dumps)
     return library_rows(env, schema.rows(form, body, settings=settings, **named, **full(env)))
 
 
