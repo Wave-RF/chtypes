@@ -151,6 +151,8 @@ github.com/wave-rf/chtypes/go/v2/chtypes TestInsertProjectionFixture/red-where-t
 github.com/wave-rf/chtypes/go/v2/chtypes TestInternWordBounded
 github.com/wave-rf/chtypes/go/v2/chtypes TestJSONStringMatchesStdlib
 github.com/wave-rf/chtypes/go/v2/chtypes TestLoaderRefusalsAreOneFamilyWithFetch
+github.com/wave-rf/chtypes/go/v2/chtypes TestMemberParityDocuments
+github.com/wave-rf/chtypes/go/v2/chtypes TestMemberParityOptions
 github.com/wave-rf/chtypes/go/v2/chtypes TestMemoryLimitIsAnInsertOptionOfEveryCall
 github.com/wave-rf/chtypes/go/v2/chtypes TestMissingFromAZeroXRegistryNamesIt
 github.com/wave-rf/chtypes/go/v2/chtypes TestNonUTF8InputIsRefused
