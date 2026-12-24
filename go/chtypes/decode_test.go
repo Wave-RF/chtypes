@@ -580,3 +580,33 @@ func TestAnEntryThatIsNotStoredShowsNoValue(t *testing.T) {
 		}
 	}
 }
+
+// TestAnAbsentCountStaysAbsent: a batch and an insert with an undecided row
+// carry no partition_count, no engine_rows and no partition_id, and each reads
+// as nil, never as 0 or empty; a count of 0 reads as 0.
+func TestAnAbsentCountStaysAbsent(t *testing.T) {
+	batch := []byte(`{"outcome":"accepted","code":0,"rows_read":1,"rows_skipped":0,"rows_passed":0,"rows_cut":1,
+	"rows":[{"outcome":"accepted","code":0,"verdict":"d","verdict_code":-2,"verdict_reason":"filter-clock-read"}]}`)
+	fast, ok := decodeBatchFast(batch, nil)
+	if !ok {
+		t.Fatal("the fast reader declined the document")
+	}
+	slow, err := decodeBatchGeneric(batch, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, b := range map[string]BatchResult{"fast": fast, "generic": slow} {
+		if b.PartitionCount != nil || b.EngineRows != nil || b.Rows[0].PartitionID != nil {
+			t.Errorf("%s: PartitionCount %v, EngineRows %v, PartitionID %v, want nil for each", name, b.PartitionCount, b.EngineRows, b.Rows[0].PartitionID)
+		}
+	}
+	const insert = `{"outcome":%q,"code":0,"rows_read":1,"rows_skipped":0,"rows_undecided":1%s}`
+	ins, err := decodeInsertResult([]byte(fmt.Sprintf(insert, "accepted", "")), nil)
+	if err != nil || ins.PartitionCount != nil {
+		t.Errorf("insert, absent: PartitionCount = %v, %v, want nil", ins.PartitionCount, err)
+	}
+	ins, err = decodeInsertResult([]byte(fmt.Sprintf(insert, "rejected", `,"partition_count":0`)), nil)
+	if err != nil || ins.PartitionCount == nil || *ins.PartitionCount != 0 {
+		t.Errorf("insert, 0: PartitionCount = %v, %v, want 0", ins.PartitionCount, err)
+	}
+}

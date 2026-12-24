@@ -168,7 +168,8 @@ pub struct RowResult {
     pub verdict_reason: Option<String>,
     /// The filter's message for this row.
     pub verdict_err: RawText,
-    /// The row's partition id, when the schema has a partition key.
+    /// The row's partition id, when the schema has a partition key; `None` on a
+    /// row an attached filter cuts or does not decide.
     pub partition_id: Option<RawText>,
     /// The bytes of the input the reader consumed for this record.
     pub input_span: Option<Span>,
@@ -234,6 +235,7 @@ pub struct BatchResult {
     /// Empty when it names none.
     pub unsupported_settings: Vec<RawText>,
     /// Each stored row after the engine's insert-time merge: a list of cells.
+    /// `None` on an accepted batch with an undecided row.
     pub engine_rows: Option<Vec<Vec<EngineCell>>>,
     /// The export bytes: present only for an export that ran (possibly empty);
     /// `None` when none was asked for or it was declined ([`BatchResult::export_declined`]).
@@ -253,7 +255,8 @@ pub struct BatchResult {
     pub rows_passed: u64,
     /// Rows an attached filter cut.
     pub rows_cut: u64,
-    /// How many distinct partitions the batch touched.
+    /// How many distinct partitions the kept rows span; `None` when they were
+    /// not counted, which never means one partition or none.
     pub partition_count: Option<u64>,
     /// The byte ranges the reader's error recovery skipped. It does not account
     /// for every record: a skipped row's `input_span` can cover more than one
@@ -319,7 +322,8 @@ pub struct InsertResult {
     pub unsupported_settings: Vec<RawText>,
     /// What the reader decided about the body's framing.
     pub framing: Option<Framing>,
-    /// How many distinct partitions the body touched.
+    /// 0 on a rejected call whose batch document carries one, and otherwise the
+    /// batch's: `None` when nothing was counted.
     pub partition_count: Option<u64>,
     /// The output's one column list (`export_columns`, name objects); `None`
     /// when the document carries none.

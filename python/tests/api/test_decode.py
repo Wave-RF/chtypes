@@ -598,3 +598,17 @@ def test_an_entry_that_is_not_stored_shows_no_value(src: str, stored: bool, null
         assert v.null is null
     else:
         assert (v.text, v.value, v.null, r.computed) == (b"", None, False, ())
+
+
+def test_an_absent_count_stays_absent() -> None:
+    """A batch and an insert with an undecided row carry no partition_count, no
+    engine_rows and no partition_id: each is None, never 0 or empty; 0 is 0."""
+    row = {"outcome": "accepted", "code": 0, "verdict": "d", "verdict_code": -2}
+    doc = {"outcome": "accepted", "code": 0, "rows_read": 1, "rows_skipped": 0, "rows": [row]}
+    b = decode_batch(dumps(doc), None)
+    assert b.partition_count is None and b.engine_rows is None
+    assert b.rows[0].partition_id is None
+    ins = {"outcome": "accepted", "code": 0, "rows_read": 1, "rows_skipped": 0, "rows_undecided": 1}
+    assert decode_insert_result(dumps(ins), None).partition_count is None
+    ins |= {"outcome": "rejected", "partition_count": 0}
+    assert decode_insert_result(dumps(ins), None).partition_count == 0

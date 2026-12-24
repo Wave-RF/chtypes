@@ -653,17 +653,20 @@ extern "C" {
  * says.
  *
  * - `param_encoding`: `escaped`, the default, or `raw`: how a query parameter's value is read.
- *   Under `escaped`, the value is decoded by ClickHouse's escaped-text reader, exactly as a server
- *   decodes an HTTP `param_` value, so a backslash, a tab or a newline must be escaped as that
- *   reader expects; the object form `{"b64": ...}` is decoded from base64 first and the bytes then
- *   read the same way. Under `raw`, the value is the type's whole text form, with no escaping:
- *   ClickHouse's own whole-text reader for the type reads it, and bytes it leaves unread are
- *   refused as under `escaped` (457). A value that reads as NULL is declined (`CHS_DECLINED`,
- *   reason `raw-param-reads-null`), never taken as NULL: for a `Nullable` type, the text `NULL` in
- *   any letter case reads as NULL there. A caller who means NULL leaves the parameter out, and one
- *   who means the text uses `escaped`. This is about the parameter's own value: a NULL inside an
- *   `Array`, a `Tuple` or a `Map` is answered. A build that does not implement `raw` declines it
- *   (rule r9).
+ *   Under `escaped`, the value is read as a server reads an HTTP `param_` value, in ClickHouse's
+ *   escaped text form: `\t`, `\n`, `\\` and the other backslash escapes are decoded, and `\N` is
+ *   NULL for a `Nullable` type. So a backslash, a tab or a newline in the value must be escaped.
+ *   Under `raw`, the value is the parameter type's whole text form, with no escaping, read by
+ *   ClickHouse's own whole-text reader: every byte of a `String` or `FixedString` is data, a tab, a
+ *   newline, a NUL byte and a backslash included, and `\N` is those two characters. An `Array`, a
+ *   `Tuple` or a `Map` is written as ClickHouse writes it in SQL, for example `['a','it\'s']`, and
+ *   the strings inside its quotes keep their own quoting and escapes. Under either, bytes that are
+ *   not UTF-8 take the object form `{"b64": ...}`, which is decoded first. A `raw` value that reads
+ *   as NULL is declined (`CHS_DECLINED`, reason `raw-param-reads-null`), never taken as NULL: for a
+ *   `Nullable`, `LowCardinality(Nullable)` or `Variant` type, the word `NULL` in any letter case
+ *   reads as NULL there. A caller who means NULL leaves the parameter out, and one who means the
+ *   text uses `escaped`. A NULL inside an `Array`, a `Tuple` or a `Map`, such as `[NULL,'x']`, is
+ *   answered. A build that does not implement `raw` declines it (rule r9).
  *
  * An options document (rule r1). Its members, as JSON Schema:
  *
@@ -1720,9 +1723,9 @@ CHS_API chs_status chs_preview_batch(
  *   whose verdict is `d` in an `accepted` batch, and 0 otherwise, and `rows_undecided_reasons`
  *   counts those same rows by their `verdict_reason` [`insert.undecided_reasons`]. `rows_passed`,
  *   `rows_cut` and `rows_undecided` are 0, and `rows_undecided_reasons` is `{}`, whenever this
- *   call's outcome is not `accepted`. `partition_count` is 0 whenever the insert result is
- *   `rejected` and the batch carries the member; it is absent where the batch has none, and an
- *   `unsupported` result keeps the batch's value [`insert.partition_count_zero_on_rejected`].
+ *   call's outcome is not `accepted`. `partition_count` is 0 when the insert result is `rejected`
+ *   and the batch carries the member; otherwise it is the batch's own value, absent where the batch
+ *   has none [`insert.partition_count_zero_on_rejected`].
  * - `err`: the batch's `err` is a prefix of this call's, and the remainder is empty or exactly the
  *   suffix ClickHouse's row reader appends to a parse error, `: (at row N)` and a line feed, so the
  *   two are equal wherever ClickHouse appends nothing.

@@ -189,7 +189,9 @@ class ParamEncoding(StrEnum):
     """`filter_options.param_encoding`: how a query parameter's value is read."""
 
     ESCAPED = "escaped"  # the default: ClickHouse's escaped-text reader
-    RAW = "raw"  # the bytes are the value; a build without it declines
+    # The type's whole text form, with no escaping. A value that reads as NULL is
+    # declined, and so is the option by a build without it.
+    RAW = "raw"
 
 
 @dataclass(frozen=True, slots=True)

@@ -309,8 +309,9 @@ type ParamEncoding string
 const (
 	// ParamEncodingEscaped is the default: ClickHouse's escaped-text reader.
 	ParamEncodingEscaped ParamEncoding = "escaped"
-	// ParamEncodingRaw takes the bytes as the value. A build that does not
-	// implement it declines it.
+	// ParamEncodingRaw reads the value as the type's whole text form, with no
+	// escaping. A value that reads as NULL is declined, and so is the option by
+	// a build that does not implement it.
 	ParamEncodingRaw ParamEncoding = "raw"
 )
 

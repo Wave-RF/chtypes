@@ -116,7 +116,8 @@ type RowResult struct {
 	// CodeDeclined), from verdict_reason; "" when the document carries none.
 	VerdictReason string
 	VerdictErr    string
-	// PartitionID is nil when the document carries none; it is bytes.
+	// PartitionID is nil when the document carries none, as on a row an
+	// attached filter cuts or does not decide; it is bytes.
 	PartitionID *string
 	// InputSpan is the bytes the reader consumed for this record.
 	InputSpan *Span
@@ -163,7 +164,8 @@ type BatchResult struct {
 	// from the batch's top-level unsupported_settings; nil when it names none.
 	UnsupportedSettings []string
 	// EngineRows is each stored row after the engine's insert-time merge, a
-	// list of cells; nil when the document carries none.
+	// list of cells; nil when the document carries none, as on an accepted
+	// batch with an undecided row.
 	EngineRows [][]EngineCell
 	// Payload is the export buffer: nil when no export was asked for or it was
 	// declined (decided from ExportDeclined, never from the buffer: the library
@@ -187,7 +189,9 @@ type BatchResult struct {
 	ExportDeclinedReason string
 	RowsPassed           uint64
 	RowsCut              uint64
-	PartitionCount       *uint64
+	// PartitionCount is the number of partitions the kept rows span: nil when
+	// they were not counted, which never means one partition or none.
+	PartitionCount *uint64
 	// Unconsumed is the byte ranges the reader's error recovery skipped. It
 	// does not account for every record: a skipped row's InputSpan can cover
 	// more than one input record, so verdicts can be fewer than records while
@@ -231,7 +235,8 @@ type InsertResult struct {
 	RowsUndecidedReasons map[string]uint64
 	UnsupportedSettings  []string
 	Framing              *Framing
-	// PartitionCount is present on a schema with a partition key; nil otherwise.
+	// PartitionCount is 0 on a rejected call whose batch document carries one,
+	// and otherwise the batch's: nil when nothing was counted.
 	PartitionCount *uint64
 	// ExportColumns is the output's positional column list: present exactly
 	// when an output was asked for and the outcome is accepted.

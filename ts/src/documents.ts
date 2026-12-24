@@ -159,6 +159,7 @@ export interface RowResult {
   /** The catalog id of a declined verdict (`verdictCode` is -2), from `verdict_reason`; `undefined` when the document carries none. */
   readonly verdictReason: string | undefined;
   readonly verdictErr: Buffer;
+  /** `undefined` when the document carries none, as on a row an attached filter cuts or does not decide. */
   readonly partitionId: Buffer | undefined;
   /** The bytes the reader consumed for this record. */
   readonly inputSpan: Span | undefined;
@@ -195,7 +196,7 @@ export interface BatchResult {
   readonly transformed: readonly Transform[];
   /** The call's own settings the library declined, from the batch's top-level list (ABI v2); empty when it names none. */
   readonly unsupportedSettings: readonly Buffer[];
-  /** Each stored row after the engine's insert-time merge, as a list of cells. */
+  /** Each stored row after the engine's insert-time merge, as a list of cells; `undefined` on an accepted batch with an undecided row. */
   readonly engineRows: readonly (readonly EngineCell[])[] | undefined;
   /** The export buffer: present only for an export that ran (possibly empty); absent when none was asked for or it was declined (`exportDeclined`). */
   readonly payload: Buffer | undefined;
@@ -209,6 +210,7 @@ export interface BatchResult {
   readonly exportDeclinedReason: string | undefined;
   readonly rowsPassed: number;
   readonly rowsCut: number;
+  /** The number of partitions the kept rows span: `undefined` when they were not counted, which never means one partition or none. */
   readonly partitionCount: number | undefined;
   /** The byte ranges the reader's error recovery skipped. */
   readonly unconsumed: readonly Span[];
@@ -244,6 +246,7 @@ export interface InsertResult {
   /** The call's own settings the library declined, from the top-level list; empty when it names none. */
   readonly unsupportedSettings: readonly Buffer[];
   readonly framing: Framing | undefined;
+  /** 0 on a rejected call whose batch document carries one, and otherwise the batch's: `undefined` when nothing was counted. */
   readonly partitionCount: number | undefined;
   /** The output's one column list, from `export_columns`; present only when the outcome is `accepted` and an output format was asked for, `undefined` otherwise. */
   readonly exportColumns: readonly Buffer[] | undefined;

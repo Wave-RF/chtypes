@@ -189,7 +189,7 @@ export type DeferDefaults = (typeof DeferDefaults)[keyof typeof DeferDefaults];
 export const ParamEncoding = {
   /** The default: ClickHouse's escaped-text reader. */
   Escaped: 'escaped',
-  /** The bytes as the value. A build that does not implement it declines it. */
+  /** The type's whole text form, with no escaping. A value that reads as NULL is declined, and so is the option by a build that does not implement it. */
   Raw: 'raw',
 } as const;
 export type ParamEncoding = (typeof ParamEncoding)[keyof typeof ParamEncoding];

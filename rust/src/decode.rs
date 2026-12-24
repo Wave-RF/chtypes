@@ -984,6 +984,29 @@ mod tests {
         assert!(r.columns[2].is_stored && !r.columns[1].is_stored);
     }
 
+    /// A batch and an insert with an undecided row carry no `partition_count`,
+    /// no `engine_rows` and no `partition_id`: each is `None`, never 0 or empty,
+    /// and a count of 0 is 0.
+    #[test]
+    fn an_absent_count_stays_absent() {
+        let b = batch(
+            br#"{"outcome":"accepted","code":0,"rows_read":1,"rows_skipped":0,
+                "rows":[{"outcome":"accepted","code":0,"verdict":"d","verdict_code":-2}]}"#,
+            None,
+        )
+        .unwrap();
+        assert_eq!(b.partition_count, None);
+        assert!(b.engine_rows.is_none() && b.rows[0].partition_id.is_none());
+        let ins = |outcome: &str, count: &str| {
+            let doc = format!(
+                r#"{{"outcome":"{outcome}","code":0,"rows_read":1,"rows_skipped":0,"rows_undecided":1{count}}}"#
+            );
+            insert_result(doc.as_bytes(), None).unwrap().partition_count
+        };
+        assert_eq!(ins("accepted", ""), None);
+        assert_eq!(ins("rejected", r#","partition_count":0"#), Some(0));
+    }
+
     /// Both shapes a library writes for a source that is not stored show no
     /// value, no NULL and no `Computed` entry; `is_stored` in the document is
     /// the fact of its `src`.

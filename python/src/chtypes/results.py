@@ -149,7 +149,8 @@ class RowResult:
     `refused_row`: the batch's own say where), None for an accepted or skipped
     row. `refused_row` is the row index of a `RefusalSite.ROW` refusal, else None.
     `verdict_reason` is the catalog id of a declined verdict (`verdict_code` is
-    -2), else None."""
+    -2), else None. `partition_id` is None when the document carries none, as on a
+    row an attached filter cuts or does not decide."""
 
     outcome: Outcome
     err_code: int
@@ -201,6 +202,10 @@ class BatchResult:
     can be fooled too. A caller that needs every record accounted for declines
     a body with any skipped row or any `unconsumed` range
     (docs/guides/batches.md).
+
+    `partition_count` is the number of partitions the kept rows span: None when they
+    were not counted, which never means one partition or none. `engine_rows` is None
+    on an accepted batch with an undecided row.
 
     `reason`, `refused_at` and `refused_row` are the row's (see `RowResult`) for the
     batch: the catalog id of a declined batch, and where a refusal or decline
@@ -264,7 +269,9 @@ class InsertResult:
     no other result carries: the code alone cannot tell it from a parse error. There
     is no per-row document and no `refused_row`: a reader refusal's row is inside `err_msg`.
     `export_columns` is the output's one column list (None unless the call is
-    accepted and an output was asked for)."""
+    accepted and an output was asked for). `partition_count` is 0 on a rejected
+    call whose batch document carries one, and otherwise the batch's: None when
+    nothing was counted."""
 
     outcome: Outcome
     err_code: int

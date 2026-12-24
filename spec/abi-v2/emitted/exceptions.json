@@ -1,8 +1,68 @@
 {
+  "batch.engine_rows: a merging engine and a filter, a row skipped under the error allowance and no undecided row": {
+    "state": "planned",
+    "owner": "library",
+    "issue": 724
+  },
+  "batch.engine_rows: a merging engine and a filter, an accepted batch with an undecided row": {
+    "state": "planned",
+    "owner": "library",
+    "issue": 724
+  },
+  "batch.engine_rows: the number of rows it lists when a filter keeps one of two": {
+    "state": "planned",
+    "owner": "library",
+    "issue": 724
+  },
+  "batch.partition_count: a filter that keeps the rows of one of two partitions": {
+    "state": "planned",
+    "owner": "library",
+    "issue": 724
+  },
+  "batch.partition_count: a filter, a row skipped under the error allowance and no undecided row": {
+    "state": "planned",
+    "owner": "library",
+    "issue": 724
+  },
+  "batch.partition_count: a filter, an accepted batch with an undecided row": {
+    "state": "planned",
+    "owner": "library",
+    "issue": 724
+  },
+  "batch.partition_count: a partition key that throws on a row": {
+    "state": "planned",
+    "owner": "library",
+    "issue": 724
+  },
+  "batch.partition_count: a partition key, refused over too many partitions (252)": {
+    "state": "planned",
+    "owner": "library",
+    "issue": 724
+  },
+  "batch.partition_count: the partition step declines without a count": {
+    "state": "planned",
+    "owner": "library",
+    "issue": 724
+  },
   "batch.rows[].cols[].stored: an entry whose is_stored is false": {
     "state": "planned",
     "owner": "library",
     "issue": 811
+  },
+  "batch.rows[].partition_id: a row the filter cuts": {
+    "state": "planned",
+    "owner": "library",
+    "issue": 724
+  },
+  "batch.rows[].partition_id: a row the filter does not decide": {
+    "state": "planned",
+    "owner": "library",
+    "issue": 724
+  },
+  "batch.rows[].partition_id: a row the filter keeps": {
+    "state": "planned",
+    "owner": "library",
+    "issue": 724
   },
   "decline=ttl-merge-throws": {
     "state": "removing",
@@ -13,6 +73,21 @@
     "state": "planned",
     "owner": "library",
     "issue": 810
+  },
+  "insert_result.partition_count: a partition key that throws on a row": {
+    "state": "planned",
+    "owner": "library",
+    "issue": 724
+  },
+  "insert_result.partition_count: an accepted insert with an undecided row": {
+    "state": "planned",
+    "owner": "library",
+    "issue": 724
+  },
+  "insert_result.partition_count: refused over too many partitions (252)": {
+    "state": "planned",
+    "owner": "library",
+    "issue": 724
   },
   "posture=create": {
     "state": "input-only",

@@ -661,3 +661,16 @@ describe('an entry whose source is not stored', () => {
     }
   });
 });
+
+describe('an absent count', () => {
+  it('stays absent with an undecided row, never 0 or empty, and 0 is 0', () => {
+    const row = { outcome: 'accepted', code: 0, verdict: 'd', verdict_code: -2 };
+    const b = decodeBatch(enc({ outcome: 'accepted', code: 0, rows_read: 1, rows_skipped: 0, rows: [row] }), undefined);
+    expect(b.partitionCount).toBeUndefined();
+    expect(b.engineRows).toBeUndefined();
+    expect(b.rows[0]?.partitionId).toBeUndefined();
+    const ins = { outcome: 'accepted', code: 0, rows_read: 1, rows_skipped: 0, rows_undecided: 1 };
+    expect(decodeInsert(enc(ins), undefined).partitionCount).toBeUndefined();
+    expect(decodeInsert(enc({ ...ins, outcome: 'rejected', partition_count: 0 }), undefined).partitionCount).toBe(0);
+  });
+});

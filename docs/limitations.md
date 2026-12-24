@@ -297,13 +297,13 @@ Until then:
 - or treat every row `chs_preview_insert` outputs for such a body as undecided: don't rely on its verdict when the filter reads a column the body omits and the server fills itself;
 - or supply the column's value in the body: a row that carries the value gets a verdict on that value.
 
-### `engine_rows` shows the rows a filter dropped
+### `engine_rows` and `partition_count` count the rows a filter dropped
 
-**Wrong answer, through `chs_preview_batch` with a filter, on a table with a merging engine or a TTL.** `engine_rows` is the rows the `INSERT` writes. When the filter drops rows, the library still computes it over the whole body, so it holds rows the filtered `INSERT` does not write, and a merge in it can have used them.
+**Wrong answer, through `chs_preview_batch` with a filter, on a table with a merging engine, a TTL or a partition key.** `engine_rows` is the rows the `INSERT` writes, and `partition_count` the number of partitions they span. When the filter drops rows, the library still computes both over the whole body. So `engine_rows` holds rows the filtered `INSERT` does not write, a merge in it can have used them, and `partition_count` can be too high.
 
-**Measured** by the artifact producer on `26.3`, `26.8` and `26.10` against each line's server: with no row dropped, `engine_rows` equals the server's new part in every case; with rows dropped, it is the whole body's.
+**Measured** by the artifact producer on `26.3`, `26.8` and `26.10` against each line's server: with no row dropped, `engine_rows` equals the server's new part in every case; with rows dropped, it is the whole body's. The producer reports the same of `partition_count`; that is not measured case by case yet.
 
-**Workaround:** with a filter attached, take the rows from the export, or from `chs_preview_insert`'s output, and not from `engine_rows`.
+**Workaround:** with a filter attached, take the rows from the export, or from `chs_preview_insert`'s output, and not from `engine_rows`; count the partitions from the `partition_id` of the rows whose verdict is `t`.
 
 ### `chs_preview_insert` can accept a body whose `Nested` arrays differ in size
 
