@@ -565,8 +565,8 @@ fn fetch_all_offline_is_every_installed_line() {
 }
 
 /// Text from outside prints with its control characters escaped, the same in
-/// all four CLIs (`tests/fixtures/cli/printed-text.json`); a directory alone on
-/// its line is the directory.
+/// all four CLIs (`tests/fixtures/cli/printed-text.json`); a directory that a
+/// script reads is always on one line.
 #[test]
 fn printed_text_holds_no_control_character() {
     let fixture =
@@ -605,35 +605,40 @@ fn printed_text_holds_no_control_character() {
             "{id}: {err:?}"
         );
         let (code, out, _) = run(&["where", "--cache", &given]);
-        assert_eq!((code, out), (0, format!("{given}/{DEV}\n")), "{id}");
+        let line = c["one_line"].as_str().unwrap();
+        assert_eq!((code, out), (0, format!("{root}/{line}/{DEV}\n")), "{id}");
     }
-    // Standard output: fetch prints the directory alone, list prints it in a row.
-    let c = cases
-        .iter()
-        .find(|c| c["id"] == "escape-sequence")
-        .expect("the escape-sequence case");
-    let given = format!("{root}/{}", c["text"].as_str().unwrap());
-    let want = format!("{root}/{}", c["printed"].as_str().unwrap());
-    let entry = install_record(Path::new(&given), 1, "26.8.15.10", "20261001.183455");
-    let entry = entry.to_str().unwrap();
-    let (_, out, err) = run(&[
-        "fetch",
-        "26.8",
-        "--offline",
-        "--platform",
-        "linux-arm64",
-        "--cache",
-        &given,
-    ]);
-    assert_eq!(out, format!("{entry}\n"), "{err}");
-    let (_, out, err) = run(&["list", "--offline", "--cache", &given]);
-    assert_eq!(
-        out,
-        format!(
-            "installed 26.8.15.10 linux-arm64 {want}{}\n",
-            &entry[given.len()..]
-        ),
-        "{err}"
-    );
+    // With a build installed: fetch prints its directory, list and prune a row.
+    let mut installed = 0;
+    for c in cases {
+        let id = c["id"].as_str().unwrap();
+        if !matches!(
+            id,
+            "escape-sequence" | "line-feed-and-tab" | "line-and-paragraph-separator"
+        ) {
+            continue;
+        }
+        installed += 1;
+        let given = format!("{root}/{}", c["text"].as_str().unwrap());
+        let want = format!("{root}/{}", c["one_line"].as_str().unwrap());
+        let row = |n: u64, version: &str, build: &str| {
+            let entry = install_record(Path::new(&given), n, version, build);
+            format!("{want}{}", &entry.to_str().unwrap()[given.len()..])
+        };
+        let old = row(1, "26.7.10.3", "20260710.000000");
+        let new = row(2, "26.7.15.5", "20260715.000000");
+        let args = ["fetch", "26.7", "--offline", "--platform", "linux-arm64"];
+        let (_, out, err) = run(&[&args[..], &["--cache", &given]].concat());
+        assert_eq!(out, format!("{new}\n"), "{id}: {err}");
+        let (_, out, err) = run(&["list", "--offline", "--cache", &given]);
+        assert_eq!(out.matches('\n').count(), 2, "{id}: {out:?} {err}");
+        for line in [&old, &new] {
+            assert!(out.contains(&format!(" {line}\n")), "{id}: {out:?}");
+        }
+        let (_, out, err) = run(&["prune", "--dry-run", "--cache", &given]);
+        let want = format!("would-prune 26.7.10.3 linux-arm64 {old}\n");
+        assert_eq!(out, want, "{id}: {err}");
+    }
+    assert_eq!(installed, 3);
     std::fs::remove_dir_all(&root).unwrap();
 }

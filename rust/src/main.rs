@@ -36,7 +36,7 @@ use ocifetch::constants;
 use ocifetch::ensure::{self, Options, Resolved};
 use ocifetch::error::Error;
 use ocifetch::oci::VersionRequest;
-use ocifetch::printed::printed;
+use ocifetch::printed::{one_line, printed};
 
 /// The one status this program owns: a usage error. Everything else is the
 /// fetch layer's table.
@@ -97,10 +97,9 @@ macro_rules! out {
     ($($arg:tt)*) => { println!("{}", printed(&format!($($arg)*))) };
 }
 
-/// A directory alone on its line, as it is: a script opens what it reads there,
-/// and the caller gave the cache's root.
+/// A directory alone on its line, for a script to read.
 fn print_dir(dir: &Path) {
-    println!("{}", dir.display());
+    println!("{}", one_line(dir));
 }
 
 /// One line of JSON. `serde_json` writes U+007F to U+009F as they are, so they
@@ -466,7 +465,12 @@ fn cmd_list(args: &Args) -> Result<u8, Usage> {
     match ensure::list_installed(options(args)) {
         Ok(list) => {
             for r in list {
-                out!("installed {} {} {}", r.version, r.platform, r.dir.display());
+                out!(
+                    "installed {} {} {}",
+                    r.version,
+                    r.platform,
+                    one_line(&r.dir)
+                );
             }
         }
         Err(e) => return Ok(report(&e)),
@@ -652,7 +656,7 @@ fn cmd_prune(args: &Args) -> Result<u8, Usage> {
         if !r.in_use {
             removed += 1;
         }
-        out!("{word} {} {} {}", r.version, r.platform, r.dir.display());
+        out!("{word} {} {} {}", r.version, r.platform, one_line(&r.dir));
     }
     print_notes(args);
     let root = ocifetch::layout::cache_root(args.cache.as_deref())

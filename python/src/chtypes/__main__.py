@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 from collections.abc import Iterable, Sequence
@@ -54,7 +55,7 @@ from ._ocifetch._http import FetchPolicy, RetryPolicy, TransportError, fetch_fro
 from ._ocifetch._layout import resolve_cache_root, search_roots
 from ._ocifetch._lock import load_lock
 from ._ocifetch._prune import is_line, line_of
-from ._printed import printed
+from ._printed import one_line, printed
 from .errors import ChtypesError
 from .registry import FetchOptions
 
@@ -78,9 +79,17 @@ def _print(line: str) -> None:
 
 
 def _print_dir(directory: object) -> None:
-    """A directory alone on its line, as it is: a script opens what it reads
-    there, and the caller gave the cache's root."""
-    sys.stdout.write(f"{directory}\n")
+    """A directory alone on its line, for a script to read: its own bytes,
+    whatever the encoding of the output. A stream that takes only text, such as
+    `io.StringIO`, gets the text."""
+    line = one_line(directory) + "\n"
+    binary = getattr(sys.stdout, "buffer", None)
+    if binary is None:
+        sys.stdout.write(line)
+        return
+    sys.stdout.flush()
+    binary.write(os.fsencode(line))
+    binary.flush()
 
 
 def _json_line(doc: object) -> str:
@@ -453,7 +462,7 @@ def _cmd_list(args: argparse.Namespace) -> int:
     options = _options(args)
     installed = fetch_layer.list_installed(options)
     for r in sorted(installed, key=lambda r: (r.version, r.platform)):
-        _print(f"installed {r.version} {r.platform} {r.dir}")
+        _print(f"installed {r.version} {r.platform} {one_line(r.dir)}")
     sys.stdout.flush()
     _say_notes(options)
     if not options.resolved_offline():
@@ -509,7 +518,7 @@ def _cmd_prune(args: argparse.Namespace) -> int:
         else:
             removed += 1
             word = "would-prune" if args.dry_run else "pruned"
-        _print(f"{word} {r.version} {r.platform} {r.dir}")
+        _print(f"{word} {r.version} {r.platform} {one_line(r.dir)}")
     sys.stdout.flush()
     _say_notes(options)
     root = resolve_cache_root(args.cache)

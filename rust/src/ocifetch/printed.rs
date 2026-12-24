@@ -15,3 +15,18 @@ pub fn printed(text: &str) -> String {
     }
     out
 }
+
+/// A path where a script reads it, always on one line: every control character,
+/// the line feed and the tab too, U+2028 and U+2029 as `\u{…}`. Everything else
+/// stays as it is.
+pub fn one_line(path: &std::path::Path) -> String {
+    let mut out = String::new();
+    for c in path.display().to_string().chars() {
+        if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+            out.extend(c.escape_unicode());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}

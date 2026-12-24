@@ -28,3 +28,20 @@ func Text(s string) string {
 	}
 	return out.String()
 }
+
+// OneLine is a path where a script reads it, always on one line: s with every
+// control character, the line feed and the tab too, U+2028 and U+2029 as \u{…}.
+// Everything else, a byte that is not valid UTF-8 too, stays as it is.
+func OneLine(s string) string {
+	var out strings.Builder
+	for len(s) > 0 {
+		r, n := utf8.DecodeRuneInString(s)
+		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
+			fmt.Fprintf(&out, `\u{%x}`, r)
+		} else {
+			out.WriteString(s[:n])
+		}
+		s = s[n:]
+	}
+	return out.String()
+}

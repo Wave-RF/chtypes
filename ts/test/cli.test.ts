@@ -334,8 +334,8 @@ describe('resolve and prune', () => {
 
 const PRINTED = path.resolve(import.meta.dirname, '../../tests/fixtures/cli/printed-text.json');
 describe.skipIf(!existsSync(PRINTED) && process.env.CHTYPES_REQUIRE_FIXTURES !== '1')('text from outside', () => {
-  it('prints with its control characters escaped, the same in all four CLIs; a directory alone on its line is the directory', async () => {
-    const data = JSON.parse(readFileSync(PRINTED, 'utf8')) as { schema: string; cases: { id: string; text: string; printed: string }[] };
+  it('prints with its control characters escaped, the same in all four CLIs; a directory that a script reads is always on one line', async () => {
+    const data = JSON.parse(readFileSync(PRINTED, 'utf8')) as { schema: string; cases: { id: string; text: string; printed: string; one_line: string }[] };
     expect(data.schema).toBe('chtypes.cli.printed-text/1');
     expect(data.cases.length).toBeGreaterThanOrEqual(8);
     for (const c of data.cases) {
@@ -348,20 +348,32 @@ describe.skipIf(!existsSync(PRINTED) && process.env.CHTYPES_REQUIRE_FIXTURES !==
       expect(strict.code, c.id).toBe(1);
       expect(strict.err, c.id).toContain(`no build is installed under ${want}`);
       const where = await run('where', '--cache', given);
-      expect(where.out.startsWith(given), c.id).toBe(true);
+      expect(where.out, c.id).toBe(`${tmp}/${c.one_line}\n`);
       const line = jsonLine([c.text]);
       expect(line, c.id).not.toMatch(/\p{Cc}/u);
       expect(JSON.parse(line), c.id).toEqual([c.text]);
     }
-    // Standard output: fetch prints the directory alone, list prints it in a row.
+    // With a build installed: fetch prints its directory, list and prune a row.
     useBasicTree();
     vi.stubEnv('CHTYPES_TARGET', 'linux-arm64');
-    const c = data.cases.find((x) => x.id === 'escape-sequence') as { text: string; printed: string };
-    const given = `${tmp}/${c.text}`;
-    const fetched = await run('fetch', '26.8', '--cache', given);
-    expect(fetched.out.startsWith(`${given}/`), fetched.err).toBe(true);
-    const list = await run('list', '--offline', '--cache', given);
-    expect(list.out.endsWith(` ${tmp}/${c.printed}${fetched.out.slice(given.length)}`), list.out).toBe(true);
+    const chosen = data.cases.filter((c) => ['escape-sequence', 'line-feed-and-tab', 'line-and-paragraph-separator'].includes(c.id));
+    expect(chosen).toHaveLength(3);
+    for (const c of chosen) {
+      const given = `${tmp}/${c.text}`;
+      const want = `${tmp}/${c.one_line}`;
+      const rows: string[] = [];
+      for (const spelling of ['26.7.10.3', '26.7']) {
+        const { out, err } = await run('fetch', spelling, '--cache', given);
+        expect(out.startsWith(`${want}/`) && out.indexOf('\n') === out.length - 1, `${c.id}: ${out}${err}`).toBe(true);
+        expect(existsSync(given + out.slice(want.length, -1)), c.id).toBe(true);
+        rows.push(out);
+      }
+      const list = await run('list', '--offline', '--cache', given);
+      expect(list.out.split('\n'), c.id).toHaveLength(3);
+      for (const row of rows) expect(list.out, c.id).toContain(` ${row}`);
+      const prune = await run('prune', '--dry-run', '--cache', given);
+      expect(prune.out, c.id).toBe(`would-prune 26.7.10.3 linux-arm64 ${rows[0]}`);
+    }
     expect(printed('a\ud800\u001b\\')).toBe('a\\u{d800}\\u{1b}\\');
   });
 });

@@ -483,6 +483,10 @@ jobs:
           cache: false          # the module is stdlib-only: there is no go.sum to cache
       - name: build and vet, dlopen-only
         run: cd go && go build ./... && go vet -tags chtypes_testseams ./...
+      # The composite-signature cases every binding's unit tests read. Signing
+      # is deterministic, so the committed table is exactly what this writes.
+      - name: the composite signature cases are what their generator writes
+        run: cd scripts/signature-v2/gencases && go vet . && go run . -check ../../../tests/fixtures/signature-v2/cases.json
       # The standalone check below runs from a bare copy of go/, which has no
       # tests/fixtures, so the shared-fixture tests skip there by design. They
       # run here, in the full tree, under CHTYPES_REQUIRE_FIXTURES=1 (the
@@ -495,6 +499,18 @@ jobs:
           grep -q -- '^--- PASS: TestInsertOutputAbsentUnlessAccepted ' "$RUNNER_TEMP/fixture-tests.log" || { echo "::error::TestInsertOutputAbsentUnlessAccepted did not pass in the full tree"; exit 1; }
           grep -q -- '^--- PASS: TestMemberParityDocuments ' "$RUNNER_TEMP/fixture-tests.log" || { echo "::error::TestMemberParityDocuments did not pass in the full tree"; exit 1; }
           grep -q -- '^--- PASS: TestMemberParityOptions ' "$RUNNER_TEMP/fixture-tests.log" || { echo "::error::TestMemberParityOptions did not pass in the full tree"; exit 1; }
+      # The composite-signature tests read tests/fixtures, so the bare copy below
+      # skips them; they run here by name. The second run selects the FIPS 140-3
+      # module that has no ML-DSA, where the binding must say so and never answer
+      # "does not verify".
+      - name: the composite signature tests, in the full tree, and in a build without ML-DSA
+        run: |
+          (cd go && go test -tags chtypes_testseams -count=1 -v -run '^TestComposite' ./internal/ocifetch/) | tee "$RUNNER_TEMP/composite.log"
+          for t in TestCompositeRFCVector TestCompositeCases TestCompositeTrustEntries TestCompositeWycheproofMLDSA65 TestCompositeCapabilityCheck TestCompositeVerifyRunsTheCheck; do
+            grep -q -- "^--- PASS: $t " "$RUNNER_TEMP/composite.log" || { echo "::error::$t did not pass in the full tree"; exit 1; }
+          done
+          (cd go && GOFIPS140=v1.0.0 go test -tags chtypes_testseams -count=1 -v -run '^TestCompositeWithoutMLDSA$' ./internal/ocifetch/) | tee "$RUNNER_TEMP/composite-fips.log"
+          grep -q -- '^--- PASS: TestCompositeWithoutMLDSA ' "$RUNNER_TEMP/composite-fips.log" || { echo "::error::TestCompositeWithoutMLDSA did not pass in a build without ML-DSA"; exit 1; }
       - name: the ABI major this job tests, derived and asserted against the Go binding's compiled-in identity
         run: |
           python3 scripts/abi-v1/majors.py announce go --what "build, vet, standalone"
@@ -591,6 +607,44 @@ jobs:
           cat "$RUNNER_TEMP/default-trust.log"
           [ "$rc" -eq 0 ] || { echo "::error::pytest exited $rc on test_the_default_trust_is_the_pinned_keys"; exit 1; }
           grep -qF -- 'test_the_default_trust_is_the_pinned_keys PASSED' "$RUNNER_TEMP/default-trust.log" || { echo "::error::test_the_default_trust_is_the_pinned_keys did not pass by name"; exit 1; }
+      # The lock holds one version of cryptography; a user may have any from the
+      # minimum up. The minimum is read from pyproject.toml and the newest from
+      # the package index, so neither goes stale here. Everything else comes from
+      # the lock. The tests print and check the version they loaded
+      # (CHTYPES_EXPECT_CRYPTOGRAPHY), and the tests that passed must be exactly
+      # the ones named here: pytest also exits 0 when some were deselected or
+      # skipped.
+      - name: the composite signature at the oldest supported and the newest cryptography
+        env:
+          CHTYPES_REQUIRE_FIXTURES: "1"
+        run: |
+          floor="$(python3 -c 'import re; print(*re.findall(r"\"cryptography>=([0-9.]+)\"", open("python/pyproject.toml").read()))')"
+          newest="$(curl -fsS --retry 5 --retry-all-errors https://pypi.org/pypi/cryptography/json | python3 -c 'import json, sys; print(json.load(sys.stdin)["info"]["version"])')"
+          printf 'PASSED tests/ocifetch/test_composite.py::%s\n' \
+            test_the_cryptography_these_tests_load \
+            test_the_rfc_vector \
+            test_the_shared_cases \
+            test_trust_entries_of_small_order \
+            test_wycheproof_mldsa65 \
+            test_a_library_without_mldsa65_is_a_configuration_error \
+            test_a_missing_library_is_a_configuration_error \
+            test_a_known_answer_that_does_not_verify_is_a_configuration_error \
+            'test_a_library_that_accepts_a_changed_signature_is_a_configuration_error[one-bit]' \
+            'test_a_library_that_accepts_a_changed_signature_is_a_configuration_error[high-s]' \
+            test_importing_chtypes_does_not_import_cryptography | LC_ALL=C sort > "$RUNNER_TEMP/composite.want"
+          leg() {
+            echo "== cryptography $2 on Python $1"
+            [[ "$2" =~ ^[0-9]+(\.[0-9]+)+$ ]] || { echo "::error::no cryptography version for the Python $1 leg: '$2'"; return 1; }
+            rc=0
+            (cd python && CHTYPES_EXPECT_CRYPTOGRAPHY="$2" uv run --isolated --locked --group dev --refresh-package cryptography --python "$1" \
+              --with "cryptography==$2" pytest -s -v -rA tests/ocifetch/test_composite.py) > "$RUNNER_TEMP/composite.log" 2>&1 || rc=$?
+            cat "$RUNNER_TEMP/composite.log"
+            [ "$rc" -eq 0 ] || { echo "::error::the composite tests exited $rc at cryptography $2"; return 1; }
+            grep -qF -- "loaded cryptography $2," "$RUNNER_TEMP/composite.log" || { echo "::error::the tests did not load cryptography $2"; return 1; }
+            grep '^PASSED ' "$RUNNER_TEMP/composite.log" | LC_ALL=C sort | diff "$RUNNER_TEMP/composite.want" - || { echo "::error::the composite tests that passed at cryptography $2 are not the ones this step names (< did not pass, > not named)"; return 1; }
+          }
+          leg 3.11 "$floor"
+          leg 3.14 "$newest"
       - name: CLI parity — this binding's chtypes command line matches the shared expectation
         run: scripts/check-cli-parity.sh python
 

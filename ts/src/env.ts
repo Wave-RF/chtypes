@@ -28,7 +28,7 @@ import {
   ENV_TRUSTED_KEYS_NAME,
   PLATFORMS,
 } from './ocifetch/constants.gen.js';
-import { activeChannel, type FetchV1Options, isPlatformKey, keyIdOfRawKey, type TrustedKey } from './ocifetch/index.js';
+import { activeChannel, type FetchV1Options, isPlatformKey, isSmallOrderKey, keyIdOfRawKey, type TrustedKey } from './ocifetch/index.js';
 
 const RAW_KEY = /^[0-9a-fA-F]{64}$/;
 let warnedRetired = false;
@@ -42,13 +42,17 @@ function flag(name: string): boolean {
  * Raw 32-byte ed25519 public keys, each as 64 hex characters (the
  * `CHTYPES_TRUSTED_KEYS` spelling, and the `trustedKeys` option's, as in every
  * binding), as trust-list records whose key id is derived (`sha256-first16hex`).
- * A key that is not 64 hex characters is a `UsageError` naming `where`.
+ * A key that is not 64 hex characters, or that has small order, is a
+ * `UsageError` naming `where`.
  */
 export function trustedKeysOfHex(keys: readonly string[], where: string): TrustedKey[] {
   const list: TrustedKey[] = [];
   for (const k of keys) {
     if (typeof k !== 'string' || !RAW_KEY.test(k)) {
       throw usageError(`${where}: ${JSON.stringify(k)} is not a raw ed25519 public key (64 hex characters)`);
+    }
+    if (isSmallOrderKey(Buffer.from(k, 'hex'))) {
+      throw usageError(`${where}: ${JSON.stringify(k)} is an ed25519 public key of small order: anyone can sign for it`);
     }
     list.push({ keyid: keyIdOfRawKey(k), ed25519Hex: k.toLowerCase() });
   }

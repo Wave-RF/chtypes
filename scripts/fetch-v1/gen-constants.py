@@ -403,7 +403,7 @@ def schema_problems(data: Any, root: Path) -> list[str]:
 ED25519 = "Ed25519"
 COMPOSITE = "MLDSA65-Ed25519-SHA512"
 SIGNATURE_ALGORITHM_MEMBERS: dict[str, tuple[str, ...]] = {
-    ED25519: ("public_key_bytes", "signature_bytes"),
+    ED25519: ("public_key_bytes", "signature_bytes", "refused_public_keys_hex"),
     COMPOSITE: (
         "public_key_bytes",
         "signature_bytes",
@@ -448,6 +448,38 @@ PUBLISHED: dict[str, dict[str, tuple[Any, str]]] = {
 VECTOR_RELPATH = "tests/fixtures/signature-v2/vectors/rfc10073-mldsa65-ed25519.json"
 VECTOR_TCID = "id-MLDSA65-Ed25519-SHA512"
 KNOWN_ANSWER_SOURCE: dict[str, str] = {"public_key_hex": "pk", "message_hex": "m", "signature_hex": "s"}
+# The one member that is computed, not copied: the last 32 bytes of the known
+# signature, its Ed25519 half's S, plus the order L of the Ed25519 group, both
+# little-endian. RFC 8032 refuses an S of L or more, so the known signature with
+# these bytes at its end must not verify.
+KNOWN_ANSWER_HIGH_S = "high_s_hex"
+KNOWN_ANSWER_MEMBERS = (*KNOWN_ANSWER_SOURCE, KNOWN_ANSWER_HIGH_S)
+ED25519_P = 2**255 - 19
+ED25519_L = 2**252 + 27742317777372353535851937790883648493
+
+
+def small_order_keys() -> list[str]:
+    """The Ed25519 public keys no trust list may hold, sorted, as lowercase hex:
+    every 32-byte string that names one of the 8 points of small order, the 6
+    non-canonical ones (y not reduced, or the sign of x = 0 set) included. Anyone
+    can sign for such a key.
+    Worked out here from the curve, -x^2 + y^2 = 1 + d x^2 y^2: the points of
+    order 1, 2 and 4 have y = 1, -1 and 0, and the double of one of order 8 has
+    y = 0, so d y^4 + 2 y^2 = 1 there."""
+    p = ED25519_P
+    d = -121665 * pow(121666, -1, p) % p
+
+    def roots(n: int) -> list[int]:
+        r = pow(n, (p + 3) // 8, p)
+        r = r if (r * r - n) % p == 0 else r * pow(2, (p - 1) // 4, p) % p
+        return [r, p - r] if (r * r - n) % p == 0 else []
+
+    ys = [1, p - 1, 0, *(y for r in roots(1 + d) for y in roots((r - 1) * pow(d, -1, p) % p))]
+    return sorted((y | sign << 255).to_bytes(32, "little").hex()
+                  for reduced in ys for y in (reduced, reduced + p) if y < 2**255 for sign in (0, 1))
+
+
+SMALL_ORDER_KEYS = small_order_keys()
 
 
 def _is_size(value: Any) -> bool:
@@ -533,6 +565,13 @@ def validate_signature_algorithms(data: dict[str, Any], root: Path) -> list[str]
             if type(have) is not type(want) or have != want:
                 problems.append(f"{where}.{name}.{member} must be {want!r} ({source}), not {_short(have)}")
 
+    refused = table[ED25519]["refused_public_keys_hex"]
+    if refused != SMALL_ORDER_KEYS:
+        problems.append(
+            f"{where}.{ED25519}.refused_public_keys_hex is {_short(refused)}, not the {len(SMALL_ORDER_KEYS)} encodings "
+            "of a point of small order, sorted"
+        )
+
     ed, comp = table[ED25519], table[COMPOSITE]
     c = f"{where}.{COMPOSITE}"
     # A composite key is the ML-DSA key then the Ed25519 key, and a composite
@@ -562,15 +601,19 @@ def validate_signature_algorithms(data: dict[str, Any], root: Path) -> list[str]
     # signature verifies under these constants is each binding's own test.
     k = f"{c}.known_answer"
     answer = comp["known_answer"]
-    if not isinstance(answer, dict) or set(answer) != set(KNOWN_ANSWER_SOURCE):
+    if not isinstance(answer, dict) or set(answer) != set(KNOWN_ANSWER_MEMBERS):
         have = sorted(answer) if isinstance(answer, dict) else answer
-        return problems + [f"{k} has members {have}; exactly {sorted(KNOWN_ANSWER_SOURCE)}"]
-    malformed = [m for m in KNOWN_ANSWER_SOURCE if not _is_lower_hex(answer[m]) or not answer[m]]
+        return problems + [f"{k} has members {have}; exactly {sorted(KNOWN_ANSWER_MEMBERS)}"]
+    malformed = [m for m in KNOWN_ANSWER_MEMBERS if not _is_lower_hex(answer[m]) or not answer[m]]
     if malformed:
         return problems + [f"{k}.{m} is {_short(answer[m])}, not lowercase hex of one or more whole bytes" for m in malformed]
     for member, size in (("public_key_hex", "public_key_bytes"), ("signature_hex", "signature_bytes")):
         if len(answer[member]) // 2 != comp[size]:
             problems.append(f"{k}.{member} is {len(answer[member]) // 2} bytes, not {c}.{size} ({comp[size]})")
+    high_s = int.from_bytes(bytes.fromhex(answer["signature_hex"])[-32:], "little") + ED25519_L
+    if answer[KNOWN_ANSWER_HIGH_S] != high_s.to_bytes(33, "little").hex().removesuffix("00"):
+        problems.append(f"{k}.{KNOWN_ANSWER_HIGH_S} is not the last 32 bytes of {k}.signature_hex plus the order of the "
+                        "Ed25519 group")
     vector, vector_problems = load_known_answer_vector(root)
     problems += vector_problems
     if vector is None:
@@ -668,6 +711,8 @@ def validate_key_ids(data: dict[str, Any], trust: dict[str, Any]) -> list[str]:
                 problems.append(f"{at}.ed25519_hex is {_short(key)}, not exactly 64 lowercase hex digits (32 raw bytes)")
             key_bytes = bytes.fromhex(key) if isinstance(key, str) and ANY_CASE_KEY_HEX.fullmatch(key) else None
             if key_bytes is not None:
+                if key_bytes.hex() in SMALL_ORDER_KEYS:
+                    problems.append(f"{at}.ed25519_hex is a key of small order: anyone can sign for it")
                 want = hashlib.sha256(key_bytes).hexdigest()[:16]
                 if keyid != want:
                     problems.append(f"{at}.keyid is {_short(keyid)}, not {want!r}, the first 16 hex of sha256 over its key")
@@ -1037,10 +1082,11 @@ RENDERED = _obj(
     predicate_types=_obj(artifact=PREDICATE_TYPE, goldens=PREDICATE_TYPE, fixtures=PREDICATE_TYPE,
                          channel=PREDICATE_TYPE, revocation=PREDICATE_TYPE),
     signature_algorithms=_named({
-        ED25519: _obj(public_key_bytes=COUNT, signature_bytes=COUNT),
+        ED25519: _obj(public_key_bytes=COUNT, signature_bytes=COUNT, refused_public_keys_hex=_list(KEY)),
         COMPOSITE: _obj(public_key_bytes=COUNT, signature_bytes=COUNT, prefix=TEXT, label=TEXT, prehash=TEXT,
                         context_hex=HEX, mldsa_public_key_bytes=COUNT, mldsa_signature_bytes=COUNT,
-                        known_answer=_obj(public_key_hex=SOME_HEX, message_hex=SOME_HEX, signature_hex=SOME_HEX)),
+                        known_answer=_obj(public_key_hex=SOME_HEX, message_hex=SOME_HEX, signature_hex=SOME_HEX,
+                                          high_s_hex=KEY)),
     }),
     trust=_obj(release_keys=_list(_obj(keyid=KEY_ID, ed25519_hex=KEY)), keyid_algorithm=TEXT),
     test_keys=_list(_obj(keyid=KEY_ID, ed25519_hex=KEY, trusted_by_default=BOOLEAN)),
@@ -1286,6 +1332,7 @@ def sigalg_upper(name: str) -> str:
 # name in upper case, after the algorithm's.
 _GO_SIGALG_MEMBER: dict[str, str] = {
     "public_key_bytes": "PublicKeyBytes",
+    "refused_public_keys_hex": "RefusedPublicKeysHex",
     "signature_bytes": "SignatureBytes",
     "prefix": "Prefix",
     "label": "Label",
@@ -1298,6 +1345,7 @@ _GO_KNOWN_ANSWER_MEMBER: dict[str, str] = {
     "public_key_hex": "KnownAnswerPublicKeyHex",
     "message_hex": "KnownAnswerMessageHex",
     "signature_hex": "KnownAnswerSignatureHex",
+    "high_s_hex": "KnownAnswerHighSHex",
 }
 
 
@@ -1316,19 +1364,27 @@ def known_answer_comment(name: str) -> list[str]:
     return [
         f"The known answer of {own_name(name)}: a public key, a message and a",
         "signature that verify under the constants above (RFC 10073's own vector,",
-        "empty context).",
+        "empty context), and that signature's last 32 bytes, its S, plus the order of",
+        "the Ed25519 group: with those at its end it must not verify.",
     ]
+
+
+REFUSED_KEYS_COMMENT = (
+    "The Ed25519 public keys no trust list may hold: every encoding of a point of",
+    "small order. Anyone can sign for one.",
+)
 
 
 def sigalg_scalars(entry: dict[str, Any]) -> list[tuple[str, Any]]:
     """An algorithm's scalar members, in the source's order (everything but
-    its known answer). A member name is part of an identifier, so it must be
+    its known answer and its refused keys). A member name is part of an identifier, so it must be
     one this script renders."""
     members = {m for ms in SIGNATURE_ALGORITHM_MEMBERS.values() for m in ms}
     for member in entry:
         if member not in members:
             raise ValueError(f"{_short(member)} is not a signature algorithm member this script renders")
-    return [(member, value) for member, value in entry.items() if member != "known_answer"]
+    return [(member, value) for member, value in entry.items()
+            if member not in ("known_answer", "refused_public_keys_hex")]
 
 
 def _go_aligned(pairs: list[tuple[str, str]]) -> list[str]:
@@ -1349,7 +1405,7 @@ def _go_signature_algorithm_consts(data: dict[str, Any]) -> list[str]:
     lines.extend(_go_aligned([(f"SignatureAlgorithm{sigalg_go(name)}", _go_string(name)) for name in table]))
     lines.append("")
     for name, entry in table.items():
-        if len(entry) > 2:
+        if "known_answer" in entry:
             lines.append(f"\t// {own_name(name)}: the raw sizes of a whole public key and a whole")
             lines.append("\t// signature, and what the message both parts sign is built from.")
         else:
@@ -1565,6 +1621,12 @@ def render_go(data: dict[str, Any], sha: str) -> str:
         )
     lines.append("}")
     lines.append("")
+    lines.append(f"// {ED25519}RefusedPublicKeysHex holds the Ed25519 public keys no trust list may")
+    lines.append("// hold: every encoding of a point of small order. Anyone can sign for one.")
+    lines.append(f"var {ED25519}RefusedPublicKeysHex = []string{{")
+    lines.extend(f"\t{_go_string(key)}," for key in data["signature_algorithms"][ED25519]["refused_public_keys_hex"])
+    lines.append("}")
+    lines.append("")
     lines.append("// ReleaseKey is one trusted ed25519 public key, raw 32 bytes as lowercase hex.")
     lines.append("type ReleaseKey struct {")
     lines.append("\tKeyID      string")
@@ -1732,6 +1794,10 @@ def _py_signature_algorithms(data: dict[str, Any]) -> list[str]:
             f'    {{"name": {_py_str(name)}, "public_key_bytes": {entry["public_key_bytes"]}, '
             f'"signature_bytes": {entry["signature_bytes"]}}},'
         )
+    lines.append(")")
+    lines.extend(f"# {line}" for line in REFUSED_KEYS_COMMENT)
+    lines.append("ED25519_REFUSED_PUBLIC_KEYS_HEX: Final[tuple[str, ...]] = (")
+    lines.extend(f"    {_py_str(key)}," for key in table[ED25519]["refused_public_keys_hex"])
     lines.append(")")
     for name, entry in table.items():
         if "known_answer" not in entry:
@@ -2045,6 +2111,10 @@ def render_ts(data: dict[str, Any], sha: str) -> str:
             f"signatureBytes: {entry['signature_bytes']} }},"
         )
     lines.append("] as const;")
+    lines.extend(f"// {line}" for line in REFUSED_KEYS_COMMENT)
+    lines.append("export const ED25519_REFUSED_PUBLIC_KEYS_HEX = [")
+    lines.extend(f"  {ts_literal(key)}," for key in sigalgs[ED25519]["refused_public_keys_hex"])
+    lines.append("] as const;")
     lines.append("/** A signature algorithm's name: one of `SIGNATURE_ALGORITHMS`. */")
     lines.append("export type SignatureAlgorithmName =")
     for i, name in enumerate(sigalgs):
@@ -2270,6 +2340,11 @@ def render_rust(data: dict[str, Any], sha: str) -> str:
             f"signature_bytes: {entry['signature_bytes']} }},"
         )
     lines.append("];")
+    lines.append("")
+    lines.extend(f"/// {line}" for line in REFUSED_KEYS_COMMENT)
+    lines.append("pub const ED25519_REFUSED_PUBLIC_KEYS_HEX: &[&str] = &[")
+    lines.extend(f"    {rs_str(key)}," for key in sigalgs[ED25519]["refused_public_keys_hex"])
+    lines.append("];")
     for name, entry in sigalgs.items():
         if "known_answer" not in entry:
             continue
@@ -2476,6 +2551,12 @@ def render_guide_block(data: dict[str, Any], sha: str) -> str:
         f"signature. Its known answer (`known_answer`) is a public key of {num(len(answer['public_key_hex']) // 2)} "
         f"bytes, a message of {num(len(answer['message_hex']) // 2)} and a signature of "
         f"{num(len(answer['signature_hex']) // 2)}, each equal to RFC 10073's own vector in `{VECTOR_RELPATH}`."
+    )
+    lines.append("")
+    lines.append(
+        f"No trust list may hold an Ed25519 public key of small order, alone or as the Ed25519 half of a composite key: "
+        f"anyone can sign for one. The source lists the {num(len(sigalgs[ED25519]['refused_public_keys_hex']))} encodings "
+        "(`refused_public_keys_hex`), the non-canonical ones included."
     )
     lines.append("")
     lines.extend(
@@ -2873,8 +2954,9 @@ RELEASE_LIST_LINES: dict[str, tuple[str, ...]] = {
 # source's own sha256 on its header line (the line at that index, exactly), and
 # the composite's known answer, each value on its own exact line (Python: its
 # own parenthesized block of lowercase literals) and equal to its source member,
-# signature_algorithms["MLDSA65-Ed25519-SHA512"].known_answer.<member>. Any
-# other run is refused, whatever it holds.
+# signature_algorithms["MLDSA65-Ed25519-SHA512"].known_answer.<member>, and the
+# refused Ed25519 keys (REFUSED_KEY_LINES). Any other run is refused, whatever
+# it holds.
 _CODE_HEADER = "// spec/fetch-v1/constants.json (sha256:{sha}). DO NOT EDIT."
 _PY_HEADER = "# Source sha256: {sha}"
 HEADER_LINES: dict[str, tuple[int, str]] = {
@@ -2900,16 +2982,19 @@ KNOWN_ANSWER_LINES: dict[str, dict[str, str]] = {
         "public_key_hex": "\tMLDSA65Ed25519SHA512KnownAnswerPublicKeyHex = `{hex}`",
         "message_hex": "\tMLDSA65Ed25519SHA512KnownAnswerMessageHex   = `{hex}`",
         "signature_hex": "\tMLDSA65Ed25519SHA512KnownAnswerSignatureHex = `{hex}`",
+        "high_s_hex": "\tMLDSA65Ed25519SHA512KnownAnswerHighSHex     = `{hex}`",
     },
     OUTPUT_RELPATHS["ts"]: {
         "public_key_hex": 'export const MLDSA65_ED25519_SHA512_KNOWN_ANSWER_PUBLIC_KEY_HEX = "{hex}" as const;',
         "message_hex": 'export const MLDSA65_ED25519_SHA512_KNOWN_ANSWER_MESSAGE_HEX = "{hex}" as const;',
         "signature_hex": 'export const MLDSA65_ED25519_SHA512_KNOWN_ANSWER_SIGNATURE_HEX = "{hex}" as const;',
+        "high_s_hex": 'export const MLDSA65_ED25519_SHA512_KNOWN_ANSWER_HIGH_S_HEX = "{hex}" as const;',
     },
     OUTPUT_RELPATHS["rust"]: {
         "public_key_hex": 'pub const MLDSA65_ED25519_SHA512_KNOWN_ANSWER_PUBLIC_KEY_HEX: &str = "{hex}";',
         "message_hex": 'pub const MLDSA65_ED25519_SHA512_KNOWN_ANSWER_MESSAGE_HEX: &str = "{hex}";',
         "signature_hex": 'pub const MLDSA65_ED25519_SHA512_KNOWN_ANSWER_SIGNATURE_HEX: &str = "{hex}";',
+        "high_s_hex": 'pub const MLDSA65_ED25519_SHA512_KNOWN_ANSWER_HIGH_S_HEX: &str = "{hex}";',
     },
 }
 # Python's: this opening line, then one or more lines of one lowercase hex
@@ -2919,7 +3004,17 @@ KNOWN_ANSWER_BLOCKS: dict[str, dict[str, str]] = {
         "public_key_hex": "MLDSA65_ED25519_SHA512_KNOWN_ANSWER_PUBLIC_KEY_HEX: Final[str] = (",
         "message_hex": "MLDSA65_ED25519_SHA512_KNOWN_ANSWER_MESSAGE_HEX: Final[str] = (",
         "signature_hex": "MLDSA65_ED25519_SHA512_KNOWN_ANSWER_SIGNATURE_HEX: Final[str] = (",
+        "high_s_hex": "MLDSA65_ED25519_SHA512_KNOWN_ANSWER_HIGH_S_HEX: Final[str] = (",
     },
+}
+# The refused Ed25519 keys (signature_algorithms["Ed25519"].refused_public_keys_hex),
+# each alone on its line; that the lines are that list and nothing else is the
+# read-back's (DECLARED).
+REFUSED_KEY_LINES: dict[str, str] = {
+    OUTPUT_RELPATHS["go"]: "\t`{hex}`,",
+    OUTPUT_RELPATHS["python"]: '    "{hex}",',
+    OUTPUT_RELPATHS["ts"]: '  "{hex}",',
+    OUTPUT_RELPATHS["rust"]: '    "{hex}",',
 }
 _PY_HEX_CHUNK_LINE = re.compile(r'    "([0-9a-f]+)"')
 GO_OUTPUTS = (OUTPUT_RELPATHS["go"], OUTPUT_RELPATHS["go_public"], TEST_OUTPUT_RELPATHS["go"],
@@ -3112,8 +3207,8 @@ def hex_run_problems(relpath: str, lines: list[str], offset: int, spans: tuple[r
                      data: dict[str, Any], sha: str) -> list[str]:
     """Every run of 64 or more hex digits, in either case, is in one of the
     file's key tables, on its header line naming the source's sha256, or on a
-    known answer's own line equal to its source member; one refusal per run
-    that is anywhere else. The tables say which by class: a shipped output's
+    known answer's own line equal to its source member, or is a refused key on a
+    line of its own; one refusal per run that is anywhere else. The tables say which by class: a shipped output's
     key table is its default trust table (TRUST_TABLES) and it may hold the
     known answer (KNOWN_ANSWER_LINES, KNOWN_ANSWER_BLOCKS); a test-only
     output's is its test-key table (TEST_TABLES), and nothing else."""
@@ -3136,6 +3231,9 @@ def hex_run_problems(relpath: str, lines: list[str], offset: int, spans: tuple[r
     for member, opener in KNOWN_ANSWER_BLOCKS.get(relpath, {}).items():
         if isinstance(answer.get(member), str):
             claimed.update(_python_block_lines(lines, opener, answer[member]))
+    if relpath in REFUSED_KEY_LINES:
+        refused = {REFUSED_KEY_LINES[relpath].replace("{hex}", key) for key in SMALL_ORDER_KEYS}
+        claimed.update(i for i, line in enumerate(lines) if line in refused)
     return [f"{relpath} holds {_hex_run_label(run)} on line {i + 1 + offset}, outside its key tables, its header's "
             f"source sha256 and its known answer's own lines: {_shown(line)}"
             for i, line in enumerate(lines) if i not in claimed for run in HEX_RUN.findall(line)]
@@ -4136,7 +4234,15 @@ def _sigalg_plants() -> list[tuple[str, Any, str, str]]:
     def remove_schema(tmp: Path) -> None:
         (tmp / SCHEMA_RELPATH).unlink()
 
+    def refused_edit(edit: Any) -> Any:
+        def mutate(data: dict[str, Any]) -> None:
+            entry = data["signature_algorithms"][ED25519]
+            entry["refused_public_keys_hex"] = edit(entry["refused_public_keys_hex"])
+
+        return _source_plant(mutate)
+
     k = f"{c}.known_answer"
+    refused_problem = f"signature_algorithms.{ED25519}.refused_public_keys_hex is "
     plants: list[tuple[str, Any, str, str]] = [
         ("an unlisted algorithm", _source_plant(add_algorithm), "signature_algorithms names ", ""),
         ("an unlisted member", _source_plant(add_member), f"signature_algorithms.{ED25519} has members ",
@@ -4209,6 +4315,22 @@ def _sigalg_plants() -> list[tuple[str, Any, str, str]]:
             f"{k}.signature_hex is not `s` of ",
             "",
         ),
+        ("the known answer's high S without the group order",
+         _source_plant(lambda d: d["signature_algorithms"][COMPOSITE]["known_answer"].update(
+             high_s_hex=d["signature_algorithms"][COMPOSITE]["known_answer"]["signature_hex"][-64:])),
+         f"{k}.high_s_hex is not the last 32 bytes of ", ""),
+        ("a refused key dropped", refused_edit(lambda keys: keys[1:]), refused_problem, "encodings of a point of small order"),
+        ("a refused key added", refused_edit(lambda keys: [*keys, "11" * 32]), refused_problem, ""),
+        ("one hex digit of a refused key", refused_edit(lambda keys: [_flip_hex_digit(keys[0], 5), *keys[1:]]), refused_problem, ""),
+        ("two refused keys out of order", refused_edit(lambda keys: [keys[1], keys[0], *keys[2:]]), refused_problem, ""),
+        ("a release key of small order",
+         _source_plant(lambda d: d["trust"]["release_keys"].append(
+             {"keyid": _key_id("01" + "00" * 31), "ed25519_hex": "01" + "00" * 31})),
+         "trust.release_keys[1].ed25519_hex is a key of small order", ""),
+        ("a test key of small order, not reduced",
+         _source_plant(lambda d: d["test_keys"][0].update(
+             keyid=_key_id("ee" + "ff" * 30 + "7f"), ed25519_hex="ee" + "ff" * 30 + "7f")),
+         "test_keys[0].ed25519_hex is a key of small order", ""),
         ("the vendored vector file absent", remove_vector, f"{VECTOR_RELPATH} is missing", ""),
         ("the vendored vector without its test", empty_vector_tests, f"{VECTOR_RELPATH} holds 0 tests", ""),
         ("the vendored vector not JSON", _text_plant(VECTOR_RELPATH, lambda s: "not json"),
@@ -4261,7 +4383,7 @@ def _sigalg_plants() -> list[tuple[str, Any, str, str]]:
     source = json.loads((ROOT / SOURCE_RELPATH).read_text(encoding="utf-8"))["signature_algorithms"]
     for name, members in SIGNATURE_ALGORITHM_MEMBERS.items():
         for member in members:
-            if member == "known_answer":
+            if member in ("known_answer", "refused_public_keys_hex"):
                 continue
             real = source[name][member]
             plants.append((

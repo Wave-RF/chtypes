@@ -19,7 +19,14 @@
 import { createHash, createPublicKey, verify as cryptoVerify } from 'node:crypto';
 import { items, type Json, parseJsonValue } from '../json.js';
 import { activeChannel } from './channel.js';
-import { DSSE_MAX_SIGNATURES, DSSE_PAYLOAD_TYPE, MEDIA_TYPE_BUNDLE, SPELLING_REGEX } from './constants.gen.js';
+import {
+  DSSE_MAX_SIGNATURES,
+  DSSE_PAYLOAD_TYPE,
+  ED25519_PUBLIC_KEY_BYTES,
+  ED25519_REFUSED_PUBLIC_KEYS_HEX,
+  MEDIA_TYPE_BUNDLE,
+  SPELLING_REGEX,
+} from './constants.gen.js';
 import { ArtifactCorruptError, FetchV1Error } from './errors.js';
 import { isNotFound, type RequestOptions } from './http.js';
 import { fetchBundleByDigest, fetchReferrerManifestBytes, type ManifestInfo, parseManifest } from './oci.js';
@@ -93,6 +100,16 @@ export function dssePAE(payloadType: string, payload: Buffer): Buffer {
     Buffer.from(' ', 'ascii'),
     payload,
   ]);
+}
+
+/**
+ * Whether the Ed25519 key that ends a raw public key, a whole Ed25519 key or a
+ * composite one, names a point of small order. Anyone can sign for such a key,
+ * so no trust list may hold one.
+ */
+export function isSmallOrderKey(publicKey: Buffer): boolean {
+  const hex = publicKey.subarray(-ED25519_PUBLIC_KEY_BYTES).toString('hex');
+  return (ED25519_REFUSED_PUBLIC_KEYS_HEX as readonly string[]).includes(hex);
 }
 
 /** Verifies one ed25519 signature over `message` against a raw 32-byte public key given as hex. */
