@@ -39,21 +39,18 @@ import {
 } from './errors.js';
 import { EntryPolicy, PassedOver, passedOverError, type Signer } from './entrypolicy.js';
 import { readFileUrl, type RequestOptions, requestBuffered } from './http.js';
+import { installUntilUsable } from './installstep.js';
 import {
   buildRecord,
   cacheRoot,
-  commitStaging,
   encodeRecord,
   ensureLayout,
-  freshStagingDir,
   type IndexDescriptor,
   installBlob,
   listVerified,
   readIndexEntries,
   readLocalBlob,
-  readBack,
   readVerifiedRecord,
-  removeStaging,
   systemDirs,
   unpackedDir,
   upsertIndexEntry,
@@ -87,7 +84,7 @@ import { emptyLock, getPin, type LockFile, type LockPin, readLock, withPin, writ
 import { digestOfHex, endpointUrl, hexOfDigest, platformInfo, realClock, resolvePlatformOption } from './types.js';
 import type { ArtifactPredicate, FetchV1Options, PlatformKey, Resolved, TrustedKey, VerifyResult } from './types.js';
 import { checkSignedPredicateFields, pinDisagreement, readUnsignedConfig, WHAT_CONFIG, WHAT_SIGNED } from './unsignedconfig.js';
-import { fetchVerifyAndUnpackLayer, measureLibrary, verifyInstalledLibrary } from './unpack.js';
+import { fetchLayer, measureLibrary, verifyAndUnpackLayerBytes, verifyInstalledLibrary } from './unpack.js';
 
 /** The trust list: the caller's when the active contract honors one, else the contract's own (the staging key alone on the dev channel, rule r6). */
 function defaultTrustedKeys(options: FetchV1Options): readonly TrustedKey[] {
@@ -600,8 +597,7 @@ export async function ensure(request: string, options: FetchV1Options = {}): Pro
   }
 }
 
-/** `retried`: the build this call installed was gone, or was another call's it may not use, when it was read back, and this is the one more try. */
-async function ensureIn(request: string, options: FetchV1Options, retried = false): Promise<Resolved> {
+async function ensureIn(request: string, options: FetchV1Options): Promise<Resolved> {
   const platform = resolvePlatformOption(options.platform, os.platform(), os.arch());
   const root = cacheRoot(options.cacheDir);
 
@@ -629,7 +625,7 @@ async function ensureIn(request: string, options: FetchV1Options, retried = fals
   await ensureLayout(root);
 
   if (options.frozen === true) {
-    return ensureFrozen(request, platform, options, retried);
+    return ensureFrozen(request, platform, options);
   }
 
   const bases = resolveBases(options);
@@ -724,19 +720,11 @@ async function ensureIn(request: string, options: FetchV1Options, retried = fals
     } else {
       // Before the layer is requested: a build no lock may pin is not downloaded for one.
       if (options.lockWrite === true) refuseUnsignedLock(policy, signedBy, platform);
-      const staging = await freshStagingDir(root);
       const tempLayerPath = path.join(root, `.tmp-layer-${process.pid}-${randomBytes(6).toString('hex')}`);
-      let kept = false;
-      let installed: VerifiedRecord | undefined;
-      let onDisk: VerifiedRecord | undefined;
-      try {
-        const entries = await fetchVerifyAndUnpackLayer(
-          [resolveResult.repositoryRoot],
-          resolveResult.manifest.layer,
-          tempLayerPath,
-          staging,
-          { ...baseReqOptions, maxBytes: 0 },
-        );
+      let layerBytes: Buffer | undefined;
+      const stage = async (staging: string): Promise<VerifiedRecord> => {
+        layerBytes ??= await fetchLayer([resolveResult.repositoryRoot], resolveResult.manifest.layer, tempLayerPath, { ...baseReqOptions, maxBytes: 0 });
+        const entries = await verifyAndUnpackLayerBytes(layerBytes, resolveResult.manifest.layer, staging);
         if (!entries.some((e) => e.name === predicate.library)) {
           throw new ArtifactUnpublishedError(`chtypes: the layer does not contain its own predicate's library ${JSON.stringify(predicate.library)}`);
         }
@@ -758,17 +746,15 @@ async function ensureIn(request: string, options: FetchV1Options, retried = fals
           signedBy: trust === undefined ? null : signedBy,
         });
         await writeVerifiedRecord(staging, newRecord);
-        installed = newRecord;
-        // True when an entry at least as trusted is already there, such as
-        // another process's install of this build: it is kept.
-        kept = await commitStaging(staging, finalDir, (there) => policy.atLeastAsTrusted(there.signedBy, newRecord.signedBy));
-        onDisk = await readBack(finalDir);
-      } catch (err) {
-        await removeStaging(staging);
-        throw err;
-      } finally {
-        await unlink(tempLayerPath).catch(() => {});
-      }
+        return newRecord;
+      };
+      const { onDisk, kept, wrote } = await installUntilUsable(
+        root,
+        finalDir,
+        (signer, than) => policy.atLeastAsTrusted(signer, than),
+        (signer) => policy.serves(signer),
+        stage,
+      ).finally(() => unlink(tempLayerPath).catch(() => {}));
 
       const manifestDescriptor: Descriptor = { mediaType: MEDIA_TYPE_MANIFEST, digest: resolveResult.manifest.digest };
       await upsertIndexEntry(
@@ -777,16 +763,12 @@ async function ensureIn(request: string, options: FetchV1Options, retried = fals
         options.beforeIndexRename,
       );
       await storePending(rctx, finalDir, pending);
-      if (!answers(policy, onDisk)) {
-        // This call has downloaded a layer, whatever the second try finds.
-        if (!retried) return { ...(await ensureIn(request, options, true)), alreadyInstalled: false };
-        throw installedElsewhere(onDisk, request, platform, finalDir);
-      }
+      if (onDisk === undefined) throw removedWhileHeld(request, finalDir);
       record = onDisk;
       alreadyInstalled = false;
       // An entry another process put there, before this install or over it, is a
       // build used with no download, so it gets the same check as any other.
-      usedInstalled = kept || !sameRecord(onDisk, installed);
+      usedInstalled = kept || !sameRecord(onDisk, wrote);
     }
   }
 
@@ -823,24 +805,9 @@ function recordedPredicate(record: VerifiedRecord): ArtifactPredicate {
   return { ...record.predicate, clickhouse_version: record.version, build: record.build };
 }
 
-/**
- * Whether the entry read back after an install step may answer this call. The
- * step leaves one entry in place, which may be another process's, and the
- * answer is always built from that entry's own record, never from the record
- * this call staged.
- */
-function answers(policy: EntryPolicy, onDisk: VerifiedRecord | undefined): onDisk is VerifiedRecord {
-  return onDisk !== undefined && policy.serves(onDisk.signedBy);
-}
-
 /** Whether the record read back is the one this call wrote: the same bytes as it is stored. */
-function sameRecord(onDisk: VerifiedRecord, wrote: VerifiedRecord | undefined): boolean {
-  return wrote !== undefined && encodeRecord(onDisk) === encodeRecord(wrote);
-}
-
-/** Why the entry read back after a second install step cannot answer: it was removed, or another process put one there this call does not trust. */
-function installedElsewhere(onDisk: VerifiedRecord | undefined, request: string, platform: PlatformKey, dir: string): FetchV1Error {
-  return onDisk === undefined ? removedWhileHeld(request, dir) : passedOverError(onDisk.signedBy, request, platform);
+function sameRecord(onDisk: VerifiedRecord, wrote: VerifiedRecord): boolean {
+  return encodeRecord(onDisk) === encodeRecord(wrote);
 }
 
 /** A lock pins only a build this call trusts, whatever its record says of a bundle. */
@@ -1040,7 +1007,7 @@ function throwOnPinDisagreement(what: string, predicate: ArtifactPredicate, pin:
   if (disagreement !== undefined) throw new ArtifactPinnedError(disagreement);
 }
 
-async function ensureFrozen(request: string, platform: PlatformKey, options: FetchV1Options, retried: boolean): Promise<Resolved> {
+async function ensureFrozen(request: string, platform: PlatformKey, options: FetchV1Options): Promise<Resolved> {
   const root = cacheRoot(options.cacheDir);
   const policy = entryPolicy(options);
   const pin = await lockedPin(request, platform, options);
@@ -1101,13 +1068,11 @@ async function ensureFrozen(request: string, platform: PlatformKey, options: Fet
     }
   }
 
-  const staging = await freshStagingDir(root);
   const tempLayerPath = path.join(root, `.tmp-layer-${process.pid}-${randomBytes(6).toString('hex')}`);
-  let kept = false;
-  let installedHere: VerifiedRecord | undefined;
-  let onDisk: VerifiedRecord | undefined;
-  try {
-    const entries = await fetchVerifyAndUnpackLayer(bases, manifest.layer, tempLayerPath, staging, { ...baseReqOptions, maxBytes: 0 });
+  let layerBytes: Buffer | undefined;
+  const stage = async (staging: string): Promise<VerifiedRecord> => {
+    layerBytes ??= await fetchLayer(bases, manifest.layer, tempLayerPath, { ...baseReqOptions, maxBytes: 0 });
+    const entries = await verifyAndUnpackLayerBytes(layerBytes, manifest.layer, staging);
     if (!entries.some((e) => e.name === predicate.library)) {
       throw new ArtifactUnpublishedError(`chtypes: the layer does not contain its own predicate's library ${JSON.stringify(predicate.library)}`);
     }
@@ -1129,21 +1094,18 @@ async function ensureFrozen(request: string, platform: PlatformKey, options: Fet
       signedBy: verified === undefined ? null : signedBy,
     });
     await writeVerifiedRecord(staging, record);
-    installedHere = record;
-    kept = await commitStaging(staging, finalDir, (there) => policy.atLeastAsTrusted(there.signedBy, record.signedBy));
-    onDisk = await readBack(finalDir);
-    await storePending(rctx, finalDir, pending);
-  } catch (err) {
-    await removeStaging(staging);
-    throw err;
-  } finally {
-    await unlink(tempLayerPath).catch(() => {});
-  }
-  if (!answers(policy, onDisk)) {
-    if (!retried) return { ...(await ensureFrozen(request, platform, options, true)), alreadyInstalled: false };
-    throw installedElsewhere(onDisk, request, platform, finalDir);
-  }
-  if (kept || !sameRecord(onDisk, installedHere)) {
+    return record;
+  };
+  const { onDisk, kept, wrote } = await installUntilUsable(
+    root,
+    finalDir,
+    (signer, than) => policy.atLeastAsTrusted(signer, than),
+    (signer) => policy.serves(signer),
+    stage,
+  ).finally(() => unlink(tempLayerPath).catch(() => {}));
+  await storePending(rctx, finalDir, pending);
+  if (onDisk === undefined) throw removedWhileHeld(request, finalDir);
+  if (kept || !sameRecord(onDisk, wrote)) {
     // An entry another process put there, before this install or over it, is a
     // build used with no download, so it gets the check a pinned build found
     // installed gets.

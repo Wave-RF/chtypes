@@ -572,6 +572,7 @@ export async function commitStaging(stagingDir: string, finalDir: string, keeps:
         continue; // another process moved or replaced it: look again
       }
       if (await kept(aside)) {
+        await commitSeam.beforePutBack?.(finalDir);
         const back = await rename(aside, finalDir).then(
           () => true,
           () => false, // re-occupied meanwhile: look again
@@ -620,13 +621,14 @@ export async function readBack(dir: string): Promise<VerifiedRecord | undefined>
 /**
  * The test seams of `commitStaging`, where a test puts another installer's
  * entry in between: `beforeMoveAside` is awaited just before an entry is moved
- * aside, and `afterCommit` when the step is over, before its caller reads the
+ * aside, `beforePutBack` just before one is put back, and `afterCommit` when the step is over, before its caller reads the
  * entry back. Only tests set them.
  */
 export const commitSeam: {
   beforeMoveAside: ((finalDir: string) => Promise<void>) | undefined;
+  beforePutBack: ((finalDir: string) => Promise<void>) | undefined;
   afterCommit: ((finalDir: string) => Promise<void>) | undefined;
-} = { beforeMoveAside: undefined, afterCommit: undefined };
+} = { beforeMoveAside: undefined, beforePutBack: undefined, afterCommit: undefined };
 
 /**
  * Moves the stored revocation of the entry `from`, its bytes untouched and

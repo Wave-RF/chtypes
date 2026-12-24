@@ -884,16 +884,13 @@ func (s *session) installManifest(ro resolvedOptions, l *layout, req Request, pl
 	}
 	rec.Digests = Digests{Index: indexDigest, Manifest: desc.Digest, Layer: layerDesc.Digest, Bundle: bundleDigest, BundleManifest: bundleManifestDigest}
 
-	onDisk, kept, err := l.writeVerifiedRecord(manifestDigest, up.dir, rec, ro.atLeastAsTrusted)
-	if err != nil {
-		return nil, false, err
-	}
 	// Another installer, with a trust list of its own, may have put its entry
 	// there since: this call answers with what is on disk, under its own.
-	if !ro.admits(onDisk.rec.SignedBy) {
-		var over passedOver
-		over.note(onDisk.rec.SignedBy)
-		return nil, false, over.refusal(req.Spelling, platform.Key)
+	onDisk, kept, err := l.installUntilUsable(manifestDigest, up.dir, rec, ro.atLeastAsTrusted, ro.admits, func() (*unpackResult, error) {
+		return unpackLibraryFor(layerBody, unpackParent, libraryRelPath, unpackWhat)
+	})
+	if err != nil {
+		return nil, false, err
 	}
 	another = kept || !sameRecord(onDisk.rec, rec)
 	return ro.serve(&onDisk.rec, onDisk.dir, platform.Key, req.Spelling, indexDigest, false, base, warnings), another, nil
@@ -1374,8 +1371,10 @@ func verifyPreseededEntry(srcLayout, dstLayout *layout, ro resolvedOptions, req 
 				BundleManifest: stmt.BundleManifestDigest,
 			},
 		}
-		onDisk, _, werr := dstLayout.writeVerifiedRecord(manifestDigest, up.dir, rec, ro.atLeastAsTrusted)
-		if werr != nil || !ro.trusts(onDisk.rec.SignedBy) {
+		onDisk, _, werr := dstLayout.installUntilUsable(manifestDigest, up.dir, rec, ro.atLeastAsTrusted, ro.trusts, func() (*unpackResult, error) {
+			return unpackLibrary(layerBody, filepath.Join(dstLayout.dir, UnpackedDirName()), libraryRelPath)
+		})
+		if werr != nil {
 			continue
 		}
 		return ro.serve(&onDisk.rec, onDisk.dir, platform.Key, req.Spelling, "", true, source, nil), nil

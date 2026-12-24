@@ -12,7 +12,8 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ensure, WARN_UNSIGNED_REFERRER } from '../../src/ocifetch/ensure.js';
 import { EntryPolicy, type Signer } from '../../src/ocifetch/entrypolicy.js';
-import { commitSeam, commitStaging, freshStagingDir, type VerifiedRecord } from '../../src/ocifetch/layout.js';
+import { installUntilUsable } from '../../src/ocifetch/installstep.js';
+import { commitSeam, commitStaging, freshStagingDir, readVerifiedRecord, type VerifiedRecord } from '../../src/ocifetch/layout.js';
 import { emptyLock, withPin, writeLock } from '../../src/ocifetch/lock.js';
 import type { FetchV1Options } from '../../src/ocifetch/types.js';
 import { resetRevocationMemoForTests, useProdV2ForTests } from '../support/active.js';
@@ -37,6 +38,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   commitSeam.beforeMoveAside = undefined;
+  commitSeam.beforePutBack = undefined;
   commitSeam.afterCommit = undefined;
   await rm(tmp, { recursive: true, force: true });
 });
@@ -415,74 +417,142 @@ describe('installs of one build at once', () => {
     expect(signed.count(layer)).toBe(1);
   });
 
-  it('install again when the entry was removed for good before it was read back', async () => {
+  it('install again when the entry was removed for good before it was read back, from the layer they hold', async () => {
     commitSeam.afterCommit = async () => {
       commitSeam.afterCommit = undefined;
       rmSync(finalDir, { recursive: true });
     };
     const got = await ensure('26.8', from(signed, false));
     expect((await readFile(got.libraryPath)).toString('utf8')).toBe(ours);
-    expect(signed.count(layer)).toBe(2);
+    expect(signed.count(layer)).toBe(1);
+  });
+
+  it('end with the signed build when one of them moves another\'s away and an unsigned one takes its place', async () => {
+    // The slow call looks at an untrusted entry; before it moves that entry, the
+    // quick one replaces it, so what the slow one moves is the quick one's build.
+    // An unsigned installer takes the free place before the slow one can put that
+    // back, and the quick one reads its entry back at that moment.
+    await install(cache, BUILD, bytes('unsigned'));
+    const event = (): { readonly happened: Promise<void>; readonly now: () => void } => {
+      let now = (): void => {};
+      const happened = new Promise<void>((resolve) => {
+        now = resolve;
+      });
+      return { happened, now };
+    };
+    const [placed, taken, wentOn] = [event(), event(), event()];
+    let quick: ReturnType<typeof ensure> | undefined;
+    let moves = 0;
+    commitSeam.beforeMoveAside = async () => {
+      moves += 1;
+      if (moves === 1) {
+        quick = ensure('26.8', from(signed, false));
+        quick.then(wentOn.now, wentOn.now);
+        await placed.happened;
+      } else if (moves === 3) wentOn.now(); // the quick call has read the unsigned entry, and replaces it
+    };
+    commitSeam.afterCommit = async () => {
+      commitSeam.afterCommit = undefined;
+      placed.now();
+      await taken.happened;
+    };
+    commitSeam.beforePutBack = async () => {
+      commitSeam.beforePutBack = undefined;
+      await install(cache, BUILD, bytes('unsigned'));
+      taken.now();
+      await wentOn.happened;
+    };
+    const slow = await ensure('26.8', from(signed, false));
+    for (const got of [slow, await quick!]) {
+      expect({ signedBy: got.signedBy, warnings: got.warnings, alreadyInstalled: got.alreadyInstalled }).toEqual({ signedBy: trusted.key.keyid, warnings: [], alreadyInstalled: false });
+    }
+    expect(commitSeam.beforePutBack).toBeUndefined();
+    expect(signed.count(layer)).toBe(2); // one each
+    expect(await entryAt(finalDir)).toEqual({ library: ours, signedBy: trusted.key.keyid });
+    expect(await beside()).toEqual([path.basename(finalDir)]);
   });
 
   // Another process, whose trust list does not hold this call's key, replaces the entry after each of the first `times` installs.
-  const contest = (times: number): void => {
+  const contest = (times: number, signedBy: TestSigner | undefined = unknown): void => {
     let left = times;
     commitSeam.afterCommit = async () => {
-      if (left-- > 0) await replaceWith(bytes('theirs', { signedBy: unknown }));
+      if (left-- > 0) await replaceWith(bytes('theirs', { signedBy }));
     };
   };
-
-  it('install once more when the entry was replaced by an untrusted one before it was read back, and are refused the second time', async () => {
-    contest(1);
-    const got = await ensure('26.8', from(signed, false));
-    expect({ signedBy: got.signedBy, alreadyInstalled: got.alreadyInstalled }).toEqual({ signedBy: trusted.key.keyid, alreadyInstalled: false });
-    expect((await readFile(got.libraryPath)).toString('utf8')).toBe(ours);
-    expect(signed.count(layer)).toBe(2);
-
-    await rm(finalDir, { recursive: true });
-    contest(2);
-    await expect(ensure('26.8', from(signed, false))).rejects.toMatchObject({
-      code: 'CHTYPES_ARTIFACT_UNTRUSTED',
-      message: `chtypes: an entry whose signer this call does not trust was not used, and no other installed artifact satisfies 26.8 for ${PLATFORM}`,
-    });
-    expect(signed.count(layer)).toBe(4);
+  const contended = (): object => ({
+    code: 'CHTYPES_CACHE_UNUSABLE',
+    path: finalDir,
+    reason: 'contended',
+    osError: undefined,
+    message: `chtypes: ${finalDir} is unusable as a cache: contended. Other processes kept putting their own build in its place; try again, or use another cache directory (CHTYPES_CACHE).`,
   });
 
-  it('are not "already installed" once they downloaded a layer, though the second try finds the build there', async () => {
+  it.each([
+    { pinned: false, signer: undefined },
+    { pinned: false, signer: unknown },
+    { pinned: true, signer: undefined },
+    { pinned: true, signer: unknown },
+  ])('go in again, from the one layer they downloaded, while untrusted ones take their place, up to eight times (%o)', async ({ pinned, signer }) => {
+    const lockPath = path.join(tmp, 'chtypes.lock');
+    await pinBuild(lockPath);
+    const options = { ...from(signed, false), ...(pinned ? { frozen: true, lockPath } : {}) };
+    let downloads = 0;
+    for (const times of [1, 7]) {
+      await rm(finalDir, { recursive: true, force: true });
+      contest(times, signer);
+      const got = await ensure('26.8', options);
+      expect({ signedBy: got.signedBy, warnings: got.warnings, alreadyInstalled: got.alreadyInstalled }).toEqual({ signedBy: trusted.key.keyid, warnings: [], alreadyInstalled: false });
+      expect((await readFile(got.libraryPath)).toString('utf8')).toBe(ours);
+      expect(signed.count(layer)).toBe(++downloads);
+    }
+    await rm(finalDir, { recursive: true });
+    contest(8, signer);
+    await expect(ensure('26.8', options)).rejects.toMatchObject(contended());
+    expect(signed.count(layer)).toBe(++downloads);
+    expect((await entryAt(finalDir)).library).toBe('theirs');
+    expect(await beside()).toEqual([path.basename(finalDir)]);
+  });
+
+  it('say that the entry is contended when an untrusted one is there at each of the eight renames', async () => {
+    const root = path.join(tmp, 'cache', 'v2');
+    for (const times of [7, 8]) {
+      await rm(finalDir, { recursive: true, force: true });
+      for (let i = 1; i < times; i++) await writeEntry(path.join(tmp, `another-${i}`), BUILD, bytes('theirs', { signedBy: unknown }));
+      await install(cache, BUILD, bytes('theirs', { signedBy: unknown }));
+      let moved = 0;
+      let asked = 0;
+      commitSeam.beforeMoveAside = async () => {
+        moved += 1;
+        asked = 0;
+      };
+      const step = installUntilUsable(
+        root,
+        finalDir,
+        (signer, than) => {
+          asked += 1;
+          // Asked of the entry just moved aside: the place is free, and the next one takes it.
+          if (moved > 0 && moved < times && asked === 1) renameSync(path.join(tmp, `another-${moved}`), finalDir);
+          return policy.atLeastAsTrusted(signer, than);
+        },
+        (signer) => policy.serves(signer),
+        (staging) => writeEntry(staging, BUILD, bytes('ours', { signedBy: trusted })).then(async () => (await readVerifiedRecord(staging))!),
+      );
+      if (times === 7) expect((await step).onDisk?.signedBy).toBe(trusted.key.keyid);
+      else await expect(step).rejects.toMatchObject(contended());
+      expect(moved).toBe(times);
+    }
+  });
+
+  it('are not "already installed" once they downloaded a layer, though a trusted copy is there when they go in again', async () => {
     const theirs = bytes('theirs', { signedBy: trusted });
-    contest(1);
-    let asked = 0;
-    signed.before('manifests/26.8', async () => {
-      asked += 1;
-      if (asked === 2) await replaceWith(theirs);
-    });
+    let installs = 0;
+    commitSeam.afterCommit = async () => {
+      installs += 1;
+      await replaceWith(installs === 1 ? bytes('theirs', { signedBy: unknown }) : theirs);
+    };
     const got = await ensure('26.8', from(signed, false));
     expect({ library: (await readFile(got.libraryPath)).toString('utf8'), alreadyInstalled: got.alreadyInstalled }).toEqual({ library: 'theirs', alreadyInstalled: false });
-
-    await rm(finalDir, { recursive: true });
-    const lockPath = path.join(tmp, 'chtypes.lock');
-    await pinBuild(lockPath);
-    const system = path.join(tmp, 'system');
-    commitSeam.afterCommit = async () => {
-      await replaceWith(bytes('theirs', { signedBy: unknown }));
-      await install(system, BUILD, theirs);
-    };
-    const pinned = await ensure('26.8', { ...from(signed, false), systemDirs: [system], frozen: true, lockPath });
-    expect({ dir: pinned.dir, alreadyInstalled: pinned.alreadyInstalled }).toEqual({ dir: entryDir(system, BUILD), alreadyInstalled: false });
-    expect(signed.count(layer)).toBe(2);
-  });
-
-  it('of a pinned build do the same', async () => {
-    const lockPath = path.join(tmp, 'chtypes.lock');
-    await pinBuild(lockPath);
-    const frozen = { ...from(signed, false), frozen: true, lockPath };
-    contest(1);
-    const got = await ensure('26.8', frozen);
-    expect((await readFile(got.libraryPath)).toString('utf8')).toBe(ours);
-    await rm(finalDir, { recursive: true });
-    contest(2);
-    await expect(ensure('26.8', frozen)).rejects.toMatchObject({ code: 'CHTYPES_ARTIFACT_UNTRUSTED' });
+    expect(signed.count(layer)).toBe(1);
   });
 
   it('answer what is there when the call allows unsigned artifacts: with the warning, whatever it installed itself', async () => {

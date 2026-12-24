@@ -509,6 +509,47 @@ func (l *layout) writeVerifiedRecord(manifestDigest Digest, unpackDir string, re
 	return onDisk, kept, err
 }
 
+// installRounds bounds how many times a call puts its build in place. Each time
+// but the first follows another process taking the entry's place, so a handful
+// is plenty.
+const installRounds = 8
+
+// installUntilUsable installs the build in unpackDir (writeVerifiedRecord) until
+// the entry read back is one whose signer usable accepts, and returns it.
+//
+// Installers cannot swap two directories at once, so one of them can move away an
+// entry that landed just after it looked, and a build this call does not trust
+// can take the place before that entry is back (docs/guides/fetch-v1.md §1). The
+// caller still holds the layer it verified: unpack unpacks it again, and the build
+// goes in again with no second download. An entry removed meanwhile is the same
+// case.
+func (l *layout) installUntilUsable(manifestDigest Digest, unpackDir string, rec verifiedRecord, atLeastAsTrusted func(existing, incoming string) bool, usable func(signedBy string) bool, unpack func() (*unpackResult, error)) (onDisk *installedEntry, kept bool, err error) {
+	for round := 1; ; round++ {
+		onDisk, kept, err = l.writeVerifiedRecord(manifestDigest, unpackDir, rec, atLeastAsTrusted)
+		var gone *entryGoneError
+		switch {
+		case err == nil && usable(onDisk.rec.SignedBy):
+			return onDisk, kept, nil
+		case err != nil && (!errors.As(err, &gone) || round == installRounds):
+			return nil, false, err
+		case round == installRounds:
+			return nil, false, newCacheError(onDisk.dir, ReasonContended, "", nil)
+		}
+		up, uerr := unpack()
+		if uerr != nil {
+			return nil, false, uerr
+		}
+		unpackDir = up.dir
+	}
+}
+
+// entryGoneError is a read of the entry an install step just left that found
+// none: another process removed it.
+type entryGoneError struct{ err error }
+
+func (e *entryGoneError) Error() string { return e.err.Error() }
+func (e *entryGoneError) Unwrap() error { return e.err }
+
 // readBack reads the entry an install step just left at dir. Another installer
 // may be replacing that entry at this very moment (it moves the old directory
 // aside, then renames its own into place), so an entry that cannot be read is
@@ -523,7 +564,7 @@ func readBack(dir string) (*installedEntry, error) {
 		lastErr = err
 		time.Sleep(readBackPause)
 	}
-	return nil, lastErr
+	return nil, &entryGoneError{lastErr}
 }
 
 const (
@@ -553,7 +594,8 @@ const installDirAttempts = 8
 // installStepObserver, when not nil, is told of the moments at which another
 // process can change dest under installDir: before a rename onto it ("rename"),
 // before what stands there is moved aside ("move-aside") and after a rename
-// that succeeded ("renamed").
+// that succeeded ("renamed"), and before what was moved aside is put back
+// ("put-back").
 // The test seam that puts another installer's entry there at exactly that
 // moment; only tests set it.
 var installStepObserver func(step, dest string)
@@ -610,9 +652,12 @@ func installDir(src, dest string, keep func(*verifiedRecord) bool) (kept bool, e
 			_ = os.RemoveAll(stale)
 			continue // another process moved or replaced it: look again
 		}
-		if keptRecord(aside, keep) && os.Rename(aside, dest) == nil {
-			_ = os.RemoveAll(stale)
-			return true, carryRevocation(src, dest)
+		if keptRecord(aside, keep) {
+			observeInstallStep("put-back", dest)
+			if os.Rename(aside, dest) == nil {
+				_ = os.RemoveAll(stale)
+				return true, carryRevocation(src, dest)
+			}
 		}
 		if cerr := carryRevocation(aside, src); cerr != nil {
 			// The build stays as it was rather than lose what is known of it.
@@ -621,6 +666,9 @@ func installDir(src, dest string, keep func(*verifiedRecord) bool) (kept bool, e
 			return false, cerr
 		}
 		_ = os.RemoveAll(stale)
+	}
+	if errors.Is(lastErr, syscall.ENOTEMPTY) || errors.Is(lastErr, syscall.EEXIST) {
+		return false, newCacheError(dest, ReasonContended, "", lastErr)
 	}
 	return false, lastErr
 }

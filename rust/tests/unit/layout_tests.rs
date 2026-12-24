@@ -466,6 +466,50 @@ fn a_revocation_taken_over_goes_to_the_entry_that_is_kept() {
     }
 }
 
+/// An entry `keep` refuses is there at each rename: the install tries eight times,
+/// and then says that the entry is contended.
+#[test]
+fn an_entry_that_keeps_taking_the_place_first_is_contended() {
+    let digest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let theirs = sample_record().to_json_bytes().unwrap();
+    let ours = VerifiedRecord {
+        signed_by: "ours".to_string(),
+        ..sample_record()
+    };
+    for times in [7, 8] {
+        let root = std::env::temp_dir().join(format!("ocifetch-contended-{}", unique_suffix()));
+        let entry = unpacked_dir(&root, digest).unwrap();
+        write_atomic(&entry.join("verified.json"), &theirs).unwrap();
+        let asked = std::cell::Cell::new(0);
+        let keep = |record: &VerifiedRecord| {
+            asked.set(asked.get() + 1);
+            // Every look but the first is one of a pair, the second of them at the
+            // entry moved aside: the place is free, and the next entry takes it.
+            let moved = (asked.get() - 1) / 2;
+            if asked.get() % 2 == 1 && (1..times).contains(&moved) {
+                write_atomic(&entry.join("verified.json"), &theirs).unwrap();
+            }
+            record.signed_by == "ours"
+        };
+        let serves = |record: &VerifiedRecord| record.signed_by == "ours";
+        let mut builds = 0;
+        let got = install_until_usable(&root, digest, &keep, &serves, |tmp| {
+            builds += 1;
+            write_atomic(&tmp.join("verified.json"), &ours.to_json_bytes()?)
+        });
+        assert_eq!(builds, 1, "{times}");
+        if times == 7 {
+            assert_eq!(got.unwrap().record, ours);
+        } else {
+            let Err(Error::CacheUnusable(fault)) = got else {
+                panic!("{got:?}, want a contended entry");
+            };
+            assert_eq!((fault.path, fault.reason.as_str()), (entry, "contended"));
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
 /// An install that cannot take the stored revocation over fails, and the entry
 /// is back where it was, revocation and all.
 #[cfg(unix)]

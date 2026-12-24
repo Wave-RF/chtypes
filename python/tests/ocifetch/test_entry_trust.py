@@ -48,6 +48,7 @@ from chtypes._ocifetch._errors import (
     ArtifactRevokedError,
     ArtifactUnpublishedError,
     ArtifactUntrustedError,
+    CacheUnusableError,
     FetchError,
     SourceForbiddenError,
     SourceRetiredError,
@@ -1324,9 +1325,12 @@ def test_signed_and_unsigned_installers_at_once_leave_the_signed_build(
     n = 8
     barrier = threading.Barrier(n)
     real = _ensure.write_verified_install
+    arrived = threading.local()
 
     def together(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
-        barrier.wait(30)
+        if not hasattr(arrived, "once"):  # an install that goes in again does not wait
+            arrived.once = True
+            barrier.wait(30)
         return real(*args, **kwargs)
 
     monkeypatch.setattr(_ensure, "write_verified_install", together)
@@ -1358,6 +1362,187 @@ def test_an_unsigned_install_reports_the_trusted_build_it_finds(
     resolved = ensure(Request("26.8"), options(tree, cache, allow_unsigned=True))
     assert resolved.signed_by == tree.keyid and resolved.warnings == ()
     assert resolved.library_path.read_bytes() == PLANTED
+
+
+def test_a_signed_build_another_installer_moved_away_goes_in_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host
+) -> None:
+    """Two calls that trust the signer, and an unsigned installer. The slow call
+    looks at an untrusted entry; before it moves that entry, the quick one replaces
+    it, so what the slow one moves is the quick one's signed build. The unsigned
+    installer takes the free place before the slow one can put that back, and the
+    quick one reads its entry back at that moment."""
+    tree = build_tree(tmp_path / "registry")
+    cache = tmp_path / "cache"
+    entry = plant(cache, tree, None)
+    server = host(tree.root)
+    opts = options(tree, cache, bases=(server.base,))
+    looked, placed, taken, read = (threading.Event() for _ in range(4))
+    real_rename, real_read_back = os.rename, _ensure._installed_record
+    out: dict[str, object] = {}
+
+    def on(event: threading.Event) -> None:
+        assert event.wait(30), "the interleaving did not happen"
+
+    def rename(src, dst, **kwargs):  # noqa: ANN001, ANN003, ANN202
+        if threading.current_thread().name == "slow" and not read.is_set():
+            if Path(src) == entry:
+                looked.set()
+                on(placed)
+            elif Path(dst) == entry and Path(src).name == "old":
+                plant(cache, tree, None)
+                taken.set()
+                on(read)
+        return real_rename(src, dst, **kwargs)
+
+    def read_back(dest: Path):  # noqa: ANN202
+        if threading.current_thread().name != "quick" or placed.is_set():
+            return real_read_back(dest)
+        placed.set()
+        on(taken)
+        try:
+            return real_read_back(dest)
+        finally:
+            read.set()
+
+    def call(name: str) -> threading.Thread:
+        def run() -> None:
+            try:
+                out[name] = ensure(Request("26.8"), opts)
+            except BaseException as exc:  # noqa: BLE001 - asserted on below
+                out[name] = exc
+
+        thread = threading.Thread(target=run, name=name)
+        thread.start()
+        return thread
+
+    monkeypatch.setattr(os, "rename", rename)
+    monkeypatch.setattr(_ensure, "_installed_record", read_back)
+    slow = call("slow")
+    on(looked)
+    quick = call("quick")
+    slow.join()
+    quick.join()
+    assert read.is_set()
+    for name in ("quick", "slow"):
+        resolved = out[name]
+        assert not isinstance(resolved, BaseException), (name, resolved)
+        assert resolved.signed_by == tree.keyid and resolved.warnings == ()
+        assert not resolved.already_installed
+    assert len(server.asked("blobs/" + tree.layer_digest)) == 2, "one download each"
+    assert _library(entry, tree) == tree.library_bytes
+    record = read_verified_record(entry)
+    assert record is not None and record.signed_by == tree.keyid
+    assert sorted(p.name for p in entry.parent.iterdir()) == [entry.name]
+
+
+CONTENDED = (
+    "chtypes: {} is unusable as a cache: contended. Other processes kept putting their own "
+    "build in its place; try again, or use another cache directory (CHTYPES_CACHE)."
+)
+
+
+def _taken_after_installs(
+    monkeypatch: pytest.MonkeyPatch, times: int, take: Callable[[], object]
+) -> list[int]:
+    """Runs `take` after each of the first `times` installs; the installs so far."""
+    installs = [0]
+    real = _ensure.write_verified_install
+
+    def install(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        dest = real(*args, **kwargs)
+        installs[0] += 1
+        if installs[0] <= times:
+            shutil.rmtree(dest)
+            take()
+        return dest
+
+    monkeypatch.setattr(_ensure, "write_verified_install", install)
+    return installs
+
+
+@SIGNERS
+@pytest.mark.parametrize("kind", ["fetch", "pinned", "pre-seeded"])
+def test_a_signed_build_an_untrusted_one_replaced_goes_in_again(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    host,
+    kind: str,
+    signer: str | None,
+    detail: str,
+) -> None:
+    """Up to seven times, from the one layer this call downloaded; the eighth time
+    is an error of its own, and the untrusted build is never the answer."""
+    tree = build_tree(tmp_path / "registry")
+    server = host(tree.root)
+    lock = {"lock_path": _locked(tree, tmp_path), "frozen": True} if kind == "pinned" else {}
+    for times in (1, 7, 8):
+        cache = tmp_path / f"cache-{times}"
+        entry = entry_dir(cache, tree)
+        opts = options(tree, cache, bases=(server.base,), **lock)
+        server.requests.clear()
+        if kind == "pre-seeded":
+            _seed_layout(cache, tree)
+        with monkeypatch.context() as patch:
+            installs = _taken_after_installs(
+                patch, times, lambda c=cache, s=signer: plant(c, tree, s)
+            )
+            if kind == "pre-seeded":
+                if times == 8:  # the lookup goes on, and answers as with no such blobs
+                    with pytest.raises(ArtifactUntrustedError) as caught:
+                        resolve_installed(Request("26.8"), PLATFORM, opts)
+                    assert str(caught.value) == refusal(detail)
+                    continue
+                resolved = resolve_installed(Request("26.8"), PLATFORM, opts)
+            elif times == 8:
+                with pytest.raises(CacheUnusableError) as contended:
+                    ensure(Request("26.8"), opts)
+                assert str(contended.value) == CONTENDED.format(entry)
+                error = contended.value
+                assert (error.path, error.reason, error.os_error) == (str(entry), "contended", None)
+                assert _library(entry, tree) == PLANTED and installs[0] == 8
+                continue
+            else:
+                resolved = ensure(Request("26.8"), opts)
+        assert installs[0] == times + 1
+        assert resolved is not None and resolved.dir == entry
+        assert resolved.signed_by == tree.keyid and resolved.warnings == ()
+        assert _library(entry, tree) == tree.library_bytes
+        assert len(server.asked("blobs/" + tree.layer_digest)) == (kind != "pre-seeded")
+
+
+def test_a_signed_build_removed_before_it_is_read_back_goes_in_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host
+) -> None:
+    tree = build_tree(tmp_path / "registry")
+    cache = tmp_path / "cache"
+    server = host(tree.root)
+    installs = _taken_after_installs(monkeypatch, 1, lambda: None)
+    monkeypatch.setattr(_ensure, "_READ_BACK_S", 0.05)
+    resolved = ensure(Request("26.8"), options(tree, cache, bases=(server.base,)))
+    assert installs[0] == 2 and resolved.signed_by == tree.keyid
+    assert _library(entry_dir(cache, tree), tree) == tree.library_bytes
+    assert len(server.asked("blobs/" + tree.layer_digest)) == 1
+
+
+@pytest.mark.parametrize("times", [7, 8])
+def test_an_untrusted_entry_that_keeps_taking_the_place_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, times: int
+) -> None:
+    """Before each rename of a signed build: the install tries eight times, and
+    then says that the entry is contended."""
+    tree = build_tree(tmp_path / "registry")
+    cache = tmp_path / "cache"
+    entry = entry_dir(cache, tree)
+    renames = _Renames(monkeypatch, entry)
+    renames.before_install += [lambda: plant(cache, tree, None)] * times
+    if times == 7:
+        assert ensure(Request("26.8"), options(tree, cache)).signed_by == tree.keyid
+        assert _library(entry, tree) == tree.library_bytes
+    else:
+        with pytest.raises(CacheUnusableError) as caught:
+            ensure(Request("26.8"), options(tree, cache))
+        assert str(caught.value) == CONTENDED.format(entry)
 
 
 @pytest.mark.parametrize("pinned", [False, True], ids=["fetch", "pinned"])

@@ -25,6 +25,7 @@ from chtypes._ocifetch._errors import CacheUnusableError
 from chtypes._ocifetch._layout import VerifiedRecord, _no_duplicates, zero_x_hint, zero_x_shape
 
 __all__ = [
+    "REASON_CONTENDED",
     "REASON_LAYOUT_0X",
     "REASON_NOT_A_DIRECTORY",
     "REASON_UNACCEPTABLE_RECORD",
@@ -43,6 +44,12 @@ REASON_UNREADABLE_ENTRY = "unreadable_entry"  # K2: an entry or its verified.jso
 REASON_UNACCEPTABLE_RECORD = "unacceptable_record"  # K3, strict only: nothing to re-verify from
 REASON_LAYOUT_0X = "layout_0x"  # K4, strict only: a 0.x registry directory
 REASON_UNWRITABLE = "unwritable"  # any mode: a write the fetch layer needed failed
+REASON_CONTENDED = "contended"  # any mode: other processes kept taking an entry's place
+
+CONTENDED_HINT = (
+    "Other processes kept putting their own build in its place; "
+    "try again, or use another cache directory (CHTYPES_CACHE)."
+)
 
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 
@@ -65,6 +72,8 @@ def cache_error(
         hint = zero_x_hint(Path(path))
         if hint is not None:
             detail += f". {hint}"
+    if reason == REASON_CONTENDED:
+        detail += f". {CONTENDED_HINT}"
     return CacheUnusableError(
         f"chtypes: {path} is unusable as a cache: {detail}",
         path=str(path),

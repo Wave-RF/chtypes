@@ -22,21 +22,18 @@
  * this is a scan rather than a lookup.
  */
 
-import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import { MANIFEST_MAX_BYTES, MEDIA_TYPE_BUNDLE, PREDICATE_TYPE_ARTIFACT } from './constants.gen.js';
 import { visibleToChannel } from './channel.js';
 import { checkArtifactStatement, parseStatement, verifyBundleSignature } from './dsse.js';
 import { EntryPolicy } from './entrypolicy.js';
 import { ArtifactCorruptError } from './errors.js';
+import { installUntilUsable } from './installstep.js';
 import {
   buildRecord,
-  commitStaging,
-  freshStagingDir,
   listLocalBlobHexes,
   localBlobSize,
   readLocalBlob,
-  readBack,
   readVerifiedRecord,
   unpackedDir,
   type VerifiedRecord,
@@ -105,8 +102,7 @@ export async function verifyAndInstallFromLocalBlobs(
     const layerBytes = await readLocalBlob(blobsSourceDir, hexOfDigest(manifest.layer.digest));
     if (layerBytes === undefined) return undefined;
 
-    const staging = await freshStagingDir(writeRoot);
-    try {
+    const stage = async (staging: string): Promise<VerifiedRecord> => {
       const entries = await verifyAndUnpackLayerBytes(layerBytes, manifest.layer, staging);
       if (!entries.some((e) => e.name === predicate.library)) {
         throw new ArtifactCorruptError(
@@ -126,12 +122,16 @@ export async function verifyAndInstallFromLocalBlobs(
         signedBy: found.signedBy,
       });
       await writeVerifiedRecord(staging, record);
-      await commitStaging(staging, finalDir, (there) => policy.atLeastAsTrusted(there.signedBy, record.signedBy));
-      return await readBack(finalDir);
-    } catch {
-      await rm(staging, { recursive: true, force: true }).catch(() => {});
-      return undefined;
-    }
+      return record;
+    };
+    const placed = await installUntilUsable(
+      writeRoot,
+      finalDir,
+      (signer, than) => policy.atLeastAsTrusted(signer, than),
+      (signer) => policy.trusts(signer),
+      stage,
+    );
+    return placed.onDisk;
   } catch {
     // Any failure anywhere in this local-only verification (malformed
     // blob, bad signature, wrong subject) just means this candidate is not

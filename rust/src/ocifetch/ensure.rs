@@ -702,10 +702,11 @@ fn ensure_online(
             library_bytes,
             predicate: predicate.clone(),
         };
-        layout::install_unpacked(
+        layout::install_until_usable(
             &res.root,
             &descriptor.digest,
             &|existing| policy.keeps(existing, signed),
+            &|placed| policy.serves(&placed.signed_by),
             |tmp| {
                 let files = unpack::unpack_tar(&decompressed, tmp)?;
                 verify_unpacked_library(
@@ -1060,10 +1061,11 @@ fn ensure_frozen(
         library_bytes,
         predicate,
     };
-    let placed = layout::install_unpacked(
+    let placed = layout::install_until_usable(
         &res.root,
         &entry.manifest,
         &|existing| policy.keeps(existing, signed),
+        &|placed| policy.serves(&placed.signed_by),
         |tmp| {
             let files = unpack::unpack_tar(&decompressed, tmp)?;
             verify_unpacked_library(
@@ -2543,10 +2545,11 @@ fn install_from_local_blobs_for(
             library_bytes,
             predicate: stmt.predicate.clone(),
         };
-        layout::install_unpacked(
+        layout::install_until_usable(
             cache_root,
             manifest_digest,
             &|existing| policy.keeps(existing, true),
+            &|placed| policy.serves(&placed.signed_by),
             |tmp| {
                 let files = unpack::unpack_tar(&decompressed, tmp)?;
                 verify_unpacked_library(

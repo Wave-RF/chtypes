@@ -413,6 +413,47 @@ func TestConcurrentUnsignedInstallsShareOneEntry(t *testing.T) {
 	}
 }
 
+// Calls that trust the signer and calls that trust no one and allow unsigned
+// artifacts install one build at once: each ends with a usable build, a trusting
+// one always with the signed one.
+func TestConcurrentSignedAndUnsignedInstallsEndWithTheSignedOne(t *testing.T) {
+	for round := 0; round < 10; round++ {
+		r := newEntryRig(t)
+		p := r.publish("26.8", olderBuild.signedBy(r))
+		const racers = 12
+		results := make([]*Resolved, racers)
+		errs := make([]error, racers)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for i := range racers {
+			opts := r.opts()
+			if i%2 == 0 {
+				opts = r.opts(allowUnsigned, func(o *Options) { o.TrustedKeys = []string{r.strangerHex} })
+			}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				results[i], errs[i] = Ensure(context.Background(), Request{Spelling: "26.8", Platform: rigPlatform}, opts)
+			}()
+		}
+		close(start)
+		wg.Wait()
+		for i, res := range results {
+			if errs[i] != nil {
+				t.Fatalf("round %d, call %d: %v", round, i, errs[i])
+			}
+			r.wantLibrary(res, p.lib)
+			if i%2 == 1 && (res.SignedBy != r.trustedID || len(res.Warnings) != 0) {
+				t.Errorf("round %d, call %d: %+v, want the signed build", round, i, res)
+			}
+		}
+		if rec, err := readVerifiedRecord(r.entryDir(r.cache, p)); err != nil || rec.SignedBy != r.trustedID {
+			t.Errorf("round %d: the record on disk is %+v, %v; want the signed one", round, rec, err)
+		}
+	}
+}
+
 // What is known of a revocation outlives the entry it lies in: a replacement
 // carries revocation.json over byte for byte, whether or not it verifies.
 func TestAReplacementKeepsTheStoredRevocation(t *testing.T) {

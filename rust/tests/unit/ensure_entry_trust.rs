@@ -835,6 +835,270 @@ fn concurrent_unsigned_installs_keep_the_first_entry() {
     assert_eq!(beside.len(), 1, "nothing is left beside it: {beside:?}");
 }
 
+/// Calls that trust the signer and calls that do not, and allow unsigned builds,
+/// install one build at once. Each ends with a usable build, a trusting one always
+/// with the signed one.
+#[test]
+fn concurrent_signed_and_unsigned_installs_end_with_the_signed_one() {
+    let name = "signed-and-unsigned-at-once";
+    let _v2 = channel::use_prod_v2_for_tests();
+    let (trusted, other) = (Key::new(1), Key::new(2));
+    let site = Site::start();
+    let build = Build::new(name, "26.8.1.1", "20260801.000001");
+    site.publish(&build, &[&trusted]);
+    site.tag("26.8", &[&build]);
+    const N: usize = 12;
+    for round in 0..10 {
+        let scratch = Scratch::new(name);
+        let start = std::sync::Barrier::new(N);
+        std::thread::scope(|scope| {
+            for i in 0..N {
+                let (scratch, site, build, start) = (&scratch, &site, &build, &start);
+                let (trusted, other) = (&trusted, &other);
+                scope.spawn(move || {
+                    let _v2 = channel::use_prod_v2_for_tests();
+                    let trusting = i % 2 == 1;
+                    let options = Options {
+                        allow_unsigned: !trusting,
+                        ..scratch.options(&[site], if trusting { trusted } else { other })
+                    };
+                    start.wait();
+                    let got = ensure("26.8", options)
+                        .unwrap_or_else(|e| panic!("round {round}, call {i}: {e}"));
+                    assert_eq!(bytes_of(&got), build.library, "round {round}, call {i}");
+                    if trusting {
+                        assert_eq!(got.signed_by, trusted.id, "round {round}, call {i}");
+                        assert!(got.warnings.is_empty(), "{:?}", got.warnings);
+                    }
+                });
+            }
+        });
+        let entry = build.entry(&scratch.root());
+        let record = layout::read_verified(&entry).unwrap().unwrap();
+        assert_eq!(record.signed_by, trusted.id, "round {round}");
+    }
+}
+
+/// Clears this thread's install hooks when it is dropped.
+struct Hooks;
+impl Drop for Hooks {
+    fn drop(&mut self) {
+        for hook in [
+            &layout::BEFORE_MOVE_ASIDE,
+            &layout::BEFORE_PUT_BACK,
+            &layout::BEFORE_READ_BACK,
+        ] {
+            hook.with(|hook| *hook.borrow_mut() = None);
+        }
+    }
+}
+
+fn on_step(
+    hook: &'static std::thread::LocalKey<layout::InstallHook>,
+    act: impl FnMut(&Path) + 'static,
+) {
+    hook.with(|hook| *hook.borrow_mut() = Some(Box::new(act)));
+}
+
+/// Two calls that trust the signer, and an unsigned installer. The slow call looks
+/// at an untrusted entry; before it moves that entry, the quick one replaces it, so
+/// what the slow one moves is the quick one's signed build. The unsigned installer
+/// takes the free place before the slow one can put that back, and the quick one
+/// reads its entry back at that moment. Each call still ends with the signed build,
+/// from the one layer it downloaded.
+#[test]
+fn a_signed_build_another_installer_moved_away_goes_in_again() {
+    use std::sync::mpsc::channel as pipe;
+    let _v2 = channel::use_prod_v2_for_tests();
+    let trusted = Key::new(1);
+    let name = "moved-away";
+    let site = Site::start();
+    let build = Build::new(name, "26.8.1.1", "20260801.000001");
+    site.publish(&build, &[&trusted]);
+    site.tag("26.8", &[&build]);
+    let scratch = Scratch::new(name);
+    let entry = build.plant(&scratch.root(), "", PLANTED);
+    let (looked, on_looked) = pipe::<()>();
+    let (placed, on_placed) = pipe::<()>();
+    let (taken, on_taken) = pipe::<()>();
+    let (went_on, on_went_on) = pipe::<()>();
+    let (root, theirs) = (scratch.root(), build.clone());
+    let options = || scratch.options(&[&site], &trusted);
+    let (slow, quick) = std::thread::scope(|scope| {
+        let slow = scope.spawn(|| {
+            let (_v2, _hooks) = (channel::use_prod_v2_for_tests(), Hooks);
+            let mut first = true;
+            on_step(&layout::BEFORE_MOVE_ASIDE, move |_| {
+                if std::mem::take(&mut first) {
+                    looked.send(()).unwrap();
+                    on_placed.recv().unwrap();
+                }
+            });
+            on_step(&layout::BEFORE_PUT_BACK, move |_| {
+                theirs.plant(&root, "", PLANTED); // the place is free
+                taken.send(()).unwrap();
+                // Until the quick call goes in again, or is over.
+                let _ = on_went_on.recv();
+            });
+            ensure("26.8", options())
+        });
+        on_looked.recv().unwrap();
+        let quick = scope.spawn(|| {
+            let (_v2, _hooks) = (channel::use_prod_v2_for_tests(), Hooks);
+            let mut first = true;
+            on_step(&layout::BEFORE_READ_BACK, move |_| {
+                if std::mem::take(&mut first) {
+                    placed.send(()).unwrap();
+                    on_taken.recv().unwrap();
+                }
+            });
+            let mut moves = 0;
+            on_step(&layout::BEFORE_MOVE_ASIDE, move |_| {
+                moves += 1;
+                if moves == 2 {
+                    let _ = went_on.send(()); // it has read the unsigned entry
+                }
+            });
+            ensure("26.8", options())
+        });
+        (slow.join().unwrap(), quick.join().unwrap())
+    });
+    for (call, got) in [("slow", slow), ("quick", quick)] {
+        let got = got.unwrap_or_else(|e| panic!("the {call} call: {e}"));
+        assert_eq!(got.signed_by, trusted.id, "{call}");
+        assert!(got.warnings.is_empty(), "{call}: {:?}", got.warnings);
+        assert!(!got.already_installed, "{call}");
+    }
+    assert_eq!(layer_requests(&site, &build), 2, "one for each call");
+    let record = layout::read_verified(&entry).unwrap().unwrap();
+    assert_eq!(record.signed_by, trusted.id);
+    let beside = std::fs::read_dir(entry.parent().unwrap()).unwrap().count();
+    assert_eq!(beside, 1, "something is left beside the entry");
+}
+
+fn assert_contended(result: Result<Resolved>, entry: &Path, what: &str) {
+    let Err(Error::CacheUnusable(fault)) = result else {
+        panic!("{what}: {result:?}, want a contended entry");
+    };
+    assert_eq!(
+        (fault.path.as_path(), fault.reason.as_str()),
+        (entry, "contended"),
+        "{what}"
+    );
+    assert_eq!(fault.os_error, None, "{what}");
+    assert_eq!(
+        fault.message,
+        format!(
+            "{} is unusable as a cache: contended. Other processes kept putting their own build in its place; try again, or use another cache directory (CHTYPES_CACHE).",
+            entry.display()
+        ),
+        "{what}"
+    );
+}
+
+/// Untrusted builds take the place of a signed one after its install, up to seven
+/// times, and it goes in again from the one layer the call downloaded. The eighth
+/// time is an error of its own, and the untrusted build is never the answer.
+#[test]
+fn a_signed_build_an_untrusted_one_replaced_goes_in_again() {
+    let (_v2, _hooks) = (channel::use_prod_v2_for_tests(), Hooks);
+    let (trusted, other) = (Key::new(1), Key::new(2));
+    let name = "replaced-after";
+    let build = Build::new(name, "26.8.1.1", "20260801.000001");
+    let bundle = build.signature(&trusted);
+    for kind in ["fetch", "pinned", "pre-seeded"] {
+        for signer in [String::new(), other.id.clone()] {
+            for times in [1, 7, 8] {
+                let what = format!("{kind}, replaced {times} times by {signer:?}");
+                let site = Site::start();
+                site.publish(&build, &[&trusted]);
+                site.tag("26.8", &[&build]);
+                let scratch = Scratch::new(name);
+                let (root, theirs, signer) = (scratch.root(), build.clone(), signer.clone());
+                let mut installs = 0;
+                on_step(&layout::BEFORE_READ_BACK, move |entry| {
+                    installs += 1;
+                    if installs <= times {
+                        std::fs::remove_dir_all(entry).unwrap();
+                        theirs.plant(&root, &signer, PLANTED);
+                    }
+                });
+                let entry = build.entry(&scratch.root());
+                let options = scratch.options(&[&site], &trusted);
+                let got = match kind {
+                    "fetch" => ensure("26.8", options),
+                    "pinned" => {
+                        let lock = scratch.dir.join("chtypes.lock");
+                        write_lock(&lock, &build, &digest(&bundle));
+                        let (lock_path, frozen) = (Some(lock), true);
+                        ensure(
+                            "26.8",
+                            Options {
+                                lock_path,
+                                frozen,
+                                ..options
+                            },
+                        )
+                    }
+                    _ => {
+                        seed(&scratch.root(), &build, &bundle);
+                        ensure(
+                            "26.8",
+                            Options {
+                                offline: true,
+                                ..options
+                            },
+                        )
+                    }
+                };
+                let layers = usize::from(kind != "pre-seeded");
+                assert_eq!(layer_requests(&site, &build), layers, "{what}");
+                if times == 8 {
+                    if kind == "pre-seeded" {
+                        // The lookup goes on, as past any blobs it cannot install.
+                        let (code, _) = message(got);
+                        assert!(
+                            ["CHTYPES_ARTIFACT_UNTRUSTED", "CHTYPES_ARTIFACT_MISSING"]
+                                .contains(&code.as_str()),
+                            "{what}: {code}"
+                        );
+                    } else {
+                        assert_contended(got, &entry, &what);
+                    }
+                    continue;
+                }
+                let got = got.unwrap_or_else(|e| panic!("{what}: {e}"));
+                assert_eq!(got.signed_by, trusted.id, "{what}");
+                assert!(got.warnings.is_empty(), "{what}: {:?}", got.warnings);
+                assert_eq!(bytes_of(&got), build.library, "{what}");
+            }
+        }
+    }
+}
+
+/// A build removed before its call reads it back goes in again too.
+#[test]
+fn a_signed_build_removed_before_it_is_read_back_goes_in_again() {
+    let (_v2, _hooks) = (channel::use_prod_v2_for_tests(), Hooks);
+    let trusted = Key::new(1);
+    let name = "removed-after";
+    let build = Build::new(name, "26.8.1.1", "20260801.000001");
+    let site = Site::start();
+    site.publish(&build, &[&trusted]);
+    site.tag("26.8", &[&build]);
+    let scratch = Scratch::new(name);
+    let mut first = true;
+    on_step(&layout::BEFORE_READ_BACK, move |entry| {
+        if std::mem::take(&mut first) {
+            std::fs::remove_dir_all(entry).unwrap();
+        }
+    });
+    let got = ensure("26.8", scratch.options(&[&site], &trusted)).unwrap();
+    assert_eq!(got.signed_by, trusted.id);
+    assert_eq!(bytes_of(&got), build.library);
+    assert_eq!(layer_requests(&site, &build), 1);
+}
+
 fn scratch_root(scratch: &Scratch) -> PathBuf {
     let _v2 = channel::use_prod_v2_for_tests();
     scratch.root()

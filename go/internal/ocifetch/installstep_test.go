@@ -6,10 +6,13 @@ package ocifetch
 // them, so each moment is set up exactly, through installStepObserver.
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -240,6 +243,201 @@ func TestInstallStepReplacesAPlainFile(t *testing.T) {
 	r.write(dest, []byte("not a directory"))
 	onDisk, already := r.installStep(p, r.trustedID)
 	r.wantEntry("over a plain file", dest, onDisk, already, r.trustedID, string(p.lib), false)
+}
+
+// Two calls that trust the signer, and an unsigned installer. The slow call looks
+// at an untrusted entry; before it moves that entry, the quick one replaces it, so
+// what the slow one moves is the quick one's signed build. The unsigned installer
+// takes the free place before the slow one can put that back, and the quick one
+// reads its entry back at that moment. Each call still ends with the signed build,
+// from the one layer it downloaded.
+func TestASignedBuildAnotherInstallerMovedAwayGoesInAgain(t *testing.T) {
+	r := newEntryRig(t)
+	p := r.publish("26.8", olderBuild.signedBy(r))
+	dest := r.plant(r.cache, p, "")
+	other := r.anotherInstall(p, "")
+	type answer struct {
+		res *Resolved
+		err error
+	}
+	quick := make(chan answer, 1)
+	placed, taken, wentOn := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	goOn := sync.OnceFunc(func() { close(wentOn) })
+	var mu sync.Mutex
+	steps := map[string]int{}
+	installStepObserver = func(step, dest string) {
+		mu.Lock()
+		steps[step]++
+		n := steps[step]
+		held := step == "rename" && steps["put-back"] == 1 // only the quick call is running
+		mu.Unlock()
+		switch {
+		case step == "move-aside" && n == 1: // the slow call
+			go func() {
+				res, err := r.ensure("26.8")
+				quick <- answer{res, err}
+				goOn()
+			}()
+			<-placed
+		case step == "renamed" && n == 1: // the quick call
+			close(placed)
+			<-taken
+		case step == "put-back" && n == 1: // the slow call: the place is free
+			if err := os.Rename(other, dest); err != nil {
+				t.Error(err)
+			}
+			close(taken)
+			<-wentOn
+		case held: // the quick call has read the unsigned entry, and goes in again
+			goOn()
+		}
+	}
+	t.Cleanup(func() { installStepObserver = nil })
+	res, err := r.ensure("26.8")
+	for name, got := range map[string]answer{"slow": {res, err}, "quick": <-quick} {
+		if got.err != nil {
+			t.Errorf("the %s call: %v", name, got.err)
+			continue
+		}
+		if got.res.SignedBy != r.trustedID || len(got.res.Warnings) != 0 || got.res.AlreadyInstalled {
+			t.Errorf("the %s call: %+v, want the signed build, downloaded", name, got.res)
+		}
+		r.wantLibrary(got.res, p.lib)
+	}
+	if steps["put-back"] != 1 {
+		t.Errorf("%d entries put back, want 1: the interleaving did not happen", steps["put-back"])
+	}
+	if got := r.requests(p.layerKey()); got != 2 {
+		t.Errorf("%d layer requests, want one for each call", got)
+	}
+	r.wantAlone(dest, r.trustedID)
+}
+
+// wantAlone checks that the entry at dest names signer and that nothing else was
+// left beside it.
+func (r *entryRig) wantAlone(dest, signer string) {
+	r.t.Helper()
+	if rec, err := readVerifiedRecord(dest); err != nil || rec.SignedBy != signer {
+		r.t.Errorf("the record on disk is %+v, %v; want signer %q", rec, err, signer)
+	}
+	if left, err := os.ReadDir(filepath.Dir(dest)); err != nil || len(left) != 1 {
+		r.t.Errorf("%v, %v beside the entry; want it alone", left, err)
+	}
+}
+
+// wantContended checks the error of a call whose entry other installers kept
+// taking the place of.
+func wantContended(t *testing.T, what string, err error, entry string) {
+	t.Helper()
+	want := "chtypes: " + entry + " is unusable as a cache: contended. Other processes kept putting their own build in its place; " +
+		"try again, or use another cache directory (CHTYPES_CACHE). [CHTYPES_CACHE_UNUSABLE]"
+	var fe *FetchError
+	if !errors.As(err, &fe) || fe.Code != CodeCacheUnusable || fe.Reason != ReasonContended || fe.Path != entry || fe.OSError != "" || fe.Msg != want {
+		t.Errorf("%s: %v, want %s", what, err, want)
+	}
+}
+
+// Untrusted builds take the place of a signed one after its install, up to seven
+// times, and it goes in again from the one layer the call downloaded. The eighth
+// time is an error of its own, and the untrusted build is never the answer.
+func TestASignedBuildAnUntrustedOneReplacedGoesInAgain(t *testing.T) {
+	for _, kind := range []string{"a fetch", "a pinned fetch", "a lookup that installs a pre-seeded build"} {
+		for _, signer := range []string{"", "stranger"} {
+			for _, times := range []int{1, 7, 8} {
+				r := newEntryRig(t)
+				p := r.publish("26.8", olderBuild.signedBy(r))
+				what := fmt.Sprintf("%s, replaced %d times by %q", kind, times, signer)
+				theirs := map[string]string{"": "", "stranger": r.strangerID}[signer]
+				renamed := 0
+				installStepObserver = func(step, dest string) {
+					if step != "renamed" {
+						return
+					}
+					if renamed++; renamed <= times {
+						swap(t, r.anotherInstall(p, theirs), dest)
+					}
+				}
+				var res *Resolved
+				var err error
+				layers := 1
+				switch kind {
+				case "a fetch":
+					res, err = r.ensure("26.8")
+				case "a pinned fetch":
+					res, err = r.ensure("26.8", frozen(r.lock("26.8", p)))
+				default:
+					layers = 0
+					r.preseed(r.cache, p)
+					res, err = ResolveInstalled(Request{Spelling: "26.8"}, rigPlatform, r.opts())
+				}
+				installStepObserver = nil
+				entry := r.entryDir(r.cache, p)
+				if got := r.requests(p.layerKey()); got != layers {
+					t.Errorf("%s: %d layer requests, want %d", what, got, layers)
+				}
+				switch {
+				case times == 8 && layers == 0: // the lookup goes on, as past any blobs it cannot install
+					if res != nil {
+						t.Errorf("%s: %+v, %v, want no answer", what, res, err)
+					}
+				case times == 8:
+					wantContended(t, what, err, entry)
+					r.wantAlone(entry, theirs)
+				case err != nil || res == nil || res.SignedBy != r.trustedID || len(res.Warnings) != 0:
+					t.Errorf("%s: %+v, %v, want the signed build", what, res, err)
+				default:
+					r.wantLibrary(res, p.lib)
+					r.wantAlone(entry, r.trustedID)
+				}
+			}
+		}
+	}
+}
+
+// A build removed before its call reads it back goes in again too.
+func TestASignedBuildRemovedBeforeItIsReadBackGoesInAgain(t *testing.T) {
+	r := newEntryRig(t)
+	p := r.publish("26.8", olderBuild.signedBy(r))
+	onInstallStep(t, "renamed", func(dest string) {
+		if err := os.RemoveAll(dest); err != nil {
+			t.Error(err)
+		}
+	})
+	res, err := r.ensure("26.8")
+	if err != nil || res.SignedBy != r.trustedID {
+		t.Fatalf("%+v, %v; want the signed build", res, err)
+	}
+	r.wantLibrary(res, p.lib)
+	if got := r.requests(p.layerKey()); got != 1 {
+		t.Errorf("%d layer requests, want one", got)
+	}
+}
+
+// An untrusted entry is there before each rename of a signed build: the install
+// tries eight times, and then says that the entry is contended.
+func TestAnUntrustedEntryThatKeepsTakingThePlaceFirst(t *testing.T) {
+	for _, times := range []int{7, 8} {
+		r := newEntryRig(t)
+		p := r.publish("26.8", olderBuild.signedBy(r))
+		renames := 0
+		installStepObserver = func(step, dest string) {
+			if step != "rename" {
+				return
+			}
+			if renames++; renames <= times {
+				swap(t, r.anotherInstall(p, r.strangerID), dest)
+			}
+		}
+		res, err := r.ensure("26.8")
+		installStepObserver = nil
+		if times == 8 {
+			wantContended(t, "eight times", err, r.entryDir(r.cache, p))
+			continue
+		}
+		if err != nil || res.SignedBy != r.trustedID {
+			t.Errorf("seven times: %+v, %v; want the signed build", res, err)
+		}
+	}
 }
 
 // A call reports the entry that is on disk, under its own policy: one another

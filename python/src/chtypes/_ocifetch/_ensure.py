@@ -12,6 +12,7 @@ against this seam once the ABI v1 design is approved.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -45,13 +46,14 @@ from chtypes._ocifetch._errors import (
     ArtifactRevokedError,
     ArtifactUnpublishedError,
     ArtifactUntrustedError,
+    CacheUnusableError,
     FetchError,
     SourceForbiddenError,
     SourceRetiredError,
     SourceUnauthorizedError,
     SourceUnreachableError,
 )
-from chtypes._ocifetch._faults import probe_roots, unwritable
+from chtypes._ocifetch._faults import REASON_CONTENDED, cache_error, probe_roots, unwritable
 from chtypes._ocifetch._goldens import GoldensCandidate, select_goldens, statement_revision
 from chtypes._ocifetch._http import (
     Clock,
@@ -798,15 +800,6 @@ def _unpack_and_install(
             retry=retry,
             max_bytes=C.MAX_UNPACKED_BYTES,
         )
-        unpack_dest = os.path.join(tmp_dir, "unpacked")
-        unpack_tar_zst(
-            layer_path,
-            unpack_dest,
-            library_name=predicate["library"],
-            library_sha256=predicate["library_sha256"],
-            library_bytes=predicate["library_bytes"],
-            what="signed predicate" if signed_by is not None else "config blob",
-        )
         record = VerifiedRecord(
             manifest=manifest_digest,
             layer=layer_digest,
@@ -823,18 +816,71 @@ def _unpack_and_install(
             library_sha256=predicate["library_sha256"],
             library_bytes=predicate["library_bytes"],
         )
-        dest_dir = write_verified_install(
-            cache_root_path,
-            manifest_digest,
-            record,
-            unpacked_tmp_dir=unpack_dest,
-            keep=keep,
+
+        def install() -> Path:
+            nonlocal kept
+            kept = False
+            unpack_dest = os.path.join(tmp_dir, "unpacked")
+            unpack_tar_zst(
+                layer_path,
+                unpack_dest,
+                library_name=predicate["library"],
+                library_sha256=predicate["library_sha256"],
+                library_bytes=predicate["library_bytes"],
+                what="signed predicate" if signed_by is not None else "config blob",
+            )
+            return write_verified_install(
+                cache_root_path,
+                manifest_digest,
+                record,
+                unpacked_tmp_dir=unpack_dest,
+                keep=keep,
+            )
+
+        dest_dir, in_place = _install_until_usable(
+            unpacked_dir_for(cache_root_path, parse_digest(manifest_digest)),
+            install,
+            entry_policy.serves,
         )
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
-    in_place = _installed_record(dest_dir)
     # Another record there means the entry was replaced after this install.
     return dest_dir, in_place, kept or in_place != record
+
+
+# How many times a call puts its build in place before it gives up. Each time
+# but the first follows another process taking the entry's place, so a handful
+# is plenty.
+_INSTALL_ROUNDS = 8
+
+
+def _install_until_usable(
+    entry: Path, install: Callable[[], Path], serves: Callable[[str | None], bool]
+) -> tuple[Path, VerifiedRecord]:
+    """Run `install`, which unpacks the layer this call holds and puts the build
+    at `entry`, until the entry read back is one this call may use, and return it.
+
+    Installers cannot swap two directories at once, so one of them can move away
+    an entry that landed just after it looked, and a build this call does not
+    trust can take the place before that entry is back
+    (docs/guides/fetch-v1.md §1). The layer is still here, so the build goes in
+    again with no second download. An entry removed meanwhile is the same case."""
+    for left in reversed(range(_INSTALL_ROUNDS)):
+        try:
+            dest = install()
+        except OSError as exc:
+            if exc.errno in (errno.ENOTEMPTY, errno.EEXIST):
+                raise cache_error(entry, REASON_CONTENDED) from exc
+            raise
+        try:
+            record = _installed_record(dest)
+        except ArtifactMissingError:
+            if not left:
+                raise
+            continue
+        if serves(record.signed_by):
+            return dest, record
+    raise cache_error(entry, REASON_CONTENDED)
 
 
 # How long an install waits for the entry it left in place to be readable: a
@@ -1793,14 +1839,6 @@ def _verify_and_install_from_local_blobs(
             verified_layer,
             what=f"pre-seeded layer {layer_desc.digest}",
         )
-        unpacked_dir = os.path.join(tmp_dir, "unpacked")
-        unpack_tar_zst(
-            verified_layer,
-            unpacked_dir,
-            library_name=predicate["library"],
-            library_sha256=predicate["library_sha256"],
-            library_bytes=predicate["library_bytes"],
-        )
         record = VerifiedRecord(
             manifest=manifest_digest,
             layer=layer_desc.digest,
@@ -1817,17 +1855,32 @@ def _verify_and_install_from_local_blobs(
             library_sha256=predicate["library_sha256"],
             library_bytes=predicate["library_bytes"],
         )
-        dest_dir = write_verified_install(
-            cache_write_root,
-            manifest_digest,
-            record,
-            unpacked_tmp_dir=unpacked_dir,
-            keep=lambda existing: entry_policy.at_least_as_trusted(
-                existing.signed_by, record.signed_by
-            ),
-        )
-        return read_verified_record(dest_dir)
-    except (ArtifactCorruptError, OSError):
+
+        def install() -> Path:
+            unpacked_dir = os.path.join(tmp_dir, "unpacked")
+            unpack_tar_zst(
+                verified_layer,
+                unpacked_dir,
+                library_name=predicate["library"],
+                library_sha256=predicate["library_sha256"],
+                library_bytes=predicate["library_bytes"],
+            )
+            return write_verified_install(
+                cache_write_root,
+                manifest_digest,
+                record,
+                unpacked_tmp_dir=unpacked_dir,
+                keep=lambda existing: entry_policy.at_least_as_trusted(
+                    existing.signed_by, record.signed_by
+                ),
+            )
+
+        return _install_until_usable(
+            unpacked_dir_for(cache_write_root, parse_digest(manifest_digest)),
+            install,
+            entry_policy.trusts,
+        )[1]
+    except (ArtifactCorruptError, ArtifactMissingError, CacheUnusableError, OSError):
         return None
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
