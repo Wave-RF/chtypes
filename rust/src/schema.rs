@@ -382,8 +382,9 @@ pub struct InsertOptions {
     pub insert_options_extra: Vec<(String, String)>,
     #[doc = cancel_field_doc!()]
     pub cancel: Option<CancelToken>,
-    /// The INSERT's WHERE: an attached filter, which must have been compiled
-    /// on the same schema. `None` outputs every accepted row. Its WHERE runs
+    /// A filter that judges each row as the INSERT computes it, with its
+    /// `DEFAULT` and `MATERIALIZED` values. It must have been compiled on the
+    /// same schema. `None` outputs every accepted row. Its WHERE runs
     /// in the zone it was compiled under.
     pub filter: Option<Filter>,
 }

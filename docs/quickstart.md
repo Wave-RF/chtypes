@@ -134,7 +134,7 @@ schema.close();
 <details><summary><b>Rust</b></summary>
 
 ```rust
-use chtypes::{source, CompileOptions, DocFlags, Format, Registry, RegistryOptions, RowsOptions, SetupOptions};
+use chtypes::{CompileOptions, DocFlags, Format, Registry, RegistryOptions, RowsOptions, SetupOptions, Source};
 
 const DDL: &str = "CREATE TABLE t (x UInt8, ts DateTime DEFAULT now()) ENGINE = MergeTree ORDER BY tuple()";
 
@@ -153,7 +153,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("{}", batch.outcome);              // accepted
     println!("{}", row.values[0].text);         // 0             — what would actually be stored
     println!("{}", row.transformed[0].reason);  // overflow_wrap — which is the product
-    for c in row.columns.iter().filter(|c| c.source == source::DEFAULT_SUBSTITUTED) {
+    for c in row.columns.iter().filter(|c| c.source == Source::DefaultSubstituted) {
         println!("{}", c.column);               // ts: send it explicitly, or preview != stored
     }
 

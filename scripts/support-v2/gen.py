@@ -14,7 +14,8 @@ against its signed per-line document (public issue #438).
     uv run scripts/support-v2/gen.py --selftest       prove every rule below on a fixture registry
 
 THE PAGE holds only what the SDK owns: languages, SDK to ABI, platforms, the rule
-that decides a line's support, and the link to the per-line page. That page is the
+that decides a line's support, a table of the lines written here by hand
+(SUPPORTED_LINES, NOT_YET_LINES), and the link to the per-line page. That page is the
 artifact producer's: its publish job renders it and serves it at
 `<channel base>/support-matrix.md`, so a publish opens no pull request here. The
 page here depends on nothing the registry says, and the same tree gives the same
@@ -238,6 +239,15 @@ def _speak(channel: _channel.Channel) -> Callable[[], None]:
 
 
 PAGE = ROOT / "docs" / "support-v2.md"
+# The page's table of lines, by hand: the lines chtypes supports, and the ones
+# upstream supports that have no build yet. Move a line from the second to the
+# first in the change that adds it to lines.json.
+SUPPORTED_LINES = ("26.3", "26.8", "26.10")
+NOT_YET_LINES = ("26.11", "26.12")
+LINES_SENTENCE = (
+    f"From 2.0.0, chtypes ships {', '.join(SUPPORTED_LINES[:-1])} and {SUPPORTED_LINES[-1]}. "
+    "A newer line joins when its builds are published."
+)
 LINES_JSON = ROOT / "spec" / "abi-v2" / "where-settings" / "lines.json"
 
 
@@ -954,9 +964,9 @@ def render(ctx: Context) -> str:
         "",
         "Three independent axes, and a combination works only if all three do: the "
         "**language** you call from, the **platform** you run on, and the **ClickHouse line** "
-        "you want answers for. This page states the two the SDK owns and the rule for the "
-        f"third; the lines themselves are on the [per-line support page]({ctx.matrix_url}), "
-        "published with the builds. Where something is not known it is **support unknown**, "
+        "you want answers for. This page states all three; the builds of each line are on "
+        f"the [per-line support page]({ctx.matrix_url}), "
+        "published with them. Where something is not known it is **support unknown**, "
         "which is not the same as unsupported.",
         "",
         "## Languages",
@@ -989,6 +999,11 @@ def render(ctx: Context) -> str:
     out += [f"- `{p['key']}`" for p in C.PLATFORMS]
     out += [
         "",
+        "**2.0 is Linux only at first.** 2.0.0 has builds for `linux-amd64` and `linux-arm64`, and "
+        "none for macOS. On a Mac, a fetch fails with `CHTYPES_ARTIFACT_UNPUBLISHED` and names the "
+        "platforms there are. Until there are macOS builds, run your program in a Linux container: "
+        "[`install.md`](install.md#on-a-mac) has the command for each language.",
+        "",
         "A host on any other platform gets `CHTYPES_ARTIFACT_UNPUBLISHED` from a fetch, naming "
         "what the registry does offer. On Linux the library needs a glibc at or above the "
         "floor its own build records, carried in its signed statement and checked by the "
@@ -999,11 +1014,18 @@ def render(ctx: Context) -> str:
         "## ClickHouse lines",
         "",
         "One library per ClickHouse line, each carrying that release's own C++. **A line is "
-        "supported exactly while upstream's "
+        "supported while upstream's "
         "[`SECURITY.md`](https://github.com/ClickHouse/ClickHouse/blob/master/SECURITY.md) "
-        "lists it.** A line upstream no longer lists is retired: its published builds stay "
+        "lists it and chtypes publishes a build for it.** " + LINES_SENTENCE + " A line upstream "
+        "no longer lists is retired: its published builds stay "
         "served, and they are unsupported. A line the channel's signed per-line document does "
         "not name is support unknown.",
+        "",
+        *_table(
+            ["ClickHouse line", "Status from 2.0.0"],
+            [[f"`{x}`", "supported"] for x in SUPPORTED_LINES]
+            + [[f"`{x}`", "not yet supported: no build"] for x in NOT_YET_LINES],
+        ),
         "",
         "The artifact producer's publish job renders the full per-line page and serves it "
         f"with the builds, at <{ctx.matrix_url}>. A 404 there means this channel has not "
@@ -2041,11 +2063,49 @@ def _selftest() -> int:
         all(f"## {h}\n" in page for h in ("Languages", "SDK and ABI", "Platforms", "ClickHouse lines")),
         "the page keeps its sections, the #platforms anchor among them",
     )
+    # The table of lines is the one place a line may stand. Its rows are compared
+    # whole, so a line, a status or a row that moves is a change to this check too.
+    row_re = re.compile(r"^\| `([0-9.]+)` +\| (.*?) +\|$", re.M)
+    rows = [("26.3", "supported"), ("26.8", "supported"), ("26.10", "supported")]
+    rows += [(x, "not yet supported: no build") for x in ("26.11", "26.12")]
     check(
-        not re.search(r"\b26\.[0-9]", page + prod_page)
-        and not BUILD_RE.search(page + prod_page)
+        row_re.findall(page) == rows and row_re.findall(prod_page) == rows,
+        "the page's table of lines: three supported, two not yet",
+    )
+    head = "\n| ClickHouse line | Status from 2.0.0 "
+    check(page.count(head) == prod_page.count(head) == 1, "the heading of the table of lines")
+    said = (
+        "\n\nOne library per ClickHouse line, each carrying that release's own C++. **A line is "
+        "supported while upstream's "
+        "[`SECURITY.md`](https://github.com/ClickHouse/ClickHouse/blob/master/SECURITY.md) lists it "
+        "and chtypes publishes a build for it.** From 2.0.0, chtypes ships 26.3, 26.8 and 26.10. A newer line joins "
+        "when its builds are published. A line upstream no longer lists is retired: its published "
+        "builds stay served, and they are unsupported. A line the channel's signed per-line document "
+        "does not name is support unknown.\n\n"
+    )
+    check(page.count(said) == prod_page.count(said) == 1, "the page's rule for a line, and the lines 2.0 ships")
+    linux_first = (
+        "\n\n**2.0 is Linux only at first.** 2.0.0 has builds for `linux-amd64` and `linux-arm64`, and none for "
+        "macOS. On a Mac, a fetch fails with `CHTYPES_ARTIFACT_UNPUBLISHED` and names the platforms there are. "
+        "Until there are macOS builds, run your program in a Linux container: [`install.md`](install.md#on-a-mac) "
+        "has the command for each language.\n\n"
+    )
+    check(page.count(linux_first) == prod_page.count(linux_first) == 1, "the page says that 2.0 is Linux only at first")
+    prose = row_re.sub("", page + prod_page).replace(said, "")
+    # A binding's own row states its toolchain: `22.21` there is Node's. So an old
+    # line, or `26.x`, is looked for everywhere but in those rows.
+    no_toolchains = re.sub(r"^\| (?:Go|Python|TypeScript|Rust) .*$", "", prose, flags=re.M)
+    check(
+        not re.search(r"\b2[5-9]\.[0-9]{1,2}\b", prose)
+        and not re.search(r"\b2[0-9]\.(?:[0-9]{1,2}|x)\b", no_toolchains)
+        and not BUILD_RE.search(prose)
         and not re.search(r"\b[0-9]{8}\.[0-9]{6}\b|[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+", page + prod_page),
-        "the page states no line, version or build id",
+        "outside that table the page states no line, and nowhere a version or build id",
+    )
+    committed = set(json.loads(LINES_JSON.read_bytes())["lines"])
+    check(
+        set(SUPPORTED_LINES) == committed and not set(NOT_YET_LINES) & committed,
+        "lines.json has exactly the lines the table calls supported",
     )
     check(
         "served, and they are unsupported" in page and "upstream's" in page,

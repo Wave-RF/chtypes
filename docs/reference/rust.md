@@ -75,4 +75,4 @@ Set `cancel: Some(token)` on `RowOptions`, `RowsOptions`, `EvalOptions`, `Insert
 
 ## Generated defaults
 
-A column whose DEFAULT calls a random or UUID generator the build admits reports `Value::source == source::DEFAULT_GENERATED`. It is stored only if the caller inserts the library's own output: ask `rows` for an export (`RowsOptions::export`) in the format you will insert, and insert `BatchResult::payload`. Never insert the original body.
+A column whose DEFAULT calls a random or UUID generator the build admits reports `Value::source == Source::DefaultGenerated`. It is stored only if the caller inserts the library's own output: ask `rows` for an export (`RowsOptions::export`) in the format you will insert, and insert `BatchResult::payload`. Never insert the original body.
