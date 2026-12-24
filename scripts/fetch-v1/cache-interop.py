@@ -110,8 +110,9 @@ manifest digest for the platform are read from the registry's own OCI API;
 the record's shape is spec/fetch-v1/schema/verified.schema.json with its
 `schema` constant set to the channel's (r5 changes the number and nothing
 else). Every command names its cache with --cache, so each layout is the
-subroot <cache>/<subroot> (r5). The platform is this host's (linux) unless
---platform names one. The two newest lines with a build at this SDK's
+subroot <cache>/<subroot> (r5). The platform is this host's, and --platform has
+to name the same one, so no Linux job can take macOS's way out (WITHOUT A
+BUILD, below). The two newest lines with a build at this SDK's
 fingerprint are HIGH and LOW. Whether the parts below run on the platform at
 all is scripts/fetch-v1/interop_platform.py's answer; WITHOUT A BUILD, at the
 end, says what runs when they don't. The parts carry the numbers of the 1.x
@@ -1869,7 +1870,7 @@ def main_run_v2(
     registry = registry or Registry(channel.base, alias_fp=fp)
     platform = platform or host_platform()
     if platform is None:
-        print("cache-interop: --platform is required on a host the registry has no build for (it serves linux-amd64, linux-arm64 and darwin-arm64)", file=sys.stderr)
+        print("cache-interop: this host is none of the platforms the registry serves (linux-amd64, linux-arm64 and darwin-arm64)", file=sys.stderr)
         return 2
     # Whether the platform has the two builds the rows need, by the committed
     # list and the registry together: the two newest lines that have a build at
@@ -2335,9 +2336,11 @@ def selftest_v2() -> None:
 
     # main()'s own --abi 2 argument parsing, into a recorder: every flag must
     # land on the parameter it names, and the defaults must be the module's.
-    global main_run_v2
-    real_run, seen = main_run_v2, []
+    # The host is a stand-in too, so the answers are the same on every platform.
+    global main_run_v2, host_platform
+    real_run, real_host, seen = main_run_v2, host_platform, []
     main_run_v2 = lambda clis, **kw: seen.append((clis, kw)) or 0  # noqa: E731
+    host_platform = lambda: "linux-arm64"  # noqa: E731
     saved_argv = sys.argv
     try:
         sys.argv = ["cache-interop.py", "--abi", "2", "--cli", "go=g --x", "--rounds", "5", "--coarse-rounds", "4", "--processes", "9",
@@ -2357,6 +2360,16 @@ def selftest_v2() -> None:
             sys.argv = ["cache-interop.py", "--abi", "2", "--cli", "go=g", *bad]
             with contextlib.redirect_stderr(io.StringIO()):
                 assert main() == 2, f"--abi 2 must refuse {bad}"
+        runs = len(seen)
+        for host, named in (("linux-arm64", "darwin-arm64"), ("linux-amd64", "darwin-arm64"), ("linux-amd64", "linux-arm64"), ("darwin-arm64", "linux-arm64"), (None, "darwin-arm64")):
+            host_platform = lambda host=host: host  # noqa: E731
+            sys.argv = ["cache-interop.py", "--abi", "2", "--cli", "go=g", "--platform", named]
+            with contextlib.redirect_stderr(io.StringIO()) as said:
+                assert main() == 2 and len(seen) == runs and "a job judges its own platform" in said.getvalue(), f"--platform {named} on {host} must be refused"
+        for host in ("linux-amd64", "darwin-arm64"):
+            host_platform = lambda host=host: host  # noqa: E731
+            sys.argv = ["cache-interop.py", "--abi", "2", "--cli", "go=g", "--platform", host]
+            assert main() == 0 and seen[-1][1]["platform"] == host, f"--platform {host} on its own host must run"
         sys.argv = ["cache-interop.py", "--cli", "go=g", "--rounds", "5"]
         with contextlib.redirect_stderr(io.StringIO()):
             assert main() == 2, "the round counts belong to --abi 2"
@@ -2364,7 +2377,7 @@ def selftest_v2() -> None:
         with contextlib.redirect_stderr(io.StringIO()):
             assert main() == 2, "--only-faults belongs to --abi 2"
     finally:
-        main_run_v2, sys.argv = real_run, saved_argv
+        main_run_v2, host_platform, sys.argv = real_run, real_host, saved_argv
 
     rc, failed, log_text = run(list(BINDINGS), "")
     assert rc == 0 and not failed, f"positive control: four sound CLIs must pass every cell (rc {rc}):\n{log_text[-3000:]}"
@@ -2678,6 +2691,9 @@ def main() -> int:
         print("usage: cache-interop.py [--abi 2] --cli <binding>=<command> ... | --selftest", file=sys.stderr)
         return 2
     if abi == 2:
+        if platform is not None and platform != (host := host_platform()):
+            print(f"cache-interop: --platform {platform} on {host or 'a host with no builds'}: a job judges its own platform", file=sys.stderr)
+            return 2
         if coarse_clock and not sys.platform.startswith("linux"):
             print("cache-interop: --coarse-clock needs Linux (LD_PRELOAD)", file=sys.stderr)
             return 2
