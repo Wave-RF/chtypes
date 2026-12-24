@@ -137,6 +137,9 @@ lib ocifetch::ensure::entry_trust_tests::a_signature_one_base_lacks_and_another_
 lib ocifetch::ensure::entry_trust_tests::a_signature_only_the_second_base_lists_is_found
 lib ocifetch::ensure::entry_trust_tests::a_signature_served_as_other_bytes_is_passed_over_and_never_missing
 lib ocifetch::ensure::entry_trust_tests::a_signature_the_first_base_does_not_serve_comes_from_the_second
+lib ocifetch::ensure::entry_trust_tests::a_signed_build_an_untrusted_one_replaced_goes_in_again
+lib ocifetch::ensure::entry_trust_tests::a_signed_build_another_installer_moved_away_goes_in_again
+lib ocifetch::ensure::entry_trust_tests::a_signed_build_removed_before_it_is_read_back_goes_in_again
 lib ocifetch::ensure::entry_trust_tests::a_signed_build_yields_only_to_a_newer_trusted_one
 lib ocifetch::ensure::entry_trust_tests::a_signed_document_is_not_taken_unsigned_when_its_signature_is_unread
 lib ocifetch::ensure::entry_trust_tests::a_signed_documents_signature_is_found_on_the_second_base
@@ -153,6 +156,7 @@ lib ocifetch::ensure::entry_trust_tests::an_oversized_config_blob_is_refused_bef
 lib ocifetch::ensure::entry_trust_tests::an_unsigned_build_yields_to_any_newer_install
 lib ocifetch::ensure::entry_trust_tests::an_untrusted_cached_build_is_not_offered_as_this_sdks_own
 lib ocifetch::ensure::entry_trust_tests::check_installed_refuses_an_entry_this_call_does_not_trust
+lib ocifetch::ensure::entry_trust_tests::concurrent_signed_and_unsigned_installs_end_with_the_signed_one
 lib ocifetch::ensure::entry_trust_tests::concurrent_unsigned_installs_keep_the_first_entry
 lib ocifetch::ensure::entry_trust_tests::offline_resolve_leaves_out_an_untrusted_platform
 lib ocifetch::ensure::entry_trust_tests::resolve_and_a_lock_do_not_take_an_unread_signature_for_none
@@ -186,6 +190,7 @@ lib ocifetch::layout::tests::a_revocation_taken_over_goes_to_the_entry_that_is_k
 lib ocifetch::layout::tests::a_temporary_directory_another_installer_holds_is_never_shared
 lib ocifetch::layout::tests::a_temporary_file_another_writer_holds_is_never_shared
 lib ocifetch::layout::tests::an_aside_name_another_installer_holds_is_never_reused
+lib ocifetch::layout::tests::an_entry_that_keeps_taking_the_place_first_is_contended
 lib ocifetch::layout::tests::an_entry_whose_revocation_cannot_move_is_put_back
 lib ocifetch::layout::tests::an_install_asks_keep_at_every_look
 lib ocifetch::layout::tests::an_install_moves_a_revocation_it_cannot_read_and_replaces_a_plain_file

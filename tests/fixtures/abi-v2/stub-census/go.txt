@@ -462,6 +462,9 @@ github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestAPackedBuildReplacesItsUn
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestAReplacementKeepsTheStoredRevocation
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestASignatureBundleHasASizeLimit
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestASignatureLookupAsksEveryBase
+github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestASignedBuildAnUntrustedOneReplacedGoesInAgain
+github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestASignedBuildAnotherInstallerMovedAwayGoesInAgain
+github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestASignedBuildRemovedBeforeItIsReadBackGoesInAgain
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestAStoredRevocationInAnotherRootCounts
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestAStoredRevocationStopsANewInstall
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestAStrictSystemDirFaultIsAnError
@@ -477,10 +480,12 @@ github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestAnUnsignedConfigIsJudgedB
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestAnUnsignedDocumentNeedsTheSignatureLookupAnswered
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestAnUntrustedEntryIsPassedOver
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestAnUntrustedEntryIsUsedWhenUnsignedIsAllowed
+github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestAnUntrustedEntryThatKeepsTakingThePlaceFirst
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestAnonymousTokenFlow
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestArtifactIncompatibleHasNoSentinel
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestBuildRequestURL
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestBuildRequestURLRejectsUnsupportedScheme
+github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestConcurrentSignedAndUnsignedInstallsEndWithTheSignedOne
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestConcurrentUnsignedInstallsShareOneEntry
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestConformancePreInstallNeedsTheKey
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestConformanceRowCheck
