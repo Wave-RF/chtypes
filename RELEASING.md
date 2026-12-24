@@ -156,7 +156,7 @@ for x in rust ts python go; do
 done
 ```
 
-The manifests must say `2.0.0` (and Go's `bindingVersion`) for the version agreement to pass, as for every release.
+The manifests must say `2.0.0` (and Go's `bindingVersion`) for the version agreement to pass, as for every release. Push `go/v2.N.N` only at a commit where `release-go.yml`'s dry run for that exact tag, and the runs of the other three tags, are all green: the push itself publishes the module, so nothing that runs after it can stop the release.
 
 **The support page after a publish.** Nothing to do, except for the first build of a new line: a publish opens no pull request here. [`docs/support-v2.md`](docs/support-v2.md) holds only what the SDK owns (languages, SDK to ABI, platforms, the rule for a line's support) and a short table of the lines. For a new line, move it from `NOT_YET_LINES` to `SUPPORTED_LINES` in `scripts/support-v2/gen.py`, and change the expected rows and sentence in its selftest, in the pull request that adds it to `lines.json`; the generator's selftest fails until the two agree. For a retired line, take it out of `SUPPORTED_LINES`, the expected rows and the sentence, in the pull request that takes it out of `lines.json`. The per-line page is the artifact producer's: its publish job renders it and serves it at `<channel base>/support-matrix.md` (dev: <https://registry-staging.wavehouse.dev/chtypes/v2-dev/support-matrix.md>; production at the lock: <https://registry.wavehouse.dev/chtypes/v2/support-matrix.md>).
 
