@@ -64,22 +64,32 @@ func compositeKey(name string) SigningKey {
 	return newSigningKey(s, slices.Concat(m.PublicKey().Bytes(), []byte(s.ed.Public().(ed25519.PublicKey))))
 }
 
-// framed is what both halves sign: prefix, label, the length of the empty
+// framed is what both halves sign: prefix, label, the context's length and the
 // context, and the message's SHA-512.
-func (compositeSigner) framed(message []byte) []byte {
+func framed(message []byte) []byte {
 	a := C.SignatureAlgorithms[algorithmComposite]
+	context, err := hex.DecodeString(a.ContextHex)
+	if err != nil || len(context) > 255 || a.Prehash != "sha512" {
+		fatalf("constants.json's %s has context_hex %q and prehash %q, which this generator cannot sign with",
+			algorithmComposite, a.ContextHex, a.Prehash)
+	}
 	digest := sha512.Sum512(message)
-	return slices.Concat([]byte(a.Prefix), []byte(a.Label), []byte{0}, digest[:])
+	return slices.Concat([]byte(a.Prefix), []byte(a.Label), []byte{byte(len(context))}, context, digest[:])
+}
+
+// signMLDSA is s's ML-DSA-65 signature of message under context.
+func (s compositeSigner) signMLDSA(message []byte, context string) []byte {
+	sig, err := s.mldsa.SignDeterministic(message, &mldsa.Options{Context: context})
+	if err != nil {
+		panic("genfixtures: " + err.Error())
+	}
+	return sig
 }
 
 // halves returns the ML-DSA half and the Ed25519 half of s's signature.
 func (s compositeSigner) halves(message []byte) (mldsaHalf, ed25519Half []byte) {
-	framed := s.framed(message)
-	mldsaHalf, err := s.mldsa.SignDeterministic(framed, &mldsa.Options{Context: C.SignatureAlgorithms[algorithmComposite].Label})
-	if err != nil {
-		panic("genfixtures: " + err.Error())
-	}
-	return mldsaHalf, ed25519.Sign(s.ed, framed)
+	f := framed(message)
+	return s.signMLDSA(f, C.SignatureAlgorithms[algorithmComposite].Label), ed25519.Sign(s.ed, f)
 }
 
 func (s compositeSigner) sign(message []byte) []byte {

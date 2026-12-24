@@ -245,6 +245,14 @@ func bundleOf(hint, payloadType string, payload []byte, signatures []dsseSignatu
 	return canonicalJSON(b)
 }
 
+// bundleSignedBy renders a bundle over statementJSON that names the test key and
+// carries whatever sign answers for the message.
+func bundleSignedBy(sign func(message []byte) []byte, statementJSON []byte) []byte {
+	sig := sign(pae(dssePayloadType, statementJSON))
+	return bundleOf(testKey.KeyID, dssePayloadType, statementJSON,
+		[]dsseSignature{{KeyID: testKey.KeyID, Sig: base64.StdEncoding.EncodeToString(sig)}})
+}
+
 // signBundleAs is signBundle with the envelope's payloadType named by the
 // caller: the signature covers the PAE of that payloadType and statementJSON.
 func signBundleAs(hint string, priv signer, payloadType string, statementJSON []byte) []byte {

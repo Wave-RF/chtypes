@@ -32,20 +32,24 @@ func loadKeys(root string) {
 	case algorithmComposite:
 		testKey, otherKey = compositeKey("test key"), compositeKey("other key")
 	default:
-		panic(fmt.Sprintf("genfixtures: spec/fetch-v1/constants.json's prod_v2.signature_algorithm is %q, which this "+
-			"generator cannot sign with", corpusAlgorithm()))
+		fatalf("spec/fetch-v1/constants.json's prod_v2.signature_algorithm is %q, which this generator cannot sign with",
+			corpusAlgorithm())
 	}
 	if problem := listedTestKeyProblem(corpusAlgorithm(), testKey); problem != "" {
-		panic("genfixtures: " + problem)
+		fatalf("%s", problem)
 	}
 }
 
 // listedTestKeyProblem says why constants.json's test_keys do not list key as
-// their one test key of algorithm, or "". The runners read the test key there.
+// their one test key of algorithm, or why one of them is not safe to list, or
+// "". The bindings' tests read their test key there.
 func listedTestKeyProblem(algorithm string, key SigningKey) string {
 	want := hex.EncodeToString(key.Public)
 	listed := 0
 	for _, k := range C.TestKeys {
+		if k.TrustedByDefault {
+			return fmt.Sprintf("spec/fetch-v1/constants.json's test key %s says trusted_by_default", k.KeyID)
+		}
 		if k.algorithm() != algorithm {
 			continue
 		}

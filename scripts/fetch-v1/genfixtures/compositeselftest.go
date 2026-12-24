@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 )
 
 // compositeselftest.go — builds the generation-2 corpus with composite
@@ -21,13 +22,80 @@ func verifies(publicKey, message, sig []byte) bool {
 	if len(publicKey) != a.PublicKeyBytes || len(sig) != a.SignatureBytes {
 		return false
 	}
-	k, err := mldsa.NewPublicKey(mldsa.MLDSA65(), publicKey[:a.MLDSAPublicKeyBytes])
+	f := framed(message)
+	return verifiesMLDSA(publicKey, f, sig[:a.MLDSASignatureBytes], a.Label) && verifiesEd25519(publicKey, f, sig[a.MLDSASignatureBytes:])
+}
+
+// verifiesMLDSA and verifiesEd25519 check one half of a composite key alone.
+func verifiesMLDSA(publicKey, message, sig []byte, context string) bool {
+	k, err := mldsa.NewPublicKey(mldsa.MLDSA65(), publicKey[:C.SignatureAlgorithms[algorithmComposite].MLDSAPublicKeyBytes])
 	if err != nil {
 		fatalf("selftest: %v", err)
 	}
-	framed := compositeSigner{}.framed(message)
-	return mldsa.Verify(k, framed, sig[:a.MLDSASignatureBytes], &mldsa.Options{Context: a.Label}) == nil &&
-		ed25519.Verify(publicKey[a.MLDSAPublicKeyBytes:], framed, sig[a.MLDSASignatureBytes:])
+	return mldsa.Verify(k, message, sig, &mldsa.Options{Context: context}) == nil
+}
+
+func verifiesEd25519(publicKey, message, sig []byte) bool {
+	return len(sig) == ed25519.SignatureSize && ed25519.Verify(publicKey[C.SignatureAlgorithms[algorithmComposite].MLDSAPublicKeyBytes:], message, sig)
+}
+
+// wrongChecks are signature checks a client could make that accept more than
+// verifies does. The corpus must hold, for every kind of statement, a signature
+// by the test key that each of them accepts and verifies refuses: otherwise a
+// client with that check, for that kind, would pass every case.
+var wrongChecks = map[string]func(key, message, sig []byte) bool{
+	"the ML-DSA half alone decides": func(key, message, sig []byte) bool {
+		a := C.SignatureAlgorithms[algorithmComposite]
+		return len(sig) == a.SignatureBytes && verifiesMLDSA(key, framed(message), sig[:a.MLDSASignatureBytes], a.Label)
+	},
+	"the Ed25519 half alone decides": func(key, message, sig []byte) bool {
+		a := C.SignatureAlgorithms[algorithmComposite]
+		return len(sig) == a.SignatureBytes && verifiesEd25519(key, framed(message), sig[a.MLDSASignatureBytes:])
+	},
+	"a lone ML-DSA half is enough": func(key, message, sig []byte) bool {
+		a := C.SignatureAlgorithms[algorithmComposite]
+		return len(sig) == a.MLDSASignatureBytes && verifiesMLDSA(key, framed(message), sig, a.Label)
+	},
+	"a lone Ed25519 half is enough": func(key, message, sig []byte) bool {
+		return verifiesEd25519(key, framed(message), sig)
+	},
+	"the halves may be swapped": func(key, message, sig []byte) bool {
+		return len(sig) == C.SignatureAlgorithms[algorithmComposite].SignatureBytes &&
+			verifies(key, message, slices.Concat(sig[ed25519.SignatureSize:], sig[:ed25519.SignatureSize]))
+	},
+	"bytes after the signature are ignored": func(key, message, sig []byte) bool {
+		n := C.SignatureAlgorithms[algorithmComposite].SignatureBytes
+		return len(sig) > n && verifies(key, message, sig[:n])
+	},
+	"an Ed25519 signature is enough": verifiesEd25519,
+	"an ML-DSA signature is enough": func(key, message, sig []byte) bool {
+		return len(sig) == C.SignatureAlgorithms[algorithmComposite].MLDSASignatureBytes && verifiesMLDSA(key, message, sig, "")
+	},
+	"the framing is optional": func(key, message, sig []byte) bool {
+		a := C.SignatureAlgorithms[algorithmComposite]
+		return len(sig) == a.SignatureBytes && verifiesMLDSA(key, message, sig[:a.MLDSASignatureBytes], "") &&
+			verifiesEd25519(key, message, sig[a.MLDSASignatureBytes:])
+	},
+	"the ML-DSA context is optional": func(key, message, sig []byte) bool {
+		a := C.SignatureAlgorithms[algorithmComposite]
+		return len(sig) == a.SignatureBytes && verifiesMLDSA(key, framed(message), sig[:a.MLDSASignatureBytes], "") &&
+			verifiesEd25519(key, framed(message), sig[a.MLDSASignatureBytes:])
+	},
+}
+
+// uncaughtChecks returns each kind of statement and wrong check that no
+// signature in caught tells from the right one.
+func uncaughtChecks(caught map[string]map[string]bool) []string {
+	var out []string
+	for _, kind := range []string{C.PredicateTypes.Artifact, C.PredicateTypes.Goldens, C.PredicateTypes.Revocation, C.PredicateTypes.Fixtures} {
+		for check := range wrongChecks {
+			if !caught[kind][check] {
+				out = append(out, kind+": "+check)
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 func selftestComposite(root string) {
@@ -67,11 +135,13 @@ func selftestComposite(root string) {
 	key := compositeKey("test key")
 	listed := testKeyEntry{KeyID: key.KeyID, Algorithm: algorithmComposite, PublicKeyHex: hex.EncodeToString(key.Public)}
 	others := slices.DeleteFunc(slices.Clone(C.TestKeys), func(k testKeyEntry) bool { return k.algorithm() == algorithmComposite })
-	otherID, otherHex := listed, listed
+	otherID, otherHex, trusted := listed, listed, listed
+	trusted.TrustedByDefault = true
 	otherID.KeyID = "0000000000000000"
 	otherHex.PublicKeyHex = hex.EncodeToString(compositeKey("other key").Public)
 	for name, plant := range map[string][]testKeyEntry{
 		"no composite test key": {}, "two of them": {listed, listed}, "another key id": {otherID}, "another key": {otherHex},
+		"a key trusted by default": {trusted},
 	} {
 		C.TestKeys = append(slices.Clone(others), plant...)
 		if listedTestKeyProblem(algorithmComposite, key) == "" {
@@ -98,6 +168,7 @@ func selftestComposite(root string) {
 	}
 
 	byTest, byOther, refused, plain := 0, 0, 0, 0
+	caught := map[string]map[string]bool{}
 	for _, p := range first.Paths() {
 		var b SigstoreBundle
 		if json.Unmarshal(first.files[p], &b) != nil || b.MediaType != bundleMediaType {
@@ -121,14 +192,40 @@ func selftestComposite(root string) {
 				plain++
 			default:
 				refused++
+				var st Statement
+				if json.Unmarshal(payload, &st) != nil {
+					continue
+				}
+				if caught[st.PredicateType] == nil {
+					caught[st.PredicateType] = map[string]bool{}
+				}
+				for check, accepts := range wrongChecks {
+					if accepts(testKey.Public, message, sig) {
+						caught[st.PredicateType][check] = true
+					}
+				}
 			}
 		}
 	}
-	// Only the two mixed envelopes hold a signature by the Ed25519 test key.
-	if byTest == 0 || byOther == 0 || refused == 0 || plain != 2 {
+	if missing := uncaughtChecks(caught); len(missing) > 0 {
+		fatalf("selftest: no signature in the composite corpus catches these wrong checks:\n  %s", strings.Join(missing, "\n  "))
+	}
+	for kind := range caught {
+		for check := range caught[kind] {
+			caught[kind][check] = false
+			if len(uncaughtChecks(caught)) != 1 {
+				fatalf("selftest: %s, %q uncaught, was not reported", kind, check)
+			}
+			caught[kind][check] = true
+		}
+	}
+	// The two mixed envelopes, and the build signed by an Ed25519 key the call
+	// trusts by mistake.
+	if byTest == 0 || byOther == 0 || refused == 0 || plain != 3 {
 		fatalf("selftest: the composite corpus holds %d signatures by the test key, %d by the other key, %d that verify "+
 			"under neither and %d by the Ed25519 test key", byTest, byOther, refused, plain)
 	}
 	fmt.Printf("genfixtures --selftest: the composite corpus built twice, %d files byte for byte; signatures: %d by the "+
-		"test key, %d by the other key, %d by neither, %d by the Ed25519 test key\n", len(first.Paths()), byTest, byOther, refused, plain)
+		"test key, %d by the other key, %d by neither, %d by the Ed25519 test key; %d wrong checks caught for each kind of statement\n",
+		len(first.Paths()), byTest, byOther, refused, plain, len(wrongChecks))
 }

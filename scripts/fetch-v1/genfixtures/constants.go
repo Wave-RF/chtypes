@@ -53,6 +53,8 @@ type constantsFile struct {
 		SignatureBytes      int    `json:"signature_bytes"`
 		Prefix              string `json:"prefix"`
 		Label               string `json:"label"`
+		Prehash             string `json:"prehash"`
+		ContextHex          string `json:"context_hex"`
 		MLDSAPublicKeyBytes int    `json:"mldsa_public_key_bytes"`
 		MLDSASignatureBytes int    `json:"mldsa_signature_bytes"`
 		KnownAnswer         struct {
