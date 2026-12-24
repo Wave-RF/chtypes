@@ -1845,7 +1845,7 @@ def render_vocab_v2(model) -> str:
         doc=(
             "Where a document's refusal sits: the call, the body outside any row (a header, the framing), one\n"
             "row (`refused_row`), a whole-body step or, on an insert result only, the INSERT's WHERE, which threw\n"
-            "on a row (`where`). A site the description does not list is `Unknown`, and the document decodes on\n"
+            "(`where`). A site the description does not list is `Unknown`, and the document decodes on\n"
             "(rule r3)."
         ),
     )

@@ -74,8 +74,8 @@
  *   is present exactly when `refused_at` is `row`, except on an insert result, which has none, and
  *   on a batch or a filter result it is less than `rows_read`. The rows of a batch carry neither:
  *   the batch's own say where [`doc.refused_at_iff_refused`]. An insert result's `refused_at` is
- *   `where` exactly when the call is `rejected` because its WHERE threw, and no other document
- *   carries `where` [`insert.e_row_rejects`].
+ *   `where` exactly when the call is `rejected` because its WHERE's own expression threw, and no
+ *   other document carries `where` [`insert.e_row_rejects`].
  * - **The verdicts.** A filter result's `verdicts` has exactly `rows_read` characters
  *   [`filter.verdicts_len_is_rows_read`].
  *
@@ -1686,10 +1686,11 @@ CHS_API chs_status chs_preview_batch(
  * verbatim, as the server's `INSERT … SELECT … WHERE` fails as a whole and stores nothing, and the
  * document says where: `refused_at` `where` (`refusal_site`). The code cannot say it, because one
  * code can come from the body's parse and from the filter alike; the site is how a caller tells its
- * own filter failing from a malformed body. With no filter (NULL) every accepted row is output. The
- * counts are present whenever a filter is attached, so a caller whose rule is all-or-nothing
- * refuses on `rows_cut` greater than 0 itself. `filter` must have been compiled on `schema`: a
- * filter from another schema handle is `CHS_INVALID_ARGUMENT`.
+ * own filter failing from a malformed body. `where` is only for the WHERE's own expression: any
+ * other failure keeps the site the same body gets without a filter. With no filter (NULL) every
+ * accepted row is output. The counts are present whenever a filter is attached, so a caller whose
+ * rule is all-or-nothing refuses on `rows_cut` greater than 0 itself. `filter` must have been
+ * compiled on `schema`: a filter from another schema handle is `CHS_INVALID_ARGUMENT`.
  *
  * Refusals are ClickHouse's own. A reader refusal and a whole-body refusal carry ClickHouse's code,
  * and its message verbatim in `err`, exactly as the server's error carries it, `(at row N)`
@@ -1731,7 +1732,9 @@ CHS_API chs_status chs_preview_batch(
  *   whose verdict is `d` in an `accepted` batch, and 0 otherwise, and `rows_undecided_reasons`
  *   counts those same rows by their `verdict_reason` [`insert.undecided_reasons`]. `rows_passed`,
  *   `rows_cut` and `rows_undecided` are 0, and `rows_undecided_reasons` is `{}`, whenever this
- *   call's outcome is not `accepted`.
+ *   call's outcome is not `accepted`. `partition_count` is 0 whenever the insert result is
+ *   `rejected` and the batch carries the member; it is absent where the batch has none, and an
+ *   `unsupported` result keeps the batch's value [`insert.partition_count_zero_on_rejected`].
  * - `err`: the batch's `err` is a prefix of this call's, and the remainder is empty or exactly the
  *   suffix ClickHouse's row reader appends to a parse error, `: (at row N)` and a line feed, so the
  *   two are equal wherever ClickHouse appends nothing.
@@ -1750,14 +1753,26 @@ CHS_API chs_status chs_preview_batch(
  *   `rows_skipped`, `unsupported_settings`, `framing` and `partition_count` are the batch's
  *   [`insert.export_decline_is_call_decline`]. Under any other batch outcome the batch's
  *   `export_declined` has no counterpart here: this call carries no `export_*` member.
- * - Two cases have no counterpart. A body with an `e` row, which the batch answers `accepted` with
+ * - Some cases have no counterpart. A body with an `e` row, which the batch answers `accepted` with
  *   that row's `verdict_code` and `verdict_err`, is `rejected` here [`insert.e_row_rejects`]:
  *   `code` and `err` are those of the first `e` row in body order (equal to the batch's
  *   `verdict_code` and `verdict_err` for that row, and to the server's own error exactly),
- *   `refused_at` is `where`, `rows_passed`, `rows_cut` and `rows_undecided` are 0,
- *   `rows_undecided_reasons` is `{}`, `rows_read` is the batch's, and there is no output. An `e`
- *   row decides the call even where the batch's export was declined. A value a generator DEFAULT
- *   draws is drawn per call, so two calls can draw differently; every other member is the same.
+ *   `refused_at` is `where` when the WHERE's own expression threw, and otherwise the site the same
+ *   body gets without a filter [`insert.other_failure_keeps_site`], `rows_passed`, `rows_cut` and
+ *   `rows_undecided` are 0, `rows_undecided_reasons` is `{}`, `rows_read` is the batch's, and there
+ *   is no output. An `e` row decides the call even where the batch's export was declined. A value a
+ *   generator DEFAULT draws is drawn per call, so two calls can draw differently; every other
+ *   member is the same.
+ * - The WHERE runs before the steps after it, as on the server. Where the WHERE threw on one row
+ *   and the batch is refused at a later step for another, the insert is `rejected` at `where`, not
+ *   with the batch's refusal [`insert.where_before_later_steps`]: `code` and `err` are those of the
+ *   first `e` row in body order, `rows_passed`, `rows_cut` and `rows_undecided` are 0,
+ *   `rows_undecided_reasons` is `{}`, and there is no output. `rows_read` is the records this
+ *   call's reader reached, so it has no counterpart there.
+ * - A WHERE can throw for a block and for no single row of it. The batch then has no `e` row, and
+ *   is accepted or declines; the insert is `rejected` at `where` with ClickHouse's own `code` and
+ *   `err`, and no single row can be named [`insert.where_block_throw`]. The counts, `rows_read` and
+ *   the output are as in the case before.
  *
  * An output row whose verdict is not `t` is an over-accept, a security-severity defect, as a `t`
  * where the server would not return the row is.

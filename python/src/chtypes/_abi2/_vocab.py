@@ -305,7 +305,7 @@ class RefusalSite(StrEnum):
     """Where a document's refusal sits: `call` (the call, its settings or its column list),
     `body_read` (the body outside any row: a header, the framing), `row` (one row,
     `refused_row`), `body_step` (a whole-body step) or, on an insert result only, `where`
-    (the INSERT's WHERE threw on a row)."""
+    (the INSERT's WHERE threw)."""
 
     CALL = "call"
     BODY_READ = "body_read"

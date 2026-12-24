@@ -580,7 +580,7 @@ func (x Posture) Known() bool {
 
 // RefusalSite is refusal_site: where a document's refusal sits, the call (its settings or its column
 // list), the body outside any row (a header, the framing), one row (RefusedRow), a whole-body step or,
-// on an insert result only, the INSERT's WHERE, which threw on a row. The spelling is the description's.
+// on an insert result only, the INSERT's WHERE, which threw. The spelling is the description's.
 type RefusalSite string
 
 // RefusedAtCall is the RefusalSite value "call".

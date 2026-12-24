@@ -488,7 +488,7 @@ describe('spec batch 2: the refusal members (reason, refused_at, refused_row)', 
     expect(decodeFilterResult(enc({ outcome: 'ok', errors: [{ row: 1, code: 70 }] })).errors[0]?.reason).toBeUndefined();
   });
 
-  it('reads an insert whose WHERE threw on a row as refused at where, and keeps a site nobody lists as its unknown(n)', () => {
+  it('reads an insert whose WHERE threw as refused at where, and keeps a site nobody lists as its unknown(n)', () => {
     const doc = (site: string) =>
       enc({
         outcome: 'rejected',
