@@ -31,9 +31,9 @@ A host on any other platform gets `CHTYPES_ARTIFACT_UNPUBLISHED` from a fetch, n
 
 ## ClickHouse lines
 
-One library per ClickHouse line, each carrying that release's own C++. **A line is supported while upstream's [`SECURITY.md`](https://github.com/ClickHouse/ClickHouse/blob/master/SECURITY.md) lists it and chtypes publishes a build for it.** 2.0 ships 26.3, 26.8 and 26.10. A newer line joins when its builds are published. A line upstream no longer lists is retired: its published builds stay served, and they are unsupported. A line the channel's signed per-line document does not name is support unknown.
+One library per ClickHouse line, each carrying that release's own C++. **A line is supported while upstream's [`SECURITY.md`](https://github.com/ClickHouse/ClickHouse/blob/master/SECURITY.md) lists it and chtypes publishes a build for it.** From 2.0.0, chtypes ships 26.3, 26.8 and 26.10. A newer line joins when its builds are published. A line upstream no longer lists is retired: its published builds stay served, and they are unsupported. A line the channel's signed per-line document does not name is support unknown.
 
-| ClickHouse line | Status                      |
+| ClickHouse line | Status from 2.0.0           |
 | --------------- | --------------------------- |
 | `26.3`          | supported                   |
 | `26.8`          | supported                   |

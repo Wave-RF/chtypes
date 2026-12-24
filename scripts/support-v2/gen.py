@@ -245,7 +245,7 @@ PAGE = ROOT / "docs" / "support-v2.md"
 SUPPORTED_LINES = ("26.3", "26.8", "26.10")
 NOT_YET_LINES = ("26.11", "26.12")
 LINES_SENTENCE = (
-    f"2.0 ships {', '.join(SUPPORTED_LINES[:-1])} and {SUPPORTED_LINES[-1]}. "
+    f"From 2.0.0, chtypes ships {', '.join(SUPPORTED_LINES[:-1])} and {SUPPORTED_LINES[-1]}. "
     "A newer line joins when its builds are published."
 )
 LINES_JSON = ROOT / "spec" / "abi-v2" / "where-settings" / "lines.json"
@@ -1017,7 +1017,7 @@ def render(ctx: Context) -> str:
         "not name is support unknown.",
         "",
         *_table(
-            ["ClickHouse line", "Status"],
+            ["ClickHouse line", "Status from 2.0.0"],
             [[f"`{x}`", "supported"] for x in SUPPORTED_LINES]
             + [[f"`{x}`", "not yet supported: no build"] for x in NOT_YET_LINES],
         ),
@@ -2068,8 +2068,13 @@ def _selftest() -> int:
         "the page's table of lines: three supported, two not yet",
     )
     said = (
-        "lists it and chtypes publishes a build for it.** 2.0 ships 26.3, 26.8 and 26.10. A newer "
-        "line joins when its builds are published. "
+        "\n\nOne library per ClickHouse line, each carrying that release's own C++. **A line is "
+        "supported while upstream's "
+        "[`SECURITY.md`](https://github.com/ClickHouse/ClickHouse/blob/master/SECURITY.md) lists it "
+        "and chtypes publishes a build for it.** From 2.0.0, chtypes ships 26.3, 26.8 and 26.10. A newer line joins "
+        "when its builds are published. A line upstream no longer lists is retired: its published "
+        "builds stay served, and they are unsupported. A line the channel's signed per-line document "
+        "does not name is support unknown.\n\n"
     )
     check(page.count(said) == prod_page.count(said) == 1, "the page's rule for a line, and the lines 2.0 ships")
     prose = row_re.sub("", page + prod_page).replace(said, "")
@@ -2081,8 +2086,8 @@ def _selftest() -> int:
     )
     committed = set(json.loads(LINES_JSON.read_bytes())["lines"])
     check(
-        set(SUPPORTED_LINES) <= committed and not set(NOT_YET_LINES) & committed,
-        "lines.json has every line the table calls supported, and none it calls not yet supported",
+        set(SUPPORTED_LINES) == committed and not set(NOT_YET_LINES) & committed,
+        "lines.json has exactly the lines the table calls supported",
     )
     check(
         "served, and they are unsupported" in page and "upstream's" in page,
