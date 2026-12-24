@@ -275,10 +275,12 @@ insert-projection.test.ts :: the insert projection gate over the shared fixture 
 insert-projection.test.ts :: the insert projection gate over the shared fixture equal-not-accepted-batch-with-d-rows-counts-zero: "equal"
 insert-projection.test.ts :: the insert projection gate over the shared fixture equal-refused-err-suffix: "equal"
 insert-projection.test.ts :: the insert projection gate over the shared fixture equal-rejected-partition-count-is-zero: "equal"
+insert-projection.test.ts :: the insert projection gate over the shared fixture equal-skipped-row-keeps-the-partition-count: "equal"
 insert-projection.test.ts :: the insert projection gate over the shared fixture equal-undecided-reasons-filter-none-undecided-is-empty: "equal"
 insert-projection.test.ts :: the insert projection gate over the shared fixture equal-undecided-reasons-no-filter-member-absent: "equal"
 insert-projection.test.ts :: the insert projection gate over the shared fixture equal-undecided-reasons-single-reason: "equal"
 insert-projection.test.ts :: the insert projection gate over the shared fixture equal-undecided-reasons-two-reasons-in-key-order: "equal"
+insert-projection.test.ts :: the insert projection gate over the shared fixture equal-undecided-row-no-partition-count: "equal"
 insert-projection.test.ts :: the insert projection gate over the shared fixture equal-where-block-throw-batch-accepted: "equal"
 insert-projection.test.ts :: the insert projection gate over the shared fixture equal-where-block-throw-batch-declines: "equal"
 insert-projection.test.ts :: the insert projection gate over the shared fixture equal-where-throw-beside-a-later-refusal: "equal"
@@ -319,12 +321,14 @@ insert-projection.test.ts :: the insert projection gate over the shared fixture 
 insert-projection.test.ts :: the insert projection gate over the shared fixture red-rejected-partition-count-is-the-batchs: {"violates":"shared_members"}
 insert-projection.test.ts :: the insert projection gate over the shared fixture red-shared-member-missing-export-columns: {"violates":"shared_members"}
 insert-projection.test.ts :: the insert projection gate over the shared fixture red-shared-member-rows-read: {"violates":"shared_members"}
+insert-projection.test.ts :: the insert projection gate over the shared fixture red-skipped-row-drops-the-partition-count: {"violates":"shared_members"}
 insert-projection.test.ts :: the insert projection gate over the shared fixture red-undecided-reasons-absent-with-a-filter: {"violates":"counts"}
 insert-projection.test.ts :: the insert projection gate over the shared fixture red-undecided-reasons-extra-key: {"violates":"counts"}
 insert-projection.test.ts :: the insert projection gate over the shared fixture red-undecided-reasons-missing-key: {"violates":"counts"}
 insert-projection.test.ts :: the insert projection gate over the shared fixture red-undecided-reasons-not-empty-on-a-not-accepted-outcome: {"violates":"counts"}
 insert-projection.test.ts :: the insert projection gate over the shared fixture red-undecided-reasons-present-with-no-filter: {"violates":"counts"}
 insert-projection.test.ts :: the insert projection gate over the shared fixture red-undecided-reasons-wrong-count: {"violates":"counts"}
+insert-projection.test.ts :: the insert projection gate over the shared fixture red-undecided-row-partition-count-is-zero: {"violates":"shared_members"}
 insert-projection.test.ts :: the insert projection gate over the shared fixture red-where-block-throw-is-the-batchs-decline: {"violates":"where_block_throw"}
 insert-projection.test.ts :: the insert projection gate over the shared fixture red-where-throw-beside-a-later-refusal-has-the-batchs-code: {"violates":"where_before_later_steps"}
 insert-projection.test.ts :: the insert projection gate over the shared fixture red-where-throw-beside-a-later-refusal-says-row: {"violates":"where_before_later_steps"}
@@ -357,10 +361,10 @@ public-api.test.ts :: the public API over the stub library treats a document tha
 reader-rules.test.ts :: r2: unknown members are ignored at every level (stub r2-unknown-members) build_info, live_handles and error_code_table decode around their unknown members
 reader-rules.test.ts :: r2: unknown members are ignored at every level (stub r2-unknown-members) schema_description, row, batch, filter_result and discovery decode around their unknown members
 reader-rules.test.ts :: r3: an unlisted value is kept as its unknown(n), for that field alone (stub r3-unknown-values) a call status outside the closed set is unknown(n), and the call still fails as an internal error naming it
-reader-rules.test.ts :: r3: an unlisted value is kept as its unknown(n), for that field alone (stub r3-unknown-values) the batch: its outcome, a row outcome, a column source, a transform reason, and the framing container
+reader-rules.test.ts :: r3: an unlisted value is kept as its unknown(n), for that field alone (stub r3-unknown-values) the batch: its outcome, a row outcome, a row verdict, a column source, a transform reason, and the framing container
 reader-rules.test.ts :: r3: an unlisted value is kept as its unknown(n), for that field alone (stub r3-unknown-values) the controls: the clean documents decode with every value listed
 reader-rules.test.ts :: r3: an unlisted value is kept as its unknown(n), for that field alone (stub r3-unknown-values) the filter result: its outcome and a verdict character
-reader-rules.test.ts :: r3: an unlisted value is kept as its unknown(n), for that field alone (stub r3-unknown-values) the row: outcome, a column source, a transform reason and the verdict
+reader-rules.test.ts :: r3: an unlisted value is kept as its unknown(n), for that field alone (stub r3-unknown-values) the row: outcome, a column source and a transform reason
 reader-rules.test.ts :: r3: an unlisted value is kept as its unknown(n), for that field alone (stub r3-unknown-values) the schema description and discovery: a default kind
 reader-rules.test.ts :: r3: build_info capabilities keep values no vocabulary lists (stub r3-unknown-capabilities) keeps every unlisted value beside the listed ones
 reader-rules.test.ts :: r3: every enum the description defines has its unknown(n) member an unlisted value reads as that vocabulary's unknown(n), carrying the raw value, and every listed value is known
@@ -391,21 +395,17 @@ registry-trust.test.ts :: an open over installed entries its trust list does not
 registry-trust.test.ts :: an open over installed entries its trust list does not cover, on the stub prints what the lookup says of a directory it cannot read, once
 registry-trust.test.ts :: an open over installed entries its trust list does not cover, on the stub refuses an entry with a signer it does not trust when it may not fetch, and prints nothing
 registry-trust.test.ts :: an open over installed entries its trust list does not cover, on the stub refuses an entry with no signer when it may not fetch, and prints nothing
-server.test.ts :: the description decoder: server and replicated (no library) a server described by {}: the image zone, settings {}, macros absent (unknown)
+server.test.ts :: the description decoder: server and replicated (no library) a Replicated engine's resolved path, a _b64 name and unknown members (rule r2)
+server.test.ts :: the description decoder: server and replicated (no library) a server described by {}: the image zone, settings {}
 server.test.ts :: the description decoder: server and replicated (no library) absent: the document is the one from before servers existed
-server.test.ts :: the description decoder: server and replicated (no library) macros present but empty is the complete (empty) set, never read as absent
-server.test.ts :: the description decoder: server and replicated (no library) macros, a Replicated engine's resolved path, a _b64 name and unknown members (rule r2)
 server.test.ts :: the description decoder: server and replicated (no library) refusals are each an InternalError naming the document
 server.test.ts :: the description decoder: the top-level filter_declined_settings (no library) [] is present and empty; absent reads as empty too, never a failure
 server.test.ts :: the description decoder: the top-level filter_declined_settings (no library) a schema with no server lists its own layers; the removed server-level list is an unknown member (rule r2)
 server.test.ts :: the description decoder: the top-level filter_declined_settings (no library) entries in the document's own order, a name_b64 entry, an unlisted tier and layer (rule r3) and unknown members (rule r2)
 server.test.ts :: the description decoder: the top-level filter_declined_settings (no library) refusals are each an InternalError naming the document
 server.test.ts :: the profile document, byte for byte (no library) a value that is not a string is the language type error, not a rewritten value
-server.test.ts :: the profile document, byte for byte (no library) absent macros is not empty macros: fails if the two serialize alike
-server.test.ts :: the profile document, byte for byte (no library) absent macros omitted (unknown)
 server.test.ts :: the profile document, byte for byte (no library) absent settings omitted
 server.test.ts :: the profile document, byte for byte (no library) an empty timezone is omitted
-server.test.ts :: the profile document, byte for byte (no library) empty macros sent (the complete set is empty)
 server.test.ts :: the profile document, byte for byte (no library) empty settings sent
 server.test.ts :: the profile document, byte for byte (no library) empty: nothing described
 server.test.ts :: the profile document, byte for byte (no library) every member

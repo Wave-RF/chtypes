@@ -175,6 +175,12 @@ def shape(case: dict, batch_schema, insert_schema) -> None:
     verdicts = [r.get("verdict") for r in batch["rows"]]
     if verdicts and ("rows_passed" in batch) != all(v is not None for v in verdicts):
         bad("row verdicts are present exactly when the batch carries a filter's counts")
+    if "rows_passed" in batch:
+        if any("partition_id" in r or "partition_id_b64" in r for r in batch["rows"] if r.get("verdict") != "t"):
+            bad("a row the filter does not keep carries a partition_id")
+        undecided = any(r["outcome"] == "accepted" and r.get("verdict") == "d" for r in batch["rows"])
+        if batch["outcome"] == "accepted" and undecided and ("partition_count" in batch or "engine_rows" in batch):
+            bad("an accepted batch with an undecided row carries a partition_count or engine_rows")
     if "row_spans" in batch:
         spans = batch["row_spans"]
         if len(spans) != len(batch["rows"]):
@@ -375,11 +381,20 @@ def selftest() -> int:
     # a malformed fixture is a FixtureError, not a verdict
     bs, isch = _schemas()
     base = next(c for c in cases if c["expect"] == "equal")
+    undecided_case = next(c for c in cases if c["id"] == "equal-undecided-row-no-partition-count")
+
+    def undecided(c: dict) -> dict:
+        c.clear()
+        c.update(copy.deepcopy(undecided_case))
+        return c["batch"]
+
     for what, mutate in {
         "an invalid batch document": lambda c: c["batch"].pop("rows"),
         "an invalid insert document": lambda c: c["insert"].update(rows_read=-1),
         "a span outside the export": lambda c: c["batch"]["row_spans"][0].update(len=1),
         "a fact that does not fit": lambda c: c.update(facts={"refused_after_where": True}),
+        "a partition_id on a row that is not kept": lambda c: next(r for r in undecided(c)["rows"] if r["verdict"] != "t").update(partition_id="all"),
+        "a partition_count beside an undecided row": lambda c: undecided(c).update(partition_count=1),
         "an unknown rule": lambda c: c.update(expect={"violates": "nope"}),
     }.items():
         c = copy.deepcopy(base)

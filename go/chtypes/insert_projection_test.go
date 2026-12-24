@@ -320,8 +320,8 @@ func loadProjectionFixture(t *testing.T) []projectionCase {
 
 func TestInsertProjectionFixture(t *testing.T) {
 	cases := loadProjectionFixture(t)
-	if len(cases) != 70 {
-		t.Fatalf("the fixture holds %d cases, want 70", len(cases))
+	if len(cases) != 74 {
+		t.Fatalf("the fixture holds %d cases, want 74", len(cases))
 	}
 	reds := map[string]int{}
 	var equal, exceptions int
@@ -386,13 +386,13 @@ func TestInsertProjectionFixture(t *testing.T) {
 			t.Errorf("no planted red for rule %s", r)
 		}
 	}
-	wantReds := map[string]int{"e_row_rejects": 12, "where_before_later_steps": 2, "where_block_throw": 1, "export_decline_is_call_decline": 4, "shared_members": 4, "counts": 8,
+	wantReds := map[string]int{"e_row_rejects": 12, "where_before_later_steps": 2, "where_block_throw": 1, "export_decline_is_call_decline": 4, "shared_members": 6, "counts": 8,
 		"line_output": 2, "non_t_row": 2, "output_presence": 2, "err_prefix": 1, "err_suffix": 2, "native_output": 1}
 	if !reflect.DeepEqual(reds, wantReds) {
 		t.Errorf("planted reds per rule = %v, want %v", reds, wantReds)
 	}
-	if exceptions != 1 || equal != 28 {
-		t.Errorf("equal=%d exceptions=%d, want 28 and 1", equal, exceptions)
+	if exceptions != 1 || equal != 30 {
+		t.Errorf("equal=%d exceptions=%d, want 30 and 1", equal, exceptions)
 	}
 }
 

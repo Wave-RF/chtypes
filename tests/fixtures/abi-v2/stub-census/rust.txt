@@ -48,6 +48,7 @@ lib decode::tests::a_schema_description_reads_the_default_kind_vocabulary
 lib decode::tests::a_schema_description_reads_the_server_and_replicated_members
 lib decode::tests::a_transform_reads_its_lossy_fact_from_the_vocabulary
 lib decode::tests::a_wrong_json_type_names_the_document_and_the_key
+lib decode::tests::an_absent_count_stays_absent
 lib decode::tests::an_entry_that_is_not_stored_shows_no_value
 lib decode::tests::an_insert_result_reads_rows_undecided_reasons_one_to_one
 lib decode::tests::an_insert_whose_where_threw_is_refused_at_where
@@ -281,7 +282,6 @@ lib schema::tests::the_handles_are_clone_send_sync_and_static
 lib schema::tests::the_zone_given_twice_is_misuse_even_when_the_two_agree
 lib schema::tests::the_zone_option_is_written_verbatim_as_the_settings_key
 lib server::tests::a_server_is_clone_send_sync_and_static
-lib server::tests::absent_macros_are_not_empty_macros
 lib server::tests::the_profile_document_for_every_omit_and_empty_case
 lib setup::tests::defaults_compare_as_a_set_and_a_duplicate_key_is_misuse
 lib setup::tests::the_same_setup_twice_is_a_no_op_and_a_different_one_names_both
