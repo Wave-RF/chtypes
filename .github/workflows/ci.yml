@@ -590,6 +590,28 @@ jobs:
           cat "$RUNNER_TEMP/default-trust.log"
           [ "$rc" -eq 0 ] || { echo "::error::pytest exited $rc on test_the_default_trust_is_the_pinned_keys"; exit 1; }
           grep -qF -- 'test_the_default_trust_is_the_pinned_keys PASSED' "$RUNNER_TEMP/default-trust.log" || { echo "::error::test_the_default_trust_is_the_pinned_keys did not pass by name"; exit 1; }
+      # The lock holds one version of cryptography; a user may have any from the
+      # minimum up. The minimum is read from pyproject.toml and the newest from
+      # the package index, so neither goes stale here. The tests print and check
+      # the version they loaded (CHTYPES_EXPECT_CRYPTOGRAPHY).
+      - name: the composite signature at the oldest supported and the newest cryptography
+        env:
+          CHTYPES_REQUIRE_FIXTURES: "1"
+        run: |
+          floor="$(python3 -c 'import re; print(*re.findall(r"\"cryptography>=([0-9.]+)\"", open("python/pyproject.toml").read()))')"
+          newest="$(curl -fsS --retry 5 --retry-all-errors https://pypi.org/pypi/cryptography/json | python3 -c 'import json, sys; print(json.load(sys.stdin)["info"]["version"])')"
+          leg() {
+            echo "== cryptography $2 on Python $1"
+            [[ "$2" =~ ^[0-9]+(\.[0-9]+)+$ ]] || { echo "::error::no cryptography version for the Python $1 leg: '$2'"; return 1; }
+            rc=0
+            (cd python && CHTYPES_EXPECT_CRYPTOGRAPHY="$2" uv run --isolated --no-project --refresh-package cryptography --python "$1" \
+              --with pytest --with-editable . --with "cryptography==$2" pytest -s -v tests/ocifetch/test_composite.py) > "$RUNNER_TEMP/composite.log" 2>&1 || rc=$?
+            cat "$RUNNER_TEMP/composite.log"
+            [ "$rc" -eq 0 ] || { echo "::error::the composite tests exited $rc at cryptography $2"; return 1; }
+            grep -qF -- "loaded cryptography $2," "$RUNNER_TEMP/composite.log" || { echo "::error::the tests did not load cryptography $2"; return 1; }
+          }
+          leg 3.11 "$floor"
+          leg 3.14 "$newest"
       - name: CLI parity — this binding's chtypes command line matches the shared expectation
         run: scripts/check-cli-parity.sh python
 
