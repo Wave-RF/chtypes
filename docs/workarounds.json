@@ -1239,6 +1239,27 @@
       "same": []
     },
     {
+      "id": "drawn-value-under-input",
+      "place": "drawn-value",
+      "kind": "insert",
+      "quotes": [
+        "that `WHERE` reads the type's default"
+      ],
+      "table": "CREATE TABLE t (id UInt32, ts DateTime DEFAULT now()) ENGINE = MergeTree ORDER BY id",
+      "input": "id UInt32, ts DateTime",
+      "rows": [
+        "{\"id\":1}"
+      ],
+      "filter": "ts > '2000-01-01 00:00:00'",
+      "expect": {
+        "server": "f",
+        "server_insert": "passed 0",
+        "library_rows": "d",
+        "library_insert": "passed 1"
+      },
+      "same": []
+    },
+    {
       "id": "nested-sizes-batch",
       "place": "nested-sizes",
       "kind": "stored",
