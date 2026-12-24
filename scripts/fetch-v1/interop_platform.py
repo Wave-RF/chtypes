@@ -19,8 +19,9 @@ PLATFORMS` and holds no copy. When macOS builds come back, adding darwin-arm64
 to that list is all it takes for the macOS rows to run again. Two neighbors
 look like this list and aren't: `platforms` in spec/fetch-v1/constants.json is
 every platform a fetch recognizes, which older builds keep needing, and
-docs/support-v2.md tells users what release 2.0.0 ships, not what the dev
-channel holds.
+docs/support-v2.md tells users what release 2.0.0 ships and, outside
+production, adds a sentence that macOS has no 2.0 development build, which
+scripts/support-v2/gen.py writes without reading this list.
 
 THE RULE. The list alone decides nothing. The registry has to agree:
 
