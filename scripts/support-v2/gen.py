@@ -1279,20 +1279,22 @@ FIXTURES = ROOT / "tests" / "fixtures" / "fetch-v1"
 TREE = "resolve-build"
 USER_AGENT = "chtypes-python/selftest"
 
-# The artifact producer's own dry-run document, byte for byte. These bytes are the
-# fixture's identity: a hand edit of the file fails the selftest. Its facts are
-# public (upstream's SECURITY.md history). The registry below does not serve these
+# The artifact producer's dry-run document of 2026-11-06, with 26.9 retired since, on
+# the date and at the commit where upstream's SECURITY.md dropped it. These bytes are the
+# fixture's identity: an edit of the file that leaves the pin below fails the selftest.
+# Its facts are public (that file's history). The registry below does not serve these
 # bytes: a publication's layer is the document's canonical form, RFC 8785 through
 # scripts/abi-v1/jcs.py, signed over the parsed value.
 CHANNEL_FIXTURE = ROOT / "tests" / "fixtures" / "support-v2" / "channel-statement.json"
-CHANNEL_FIXTURE_SHA256 = "b15339ce332f49c38e0594bebf56dd008ff1a1b723a1371df1f7fde6e7f0c06d"
+CHANNEL_FIXTURE_SHA256 = "127fcb2bd651bdf20c26abcc9f3aaa83ca46386589a3e8ff05ec27c6593f35c3"
 
 # The lines a fixture tree's tag listing names, today's shape on the real channel:
-# the document's four supported lines with builds, its retired line with none, and
-# one line the document does not name, with a build on some platforms.
+# the document's three supported lines with builds, its retired lines (26.9 with
+# builds, 26.7 with none), and one line the document does not name, with a build on
+# some platforms.
 TREE_LINES = ("26.3", "26.6", "26.7", "26.8", "26.9", "26.10")
 ADDED_LINES = {"26.3": "26.3.60.2", "26.9": "26.9.25.15", "26.10": "26.10.2.103"}
-NEWEST = "20261106T120000Z"
+NEWEST = "20261224T090000Z"
 OLDER = "20261101T000000Z"
 LISTING_ROUTE = "/v2/chtypes/v1/channel/tags/list"
 
@@ -1959,11 +1961,11 @@ def _selftest() -> int:
         "a predicate's repository is the base's repository path",
     )
 
-    # The fixture: the producer's own bytes, and a changed byte fails.
+    # The fixture: the pinned bytes, and a changed byte fails.
     fixture_bytes = CHANNEL_FIXTURE.read_bytes()
     check(
         hashlib.sha256(fixture_bytes).hexdigest() == CHANNEL_FIXTURE_SHA256,
-        "the channel fixture is the producer's dry-run document, byte for byte",
+        "the channel fixture is the pinned document, byte for byte",
     )
     check(
         hashlib.sha256(fixture_bytes + b" ").hexdigest() != CHANNEL_FIXTURE_SHA256,
@@ -2318,7 +2320,7 @@ def _selftest() -> int:
     full_case("lines-listing-another-name", change=lambda t: t.set_tags(list(TREE_LINES), name="someone/else"))
     full_case("lines-listing-integer-5001-digits", routes=listing_route({"status": 200, "body": lines_body[:-1] + ', "x": 1' + "0" * 5000 + "}"}))
     full_case("supported-no-build", doc=calls_26_7_supported)
-    full_case("supported-not-listed", doc=copy.deepcopy(fixture), tags=tuple(n for n in TREE_LINES if n != "26.9"))
+    full_case("supported-not-listed", doc=copy.deepcopy(fixture), tags=tuple(n for n in TREE_LINES if n != "26.10"))
     full_case("supported-one-platform-bad", doc=copy.deepcopy(fixture), change=tamper_26_8)
     full_case("retired-with-build", doc=retired_26_8)
     full_case("retired-with-bad-statement", doc=retired_26_8, change=tamper_26_8)
@@ -2571,12 +2573,14 @@ def _selftest() -> int:
     # The classification.
     r = results["published"]
     check(r.status == EXIT_OK and r.rc == EXIT_OK, "published, every supported line built: exit 0")
-    check(r.document is not None and r.document.supported == ["26.3", "26.8", "26.9", "26.10"],
+    check(r.document is not None and r.document.supported == ["26.3", "26.8", "26.10"],
           "the supported lines are the document's, in numeric order")  # fmt: skip
-    check("support-v2: supported with a verified build: 26.3, 26.8, 26.9, 26.10" in r.said,
+    check("support-v2: supported with a verified build: 26.3, 26.8, 26.10" in r.said,
           "each supported line was judged, and is named")  # fmt: skip
     check("26.7: retired since 2026-10-24: its published builds stay served, and they are unsupported" in r.said,
           "retired, no build: named as served and unsupported, and not exit 3")  # fmt: skip
+    check("26.9: retired since 2026-12-19: its published builds stay served, and they are unsupported" in r.said,
+          "retired, with builds: the same, and its builds don't make it supported")  # fmt: skip
     unknown = [ln for ln in r.said.splitlines() if ln.startswith("support-v2: 26.6:")]
     check(unknown and "support unknown" in unknown[0] and "unsupported" not in unknown[0],
           "a line the document does not name: support unknown, never unsupported")  # fmt: skip
@@ -2599,13 +2603,27 @@ def _selftest() -> int:
         )
 
     exit_3("supported-no-build", "supported with no build", "26.7: supported, and no platform of the line verified")
-    exit_3("supported-not-listed", "supported, not on the listing at all", "26.9: supported, and no platform of the line verified")
+    exit_3("supported-not-listed", "supported, not on the listing at all", "26.10: supported, and no platform of the line verified")
     exit_3("supported-one-platform-bad", "supported, one platform's statement bad", "26.8 linux-amd64: omitted")
     exit_3("unknown-no-build-published", "unknown with no build, once published", "26.7: support unknown, and no platform of the line verified", "the producer's document must list every line the channel publishes")
     exit_3("unknown-all-bad-unpublished", "a statement that does not verify is not excused before publication", "26.9 linux-amd64: omitted", "26.9: support unknown, and a read failed")
     exit_3("unknown-read-fails-unpublished", "a read that fails is not no build", "26.7: omitted, the line could not be resolved", "26.7: support unknown, and a read failed")
     exit_3("unknown-read-fails-published", "a read that fails, once published", "26.7: omitted, the line could not be resolved")
-    check("unsupported" not in results["unknown-no-build-published"].said, "unknown with no build, once published: not called unsupported")
+
+    # "unsupported" may stand on the retired 26.9's own line and on no other: not on
+    # an unnamed line's own, and not on one that sums lines up.
+    def wrongly_unsupported(said: str) -> list[str]:
+        return [ln for ln in said.splitlines() if "unsupported" in ln and not ln.startswith("support-v2: 26.9:")]
+
+    said = results["unknown-no-build-published"].said
+    check(not wrongly_unsupported(said), "unknown with no build, once published: not called unsupported")
+    check("support-v2: 26.9: retired since" in said, "unknown with no build, once published: 26.9's own line is there to leave out")
+    for what, line in (
+        ("on a summary line", "support-v2: unsupported: 26.6, 26.7"),
+        ("on 26.7's own line", "support-v2: 26.7: support unknown, unsupported"),
+        ("on another unnamed line's own", "support-v2: 26.6: unsupported"),
+    ):
+        check(wrongly_unsupported(f"{said}\n{line}") == [line], f"an unnamed line called unsupported {what}: caught")
 
     for name in ("retired-with-build", "retired-with-bad-statement"):
         r = results[name]
@@ -2724,7 +2742,7 @@ def _selftest() -> int:
         path.write_text(content if isinstance(content, str) else json.dumps(content), encoding="utf-8")
         return path
 
-    agreed = lines_file("agreed", {"source": NEWEST, "lines": ["26.3", "26.8", "26.9", "26.10"]})
+    agreed = lines_file("agreed", {"source": NEWEST, "lines": ["26.3", "26.8", "26.10"]})
     check(concluded("check", out_page, agreed, published)[0] == EXIT_OK, "--check: page and lines.json agree (0)")
     rc, said = concluded("check", tmp / "absent.md", agreed, published)
     check(rc == EXIT_DIFF and "absent.md differs" in said, "--check: no page differs (1), named")
@@ -2745,15 +2763,15 @@ def _selftest() -> int:
         check(check_page(translated_page, at_marker, said_page.append) == EXIT_DIFF, f"--check-page: a page with {name} line ends differs (1)")
 
     for name, content, what in (
-        ("kept", {"source": NEWEST, "lines": ["26.3", "26.7", "26.8", "26.9", "26.10"]}, "still lists the retired line"),
-        ("dropped", {"source": NEWEST, "lines": ["26.3", "26.8", "26.9"]}, "misses a supported line"),
-        ("order", {"source": NEWEST, "lines": ["26.10", "26.3", "26.8", "26.9"]}, "out of order"),
+        ("kept", {"source": NEWEST, "lines": ["26.3", "26.8", "26.9", "26.10"]}, "still lists a retired line"),
+        ("dropped", {"source": NEWEST, "lines": ["26.3", "26.8"]}, "misses a supported line"),
+        ("order", {"source": NEWEST, "lines": ["26.10", "26.3", "26.8"]}, "out of order"),
         ("empty", {"source": NEWEST, "lines": []}, "empty"),
         ("nomember", {"source": NEWEST, "schema": "x"}, "no lines member"),
         ("garbage", "not json", "not JSON"),
-        ("repeated", '{"source": "' + NEWEST + '", "lines": [], "lines": ["26.3", "26.8", "26.9", "26.10"]}', "a repeated member, the last one right"),
-        ("fixture", {"source": lines_rules.FIXTURE_SOURCE, "lines": ["26.3", "26.8", "26.9", "26.10"]}, "still names the fixture, so the latch is not set"),
-        ("noform", {"source": "a note", "lines": ["26.3", "26.8", "26.9", "26.10"]}, "a source of no form"),
+        ("repeated", '{"source": "' + NEWEST + '", "lines": [], "lines": ["26.3", "26.8", "26.10"]}', "a repeated member, the last one right"),
+        ("fixture", {"source": lines_rules.FIXTURE_SOURCE, "lines": ["26.3", "26.8", "26.10"]}, "still names the fixture, so the latch is not set"),
+        ("noform", {"source": "a note", "lines": ["26.3", "26.8", "26.10"]}, "a source of no form"),
     ):
         path = lines_file(name, content)
         rc, said = concluded("check", out_page, path, published)
@@ -2766,7 +2784,7 @@ def _selftest() -> int:
     check(rc == EXIT_OK and "NOT JUDGED" in said, "--check, unpublished, lines.json the fixture's: fine (0), and the verdict says the live comparison was not judged")
     # While nothing is published lines.json is the fixture's, whatever its source says.
     for name, source in (("fixture", lines_rules.FIXTURE_SOURCE), ("reworded", "a note"), ("tag", NEWEST), ("none", None)):
-        path = lines_file(f"dropped-{name}", {"source": source, "lines": ["26.3", "26.8", "26.9"]})
+        path = lines_file(f"dropped-{name}", {"source": source, "lines": ["26.3", "26.8"]})
         rc, said = concluded("check", out_page, path, unpublished)
         check(rc == EXIT_DIFF and "dry-run fixture" in said, f"--check, unpublished, a line dropped with source {name}: differs (1), named")
         check(_fixture_problem(path) != "", f"the fixture guard: a line dropped with source {name}")
