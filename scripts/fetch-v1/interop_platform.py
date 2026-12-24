@@ -50,8 +50,8 @@ WHAT CAN'T BE READ IS NEVER "NONE". Each request is tried four times, as the
 job's other reads are. "No build" is one answer only: a 404 whose body is the
 registry's own MANIFEST_UNKNOWN. Everything else is red: a timeout, a 5xx, a
 401, a 404 from something that isn't the registry, a body that isn't JSON, an
-index without readable platforms, a listing that is empty, that names another
-repository or that says there is a next page.
+index without readable platforms, a listing that names fewer than two lines,
+that is for another repository or that says there is a next page.
 
 THE CACHE. The dev registry lets its listing and its indexes be cached for 60
 seconds, production for 300; it marks a 404 `no-store` (measured on
@@ -230,6 +230,8 @@ class Reader:
         lines = _own_fp_lines().sort_lines(tags)
         if not lines:
             raise Unreadable(f"{what} names no line at all, which says nothing about any platform")
+        if len(lines) < NEED:
+            raise Unreadable(f"{what} names only {lines[0]}, and the channel has at least {NEED} lines, so it can't be the whole listing")
         return lines
 
     def offers(self, line: str) -> dict[str, str] | None:
@@ -461,6 +463,7 @@ def _selftest() -> int:
         bad("the listing answers 404", "tags/list", unknown("NAME_UNKNOWN"), needle="HTTP 404")
         bad("a listing without tags", "tags/list", reply({"name": "chtypes/v2-dev", "tags": None}), needle="can't be read")
         bad("an empty listing", "tags/list", reply({"name": "chtypes/v2-dev", "tags": []}), needle="names no line at all")
+        bad("a listing with one line", "tags/list", reply({"name": "chtypes/v2-dev", "tags": ["26.10", "26.10.2"]}), needle="names only 26.10")
         bad("a listing of another repository", "tags/list", reply({**listing, "name": "chtypes/v1"}), needle="'chtypes/v1'")
         bad("a listing with a next page", "tags/list", reply(listing, Link='</v2/chtypes/v2-dev/tags/list?last=26.8>; rel="next"'), needle="next page")
         # A registry that isn't there at all: the port was free a moment ago.
