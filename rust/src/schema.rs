@@ -196,7 +196,7 @@ macro_rules! cancel_field_doc {
 /// What `row` and `parse_block` take.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RowOptions {
-    /// The call's settings. Values are strings.
+    /// The call's settings. A value is any bytes, sent exactly as given.
     pub settings: Vec<(String, RawText)>,
     /// The `session_timezone` key, written into the settings verbatim: the
     /// zone the body is parsed in.
@@ -239,7 +239,7 @@ insert_options_document!(RowOptions);
 /// What `rows` takes.
 #[derive(Debug, Clone, Default)]
 pub struct RowsOptions {
-    /// The call's settings. Values are strings.
+    /// The call's settings. A value is any bytes, sent exactly as given.
     pub settings: Vec<(String, RawText)>,
     /// The `session_timezone` key, written into the settings verbatim.
     pub session_timezone: Option<String>,
@@ -308,7 +308,7 @@ pub struct FilterOptions {
 /// insert options, ABI v2).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EvalOptions {
-    /// The body's parse settings. Values are strings.
+    /// The body's parse settings. A value is any bytes, sent exactly as given.
     pub settings: Vec<(String, RawText)>,
     /// The `session_timezone` key: the zone the body is parsed in.
     pub session_timezone: Option<String>,
