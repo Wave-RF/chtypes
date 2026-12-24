@@ -200,6 +200,7 @@ github.com/wave-rf/chtypes/go/v2/chtypes TestStubTakeIntoMatchesTake
 github.com/wave-rf/chtypes/go/v2/chtypes TestStubUnverifiedNeedsBothOptIns
 github.com/wave-rf/chtypes/go/v2/chtypes TestStubValueFlags
 github.com/wave-rf/chtypes/go/v2/chtypes TestStubZeroLiveHandles
+github.com/wave-rf/chtypes/go/v2/chtypes TestUnknownDeclineIDsReachTheCaller
 github.com/wave-rf/chtypes/go/v2/chtypes TestUnknownOutcomesAreKeptAndFailClosed
 github.com/wave-rf/chtypes/go/v2/chtypes TestUnknownStatusIsInternalNamingItsValue
 github.com/wave-rf/chtypes/go/v2/chtypes TestValidNonASCIIInputIsUnchanged
@@ -439,6 +440,7 @@ github.com/wave-rf/chtypes/go/v2/internal/abi2 TestConformance/loader.r2-unknown
 github.com/wave-rf/chtypes/go/v2/internal/abi2 TestConformance/loader.r3-unknown-capabilities
 github.com/wave-rf/chtypes/go/v2/internal/abi2 TestConformance/loader.r3-unknown-values
 github.com/wave-rf/chtypes/go/v2/internal/abi2 TestConformance/loader.unbound
+github.com/wave-rf/chtypes/go/v2/internal/abi2 TestConformance/loader.unknown-decline-ids
 github.com/wave-rf/chtypes/go/v2/internal/abi2 TestConformance/loader.value-flags
 github.com/wave-rf/chtypes/go/v2/internal/abi2 TestConformance/one_create.second_statement_refused
 github.com/wave-rf/chtypes/go/v2/internal/abi2 TestConformance/one_create.trailing_semicolon_accepted

@@ -275,6 +275,7 @@ tests.abi2.test_loader::test_case[loader.r2-unknown-members]
 tests.abi2.test_loader::test_case[loader.r3-unknown-capabilities]
 tests.abi2.test_loader::test_case[loader.r3-unknown-values]
 tests.abi2.test_loader::test_case[loader.unbound]
+tests.abi2.test_loader::test_case[loader.unknown-decline-ids]
 tests.abi2.test_loader::test_case[loader.value-flags]
 tests.abi2.test_loader::test_open_unverified_needs_both_the_flag_and_the_env_var
 tests.abi2.test_loader::test_open_unverified_skips_step1_with_no_predicate
@@ -406,6 +407,7 @@ tests.abi2.test_reader_rules::test_r3_every_planted_value_is_checked
 tests.abi2.test_reader_rules::test_r3_unknown_capabilities_are_kept
 tests.abi2.test_reader_rules::test_r3_unknown_status_is_internal_naming_it
 tests.abi2.test_reader_rules::test_r3_unknown_values_are_kept
+tests.abi2.test_reader_rules::test_unknown_decline_ids_reach_the_caller
 tests.abi2.test_registry_fetch::test_fetch_errors_are_the_fetch_codes
 tests.abi2.test_registry_fetch::test_fetch_installs_without_opening
 tests.abi2.test_registry_fetch::test_fetch_shares_one_fetch_with_an_open
