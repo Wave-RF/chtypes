@@ -80,17 +80,16 @@ The producer's differential gate counts these cells under their own heading and 
 
 ## Provenance and changes
 
-The lists were produced by the artifact producer at its commit `a448fae69e2cd79c1b359eb430e8d0b45303a4c9`, generator `chtypes where-settings generator`. `documented-pathological.tsv` is the producer's file at its commit `9edf2d6222516e5be34fa2147e07e3726a98a186` without its rows on a line `lines.json` does not name. `lines.json` is from the producer's dry-run channel document until the first publication, and the channel's signed document after it. `check-where-settings.py --check` prints the entry and row counts as they are.
+The lists were produced by the artifact producer at its commit `a448fae69e2cd79c1b359eb430e8d0b45303a4c9`, generator `chtypes where-settings generator`. `documented-pathological.tsv` is the producer's file at its commit `9edf2d6222516e5be34fa2147e07e3726a98a186` without its rows on a line `lines.json` does not name. `lines.json` is from the dry-run channel document (`tests/fixtures/support-v2/channel-statement.json`) until the first publication, and the channel's signed document after it. `check-where-settings.py --check` prints the entry and row counts as they are.
 
 The sha256 of each data file (the lists, the union, the TSV and `lines.json`), computed by `scripts/abi-v2/check-where-settings.py --print-table` and checked by `--check`:
 
 - `26.3.json`: `8f2af776b27dc0c6b3b3b2226fc76e7615805c7a1de07c9b3bcd01473b940c6d`
 - `26.8.json`: `458cd177a80457e1332f6ae771ed2874a073816c0f0467d79d99f3a305ad0ce1`
-- `26.9.json`: `ef538a3655cfa8190766008bf56d4f50b16b74280638b3124cddd6c70b15f8de`
 - `26.10.json`: `81fafa54ff63ae3faf7571cb4a91d269078dd66b4338f42553f8f7ff835e7e2d`
-- `union.json`: `c97450f8688ad92425537815885bd70ab7d1b8316533911766bd445db4b62b7d`
-- `documented-pathological.tsv`: `be603f3553f39895369b8a3dd096f668004e3c3dc7a402b5b6e1c82d3a4f854b`
-- `lines.json`: `02057b2d339015f98489d0220d83b08e22bc201452228570448611c289ec03f7`
+- `union.json`: `361d99c5e7fc6e539aa27e9b20d0350c5c92488bf51a5ee1e8fbc6b2f368ba8a`
+- `documented-pathological.tsv`: `a32201c56599f3758086ee85e72d0a95ce5d742381ed9de1878d32720061a195`
+- `lines.json`: `2c694ade7985b469c82db1240ea24513fe667171b58d5170fc167d7cb9008033`
 
 The producer regenerates the lists per pinned tag. A pin that adds or drops a name, or a line added or retired, is a new run of `regen-where-settings.py`, which updates this table in the same change.
 
