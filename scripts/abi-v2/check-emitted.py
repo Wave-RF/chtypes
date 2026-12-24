@@ -4,7 +4,7 @@ r"""check-emitted.py: the ABI v2 description names only what the library writes 
 abi.json describes documents the library writes and options it takes. A member
 nobody writes reads, to a caller, as "it did not happen", so this check compares
 the whole description with a list of what the library really writes and honors,
-read from the library itself (spec/abi-v2/emitted/emitted.json, which names the
+read from the library itself (emitted.json in spec/abi-v2/emitted/, which names the
 library commit it was read from).
 
     check-emitted.py --check         compare the description with the list
@@ -23,7 +23,9 @@ An item is one of:
 emitted.json holds `library_commit`, `written` (the items of documents, and the
 vocabulary values the library puts in one) and `honored` (the options, and the
 vocabulary values, the library accepts and acts on; one it declines is not
-honored). exceptions.json holds the items that are described and not in that
+honored), and `presence`, what the library did in each case of presence.json: a
+member a document carries only sometimes, the case, and `present`, `absent` or
+the one number it must be. exceptions.json holds the items that are described and not in that
 list, each with a `state`, an `owner` and a public `issue`:
   planned     the library's change is being made
   undecided   whether the item stays is being decided
@@ -35,7 +37,9 @@ on stderr naming its exit status.
 Rules (each has a planted case in --selftest, which asserts the rule's name and a
 non-zero exit status):
   data         a file that is missing, is not JSON, or is not the shape above
-  unwritten    a described item that is not in the list and has no exception
+  unwritten    a described item that is not in the list and has no exception;
+               an option value every build declines is one, listed as written or not
+  presence     a case the library answered otherwise, or did not answer
   undescribed  an item in the list that the description does not name
   stale        an exception for an item the description does not name, or that
                the library already writes or honors
@@ -59,8 +63,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 ABI = "spec/abi-v2/abi.json"
-EMITTED = "spec/abi-v2/emitted/emitted.json"
-EXCEPTIONS = "spec/abi-v2/emitted/exceptions.json"
+LISTS = "spec/abi-v2/emitted"
+EMITTED = f"{LISTS}/emitted.json"
+EXCEPTIONS = f"{LISTS}/exceptions.json"
+PRESENCE = f"{LISTS}/presence.json"
 STATES = ("planned", "undecided", "input-only")
 COMMIT = re.compile(r"^[0-9a-f]{40}$")
 # Built from parts so this file does not itself spell a private name (lint-public).
@@ -153,8 +159,12 @@ def problems(root: Path) -> list[str]:
         exceptions = load(root, EXCEPTIONS)
         written = read_list(emitted, EMITTED, "written")
         honored = read_list(emitted, EMITTED, "honored")
-        if set(emitted) != {"library_commit", "written", "honored"} or not COMMIT.match(str(emitted["library_commit"])):
-            raise Bad(f"{EMITTED}: not exactly `library_commit` (40 hex digits), `written` and `honored`")
+        cases = load(root, PRESENCE)
+        if set(emitted) != {"library_commit", "written", "honored", "presence"} or not COMMIT.match(str(emitted["library_commit"])):
+            raise Bad(f"{EMITTED}: not exactly `library_commit` (40 hex digits), `written`, `honored` and `presence`")
+        for rel, got in ((PRESENCE, cases), (EMITTED, emitted["presence"])):
+            if not isinstance(got, dict) or not got or not all(v in ("present", "absent") or type(v) is int for v in got.values()):
+                raise Bad(f"{rel}: a case is not `present`, `absent` or a number")
         if not isinstance(exceptions, dict):
             raise Bad(f"{EXCEPTIONS}: not an object")
         for item, x in exceptions.items():
@@ -177,7 +187,8 @@ def problems(root: Path) -> list[str]:
         if i not in written and (i.partition("=")[0] in carried or i not in honored):
             missing.add(i)
     for i in sorted(missing - set(exceptions)):
-        out.append(f"unwritten: {i}: described, and the library neither writes nor honors it; remove it, or list it in {EXCEPTIONS}")
+        why = "no build honors it" if i in items["option"] else "the library neither writes nor honors it"
+        out.append(f"unwritten: {i}: described, and {why}; remove it, or list it in {EXCEPTIONS}")
     for i in sorted((written | honored) - every):
         out.append(f"undescribed: {i}: the library writes or honors it, and {ABI} does not name it")
     for i, x in sorted(exceptions.items()):
@@ -191,7 +202,13 @@ def problems(root: Path) -> list[str]:
                 out.append(f"input-only: {i}: no option takes that value and has it honored")
         elif abi.get("stability") != "unstable":
             out.append(f"locked: {i}: still {x['state']} ({x['owner']}, issue {x['issue']}), and the description is {abi.get('stability')}")
-    for rel in (EMITTED, EXCEPTIONS):
+    seen = emitted["presence"]
+    for c in sorted(set(cases) | set(seen)):
+        if c.partition(": ")[0] not in items["document"]:
+            out.append(f"presence: {c}: names no described member")
+        elif cases.get(c) != seen.get(c):
+            out.append(f"presence: {c}: want {cases.get(c, 'no such case')}, the library gave {seen.get(c, 'no answer')}")
+    for rel in (EMITTED, EXCEPTIONS, PRESENCE):
         for n, line in enumerate((root / rel).read_text(encoding="utf-8").splitlines(), 1):
             if PRIVATE.search(line):
                 out.append(f"private: {rel}:{n}: names the artifact producer's private half")
@@ -245,7 +262,9 @@ def selftest() -> int:
         "library_commit": "0" * 40,
         "written": ["batch.rows", "batch.rows[].name", "batch.rows[].why", "batch.kind", "batch.kind=array", "batch.posture", "build_info.abi", "reason=wrap", "posture=load", "status=0"],
         "honored": ["opts.posture", "opts.posture=create", "opts.posture=load"],
+        "presence": {"batch.kind: a case": "present", "batch.kind: another": 0},
     }
+    presence = dict(good["presence"])
     exc = {
         "posture=create": {"state": "input-only", "owner": "library", "issue": 1},
         "reason=later": {"state": "planned", "owner": "library", "issue": 1},
@@ -262,6 +281,11 @@ def selftest() -> int:
 
     def option(a, g, x):
         a["inputs"]["opts"]["schema"]["properties"]["basis"] = {"enum": ["input"]}
+
+    def declined_value(a, g, x):
+        # The library reads the value and declines it: listed as written, not honored.
+        a["inputs"]["opts"]["schema"]["properties"]["posture"]["enum"].append("raw")
+        g["written"].append("opts.posture=raw")
 
     def honored_member(a, g, x):
         g["written"].remove("batch.kind")
@@ -285,6 +309,12 @@ def selftest() -> int:
         ("a value nobody writes", value, "unwritten: reason=never"),
         ("an option nobody honors", option, "unwritten: opts.basis"),
         ("an option's value nobody honors", option, "unwritten: opts.basis=input"),
+        ("an option value every build declines", declined_value, "unwritten: opts.posture=raw: described, and no build honors it"),
+        ("a member present where it must be absent", lambda a, g, x: g["presence"].update({"batch.kind: a case": "absent"}), "presence: batch.kind: a case"),
+        ("a count that is not the one number", lambda a, g, x: g["presence"].update({"batch.kind: another": "present"}), "presence: batch.kind: another"),
+        ("a case the library did not answer", lambda a, g, x: g["presence"].pop("batch.kind: another"), "presence: batch.kind: another"),
+        ("an answer to no case", lambda a, g, x: g["presence"].update({"batch.kind: more": 0}), "presence: batch.kind: more"),
+        ("no answers", lambda a, g, x: g.pop("presence"), "data: "),
         ("a member's own value nobody writes", drop("written", "batch.kind=array"), "unwritten: batch.kind=array"),
         ("a member listed only as honored", honored_member, "unwritten: batch.kind"),
         ("a carried value only an option honors", lambda a, g, x: x.pop("posture=create"), "unwritten: posture=create"),
@@ -308,7 +338,7 @@ def selftest() -> int:
             plant(a, g, x)
         with tempfile.TemporaryDirectory() as t:
             root = Path(t)
-            for rel, v in ((ABI, a), (EMITTED, g), (EXCEPTIONS, x)):
+            for rel, v in ((ABI, a), (EMITTED, g), (EXCEPTIONS, x), (PRESENCE, presence)):
                 (root / rel).parent.mkdir(parents=True, exist_ok=True)
                 (root / rel).write_text(json.dumps(v, indent=2), encoding="utf-8")
             if plant == "missing":
@@ -329,6 +359,10 @@ def selftest() -> int:
         if i not in real[kind]:
             bad += 1
             print(f"  FAIL the real description names no {i}")
+    for c in load(ROOT, PRESENCE):
+        if c.partition(": ")[0] not in real["document"]:
+            bad += 1
+            print(f"  FAIL {PRESENCE}: {c}: names no described member")
     print(f"check-emitted: selftest: {'FAIL' if bad else f'ok, {len(cases)} planted cases'}")
     return 1 if bad else 0
 
