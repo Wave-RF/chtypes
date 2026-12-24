@@ -170,6 +170,14 @@ jobs:
           cat "$RUNNER_TEMP/tm-selftest.log"
           v="$(grep '^VERDICT: ' "$RUNNER_TEMP/tm-selftest.log" | tail -n 1 || true)"
           [ "$rc" -eq 0 ] && [ "$v" = "VERDICT: PASS" ] || { echo "::error::check-test-material --selftest exited $rc with '$v'"; exit 1; }
+      # The parity gates and the verdict jobs require the result of each job they
+      # judge. A gate that lost its `if: always()` is skipped when a leg fails,
+      # and the verdict workflows do not run on a pull request, so the wiring of
+      # all of them is read here, whatever those jobs did.
+      - name: selftest — a gate refuses every job result but success, and each way of unwiring it
+        run: uv run scripts/verdict-job-result.py --selftest
+      - name: every parity gate and verdict job hands in the result of each job it judges
+        run: uv run scripts/verdict-job-result.py --check-wiring
       # .github/workflows/policy-merge.yml enqueues a pull request to merge
       # itself once every condition holds, and scripts/policy-merge-check.py
       # is its whole decision (chtypes#280 generalized this from the old
@@ -1053,6 +1061,10 @@ jobs:
           echo "$RUNNER_TEMP/shellcheck-$v" >> "$GITHUB_PATH"
       - name: actionlint (workflows) + shellcheck (every tracked *.sh)
         run: scripts/lint-actions.sh
+      # `checks` needs `packages`, so it can be skipped; this job needs none.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: checks runs whatever packages did, and every gate hands in the result of each job it judges
+        run: uv run scripts/verdict-job-result.py --check-wiring
 
   misspell:
     name: "misspell — American spelling, whole tree (scripts/lint-spelling.sh)"

@@ -702,9 +702,11 @@ jobs:
       # The legs expected are the matrix's, read from this file, and must equal
       # the enrollment files' legs. A report says what its rows were; the job
       # result says whether the whole of every leg passed, the stub census
-      # included. A matrix job has one result for all its legs, `success` only
-      # when each leg succeeded; a continue-on-error in that job would break
-      # that, so the gate refuses one.
+      # included. The gate relies on the matrix job's one result being `success`
+      # only when each leg succeeded, and requires each leg's own report beside
+      # it. A continue-on-error in that job would break what it relies on, so
+      # the gate refuses one. A matrix job whose legs all pass hands in
+      # `success`; what one with a failed leg hands in is assumed to differ.
       - name: every leg of the matrix has a passing report, for the same cases of its binding's own major, and the job succeeded
         run: |
           for b in go python ts rust; do
