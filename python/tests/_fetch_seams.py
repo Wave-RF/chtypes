@@ -22,11 +22,12 @@ import re
 import threading
 from collections.abc import Callable
 from dataclasses import replace
+from pathlib import Path
 
 from _fixture_keys import TEST_KEYS
 from chtypes._ocifetch import _channel, _revocation
 from chtypes._ocifetch import _constants as C
-from chtypes._ocifetch._dsse import TrustedKey, _hex_to_bytes
+from chtypes._ocifetch._dsse import TrustedKey, _hex_to_bytes, trusted_keys_from_hex
 
 # The v1 contract the fetch-v1 conformance cases specify, from the generated
 # constants. Only `use_fetch_v1_for_tests` selects it.
@@ -133,9 +134,17 @@ def restore_warnings_for_tests(old: set[str]) -> None:
         _channel._warned = old
 
 
+def corpus_trusted_keys(fixtures_root: Path) -> tuple[TrustedKey, ...]:
+    """A conformance corpus's own test key, from its `test-key/public.hex`: the
+    key its bundles are signed with, whatever the corpus. Trusted ONLY when a
+    case opts in (`request.trust == "test"`)."""
+    path = fixtures_root / "test-key" / "public.hex"
+    return trusted_keys_from_hex([path.read_text(encoding="ascii")], str(path))
+
+
 def fixture_trusted_keys() -> tuple[TrustedKey, ...]:
-    """The fixture test key(s) — trusted ONLY when a conformance case opts in
-    (`request.trust == "test"`); never part of the default trust list."""
+    """The generated table's test key(s), for a test that signs its own tree
+    with the fetch-v1 corpus's key; never part of the default trust list."""
     return tuple(
         TrustedKey(keyid=str(k["keyid"]), public_key=_hex_to_bytes(str(k["ed25519_hex"])))
         for k in TEST_KEYS

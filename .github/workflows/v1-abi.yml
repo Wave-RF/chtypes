@@ -15,7 +15,12 @@ name: v1-abi
 #   v1-abi-parity    required (the merge gate): every enrolled binding passes every ABI case
 #   v1-abi-linked    required once the Go lane lands
 #   v1-abi-rust      required once the Rust lane lands
-#   v1-abi-stubs and v1-abi-conformance feed parity and are not required themselves.
+#   v1-abi-stubs and the matrix legs of v1-abi-conformance are not required themselves:
+#   v1-abi-parity requires a passing report of every leg of that matrix, and the job's own
+#   result to be success. Legs that failed, were canceled, were skipped (a stub build
+#   failed) or never started are each refused there.
+#   v1-abi-conformance (ts node-22.21.0 linux-amd64 glibc-2.31) is a job and a check of its
+#   own, outside the matrix; v1-abi-parity does not read it.
 #
 # v1-abi-conformance, v1-abi-linked and v1-abi-rust each DISPATCH to a
 # per-binding script rather than embedding that binding's own logic here:
@@ -312,6 +317,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # v1-abi-parity reads these lines from this file as the legs it
+          # expects (scripts/abi-v1/parity.py, LEGS): one leg per line, in this
+          # form, and the same legs as spec/abi-v<N>/enrolled/<binding>.
           - {binding: go, toolchain: go.mod, os: linux-amd64, runner: ubuntu-latest}
           - {binding: python, toolchain: "3.11", os: linux-amd64, runner: ubuntu-latest}
           - {binding: python, toolchain: "3.13", os: linux-amd64, runner: ubuntu-latest}
@@ -670,17 +678,15 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: false
-      - name: download every leg's report, if any binding is enrolled yet
+      - name: download every leg's report
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: v1-abi-conformance-*
           path: ${{ runner.temp }}/abi1-reports
           merge-multiple: true
-        # Every v1-abi-conformance leg skips loudly today (no binding lane has
-        # landed), so there is nothing to download yet; parity.py's own
-        # 0-reports-dir handling (load_reports) covers that, and this must not
-        # fail the job over "no artifacts found" once that is also true for a
-        # run with zero MATCHING legs rather than zero REPORTS.
+        # A failed download, or no report at all, must not stop the job here:
+        # parity.py then refuses each leg of the matrix that has no report, by
+        # name.
         continue-on-error: true
       # Guard: the downloaded report files must be as many as the
       # v1-abi-conformance-* artifacts this run uploaded (listed from the
@@ -703,11 +709,18 @@ jobs:
             echo "::error::v1-abi-parity: $have report file(s) downloaded but $want v1-abi-conformance artifact(s) exist — a report was lost or overwritten"
             exit 1
           fi
-      - name: selftest — MISSING, FAILED, EXTRA and STALE each refuse, and 0-enrolled is green, on a fabricated tree
+      - name: selftest — MISSING, FAILED, EXTRA and STALE each refuse, and so do every job result but success and a matrix that differs from the enrollment, on a fabricated tree
         run: uv run --no-project --python 3.11 scripts/abi-v1/parity.py --selftest
-      - name: every enrolled binding has a passing report per leg, for the same cases of its own major
+      # The legs expected are the matrix's, read from this file, and must equal
+      # the enrollment files' legs. A report says what its rows were; the job
+      # result says whether the whole of every leg passed, the stub census
+      # included. A matrix job has one result for all its legs, `success` only
+      # when each leg succeeded; a continue-on-error in that job would break
+      # that, so the gate refuses one.
+      - name: every leg of the matrix has a passing report, for the same cases of its binding's own major, and the job succeeded
         run: |
           for b in go python ts rust; do
             python3 scripts/abi-v1/majors.py announce "$b" --what "parity"
           done
-          uv run --no-project --python 3.11 scripts/abi-v1/parity.py --reports-dir "$RUNNER_TEMP/abi1-reports"
+          uv run --no-project --python 3.11 scripts/abi-v1/parity.py --reports-dir "$RUNNER_TEMP/abi1-reports" \
+            --job-result v1-abi-conformance=${{ needs.v1-abi-conformance.result }}
