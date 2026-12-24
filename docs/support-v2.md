@@ -27,6 +27,8 @@ The library is native code, so a platform works only if the registry serves a bu
 - `linux-arm64`
 - `darwin-arm64`
 
+**2.0 is Linux only at first.** 2.0.0 has builds for `linux-amd64` and `linux-arm64`, and none for macOS. On a Mac, a fetch fails with `CHTYPES_ARTIFACT_UNPUBLISHED` and names the platforms there are. Until there are macOS builds, run your program in a Linux container: [`install.md`](install.md#on-a-mac) has the command for each language.
+
 A host on any other platform gets `CHTYPES_ARTIFACT_UNPUBLISHED` from a fetch, naming what the registry does offer. On Linux the library needs a glibc at or above the floor its own build records, carried in its signed statement and checked by the loader; a host under it is refused with `CHTYPES_ARTIFACT_INCOMPATIBLE`. musl-based images are in the same position as any platform not listed: support unknown until a build says otherwise.
 
 ## ClickHouse lines
