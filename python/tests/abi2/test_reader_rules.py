@@ -34,10 +34,14 @@ from chtypes import (
     InternalError,
     Outcome,
     Reason,
+    ServerProfile,
     Source,
     Status,
+    UnsupportedError,
     Verdict,
+    _setup,
     library,
+    setup,
 )
 from chtypes._abi2 import _vocab
 
@@ -243,3 +247,71 @@ def test_r3_every_described_vocabulary() -> None:
             raw = str(value["value"])
             assert _vocab.described_vocabulary(name, raw) == (True, raw), (name, raw)
     assert _vocab.described_vocabulary("no_such_enum", "1") is None
+
+
+def test_unknown_decline_ids_reach_the_caller(
+    open_variant, stubs_dir, stubs_manifest, tmp_path
+) -> None:
+    """A decline id is an open string: any 2.x library may answer one that this
+    SDK has never seen. It reaches the caller unchanged, with its message, as the
+    ordinary decline it is, on every path that carries an id (stub variant
+    "unknown-decline-ids", _stubshared.py's UNKNOWN_DECLINE_DOCS)."""
+    lib = open_variant("unknown-decline-ids")
+
+    def message(decline_id: str) -> bytes:
+        return f"declined for the reason {decline_id}".encode()
+
+    def declined(decline_id: str, reason: str | None, code: int, text: bytes) -> None:
+        assert (reason, code, text) == (decline_id, -2, message(decline_id))
+
+    schema = lib.compile_table(CREATE)
+    for call in (
+        lambda: lib.compile_table(CREATE + b" -- !X:"),
+        lambda: schema.compile_filter("!X:"),
+        lambda: lib.validate_type("!X:"),
+        lambda: lib.discover_columns(b"!X:"),
+        lambda: lib.new_server(ServerProfile(timezone="!X:")),
+    ):
+        with pytest.raises(UnsupportedError) as caught:
+            call()
+        assert caught.value.reason == "x-future-call"
+        assert caught.value.message == message("x-future-call")
+
+    column = schema.describe().columns[0]
+    assert column.default_support_reason == "x-future-default-support"
+
+    row = schema.row(JSON, b"{}")
+    assert row.outcome is Outcome.UNSUPPORTED
+    declined("x-future-row", row.reason, row.err_code, row.err_msg)
+
+    batch = schema.rows(JSON, b"{}", export=JSON)
+    assert batch.outcome == "unsupported"
+    declined("x-future-batch", batch.reason, batch.err_code, batch.err_msg)
+    inner = batch.rows[0]
+    assert inner.outcome is Outcome.UNSUPPORTED
+    declined("x-future-batch-row", inner.reason, inner.err_code, inner.err_msg)
+    declined(
+        "x-future-batch-row-verdict", inner.verdict_reason, inner.verdict_code, inner.verdict_err
+    )
+    declined("x-future-export", batch.export_declined_reason, -2, batch.export_declined)
+
+    insert = schema.insert(JSON, b"{}", JSON)
+    assert insert.outcome == "unsupported"
+    declined("x-future-insert", insert.reason, insert.err_code, insert.err_msg)
+
+    with schema.compile_filter("x > 1") as flt:
+        answers = [flt.rows(JSON, b"{}"), flt.eval(schema.parse_block(JSON, b"{}"))]
+    for f in answers:
+        assert f.outcome is FilterOutcome.UNSUPPORTED
+        declined("x-future-filter", f.reason, f.err_code, f.err_msg)
+        declined("x-future-filter-row", f.errors[0].reason, f.errors[0].code, f.errors[0].msg)
+
+    # The setup's defaults go to the library at an image's first open.
+    fresh = tmp_path / "declined-defaults.so"
+    shutil.copyfile(stub_path(stubs_dir, stubs_manifest["variants"]["unknown-decline-ids"]), fresh)
+    _setup._reset_for_tests()
+    setup(defaults={"k": "!X:"})
+    with pytest.raises(UnsupportedError) as caught, pytest.warns(UserWarning, match="UNVERIFIED"):
+        library.open_unverified(fresh, allow=True)
+    assert caught.value.reason == "x-future-call"
+    assert caught.value.message == message("x-future-call")

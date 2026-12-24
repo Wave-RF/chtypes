@@ -342,6 +342,8 @@ The class for each status and each loader refusal is [`spec/abi-v1/sdk.json`](..
 | `column`  | the column concerned, empty if none; bytes                                | `Column string`  | `column: bytes`  | `column: Buffer`       | `column: RawText`  |
 | `reason`  | the catalog id (`chs_error_reason`); ASCII; empty if none                 | `Reason string`  | `reason: str`    | `reason: string`       | `reason: String`   |
 
+The catalog ids are an open list. A decline's `reason`, here and in every result document, is a plain string in all four bindings, never a closed type: a 2.x library may answer an id this list, this SDK or the caller has never seen, and it arrives unchanged, with its message, as the ordinary decline it is ([what a caller does with one](../guides/batches.md#a-declines-id-and-one-you-dont-know)).
+
 A misuse the binding detects itself carries `status` `CHS_INVALID_ARGUMENT`, `ch_code` 0, an empty `ch_name` and `column`, and a message naming the misuse, so a handler sees one shape whichever side caught it.
 
 - **Go** embeds one `CallError` struct in each of `SchemaError`, `UnsupportedError`, `UsageError`, `CanceledError` and `InternalError`, so the fields read directly (`se.ChCode`); `chtypes.AsCallError(err) (*CallError, bool)` reads them from any of the four.
@@ -491,7 +493,7 @@ The batch-level `transformed` list is the library's; the binding does not stamp 
 
 ### Generated defaults: insert the library's output, not your input
 
-A column whose DEFAULT calls one of the random or UUID generators this build admits (`rand`, `generateUUIDv4` and the rest; the build lists the feature as `default_generators` in `capabilities.features`) has its value drawn by the library, with ClickHouse's own vendored function, when the input does not supply the column. The column's entry says so: `Value.source` is `default_generated` (`SourceDefaultGenerated`, `Source.DEFAULT_GENERATED`, `Source.DefaultGenerated`, `source::DEFAULT_GENERATED`), and `Value.text` is the value drawn.
+A column whose DEFAULT calls one of the random or UUID generators this build admits (`rand`, `generateUUIDv4` and the rest; the build lists the feature as `default_generators` in `capabilities.features`) has its value drawn by the library, with ClickHouse's own vendored function, when the input does not supply the column. The column's entry says so: `Value.source` is `default_generated` (`SourceDefaultGenerated`, `Source.DEFAULT_GENERATED`, `Source.DefaultGenerated`, `Source::DefaultGenerated`), and `Value.text` is the value drawn.
 
 **That value is stored only if the caller inserts the library's output.** A server evaluates a DEFAULT only for a column the INSERT does not supply. So a caller that previews a body and then inserts its original input makes the server draw a different value from the one the preview reported, and anything it showed, signed or forwarded from the preview no longer matches the table. The contract, the same in all four bindings:
 

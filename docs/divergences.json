@@ -87,6 +87,12 @@
       "checks": []
     },
     {
+      "id": "filtered-engine-rows-include-cut-rows",
+      "heading": "Under a filter, `engine_rows` and `partition_count` include rows the filter cut",
+      "note": "no check is written for this entry: the verdicts agree and only the result's engine_rows and partition_count differ, and the checker that drove this register is retired. Retirement: on the artifact producer's measured re-run against the library build that ships the fix, never on CI.",
+      "checks": []
+    },
+    {
       "id": "negative-zero-263-parts-over-accept",
       "heading": "On 26.3, a `-0.0` read by a CHECK, DEFAULT or MATERIALIZED expression can be stored as `+0.0` before the expression runs",
       "note": "no check is written for this entry: the divergence needs a MergeTree-family table whose existing data parts store that column sparsely, on a 26.3 server, which a check here cannot set up, and the checker that drove this register is retired. Retirement: on the artifact producer's measured re-run against the library build that ships the fix, never on CI.",

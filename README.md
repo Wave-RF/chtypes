@@ -131,8 +131,8 @@ let schema = lib.compile_table(ddl, &CompileOptions::default())?;
 
 let r = schema.row(Format::JsonEachRow, br#"{"x":256}"#, &RowOptions::default())?;
 assert_eq!(r.outcome, chtypes::Outcome::Accepted);
-assert_eq!(r.values[0].text, b"0");                            // what would be stored
-assert_eq!(r.transformed[0].reason, chtypes::reason::OVERFLOW_WRAP);
+assert_eq!(r.values[0].text.as_bytes(), b"0");                 // what would be stored
+assert_eq!(r.transformed[0].reason, chtypes::Reason::OverflowWrap);
 ```
 
 </details>
@@ -159,7 +159,7 @@ A bad row is a **verdict, not an error**: `outcome` becomes `rejected`, carrying
 
 ## What is supported
 
-Three axes — the language you call from, the platform you run on, and the ClickHouse line you want answers for. **[docs/support-v2.md](docs/support-v2.md)** states the first two: Go, Python, TypeScript and Rust; `linux-amd64`, `linux-arm64` and `darwin-arm64` (Unix only — the loaders are `dlopen`). A ClickHouse line is supported exactly while upstream's `SECURITY.md` lists it, a retired line's published builds stay served and unsupported, and the page links the per-line page the artifact producer publishes with the builds. Where something is not known it is **support unknown**, never unsupported. The 1.x line's page, written by hand, is [docs/support-v1.md](docs/support-v1.md).
+Three axes — the language you call from, the platform you run on, and the ClickHouse line you want answers for. **[docs/support-v2.md](docs/support-v2.md)** states all three: Go, Python, TypeScript and Rust; `linux-amd64`, `linux-arm64` and `darwin-arm64` (Unix only — the loaders are `dlopen`; 2.0.0 has builds for Linux only at first, see [On a Mac](docs/install.md#on-a-mac)). From 2.0.0, a ClickHouse line is supported while upstream's `SECURITY.md` lists it and chtypes publishes a build for it, a retired line's published builds stay served and unsupported, and the page links the per-line page the artifact producer publishes with the builds. Where something is not known it is **support unknown**, never unsupported. The 1.x line's page, written by hand, is [docs/support-v1.md](docs/support-v1.md).
 
 ## Known gaps in 1.0
 
