@@ -25,6 +25,7 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import re
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -102,10 +103,24 @@ def _no_constant(name: str) -> Any:
     raise ValueError(f"bare {name} is not JSON")
 
 
+# An escape of half a surrogate pair is no text, but json.loads makes a str of it:
+# the one alternative of _ESCAPE that captures.
+_SURROGATE = re.compile(r"\\u[dD][89a-fA-F]")
+_ESCAPE = re.compile(
+    r"\\(?:u[dD][89abAB]..\\u[dD][c-fC-F]..|(u[dD][89a-fA-F]..)|.)",
+    re.DOTALL,
+)
+
+
 def strict_loads(raw: bytes, where: str) -> Any:
-    """Parse one document: UTF-8, no duplicate key, no bare NaN/Infinity."""
+    """Parse one document: UTF-8 with no half of a surrogate pair, no duplicate key,
+    no bare NaN/Infinity."""
     try:
         text = raw.decode("utf-8")
+        if _SURROGATE.search(text):
+            for escape in _ESCAPE.finditer(text):
+                if escape[1]:
+                    raise ValueError(f"the escape \\{escape[1]} is half of a surrogate pair")
         return json.loads(text, object_pairs_hook=_no_duplicates, parse_constant=_no_constant)
     except _DuplicateKey as exc:
         raise internal(f"{where}: duplicate key {exc.args[0]!r}") from None

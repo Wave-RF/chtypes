@@ -153,6 +153,7 @@ In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. 
 - A result document without a member it always has is an internal error, never a default: a column entry or an engine row's cell without `null` no longer reads as not NULL, and a span needs `off` and `len`, an error-code entry `code` and `name`, and `build_info` every member (`ArtifactCorruptError`). No published build leaves one out.
 - `BatchResult.export_columns` is absent when the export was declined, like the payload and the spans, in all four bindings. A malformed `export_columns` is an `InternalError` even on an insert that was not accepted, where the result drops it.
 - A `str` holding a lone surrogate is a `UsageError` naming the input wherever the library takes its bytes (a statement, an expression, a type, a name, a literal, a column name, the setup time zone), instead of a `UnicodeEncodeError`.
+- A result document that escapes half of a surrogate pair is an `InternalError` wherever the escape is, as in the other bindings. A member the binding keeps as text, such as `outcome` or `src`, came back as a `str` with the lone surrogate in it.
 
 ## [1.1.0] — 2026-10-06
 
