@@ -3,9 +3,9 @@
 //! ClickHouse server, as a profile describes it, and the handle a table is
 //! compiled on ([`CompileOptions::server`](crate::CompileOptions::server)).
 //!
-//! The binding serializes the profile and validates nothing in it: the zone,
-//! every setting and every macro are the library's to judge, and a refusal is
-//! the library's own error, mapped by the generated table.
+//! The binding serializes the profile and validates nothing in it: the zone
+//! and every setting are the library's to judge, and a refusal is the library's
+//! own error, mapped by the generated table.
 
 use std::sync::Arc;
 

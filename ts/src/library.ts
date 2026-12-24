@@ -113,7 +113,7 @@ export class Library {
    * Describe one ClickHouse server from a profile (`chs_server_create`). The
    * library validates the whole profile here, once: a zone DateLUT cannot load,
    * or a setting the server's SET check refuses, is the library's own refusal (a
-   * `SchemaError` carrying ClickHouse's code); a malformed macro set is a
+   * `SchemaError` carrying ClickHouse's code); a malformed profile is a
    * `UsageError`; a build that will not describe the profile declines it (an
    * `UnsupportedError`). The binding checks none of it first. No server option is
    * defined yet, so the options document is empty.

@@ -4,7 +4,7 @@ package chtypes
 // input:server_profile, chs_server_create, chs_server_free): one ClickHouse
 // server, as a profile describes it, and the handle a table is compiled on
 // (OnServer). The binding serializes the profile and validates nothing in it:
-// the zone, every setting and every macro are the library's to judge.
+// the zone and every setting are the library's to judge.
 
 import (
 	"runtime"
@@ -73,7 +73,7 @@ type Server struct {
 // (chs_server_create). The library validates the whole profile here, once,
 // and the server never changes after it. A zone DateLUT cannot load, or a
 // setting the server's SET check refuses, is the library's own refusal, a
-// *SchemaError carrying ClickHouse's code; a malformed macro set is a
+// *SchemaError carrying ClickHouse's code; a malformed profile is a
 // *UsageError; a build that will not describe the profile declines it, an
 // *UnsupportedError. The binding checks none of it first.
 func (l *Library) NewServer(p ServerProfile) (*Server, error) {

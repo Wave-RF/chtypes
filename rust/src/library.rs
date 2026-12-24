@@ -277,7 +277,7 @@ impl Library {
     /// library validates the whole profile here, once, and the server never
     /// changes after it. A zone `DateLUT` cannot load, or a setting the
     /// server's `SET` check refuses, is the library's own refusal
-    /// ([`Error::Schema`] carrying ClickHouse's code); a malformed macro set is
+    /// ([`Error::Schema`] carrying ClickHouse's code); a malformed profile is
     /// [`Error::Usage`]; a build that will not describe the profile declines it
     /// ([`Error::Unsupported`]). The binding checks none of it first.
     pub fn new_server(&self, profile: &ServerProfile) -> Result<Server> {
