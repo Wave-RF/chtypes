@@ -244,6 +244,10 @@ PAGE = ROOT / "docs" / "support-v2.md"
 # first in the change that adds it to lines.json.
 SUPPORTED_LINES = ("26.3", "26.8", "26.10")
 NOT_YET_LINES = ("26.11", "26.12")
+LINES_SENTENCE = (
+    f"2.0 ships {', '.join(SUPPORTED_LINES[:-1])} and {SUPPORTED_LINES[-1]}. "
+    "A newer line joins when its builds are published."
+)
 LINES_JSON = ROOT / "spec" / "abi-v2" / "where-settings" / "lines.json"
 
 
@@ -1007,8 +1011,8 @@ def render(ctx: Context) -> str:
         "One library per ClickHouse line, each carrying that release's own C++. **A line is "
         "supported while upstream's "
         "[`SECURITY.md`](https://github.com/ClickHouse/ClickHouse/blob/master/SECURITY.md) "
-        "lists it and chtypes publishes a build for it.** A new upstream line is supported "
-        "once chtypes publishes a build for it. A line upstream no longer lists is retired: its published builds stay "
+        "lists it and chtypes publishes a build for it.** " + LINES_SENTENCE + " A line upstream "
+        "no longer lists is retired: its published builds stay "
         "served, and they are unsupported. A line the channel's signed per-line document does "
         "not name is support unknown.",
         "",
@@ -2061,9 +2065,14 @@ def _selftest() -> int:
         row_re.findall(page) == rows and row_re.findall(prod_page) == rows,
         "the page's table of lines: three supported, two not yet",
     )
-    prose = row_re.sub("", page + prod_page)
+    said = (
+        "lists it and chtypes publishes a build for it.** 2.0 ships 26.3, 26.8 and 26.10. A newer "
+        "line joins when its builds are published. "
+    )
+    check(page.count(said) == prod_page.count(said) == 1, "the page's rule for a line, and the lines 2.0 ships")
+    prose = row_re.sub("", page + prod_page).replace(said, "")
     check(
-        not re.search(r"\b26\.[0-9]", prose)
+        not re.search(r"\b2[5-9]\.[0-9]{1,2}\b", prose)
         and not BUILD_RE.search(prose)
         and not re.search(r"\b[0-9]{8}\.[0-9]{6}\b|[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+", page + prod_page),
         "outside that table the page states no line, and nowhere a version or build id",
