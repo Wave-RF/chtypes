@@ -9,8 +9,10 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use super::checked::{is_digest, is_platform, is_tag};
 use super::constants;
 use super::error::{Error, Result};
+use super::json;
 use super::layout;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -77,8 +79,10 @@ pub fn read(path: &Path) -> Result<Option<Lock>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     };
-    let value: serde_json::Value = serde_json::from_slice(&bytes)
-        .map_err(|e| Error::ArtifactCorrupt(format!("{}: {e}", path.display())))?;
+    let invalid = |e: json::JsonError| {
+        Error::ArtifactCorrupt(format!("the lock {} is not valid: {e}", path.display()))
+    };
+    let value: serde_json::Value = json::strict(&bytes).map_err(invalid)?;
     let schema = value.get("schema").and_then(serde_json::Value::as_u64);
     if schema != Some(constants::LOCK_SCHEMA as u64) {
         return Err(Error::ArtifactPinned(format!(
@@ -88,8 +92,7 @@ pub fn read(path: &Path) -> Result<Option<Lock>> {
             constants::LOCK_SCHEMA
         )));
     }
-    let lock: Lock = serde_json::from_value(value)
-        .map_err(|e| Error::ArtifactCorrupt(format!("{}: {e}", path.display())))?;
+    let lock: Lock = json::strict(&bytes).map_err(invalid)?;
     let abi = super::channel::active().abi;
     if lock.abi != abi {
         return Err(Error::ArtifactPinned(format!(
@@ -98,7 +101,53 @@ pub fn read(path: &Path) -> Result<Option<Lock>> {
             lock.abi,
         )));
     }
+    check_names(path, &lock)?;
     Ok(Some(lock))
+}
+
+/// Refuses a lock with a malformed name, platform or digest anywhere in it, in an
+/// entry the call asks for or in another (docs/guides/fetch-v1.md §6). The message
+/// names the entry it stands in.
+fn check_names(path: &Path, lock: &Lock) -> Result<()> {
+    let refused = |what: String| {
+        Err(Error::ArtifactPinned(format!(
+            "{}: {what}; re-lock with `fetch --lock`",
+            path.display()
+        )))
+    };
+    if let Some(platform) = lock.platforms.iter().find(|p| !is_platform(p)) {
+        return refused(format!(
+            "`platforms` names {platform:?}, which is no platform"
+        ));
+    }
+    for (request, pins) in &lock.requests {
+        if !is_tag(request) {
+            return refused(format!(
+                "it has an entry for {request:?}, which is no version or tag"
+            ));
+        }
+        for (platform, pin) in pins {
+            if !is_platform(platform) {
+                return refused(format!(
+                    "the entry for {request:?} names {platform:?}, which is no platform"
+                ));
+            }
+            let digests = [
+                ("manifest", Some(&pin.manifest)),
+                ("layer", Some(&pin.layer)),
+                ("bundle", Some(&pin.bundle)),
+                ("index", pin.index.as_ref()),
+            ];
+            for (member, digest) in digests {
+                if digest.is_some_and(|digest| !is_digest(digest)) {
+                    return refused(format!(
+                        "the entry for {request:?} on {platform} has a `{member}` that is no digest"
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Write a lock file by atomic rename.

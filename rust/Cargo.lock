@@ -90,6 +90,7 @@ dependencies = [
  "libc",
  "libloading",
  "ml-dsa",
+ "rustls",
  "ruzstd",
  "serde",
  "serde_json",

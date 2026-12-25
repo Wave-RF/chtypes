@@ -6,17 +6,20 @@
 use std::path::{Path, PathBuf};
 
 use super::channel;
+use super::checked;
 use super::constants;
 use super::dsse::{self, TrustedKey};
 use super::entrypolicy::{EntryPolicy, PassedOver};
 use super::error::{Error, Result};
 use super::faults;
 use super::http::{AuthConfig, Client, Clock};
+use super::json;
 use super::layout::{self, VerifiedRecord};
 use super::lock::{self, Lock, LockEntry};
-use super::oci::{self, Source, VersionRequest};
+use super::oci::{self, Search, Source, VersionRequest};
+use super::printed::{self, Members, shown_digest, shown_member, shown_text, signed};
 use super::referrers;
-use super::revocation::{self, Found, Revocation, Subject};
+use super::revocation::{self, Found, Lost, Revocation, Subject};
 use super::unpack;
 
 /// Every digest this module checked, for diagnostics and the lock file.
@@ -32,24 +35,6 @@ pub struct Digests {
     pub bundle_manifest: Option<String>,
 }
 
-/// The warning a call returns for a platform manifest it takes with no
-/// verified signature referrer, under allow-unsigned: [`ensure`], and
-/// [`super::resolve::resolve`] once per such platform. The same text in all
-/// four bindings, with nothing appended (docs/guides/fetch-v1.md).
-pub const WARN_UNSIGNED_REFERRER: &str = "chtypes: no referrer signature verified under a trusted key; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned";
-
-/// The warning a call returns when the bundle a lock pins does not verify
-/// and allow-unsigned lets it go on: `frozen`, and an [`ensure`] that follows
-/// the lock. The same text in all four bindings, with nothing appended.
-pub const WARN_UNSIGNED_LOCKED: &str = "chtypes: the locked bundle is unsigned or untrusted; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned";
-
-/// The warning [`fetch_signed`] returns when no signature verifies and
-/// allow-unsigned lets it go on: a fixtures fetch, and a goldens fetch with
-/// exactly one document. The same text in all four bindings, with nothing
-/// appended.
-pub const WARN_UNSIGNED_SIGNED: &str =
-    "chtypes: no signature found; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned";
-
 /// What a refusal names when the library's fields come from a verified
 /// statement.
 pub(super) const WHAT_SIGNED: &str = "signed predicate";
@@ -64,35 +49,14 @@ pub(super) const WHAT_CONFIG: &str = "config blob";
 pub(super) const NO_CONFIG_BLOB: &str =
     "no trusted signature and no config blob to identify the library";
 
-/// A value from a config blob, a signed predicate or a lock, as a refusal
-/// prints it: a JSON string's contents, or the compact JSON of any other
-/// value, bare when that text is at most 64 characters of `[A-Za-z0-9._+-]`,
-/// and otherwise only its length and checksum ([`shown_text`]). An absent
-/// value prints as `null`. The same rule in all four bindings, so a value
-/// from the network can never write a terminal escape, or a page of text,
-/// into an error message.
+/// A value's text by the config blob's rule (§4, [`shown_text`]), for a pin and
+/// the document it disagrees with: a string's contents, or the compact JSON of
+/// anything else, with an absent value as `null`.
 pub(super) fn shown(value: Option<&serde_json::Value>) -> String {
     match value {
         None => "null".to_string(),
         Some(serde_json::Value::String(s)) => shown_text(s),
         Some(other) => shown_text(&other.to_string()),
-    }
-}
-
-/// [`shown`] for a value's text: itself when it is at most 64 characters, all
-/// from `[A-Za-z0-9._+-]`; otherwise `(<N> bytes, sha256 <16 hex>)`, with N
-/// its UTF-8 length and the first 16 lowercase hex digits of the sha256 of
-/// those bytes.
-pub(super) fn shown_text(text: &str) -> String {
-    let bare = text.len() <= 64
-        && text
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'));
-    if bare {
-        text.to_string()
-    } else {
-        let hex = oci::sha256_hex(text.as_bytes());
-        format!("({} bytes, sha256 {})", text.len(), &hex[..16])
     }
 }
 
@@ -109,7 +73,7 @@ pub struct SignedArtifact {
     /// The manifest and layer fetched, and the bundle that verified them
     /// (`bundle` and `bundle_manifest` are `None` when nothing verified).
     pub digests: Digests,
-    /// [`WARN_UNSIGNED_SIGNED`] when the content was taken unsigned; empty
+    /// [`constants::TEXT_WARNING_UNSIGNED`] when the content was taken unsigned; empty
     /// when it verified.
     pub warnings: Vec<String>,
 }
@@ -156,6 +120,7 @@ pub struct VerifyResult {
 /// the dev channel this build speaks (channel.rs; spec/abi-v2/docs.md, rule
 /// r6), the base, trust and unsigned fields and their variables are ignored
 /// with one warning each, and the four pinning fields are refused.
+/// `CHTYPES_ALLOW_UNSIGNED` is ignored with one warning under every contract.
 pub struct Options {
     /// The platform key (`"linux-arm64"`, …). Defaults to the host platform.
     pub platform: Option<String>,
@@ -198,7 +163,9 @@ pub struct Options {
     /// never an environment variable; ignored with `lock_write` or `update`.
     pub allow_revoked: bool,
     /// A revocation status that cannot be read is the transport's error rather
-    /// than one warning.
+    /// than one warning. The check asks the first server that lists a signature
+    /// for this build. A mirror that lags behind can miss a newer revocation; list
+    /// the registry first if that matters to you.
     pub require_revocation_check: bool,
     /// The trust list: raw 32-byte ed25519 public keys as hex. Non-empty
     /// REPLACES the default (else `$CHTYPES_TRUSTED_KEYS`, else the contract's
@@ -253,8 +220,7 @@ pub(super) struct Resources {
     pub(super) client: Client,
     pub(super) auth: AuthConfig,
     pub(super) trust: Vec<TrustedKey>,
-    /// The option or its variable, where the contract honors them
-    /// ([`channel::allow_unsigned`]).
+    /// The option, where the contract honors it ([`channel::allow_unsigned`]).
     pub(super) allow_unsigned: bool,
     /// Offline (the option, or `CHTYPES_OFFLINE=1`): no request is made.
     pub(super) offline: bool,
@@ -270,6 +236,16 @@ impl Resources {
         EntryPolicy {
             trust: &self.trust,
             allow_unsigned: self.allow_unsigned,
+        }
+    }
+
+    /// Which entries may answer a request a lock pins: trusted ones alone. A lock
+    /// never pins an unsigned build, so allow-unsigned is dropped for the whole
+    /// call, the entry another process puts in place during its install included.
+    fn pinned_policy(&self) -> EntryPolicy<'_> {
+        EntryPolicy {
+            allow_unsigned: false,
+            ..self.policy()
         }
     }
 }
@@ -291,33 +267,20 @@ pub(super) fn resources(options: &mut Options) -> Result<Resources> {
         return Err(Error::InvalidInput(refusal));
     }
     channel::warn_overrides(options);
-    let root = layout::cache_root(options.cache_dir.as_deref())?;
+    // What was asked for, then every address, and only then the cache.
     let platform = options
         .platform
         .clone()
         .unwrap_or_else(default_host_platform);
-    if !constants::PLATFORMS.iter().any(|p| p.key == platform) {
-        return Err(Error::InvalidInput(format!(
-            "platform {platform:?} is not one of {:?}",
-            constants::PLATFORMS
-                .iter()
-                .map(|p| p.key)
-                .collect::<Vec<_>>()
-        )));
-    }
-    let bases = configured_bases(options);
-    let token = options
-        .token
-        .clone()
-        .or_else(|| std::env::var(constants::ENV_TOKEN_NAME).ok());
+    checked::asked_platform(&platform)?;
+    let (auth, bases) =
+        AuthConfig::configured(options.token.as_deref(), &configured_bases(options))?;
+    let root = layout::cache_root(options.cache_dir.as_deref())?;
     let clock = options
         .clock
         .take()
         .unwrap_or_else(|| Box::new(super::http::RealClock));
     let client = Client::with_clock(clock);
-    let auth = AuthConfig {
-        static_token: token,
-    };
     let trust = dsse::trusted_keys(options.trusted_keys.as_deref())?;
     Ok(Resources {
         root,
@@ -355,7 +318,17 @@ fn default_host_platform() -> String {
 pub fn ensure(request: &str, mut options: Options) -> Result<Resolved> {
     let version_request = VersionRequest::parse(request)?;
     let res = resources(&mut options)?;
+    let mut resolved = ensure_with(&res, &version_request, request, &options)?;
+    resolved.warnings.extend(res.client.take_warnings());
+    Ok(resolved)
+}
 
+fn ensure_with(
+    res: &Resources,
+    version_request: &VersionRequest,
+    request: &str,
+    options: &Options,
+) -> Result<Resolved> {
     let lock = match &options.lock_path {
         Some(p) => lock::read(p)?,
         None => None,
@@ -363,18 +336,18 @@ pub fn ensure(request: &str, mut options: Options) -> Result<Resolved> {
 
     if res.offline {
         let mut resolved = if options.frozen {
-            resolve_frozen_offline(&res, request, &options, lock.as_ref())?
+            resolve_frozen_offline(res, request, options, lock.as_ref())?
         } else {
-            resolve_offline(&res, &version_request, request, lock.as_ref())?
+            resolve_offline(res, version_request, request, lock.as_ref())?
         };
         // Offline makes no request, so only a stored revocation can refuse it
         // (docs/guides/fetch-v1.md, "Build-level revocation").
-        revocation::check_installed_stored(&res, &mut resolved)?;
+        revocation::check_installed_stored(res, &mut resolved)?;
         return Ok(resolved);
     }
     if res.strict {
         // Strict: the cache is checked before anything is fetched into it.
-        probe(&res)?;
+        probe(res)?;
     }
     // A fetch, from here on: the layout is made now, never by a lookup.
     layout::ensure_layout(&res.root)?;
@@ -396,25 +369,31 @@ pub fn ensure(request: &str, mut options: Options) -> Result<Resolved> {
                 res.platform
             ))
         })?;
-        return ensure_frozen(&res, request, &res.platform, entry);
+        return ensure_frozen(res, request, &res.platform, entry);
     }
 
     if !options.update {
         if let Some(lock) = &lock {
             if let Some(entry) = lock.entry(request, &res.platform) {
-                return ensure_frozen(&res, request, &res.platform, entry);
+                return ensure_frozen(res, request, &res.platform, entry);
             }
         }
     }
 
-    let mut resolved = ensure_online(&res, &version_request, request, &options)?;
+    // A build found installed may be gone when it is checked. It is then fetched
+    // like one that was never installed, with every check of its own; a second
+    // time is the error.
+    let mut resolved = match ensure_online(res, version_request, request, options)? {
+        Ok(resolved) => resolved,
+        Err(_) => ensure_online(res, version_request, request, options)??,
+    };
 
     // `update` re-resolves every locked request, so under generation 2 it
     // refuses a revoked build on every platform the lock pins
     // (docs/guides/fetch-v1.md, "Build-level revocation").
     if options.update && channel::active().revocation {
         if let Some(existing) = &lock {
-            let warnings = check_locked_for_revocation(&res, existing)?;
+            let warnings = check_locked_for_revocation(res, existing)?;
             resolved.warnings.extend(warnings);
         }
     }
@@ -425,14 +404,14 @@ pub fn ensure(request: &str, mut options: Options) -> Result<Resolved> {
     // lock; it never merges a stale entry with a fresh one."
     if options.lock_write || options.update {
         if let Some(path) = &options.lock_path {
-            refuse_unsigned_lock(&res, &options, res.policy().trusts(&resolved.signed_by))?;
+            refuse_unsigned_lock(res, options, res.policy().trusts(&resolved.signed_by))?;
             let mut lock = lock.unwrap_or_default();
             if options.lock_write {
                 // Plan §6: "Writing a lock for every platform the index
                 // offers... downloads and verifies every platform's bundle
                 // but fetches the layer only for the host's own platform."
                 let (entries, warnings) =
-                    lock_entries_for_all_platforms(&res, &version_request, &resolved)?;
+                    lock_entries_for_all_platforms(res, version_request, &resolved)?;
                 resolved.warnings.extend(warnings);
                 for (platform, entry) in entries {
                     lock.set_entry(request, &platform, entry);
@@ -454,6 +433,8 @@ pub fn ensure(request: &str, mut options: Options) -> Result<Resolved> {
             }
             lock::write(path, &lock)?;
         }
+        // A build the call both uses and pins has one warning of a kind.
+        each_once(&mut resolved.warnings);
     }
 
     Ok(resolved)
@@ -469,8 +450,11 @@ struct Candidate {
     signed_by: String,
     bundle_digest: Option<String>,
     bundle_manifest_digest: Option<String>,
-    /// The listing its signature was found in, when one was looked up.
+    /// The listing its signature was looked for in, when one was, whether or not
+    /// one verified.
     listing: Option<referrers::Listing>,
+    /// What the call says of using it, when nothing verified.
+    unsigned_warning: Option<String>,
 }
 
 impl Candidate {
@@ -484,6 +468,19 @@ impl Candidate {
             bundle_digest: record.bundle_digest.clone(),
             bundle_manifest_digest: record.bundle_manifest_digest.clone(),
             listing: None,
+            unsigned_warning: None,
+        }
+    }
+
+    /// The warning of a build this call takes unsigned names a listing that was
+    /// refused in the lookup of its signature.
+    fn name_refused_listing(&self, resolved: &mut Resolved) {
+        if let Some(warning) = &self.unsigned_warning {
+            for w in &mut resolved.warnings {
+                if w == constants::TEXT_WARNING_UNSIGNED {
+                    w.clone_from(warning);
+                }
+            }
         }
     }
 
@@ -497,11 +494,13 @@ impl Candidate {
         manifest_digest: &str,
         manifest: &oci::Manifest,
         version_request: &VersionRequest,
+        request: &str,
+        options: &Options,
     ) -> Result<Candidate> {
-        let found =
-            referrers::artifact_statement(source, manifest_digest, &res.trust, res.allow_unsigned);
-        match found {
-            Ok((stmt, listing)) => {
+        let referrers::Lookup { signature, listing } =
+            referrers::artifact_statement(source, manifest_digest, &res.trust, res.allow_unsigned)?;
+        match signature {
+            Ok(stmt) => {
                 check_artifact_statement(&stmt, &manifest.layers[0].digest)?;
                 validate_predicate(&stmt.predicate, &res.platform, Some(version_request))?;
                 // The shared field check, right after the statement is
@@ -515,16 +514,24 @@ impl Candidate {
                     bundle_digest: Some(stmt.bundle_layer_digest),
                     bundle_manifest_digest: Some(stmt.bundle_manifest_digest),
                     listing: Some(listing),
+                    unsigned_warning: None,
                 })
             }
-            Err(Error::ArtifactUntrusted(_)) if res.allow_unsigned => Ok(Candidate {
+            Err(unverified) if res.allow_unsigned => Ok(Candidate {
                 predicate: unsigned_config(source, manifest, &res.platform, version_request)?,
                 signed_by: String::new(),
                 bundle_digest: None,
                 bundle_manifest_digest: None,
-                listing: None,
+                listing: Some(listing),
+                unsigned_warning: Some(unverified.warning()),
             }),
-            Err(e) => Err(e),
+            Err(unverified) => {
+                let layer = &manifest.layers[0].digest;
+                let platform = &res.platform;
+                let sub = Subject::of_statement(None, manifest_digest, layer, platform, request);
+                revocation::refuse_if_revoked(res, source, &sub, &listing)?;
+                Err(unverified.refusal(&channel::unsigned_hint(options)))
+            }
         }
     }
 }
@@ -549,7 +556,7 @@ fn ensure_online(
     version_request: &VersionRequest,
     request: &str,
     options: &Options,
-) -> Result<Resolved> {
+) -> Result<std::result::Result<Resolved, Lost>> {
     let source = Source {
         bases: &res.bases,
         client: &res.client,
@@ -560,10 +567,8 @@ fn ensure_online(
     let index = oci::parse_index(&fetched_index.bytes, &format!("index for {request:?}"))?;
     let descriptor = oci::select_platform(&index, &res.platform)?;
 
-    let fetched_manifest =
-        oci::fetch_by_digest(&source, &descriptor.digest, constants::MANIFEST_MAX_BYTES)?;
-    let manifest: oci::Manifest = serde_json::from_slice(&fetched_manifest.bytes)?;
-    oci::check_platform_manifest(&manifest, &format!("manifest {}", descriptor.digest))?;
+    let fetched_manifest = oci::fetch_platform_manifest(&source, &descriptor.digest)?;
+    let manifest = &fetched_manifest.manifest;
     let layer = &manifest.layers[0];
 
     // What is installed at this manifest already, and whether this call trusts
@@ -578,15 +583,23 @@ fn ensure_online(
         .filter(|record| policy.trusts(&record.signed_by))
     {
         Some(record) => Candidate::of_record(record),
-        None => Candidate::look_up(res, &source, &descriptor.digest, &manifest, version_request)?,
+        None => Candidate::look_up(
+            res,
+            &source,
+            &descriptor.digest,
+            manifest,
+            version_request,
+            request,
+            options,
+        )?,
     };
     let predicate = &candidate.predicate;
-    // An empty `signed_by` means nothing verified, and none of the signed-only
-    // checks that follow (ahead of the registry, revocation) apply.
+    // An empty `signed_by` means nothing verified: the predicate is the config
+    // blob's, which nothing vouches for.
     let signed = !candidate.signed_by.is_empty();
     let already = installed
         .as_ref()
-        .is_some_and(|record| policy.keeps(record, signed));
+        .is_some_and(|record| policy.keeps(record, &descriptor.digest, signed));
 
     if signed {
         // An SDK ahead of the registry (public issue #578): the alias for its
@@ -612,12 +625,13 @@ fn ensure_online(
     // no extra listing request. With the override, the build is installed, and
     // the revocation the listing named is stored beside it. A build that is
     // already installed is checked below instead, by the installed-build check,
-    // which follows the memo and its own budget.
+    // which follows the memo and its own budget. An unsigned candidate is checked
+    // the same way, by its digests alone.
     let mut warnings: Vec<String> = Vec::new();
     let mut pending: Option<Found> = None;
-    if signed && !already && channel::active().revocation {
+    if !already && channel::active().revocation {
         let sub = Subject::of_statement(
-            predicate,
+            signed.then_some(predicate),
             &descriptor.digest,
             &layer.digest,
             &res.platform,
@@ -626,8 +640,7 @@ fn ensure_online(
         let (stored, decided) = revocation::check_stored(res, &sub)?;
         warnings.extend(stored);
         if let Some(listing) = candidate.listing.as_ref().filter(|_| !decided) {
-            let out =
-                revocation::check_candidates(&source, &listing.revocations, &sub, &res.trust)?;
+            let out = revocation::check_read_listing(&source, &res.trust, &sub, listing)?;
             warnings.extend(revocation::settle(res, &sub, &out, false)?);
             pending = out.verified;
         }
@@ -647,9 +660,13 @@ fn ensure_online(
         warnings.push(format!(
             "chtypes: a newer build is already installed locally ({} build {}, monotonic check) than the source just resolved ({} build {}) — keeping the existing install",
             record.version,
-            record.build,
-            predicate["clickhouse_version"].as_str().unwrap_or("?"),
-            predicate["build"].as_str().unwrap_or("?")
+            printed::of_build(!record.signed_by.is_empty(), "build", &record.build),
+            printed::of_build(
+                signed,
+                "clickhouse_version",
+                predicate["clickhouse_version"].as_str().unwrap_or("?")
+            ),
+            printed::of_build(signed, "build", predicate["build"].as_str().unwrap_or("?"))
         ));
         let mut resolved = policy.admit(record_to_resolved(
             request,
@@ -659,12 +676,11 @@ fn ensure_online(
             "cache",
             true,
         ))?;
+        candidate.name_refused_listing(&mut resolved);
         resolved.warnings.extend(warnings);
-        // A build used without a download is checked for a revocation, at
-        // most once per process (docs/guides/fetch-v1.md, "Build-level
-        // revocation").
-        check_used_installed(res, &mut resolved)?;
-        return Ok(resolved);
+        // A build used without a download is checked for a revocation
+        // (docs/guides/fetch-v1.md, "Build-level revocation").
+        return check_used_installed(res, resolved);
     }
     refuse_unsigned_lock(res, options, signed)?;
 
@@ -681,7 +697,7 @@ fn ensure_online(
         let what = if signed { WHAT_SIGNED } else { WHAT_CONFIG };
         let (library_sha256, library_bytes, library_name) = library_fields(predicate, what)?;
         let fetched_layer =
-            oci::fetch_blob_by_digest(&source, &layer.digest, constants::MAX_UNPACKED_BYTES)?;
+            oci::fetch_described(&source, layer, constants::MAX_UNPACKED_BYTES, "the layer")?;
         let decompressed = unpack::decompress_zstd(&fetched_layer.bytes)?;
         let record = VerifiedRecord {
             platform: res.platform.clone(),
@@ -705,10 +721,10 @@ fn ensure_online(
         layout::install_until_usable(
             &res.root,
             &descriptor.digest,
-            &|existing| policy.keeps(existing, signed),
-            &|placed| policy.serves(&placed.signed_by),
+            &|existing| policy.keeps(existing, &descriptor.digest, signed),
+            &|placed| policy.answers(placed, &descriptor.digest),
             |tmp| {
-                let files = unpack::unpack_tar(&decompressed, tmp)?;
+                let files = unpack::unpack_tar(&decompressed, tmp, &layer.digest)?;
                 verify_unpacked_library(
                     tmp,
                     &files,
@@ -749,21 +765,28 @@ fn ensure_online(
     // The manifest and layer this call resolved, which the entry is named by.
     resolved.digests.manifest.clone_from(&descriptor.digest);
     resolved.digests.layer.clone_from(&layer.digest);
+    candidate.name_refused_listing(&mut resolved);
     resolved.warnings.extend(warnings);
     revocation::store_pending(res, &resolved, pending.as_ref());
     if placed.theirs {
-        check_used_installed(res, &mut resolved)?;
+        return check_used_installed(res, resolved);
     }
-    Ok(resolved)
+    Ok(Ok(resolved))
 }
 
 /// The installed-build revocation check of a build an `ensure` answers with and
 /// did not install itself; its warnings join `resolved`'s, each once.
-fn check_used_installed(res: &Resources, resolved: &mut Resolved) -> Result<()> {
-    let warnings = revocation::check_installed_once(res, resolved)?;
-    resolved.warnings.extend(warnings);
-    each_once(&mut resolved.warnings);
-    Ok(())
+fn check_used_installed(
+    res: &Resources,
+    mut resolved: Resolved,
+) -> Result<std::result::Result<Resolved, Lost>> {
+    Ok(
+        revocation::check_installed_once(res, &resolved)?.map(|warnings| {
+            resolved.warnings.extend(warnings);
+            each_once(&mut resolved.warnings);
+            resolved
+        }),
+    )
 }
 
 /// Drops a warning that repeats an earlier one: a build this call checked before
@@ -821,13 +844,12 @@ fn lock_entries_for_all_platforms(
             ));
             continue;
         }
-        let manifest_fetched =
-            oci::fetch_by_digest(&source, &d.digest, constants::MANIFEST_MAX_BYTES)?;
-        let manifest: oci::Manifest = serde_json::from_slice(&manifest_fetched.bytes)?;
-        oci::check_platform_manifest(&manifest, &format!("manifest {}", d.digest))?;
+        let manifest_fetched = oci::fetch_platform_manifest(&source, &d.digest)?;
+        let manifest = &manifest_fetched.manifest;
         let layer = &manifest.layers[0];
-        let (stmt, listing) =
+        let referrers::Lookup { signature, listing } =
             referrers::artifact_statement(&source, &d.digest, &res.trust, res.allow_unsigned)?;
+        let stmt = signature.map_err(|unverified| unverified.refusal(""))?;
         check_artifact_statement(&stmt, &layer.digest)?;
         // Under generation 2 a revoked build on any platform the lock would pin
         // refuses the call, whatever the override says (it is dropped for a
@@ -877,8 +899,8 @@ fn revocation_of_locked_platform(
     if !channel::active().revocation {
         return Ok(Vec::new());
     }
-    let sub = Subject::of_statement(predicate, manifest, layer, platform, request);
-    let out = revocation::check_candidates(source, &listing.revocations, &sub, &res.trust)?;
+    let sub = Subject::of_statement(Some(predicate), manifest, layer, platform, request);
+    let out = revocation::check_read_listing(source, &res.trust, &sub, listing)?;
     revocation::settle(res, &sub, &out, false)
 }
 
@@ -902,17 +924,16 @@ fn check_locked_for_revocation(res: &Resources, existing: &Lock) -> Result<Vec<S
                 continue;
             };
             let descriptor = oci::select_platform(&index, platform.key)?;
-            let fetched_manifest =
-                oci::fetch_by_digest(&source, &descriptor.digest, constants::MANIFEST_MAX_BYTES)?;
-            let manifest: oci::Manifest = serde_json::from_slice(&fetched_manifest.bytes)?;
-            oci::check_platform_manifest(&manifest, &format!("manifest {}", descriptor.digest))?;
+            let fetched_manifest = oci::fetch_platform_manifest(&source, &descriptor.digest)?;
+            let manifest = &fetched_manifest.manifest;
             let layer = &manifest.layers[0];
-            let (stmt, listing) = referrers::artifact_statement(
+            let referrers::Lookup { signature, listing } = referrers::artifact_statement(
                 &source,
                 &descriptor.digest,
                 &res.trust,
                 res.allow_unsigned,
             )?;
+            let stmt = signature.map_err(|unverified| unverified.refusal(""))?;
             check_artifact_statement(&stmt, &layer.digest)?;
             warnings.extend(revocation_of_locked_platform(
                 res,
@@ -929,12 +950,49 @@ fn check_locked_for_revocation(res: &Resources, existing: &Lock) -> Result<Vec<S
     Ok(warnings)
 }
 
+/// Fetches exactly what a lock pins: `--frozen`, and an [`ensure`] whose lock
+/// pins the request. The pinned bundle must verify under a key this call trusts,
+/// with allow-unsigned or without. A build found installed that is gone once it is
+/// checked is fetched like one that was never installed, by the same pin; a second
+/// time is the error.
 fn ensure_frozen(
     res: &Resources,
     request: &str,
     platform: &str,
     entry: &LockEntry,
 ) -> Result<Resolved> {
+    match ensure_pinned(res, request, platform, entry)? {
+        Ok(resolved) => Ok(resolved),
+        Err(_) => Ok(ensure_pinned(res, request, platform, entry)??),
+    }
+}
+
+/// `resolved`, a pinned build this call did not install itself, once it has been
+/// checked for a revocation and while its record is there and trusted.
+fn check_used_pinned(
+    res: &Resources,
+    mut resolved: Resolved,
+) -> Result<std::result::Result<Resolved, Lost>> {
+    revocation::check_frozen_installed(res, &mut resolved)?;
+    each_once(&mut resolved.warnings);
+    let there = layout::read_verified_again(&resolved.dir)?.is_some_and(|record| {
+        record.manifest_digest == resolved.digests.manifest
+            && res.pinned_policy().trusts(&record.signed_by)
+    });
+    Ok(if there {
+        Ok(resolved)
+    } else {
+        Err(Lost::of(&resolved))
+    })
+}
+
+fn ensure_pinned(
+    res: &Resources,
+    request: &str,
+    platform: &str,
+    entry: &LockEntry,
+) -> Result<std::result::Result<Resolved, Lost>> {
+    let policy = res.pinned_policy();
     let source = Source {
         bases: &res.bases,
         client: &res.client,
@@ -944,25 +1002,22 @@ fn ensure_frozen(
     // A build already installed under exactly the pinned manifest, layer and
     // bundle digests is used as it is: zero requests (docs/guides/fetch-v1.md
     // §6; public issues #414 and #487). One this call does not trust counts as
-    // not installed: the pinned bundle is fetched and verified as on a first
-    // install.
-    if let Pinned::Found(resolved) = lookup_by_pin(res, res.policy(), request, entry)? {
-        let mut resolved = *resolved;
+    // not installed, whatever the call allows: the pinned bundle is fetched and
+    // verified as on a first install.
+    if let Pinned::Found(resolved) = lookup_by_pin(res, request, entry)? {
         // Under generation 2, the one listing a warm `--frozen` fetch makes
         // (docs/guides/fetch-v1.md §6, "Build-level revocation").
-        revocation::check_frozen_installed(res, &mut resolved)?;
-        return Ok(resolved);
+        return check_used_pinned(res, *resolved);
     }
 
-    let fetched_manifest =
-        oci::fetch_by_digest(&source, &entry.manifest, constants::MANIFEST_MAX_BYTES)?;
-    let manifest: oci::Manifest = serde_json::from_slice(&fetched_manifest.bytes)?;
-    oci::check_platform_manifest(&manifest, &format!("manifest {}", entry.manifest))?;
+    let fetched_manifest = oci::fetch_platform_manifest(&source, &entry.manifest)?;
+    let manifest = &fetched_manifest.manifest;
     let layer = &manifest.layers[0];
     if layer.digest != entry.layer {
         return Err(Error::ArtifactCorrupt(format!(
             "frozen manifest's layer {} does not match the lock's {}",
-            layer.digest, entry.layer
+            shown_digest(&layer.digest),
+            shown_digest(&entry.layer)
         )));
     }
 
@@ -970,57 +1025,40 @@ fn ensure_frozen(
     // signature bundle is fetched by the digest the lock pins, never found
     // through the referrers API or the fallback tag.
     let version_request = VersionRequest::parse(request)?;
-    let bundle = oci::try_fetch_blob_by_digest(
+    let bundle = oci::fetch_blob_by_digest(
         &source,
         &entry.bundle,
         constants::BUNDLE_MAX_BYTES,
-        oci::Search::Signature,
+        Search::Signature,
     )?;
-    let verified = dsse::verify_bundle(&bundle.bytes, &res.trust, constants::STATEMENT_TYPE);
-    let mut warnings: Vec<String> = Vec::new();
-    // The predicate, who signed it, what a refusal calls it, and the digest of
-    // the bundle that verified it: the fetched bytes' own, and `None` when
-    // nothing verified.
-    let (predicate, signed_by, what, bundle_digest) = match verified {
-        Ok(stmt) => {
-            check_artifact_statement(&stmt, &layer.digest)?;
-            validate_predicate(&stmt.predicate, platform, Some(&version_request))?;
-            (
-                stmt.predicate,
-                stmt.signed_by.clone(),
-                WHAT_SIGNED,
-                Some(format!("sha256:{}", oci::sha256_hex(&bundle.bytes))),
-            )
-        }
-        Err(Error::ArtifactUntrusted(_)) if res.allow_unsigned => {
-            warnings.push(WARN_UNSIGNED_LOCKED.to_string());
-            (
-                unsigned_config(&source, &manifest, platform, &version_request)?,
-                String::new(),
-                WHAT_CONFIG,
-                None,
-            )
+    let stmt = match dsse::verify_bundle(&bundle.bytes, &res.trust, constants::STATEMENT_TYPE) {
+        Ok(stmt) => stmt,
+        Err(Error::ArtifactUntrusted(_)) => {
+            return Err(Error::ArtifactUntrusted(
+                constants::TEXT_PINNED_BUNDLE_NOT_VERIFIED.to_string(),
+            ));
         }
         Err(e) => return Err(e),
     };
-    // The shared field check, right after the statement is validated (a config
-    // blob already passed it in `unsigned_config`): before the pin is compared,
-    // before revocation and before the layer is requested, in every binding.
-    let (library_sha256, library_bytes, library_name) = library_fields(&predicate, what)?;
-    // The lock pins a version and a build as well as digests: a predicate (or,
-    // unsigned, a config blob) that names others is refused, never installed
-    // under the pin's names.
-    check_pin(&predicate, entry, what)?;
+    check_artifact_statement(&stmt, &layer.digest)?;
+    validate_predicate(&stmt.predicate, platform, Some(&version_request))?;
+    let predicate = stmt.predicate;
+    // The shared field check, right after the statement is validated: before the
+    // pin is compared, before revocation and before the layer is requested, in
+    // every binding.
+    let (library_sha256, library_bytes, library_name) = library_fields(&predicate, WHAT_SIGNED)?;
+    // The lock pins a version and a build as well as digests: a predicate that
+    // names others is refused, never installed under the pin's names.
+    check_pin(&predicate, entry)?;
 
     // The bundle, then (generation 2) a revocation stored in any directory this
     // call searches, then the one revocation listing, and only then the layer,
     // so a revoked pin is never downloaded.
-    let policy = res.policy();
-    let signed = !signed_by.is_empty();
+    let mut warnings: Vec<String> = Vec::new();
     let mut pending: Option<Found> = None;
-    if signed && channel::active().revocation {
+    if channel::active().revocation {
         let sub = Subject::of_statement(
-            &predicate,
+            Some(&predicate),
             &entry.manifest,
             &layer.digest,
             platform,
@@ -1036,11 +1074,10 @@ fn ensure_frozen(
     }
 
     let fetched_layer =
-        oci::fetch_blob_by_digest(&source, &layer.digest, constants::MAX_UNPACKED_BYTES)?;
+        oci::fetch_described(&source, layer, constants::MAX_UNPACKED_BYTES, "the layer")?;
     let decompressed = unpack::decompress_zstd(&fetched_layer.bytes)?;
     // The record takes its version, build and bundle from what was verified,
-    // never from the pin: the pin's version and build were only compared above,
-    // and an unsigned install records no bundle at all.
+    // never from the pin: the pin's version and build were only compared above.
     let record = VerifiedRecord {
         platform: platform.to_string(),
         version: predicate["clickhouse_version"]
@@ -1052,10 +1089,10 @@ fn ensure_frozen(
         index_digest: entry.index.clone(),
         manifest_digest: entry.manifest.clone(),
         layer_digest: layer.digest.clone(),
-        bundle_digest,
+        bundle_digest: Some(format!("sha256:{}", oci::sha256_hex(&bundle.bytes))),
         // `--frozen` fetches the bundle by its digest, never its referrer.
         bundle_manifest_digest: None,
-        signed_by,
+        signed_by: stmt.signed_by,
         library: library_name.clone(),
         library_sha256: library_sha256.clone(),
         library_bytes,
@@ -1064,17 +1101,17 @@ fn ensure_frozen(
     let placed = layout::install_until_usable(
         &res.root,
         &entry.manifest,
-        &|existing| policy.keeps(existing, signed),
-        &|placed| policy.serves(&placed.signed_by),
+        &|existing| policy.keeps(existing, &entry.manifest, true),
+        &|placed| policy.answers(placed, &entry.manifest),
         |tmp| {
-            let files = unpack::unpack_tar(&decompressed, tmp)?;
+            let files = unpack::unpack_tar(&decompressed, tmp, &layer.digest)?;
             verify_unpacked_library(
                 tmp,
                 &files,
                 &library_name,
                 &library_sha256,
                 library_bytes,
-                what,
+                WHAT_SIGNED,
             )?;
             layout::write_atomic(
                 &tmp.join(constants::CACHE_VERIFIED_RECORD),
@@ -1084,7 +1121,7 @@ fn ensure_frozen(
     )?;
 
     // As for a fetch: the answer is the record on disk now.
-    let mut resolved = policy.admit(Resolved {
+    let resolved = policy.admit(Resolved {
         warnings,
         ..record_to_resolved(
             request,
@@ -1098,19 +1135,18 @@ fn ensure_frozen(
     revocation::store_pending(res, &resolved, pending.as_ref());
     if placed.theirs {
         // A build used without a download, like one found installed above.
-        revocation::check_frozen_installed(res, &mut resolved)?;
-        each_once(&mut resolved.warnings);
+        return check_used_pinned(res, resolved);
     }
-    Ok(resolved)
+    Ok(Ok(resolved))
 }
 
 /// What the installed entries under a lock entry's manifest answer.
 enum Pinned {
-    /// An entry this call may use, which agrees with the pin.
+    /// An entry this call trusts, which agrees with the pin.
     Found(Box<Resolved>),
-    /// No such entry, and one this call may use that disagrees with the pin.
+    /// No such entry, and one this call trusts that disagrees with the pin.
     Disagrees,
-    /// Only entries this call may not use.
+    /// Only entries this call does not trust.
     PassedOver(PassedOver),
     /// Nothing is installed under the pinned manifest.
     Missing,
@@ -1120,14 +1156,11 @@ enum Pinned {
 /// directory named by the pinned manifest digest, in the cache or a system
 /// directory, whose `verified.json` is for this platform and records exactly
 /// the pinned manifest, layer and bundle digests. Trust comes first and the pin
-/// second, over every directory searched: an entry this call may not use never
-/// hides a trusted one further on, and never counts as disagreeing.
-fn lookup_by_pin(
-    res: &Resources,
-    policy: EntryPolicy<'_>,
-    request: &str,
-    entry: &LockEntry,
-) -> Result<Pinned> {
+/// second, over every directory searched: an entry this call does not trust
+/// never hides a trusted one further on, never counts as disagreeing, and never
+/// answers, with allow-unsigned or without.
+fn lookup_by_pin(res: &Resources, request: &str, entry: &LockEntry) -> Result<Pinned> {
+    let policy = res.pinned_policy();
     let mut disagrees = false;
     let mut passed = PassedOver::default();
     for (i, root) in layout::search_roots(&res.root, &res.system_dirs)
@@ -1135,10 +1168,10 @@ fn lookup_by_pin(
         .enumerate()
     {
         let dir = layout::unpacked_dir(root, &entry.manifest)?;
-        let Some(record) = layout::read_verified(&dir)? else {
+        let Some(record) = layout::read_own(&dir)? else {
             continue;
         };
-        if !policy.serves(&record.signed_by) {
+        if !policy.trusts(&record.signed_by) {
             passed.note(&record.signed_by);
             continue;
         }
@@ -1154,7 +1187,7 @@ fn lookup_by_pin(
                 format!("system:{}", root.display())
             };
             let found = record_to_resolved(request, &res.platform, &dir, record, &source, true);
-            return Ok(Pinned::Found(Box::new(policy.admit(found)?)));
+            return Ok(Pinned::Found(Box::new(found)));
         }
         disagrees = true;
     }
@@ -1196,17 +1229,19 @@ fn resolve_frozen_offline(
             res.platform
         ))
     })?;
-    match lookup_by_pin(res, res.policy(), request, entry)? {
+    match lookup_by_pin(res, request, entry)? {
         Pinned::Found(resolved) => Ok(after(warnings, *resolved)),
         Pinned::PassedOver(passed) => Err(passed.refusal(request, &res.platform)),
         Pinned::Disagrees => Err(Error::ArtifactPinned(format!(
             "--frozen --offline: the installed build for {request} ({}) does not match the lock's pin {}",
-            res.platform, entry.manifest
+            res.platform,
+            shown_digest(&entry.manifest)
         ))),
         Pinned::Missing => Err(Error::ArtifactMissing(with_notes(
             &format!(
                 "--frozen --offline: the build the lock pins ({}) is not installed for {request} ({})",
-                entry.manifest, res.platform
+                shown_digest(&entry.manifest),
+                res.platform
             ),
             &notes_for(res),
         ))),
@@ -1257,13 +1292,9 @@ fn resolve_offline(
 /// ([`lookup_by_pin`]), else the pinned manifest from the cache's own blobs.
 /// The lock already says exactly which manifest, so a build that is not
 /// unpacked yet needs no search of the layout's entries (`offline-frozen`).
-/// Allow-unsigned changes what is left when neither answers, never the order.
+/// The blobs answer only under a signature this call trusts, so an unsigned
+/// build never answers a pin.
 fn resolve_offline_pinned(res: &Resources, request: &str, entry: &LockEntry) -> Result<Resolved> {
-    let policy = res.policy();
-    let trusted_only = EntryPolicy {
-        allow_unsigned: false,
-        ..policy
-    };
     let from_blobs = || {
         install_from_local_blobs(
             &res.root,
@@ -1273,39 +1304,14 @@ fn resolve_offline_pinned(res: &Resources, request: &str, entry: &LockEntry) -> 
             &res.trust,
         )
     };
-    if res.allow_unsigned {
-        // A trusted build goes first, as in every lookup. With none, whatever
-        // record the cache holds under the pinned manifest answers.
-        if let Pinned::Found(resolved) = lookup_by_pin(res, trusted_only, request, entry)? {
-            return Ok(*resolved);
-        }
-        let failure = match from_blobs() {
-            Ok(installed) => {
-                return policy.admit(Resolved {
-                    request: request.to_string(),
-                    ..installed
-                });
-            }
-            Err(e) => e,
-        };
-        let dir = layout::unpacked_dir(&res.root, &entry.manifest)?;
-        let record = layout::read_verified(&dir)?.ok_or(failure)?;
-        return policy.admit(record_to_resolved(
-            request,
-            &res.platform,
-            &dir,
-            record,
-            "cache",
-            true,
-        ));
-    }
     let disagrees = || {
         Error::ArtifactPinned(format!(
             "--offline: the installed build for {request} ({}) does not match the lock's pin {}",
-            res.platform, entry.manifest
+            res.platform,
+            shown_digest(&entry.manifest)
         ))
     };
-    let passed = match lookup_by_pin(res, trusted_only, request, entry)? {
+    let passed = match lookup_by_pin(res, request, entry)? {
         Pinned::Found(resolved) => return Ok(*resolved),
         Pinned::Disagrees => return Err(disagrees()),
         Pinned::PassedOver(passed) => passed,
@@ -1316,7 +1322,7 @@ fn resolve_offline_pinned(res: &Resources, request: &str, entry: &LockEntry) -> 
     match from_blobs() {
         Err(_) if passed.any() => Err(passed.refusal(request, &res.platform)),
         Err(e) => Err(e),
-        Ok(_) => match lookup_by_pin(res, trusted_only, request, entry)? {
+        Ok(_) => match lookup_by_pin(res, request, entry)? {
             Pinned::Found(resolved) => Ok(*resolved),
             Pinned::PassedOver(passed) => Err(passed.refusal(request, &res.platform)),
             Pinned::Disagrees | Pinned::Missing => Err(disagrees()),
@@ -1334,6 +1340,12 @@ fn probe_as(res: &Resources, strict: bool) -> Result<Vec<String>> {
     let owned = layout::search_roots(&res.root, &res.system_dirs);
     let roots: Vec<&Path> = owned.iter().map(PathBuf::as_path).collect();
     faults::probe_roots(&roots, strict)
+}
+
+/// Refuses a download token or a base that no call can use, as every call that
+/// reads its options does: for the one command that asks nothing else of them.
+pub fn check_source(options: &Options) -> Result<()> {
+    AuthConfig::configured(options.token.as_deref(), &configured_bases(options)).map(|_| ())
 }
 
 /// Every directory a lookup with `options` reads, in the order it reads them:
@@ -1397,7 +1409,7 @@ pub(super) fn cached_own_build(
     let mut best: Option<VerifiedRecord> = None;
     let dirs = std::iter::once(root).chain(system_dirs.iter().map(PathBuf::as_path));
     for dir in dirs {
-        for (_, record) in layout::list_verified(dir).unwrap_or_default() {
+        for (_, record) in layout::list_own(dir).unwrap_or_default() {
             if record.platform != platform
                 || !version_request.matches(&record.version)
                 || !channel::visible(&record.predicate)
@@ -1518,37 +1530,48 @@ fn verify_one_with_revocation(
     }
     let resolved = record_to_resolved("", &record.platform, dir, record.clone(), "cache", true);
     let sub = Subject::of_resolved(res, &resolved);
-    if let Some(found) = revocation::stored_revocation(res, &sub).found {
-        let text = revocation::revoked_text(&sub, &found.rev);
-        result.detail.clone_from(&text);
-        result.revocation = Some(found.rev.with_message(text));
+    match revocation::stored_revocation(res, &sub) {
+        Err(e) => {
+            result.ok = false;
+            result.detail = e.to_string();
+        }
+        Ok(stored) => {
+            if let Some(found) = stored.found {
+                let text = revocation::revoked_text(&sub, &found.rev);
+                result.detail.clone_from(&text);
+                result.revocation = Some(found.rev.with_message(text));
+            }
+        }
     }
     result
 }
 
 /// The installed-build revocation check a registry makes after
 /// [`resolve_installed`] answers and before it loads the build
-/// (docs/guides/fetch-v1.md §9, `check_installed`): the stored record, then,
-/// unless offline, at most one check per build per process, with one attempt
-/// per base, no backoff and one 5 s deadline. Returns the warnings the open
-/// prints, or `CHTYPES_ARTIFACT_REVOKED`, or in strict mode the transport's
+/// (docs/guides/fetch-v1.md §9, `check_installed`): the stored revocation, then,
+/// unless offline, the answer this process kept for the same question, or a check
+/// with one attempt per base, no backoff and one 5 s deadline. Returns the
+/// warnings the open prints, a status that could not be checked among them on
+/// every call, or `CHTYPES_ARTIFACT_REVOKED`, or in strict mode the transport's
 /// error. Under the v1 contract there is no revocation to check.
 ///
-/// The entry's signer is judged first, under this call's own trust list: one
-/// it does not trust is `CHTYPES_ARTIFACT_UNTRUSTED`, unless allow-unsigned is
-/// on.
+/// The entry's record is read again first. One that is gone, cannot be read or is
+/// another build's is `CHTYPES_ARTIFACT_MISSING`, and a signer this call's own
+/// trust list does not have is `CHTYPES_ARTIFACT_UNTRUSTED`, unless
+/// allow-unsigned is on.
 pub fn check_installed(resolved: &Resolved, mut options: Options) -> Result<Vec<String>> {
     let res = resources(&mut options)?;
-    let signed_by = match layout::read_verified(&resolved.dir)? {
-        Some(record) => record.signed_by,
-        None => resolved.signed_by.clone(),
-    };
-    if !res.policy().serves(&signed_by) {
-        let mut passed = PassedOver::default();
-        passed.note(&signed_by);
-        return Err(passed.refusal(&resolved.request, &resolved.platform));
+    if !channel::active().revocation {
+        let signed_by = match layout::read_verified(&resolved.dir)? {
+            Some(record) => record.signed_by,
+            None => resolved.signed_by.clone(),
+        };
+        res.policy()
+            .check(&signed_by, &resolved.request, &resolved.platform)?;
     }
-    revocation::check_installed_once(&res, resolved)
+    let mut warnings = revocation::check_installed_once(&res, resolved)??;
+    warnings.extend(res.client.take_warnings());
+    Ok(warnings)
 }
 
 /// The two-part lines of every build installed for this call's platform, in
@@ -1562,7 +1585,7 @@ pub fn installed_lines(mut options: Options) -> Result<Vec<String>> {
     probe(&res)?;
     let mut lines = std::collections::BTreeSet::new();
     for root in layout::search_roots(&res.root, &res.system_dirs) {
-        for (_, record) in layout::list_verified(&root)? {
+        for (_, record) in layout::list_own(&root)? {
             if record.platform != res.platform {
                 continue;
             }
@@ -1617,16 +1640,17 @@ fn verify_one_install(dir: &Path, record: &VerifiedRecord) -> VerifyResult {
     }
 }
 
-/// The generic signed-artifact fetch (plan §1.3): for a tag or digest fetched
-/// directly within `repository_bases` (the fixtures shape), find and verify
-/// its own signature referrer, then return the verified content bytes.
+/// The generic signed-artifact fetch: for a digest fetched directly within
+/// `repository_bases` (the fixtures shape), find and verify its own signature
+/// referrer, then return the verified content bytes.
 /// For `expected_predicate_type` = `PREDICATE_TYPE_GOLDENS`, `reference` is a
 /// PLATFORM manifest digest and the result is its highest-`revision` verified
 /// goldens referrer ([`super::goldens::fetch_goldens`]).
 ///
 /// Under allow-unsigned (where the contract honors it), a fetch whose
 /// manifest no signature referrer verifies goes on: it returns the content
-/// with a `Null` statement, no bundle digests and [`WARN_UNSIGNED_SIGNED`].
+/// with a `Null` statement, no bundle digests and
+/// [`constants::TEXT_WARNING_UNSIGNED`].
 /// Except for goldens, a signature that could not be read is not taken for one
 /// that is not there, as for a build ([`referrers::artifact_statement`]).
 /// A signature that verifies but does not match is refused as without it: a
@@ -1641,8 +1665,7 @@ pub fn fetch_signed(
     // Under the dev channel the bases a caller names are an override too: it
     // fetches only from its own base (rule r6), whatever is passed.
     channel::warn_overrides(options);
-    // The option or `CHTYPES_ALLOW_UNSIGNED=1`, where the contract honors them;
-    // never under the dev channel.
+    // The option, where the contract honors it; never under the dev channel.
     let allow_unsigned = channel::allow_unsigned(options.allow_unsigned);
     let dev_bases;
     let repository_bases = if channel::active().overridable {
@@ -1654,51 +1677,59 @@ pub fn fetch_signed(
         }
         dev_bases.as_slice()
     };
+    checked::asked_digest(reference)?;
+    let (auth, bases) = AuthConfig::configured(options.token.as_deref(), repository_bases)?;
     let clock = options
         .clock
         .take()
         .unwrap_or_else(|| Box::new(super::http::RealClock));
     let client = Client::with_clock(clock);
-    let token = options
-        .token
-        .clone()
-        .or_else(|| std::env::var(constants::ENV_TOKEN_NAME).ok());
-    let auth = AuthConfig {
-        static_token: token,
-    };
     let trust = dsse::trusted_keys(options.trusted_keys.as_deref())?;
     let source = Source {
-        bases: repository_bases,
+        bases: &bases,
         client: &client,
         auth: &auth,
         budget: super::http::Budget::default(),
     };
 
-    if expected_predicate_type == constants::PREDICATE_TYPE_GOLDENS {
+    let mut got = if expected_predicate_type == constants::PREDICATE_TYPE_GOLDENS {
         // Goldens are a referrer of a platform manifest (D7) and the registry
         // is append-only, so `reference` names the PLATFORM manifest and the
         // highest-revision verified goldens referrer is returned
         // (docs/guides/fetch-v1.md §9; goldens.rs).
-        return super::goldens::fetch_goldens(&source, reference, &trust, allow_unsigned);
-    }
-
-    let fetched = if reference.starts_with("sha256:") {
-        oci::fetch_by_digest(&source, reference, constants::MANIFEST_MAX_BYTES)?
+        super::goldens::fetch_goldens(&source, reference, &trust, allow_unsigned)?
     } else {
-        oci::fetch_by_tag(&source, reference)?
+        fetch_own_manifest(
+            &source,
+            reference,
+            expected_predicate_type,
+            &trust,
+            allow_unsigned,
+        )?
     };
-    let manifest: oci::Manifest = serde_json::from_slice(&fetched.bytes)?;
+    got.warnings.extend(client.take_warnings());
+    Ok(got)
+}
+
+/// [`fetch_signed`] for every predicate type but goldens': `reference` names the
+/// document's own manifest.
+fn fetch_own_manifest(
+    source: &Source<'_>,
+    reference: &str,
+    expected_predicate_type: &str,
+    trust: &[TrustedKey],
+    allow_unsigned: bool,
+) -> Result<SignedArtifact> {
+    let max = constants::MANIFEST_MAX_BYTES;
+    let fetched = oci::fetch_by_digest(source, reference, max, Search::Content)?;
+    let manifest = oci::parse_manifest(&fetched.bytes, &format!("the manifest of {reference}"))?;
     if manifest.media_type.as_deref() != Some(constants::MEDIA_TYPE_MANIFEST) {
         return Err(Error::SourceIncompatible(format!(
-            "{reference} has unrecognized mediaType {:?}",
-            manifest.media_type
+            "the manifest of {reference} has another mediaType than {}",
+            constants::MEDIA_TYPE_MANIFEST
         )));
     }
-    let manifest_digest = if reference.starts_with("sha256:") {
-        reference.to_string()
-    } else {
-        format!("sha256:{}", oci::sha256_hex(&fetched.bytes))
-    };
+    let manifest_digest = reference.to_string();
     let [layer] = manifest.layers.as_slice() else {
         return Err(Error::ArtifactCorrupt(format!(
             "{reference} has {} layers, want exactly 1",
@@ -1706,14 +1737,14 @@ pub fn fetch_signed(
         )));
     };
 
-    let found = referrers::artifact_statement(&source, &manifest_digest, &trust, allow_unsigned);
-    let stmt = match found {
-        Ok((stmt, _)) => stmt,
+    let found = referrers::artifact_statement(source, &manifest_digest, trust, allow_unsigned)?;
+    let stmt = match found.signature {
+        Ok(stmt) => stmt,
         // No signature referrer verifies: with allow-unsigned, the content is
         // taken as it is, and the call says so.
-        Err(Error::ArtifactUntrusted(_)) if allow_unsigned => {
+        Err(unverified) if allow_unsigned => {
             let blob =
-                oci::fetch_blob_by_digest(&source, &layer.digest, constants::MAX_UNPACKED_BYTES)?;
+                oci::fetch_described(source, layer, constants::MAX_UNPACKED_BYTES, "the layer")?;
             return Ok(SignedArtifact {
                 bytes: blob.bytes,
                 statement: serde_json::Value::Null,
@@ -1724,25 +1755,26 @@ pub fn fetch_signed(
                     bundle: None,
                     bundle_manifest: None,
                 },
-                warnings: vec![WARN_UNSIGNED_SIGNED.to_string()],
+                warnings: vec![unverified.warning()],
             });
         }
-        Err(e) => return Err(e),
+        // No flag of the command line reaches this fetch, so there is no hint.
+        Err(unverified) => return Err(unverified.refusal("")),
     };
     if stmt.predicate_type != expected_predicate_type {
         return Err(Error::ArtifactCorrupt(format!(
-            "{reference}'s signature predicateType is {:?}, want {:?}",
-            stmt.predicate_type, expected_predicate_type
+            "{reference}'s signature predicateType is {}, want {expected_predicate_type}",
+            printed::signed_text("predicateType", &stmt.predicate_type)
         )));
     }
     if stmt.subject_sha256 != strip_sha256(&layer.digest)? {
         return Err(Error::ArtifactCorrupt(format!(
             "{reference}'s signed subject does not match its own layer {}",
-            layer.digest
+            shown_digest(&layer.digest)
         )));
     }
 
-    let blob = oci::fetch_blob_by_digest(&source, &layer.digest, constants::MAX_UNPACKED_BYTES)?;
+    let blob = oci::fetch_described(source, layer, constants::MAX_UNPACKED_BYTES, "the layer")?;
     Ok(SignedArtifact {
         bytes: blob.bytes,
         statement: stmt.predicate,
@@ -1761,17 +1793,17 @@ fn strip_sha256(digest: &str) -> Result<String> {
     digest
         .strip_prefix("sha256:")
         .map(str::to_string)
-        .ok_or_else(|| Error::ArtifactCorrupt(format!("digest {digest:?} is not sha256:<hex>")))
+        .ok_or_else(|| Error::ArtifactCorrupt(format!("{} is not a digest", shown_digest(digest))))
 }
 
-/// The record of a complete install in `dir`: `verified.json` **and** the
+/// The record of a complete install in `dir`: its own `verified.json` **and** the
 /// library file it names, both present. A record surviving alone (the
 /// library removed or corrupted out of band) must not short-circuit a
 /// re-fetch, or `ensure()`'s "the library file exists on disk" guarantee
 /// (plan §1.3) would not hold on the cache-hit path. Whether this call may use
 /// it is the caller's to ask ([`EntryPolicy`]).
 fn installed_record(dir: &Path) -> Result<Option<VerifiedRecord>> {
-    Ok(layout::read_verified(dir)?.filter(|record| dir.join(&record.library).is_file()))
+    Ok(layout::read_own(dir)?.filter(|record| dir.join(&record.library).is_file()))
 }
 
 /// The shared field check of the predicate `what` names (a signed predicate,
@@ -1816,10 +1848,12 @@ pub(super) fn library_fields(
     // The library must name a file exactly as the unpack names one: refused
     // here, before the layer is requested, rather than after it is unpacked.
     if plain_library_path(&library_name).is_none() {
-        return Err(Error::ArtifactCorrupt(format!(
-            "{what} library is not a plain file path: {}",
-            shown_text(&library_name)
-        )));
+        let refusal = format!("{what} library is not a plain file path");
+        return Err(Error::ArtifactCorrupt(if what == WHAT_CONFIG {
+            format!("{refusal}: {}", shown_text(&library_name))
+        } else {
+            refusal
+        }));
     }
     Ok((library_sha256, library_bytes, library_name))
 }
@@ -1858,19 +1892,21 @@ fn verify_unpacked_library(
     let rel = plain_library_path(library_name)
         .filter(|rel| files.contains(rel))
         .ok_or_else(|| {
-            Error::ArtifactCorrupt(format!(
-                "tarball contains no file at {} (the {what}'s library path)",
-                shown_text(library_name)
-            ))
+            let path = format!("the {what}'s library path");
+            Error::ArtifactCorrupt(if what == WHAT_CONFIG {
+                let name = shown_text(library_name);
+                format!("tarball contains no file at {name} ({path})")
+            } else {
+                format!("tarball contains no file at {path}")
+            })
         })?;
-    let lib_bytes = std::fs::read(tmp.join(&rel)).map_err(|e| {
-        Error::ArtifactCorrupt(format!("library {}: {e}", shown_text(library_name)))
-    })?;
+    let lib_bytes = std::fs::read(tmp.join(&rel))
+        .map_err(|e| Error::ArtifactCorrupt(format!("reading the unpacked library: {e}")))?;
     let got = oci::sha256_hex(&lib_bytes);
     if got != library_sha256 {
         return Err(Error::ArtifactCorrupt(format!(
             "library sha256 {got} disagreed with the {what}'s {}",
-            shown_text(library_sha256)
+            printed::of_build(what == WHAT_SIGNED, "library_sha256", library_sha256)
         )));
     }
     if lib_bytes.len() as u64 != library_bytes {
@@ -1900,22 +1936,22 @@ pub fn validate_predicate(
         Some(serde_json::Value::Number(n)) if n.as_u64() == Some(u64::from(abi)) => {}
         _ => {
             return Err(Error::ArtifactCorrupt(format!(
-                "predicate.abi is {:?}, want the integer {abi}",
-                predicate.get("abi"),
+                "predicate.abi is {}, want the integer {abi}",
+                signed("abi", predicate.get("abi")),
             )));
         }
     }
     if predicate.get("os").and_then(|v| v.as_str()) != Some(plat.os) {
         return Err(Error::ArtifactCorrupt(format!(
-            "predicate.os is {:?}, want {:?}",
-            predicate.get("os"),
+            "predicate.os is {}, want {}",
+            signed("os", predicate.get("os")),
             plat.os
         )));
     }
     if predicate.get("arch").and_then(|v| v.as_str()) != Some(plat.architecture) {
         return Err(Error::ArtifactCorrupt(format!(
-            "predicate.arch is {:?}, want {:?}",
-            predicate.get("arch"),
+            "predicate.arch is {}, want {}",
+            signed("arch", predicate.get("arch")),
             plat.architecture
         )));
     }
@@ -1928,7 +1964,8 @@ pub fn validate_predicate(
     if let Some(req) = version_request {
         if !req.is_literal() && !req.matches(version) {
             return Err(Error::ArtifactCorrupt(format!(
-                "predicate.clickhouse_version {version:?} does not lie within the request"
+                "predicate.clickhouse_version is {}, which does not lie within the request",
+                printed::signed_text("clickhouse_version", version)
             )));
         }
     }
@@ -1939,9 +1976,9 @@ pub fn validate_predicate(
 /// hashes from: the manifest's own config blob, which carries the same
 /// fields value-for-value (layout-v2 §4.1) but was never verified — which is
 /// exactly why the caller reports it as unsigned and never as signed. It
-/// stands in for the predicate on every unsigned path (a fetch, `--frozen`, an
-/// ensure that follows the lock, and resolve), and is checked as one, before
-/// any layer is requested:
+/// stands in for the predicate on every unsigned path (a fetch and resolve;
+/// never a pin, which needs a signature), and is checked as one, before any
+/// layer is requested:
 ///
 /// - no config member, an empty digest or the OCI empty config is
 ///   [`NO_CONFIG_BLOB`]: nothing identifies the library, and nothing else
@@ -1969,39 +2006,40 @@ pub(super) fn unsigned_config(
         .filter(|c| !c.digest.is_empty() && c.media_type != constants::MEDIA_TYPE_EMPTY_CONFIG)
         .ok_or_else(|| Error::ArtifactCorrupt(NO_CONFIG_BLOB.to_string()))?;
     if config.size > constants::MANIFEST_MAX_BYTES {
-        let digest = if layout::is_digest(&config.digest) {
-            config.digest.clone()
-        } else {
-            shown_text(&config.digest)
-        };
+        let digest = shown_digest(&config.digest);
         return Err(Error::ArtifactCorrupt(format!(
             "config blob {digest}'s descriptor names {} bytes, over the {}-byte cap",
             config.size,
             constants::MANIFEST_MAX_BYTES
         )));
     }
-    let fetched = oci::fetch_blob_by_digest(source, &config.digest, constants::MANIFEST_MAX_BYTES)?;
-    let value = parse_config_blob(&fetched.bytes)?;
-    check_config_matches_request(&value, platform, version_request, WHAT_CONFIG)?;
-    Ok(value)
+    let max = constants::MANIFEST_MAX_BYTES;
+    let fetched = oci::fetch_blob_by_digest(source, &config.digest, max, Search::Content)?;
+    let config = parse_config_blob(&fetched.bytes)?;
+    check_config_matches_request(&config, platform, version_request)?;
+    Ok(config.value)
 }
 
-/// A config blob's bytes as a JSON object. Bytes that are not JSON (invalid
-/// UTF-8 and nesting past the parser's limit included) and a repeated object
-/// key at any depth are "not valid JSON", with the parser's own detail; any
-/// other JSON value is "not a JSON object".
-fn parse_config_blob(bytes: &[u8]) -> Result<serde_json::Value> {
-    let not_json =
-        |detail: String| Error::ArtifactCorrupt(format!("config blob is not valid JSON: {detail}"));
-    let value: serde_json::Value =
-        serde_json::from_slice(bytes).map_err(|e| not_json(e.to_string()))?;
-    dsse::check_no_duplicate_keys(bytes).map_err(not_json)?;
-    if !value.is_object() {
-        return Err(Error::ArtifactCorrupt(
-            "config blob is not a JSON object".to_string(),
-        ));
-    }
-    Ok(value)
+/// A config blob: the document, and its members as they were received, which is
+/// how a refusal prints them.
+pub(super) struct ConfigBlob {
+    value: serde_json::Value,
+    members: Members,
+}
+
+/// The config blob's bytes as a JSON object with no repeated key.
+fn parse_config_blob(bytes: &[u8]) -> Result<ConfigBlob> {
+    let refused = |e: json::JsonError| {
+        Error::ArtifactCorrupt(if e.class == json::Class::NotAnObject {
+            "config blob is not a JSON object".to_string()
+        } else {
+            format!("config blob is not valid JSON: {e}")
+        })
+    };
+    Ok(ConfigBlob {
+        value: json::strict(bytes).map_err(refused)?,
+        members: json::strict(bytes).map_err(refused)?,
+    })
 }
 
 /// The predicate `what` names (under allow-unsigned, the config blob) against
@@ -2020,33 +2058,30 @@ fn parse_config_blob(bytes: &[u8]) -> Result<serde_json::Value> {
 /// and which then refuses a `library` that is not a plain file path.
 /// Every value a refusal prints follows [`shown`].
 pub(super) fn check_config_matches_request(
-    predicate: &serde_json::Value,
+    config: &ConfigBlob,
     platform: &str,
     version_request: &VersionRequest,
-    what: &str,
 ) -> Result<()> {
+    let (what, predicate) = (WHAT_CONFIG, &config.value);
     let plat = constants::PLATFORMS
         .iter()
         .find(|p| p.key == platform)
         .ok_or_else(|| Error::InvalidInput(format!("unknown platform {platform:?}")))?;
     let want_abi = channel::active().abi;
-    // A JSON integer, compared as one. Anything else (a bool, a float, a
-    // string, null, absent) prints no value: a float's spelling differs
-    // between languages, so the text would too.
-    match predicate.get("abi") {
-        Some(serde_json::Value::Number(n)) if n.is_i64() || n.is_u64() => {
-            if n.as_u64() != Some(u64::from(want_abi)) {
-                return Err(Error::ArtifactCorrupt(format!(
-                    "{what} abi={}, want {want_abi}",
-                    shown_text(&n.to_string())
-                )));
-            }
-        }
-        _ => {
-            return Err(Error::ArtifactCorrupt(format!(
-                "{what} abi is not an integer"
-            )));
-        }
+    // A JSON integer of any size, compared as one. Anything else (a bool, a
+    // float, a string, null, absent) prints no value.
+    let abi = config.members.get("abi").map_or("", |raw| raw.get());
+    let digits = abi.strip_prefix('-').unwrap_or(abi);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(Error::ArtifactCorrupt(format!(
+            "{what} abi is not an integer"
+        )));
+    }
+    if abi != want_abi.to_string() {
+        return Err(Error::ArtifactCorrupt(format!(
+            "{what} abi={}, want {want_abi}",
+            shown_text(abi)
+        )));
     }
     let os = predicate.get("os");
     let arch = predicate.get("arch");
@@ -2055,8 +2090,8 @@ pub(super) fn check_config_matches_request(
     {
         return Err(Error::ArtifactCorrupt(format!(
             "{what} platform {}-{} disagreed with requested {platform}",
-            shown(os),
-            shown(arch)
+            shown_member(&config.members, "os"),
+            shown_member(&config.members, "arch")
         )));
     }
     let version = predicate.get("clickhouse_version");
@@ -2066,7 +2101,7 @@ pub(super) fn check_config_matches_request(
     if !within {
         return Err(Error::ArtifactCorrupt(format!(
             "{what} version {} does not lie within requested {}",
-            shown(version),
+            shown_member(&config.members, "clickhouse_version"),
             version_request.tag()
         )));
     }
@@ -2074,11 +2109,10 @@ pub(super) fn check_config_matches_request(
 }
 
 /// A `--frozen` install (or an ensure that follows the lock) against the
-/// version and build the lock pins: the predicate `what` names must carry
-/// exactly the pin's, or the call is `CHTYPES_ARTIFACT_PINNED`, on the signed
-/// and the unsigned path alike. The text is the same in all four bindings, and
-/// every value in it, the lock's included, follows [`shown`].
-fn check_pin(predicate: &serde_json::Value, entry: &LockEntry, what: &str) -> Result<()> {
+/// version and build the lock pins: the signed predicate must carry exactly the
+/// pin's, or the call is `CHTYPES_ARTIFACT_PINNED`. The text is the same in all
+/// four bindings, and every value in it, the lock's included, follows [`shown`].
+fn check_pin(predicate: &serde_json::Value, entry: &LockEntry) -> Result<()> {
     let version = predicate.get("clickhouse_version");
     let build = predicate.get("build");
     if version.and_then(|v| v.as_str()) == Some(entry.version.as_str())
@@ -2087,7 +2121,7 @@ fn check_pin(predicate: &serde_json::Value, entry: &LockEntry, what: &str) -> Re
         return Ok(());
     }
     Err(Error::ArtifactPinned(format!(
-        "chtypes: --frozen: the {what}'s version/build {}/{} disagreed with the lock's {}/{}",
+        "chtypes: --frozen: the {WHAT_SIGNED}'s version/build {}/{} disagreed with the lock's {}/{}",
         shown(version),
         shown(build),
         shown_text(&entry.version),
@@ -2105,15 +2139,15 @@ pub(super) fn check_artifact_statement(
 ) -> Result<()> {
     if stmt.predicate_type != constants::PREDICATE_TYPE_ARTIFACT {
         return Err(Error::ArtifactCorrupt(format!(
-            "signed statement predicateType is {:?}, want {:?}",
-            stmt.predicate_type,
+            "signed statement predicateType is {}, want {}",
+            printed::signed_text("predicateType", &stmt.predicate_type),
             constants::PREDICATE_TYPE_ARTIFACT
         )));
     }
     if stmt.subject_sha256 != strip_sha256(layer_digest)? {
         return Err(Error::ArtifactCorrupt(format!(
-            "signed subject {} does not match the manifest's layer {layer_digest}",
-            stmt.subject_sha256
+            "the signed subject does not match the manifest's layer {}",
+            shown_digest(layer_digest)
         )));
     }
     Ok(())
@@ -2144,12 +2178,12 @@ fn newer_installed(
     let cand_version = predicate["clickhouse_version"].as_str().unwrap_or("");
     let cand_build = predicate["build"].as_str().unwrap_or("");
     let mut best: Option<(PathBuf, VerifiedRecord)> = None;
-    for (dir, rec) in layout::list_verified(&res.root)? {
+    for (dir, rec) in layout::list_own(&res.root)? {
         if rec.platform != res.platform
             || rec.manifest_digest == candidate_manifest
             || !version_request.matches(&rec.version)
             || !channel::visible(&rec.predicate)
-            || !policy.keeps(&rec, candidate_trusted)
+            || !policy.as_trusted(&rec.signed_by, candidate_trusted)
         {
             continue;
         }
@@ -2263,11 +2297,11 @@ pub(super) fn find_installed(
             *best = Some((dir, record, source));
         }
     };
-    for (dir, record) in layout::list_verified(root)? {
+    for (dir, record) in layout::list_own(root)? {
         consider(dir, record, "cache".to_string());
     }
     for sysdir in system_dirs {
-        for (dir, record) in layout::list_verified(sysdir).unwrap_or_default() {
+        for (dir, record) in layout::list_own(sysdir).unwrap_or_default() {
             let source = format!("system:{}", sysdir.display());
             consider(dir, record, source);
         }
@@ -2329,7 +2363,7 @@ fn install_preseeded(
     let Ok(bytes) = std::fs::read(&index_path) else {
         return Ok(None);
     };
-    let Ok(index) = serde_json::from_slice::<oci::Index>(&bytes) else {
+    let Ok(index) = json::strict::<oci::Index>(&bytes) else {
         return Ok(None);
     };
     let plat = constants::PLATFORMS
@@ -2369,7 +2403,7 @@ fn install_preseeded(
         }
         candidates.push(&d.digest);
         if let Ok(Some(bytes)) = layout::read_blob(layout_root, &d.digest) {
-            if let Ok(m) = serde_json::from_slice::<oci::Manifest>(&bytes) {
+            if let Ok(m) = json::strict::<oci::Manifest>(&bytes) {
                 if let [layer] = m.layers.as_slice() {
                     candidate_layers.insert(layer.digest.clone());
                 }
@@ -2488,7 +2522,8 @@ fn install_from_local_blobs_for(
             Error::ArtifactMissing(format!("no local blob for manifest {manifest_digest}"))
         })?;
         oci::verify_digest(&manifest_bytes, manifest_digest)?;
-        let manifest: oci::Manifest = serde_json::from_slice(&manifest_bytes)?;
+        let manifest =
+            oci::parse_manifest(&manifest_bytes, &format!("manifest {manifest_digest}"))?;
         oci::check_platform_manifest(&manifest, &format!("manifest {manifest_digest}"))?;
         let layer = &manifest.layers[0];
         let scanned;
@@ -2548,10 +2583,10 @@ fn install_from_local_blobs_for(
         layout::install_until_usable(
             cache_root,
             manifest_digest,
-            &|existing| policy.keeps(existing, true),
-            &|placed| policy.serves(&placed.signed_by),
+            &|existing| policy.keeps(existing, manifest_digest, true),
+            &|placed| policy.answers(placed, manifest_digest),
             |tmp| {
-                let files = unpack::unpack_tar(&decompressed, tmp)?;
+                let files = unpack::unpack_tar(&decompressed, tmp, &layer.digest)?;
                 verify_unpacked_library(
                     tmp,
                     &files,
@@ -2647,3 +2682,14 @@ pub(crate) mod entry_trust_support;
 #[cfg(test)]
 #[path = "../../tests/unit/ensure_entry_trust.rs"]
 mod entry_trust_tests;
+#[cfg(test)]
+#[path = "../../tests/unit/ensure_revocation_kept.rs"]
+mod revocation_kept_tests;
+
+#[cfg(test)]
+#[path = "../../tests/unit/ensure_own_record.rs"]
+mod own_record_tests;
+
+#[cfg(test)]
+#[path = "../../tests/unit/ensure_checked_names.rs"]
+mod checked_names_tests;

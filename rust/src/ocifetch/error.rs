@@ -58,9 +58,9 @@ pub enum Error {
     /// malformed base, or `--offline`/`--frozen` combined with a request that
     /// needs discovery (`CHTYPES_SOURCE_INCOMPATIBLE`).
     SourceIncompatible(String),
-    /// An option or environment value is malformed (a refused version
-    /// spelling, an unreadable cache or lock file). Carries no v0 exit code
-    /// of its own; callers map it like `SourceIncompatible`.
+    /// An argument or a setting of the caller's is refused: a version, a tag, a
+    /// platform or a digest that is none, a key that cannot be read. It has no
+    /// code.
     InvalidInput(String),
     /// A cache directory or entry this layer could not read or write, or one
     /// strict mode refuses (`CHTYPES_CACHE_UNUSABLE`): never "not installed"
@@ -69,7 +69,7 @@ pub enum Error {
     /// A source answered 410 Gone: a retired repository, which is permanent,
     /// so the request was never retried and never sent to the next base
     /// (`CHTYPES_SOURCE_RETIRED`; docs/guides/fetch-v1.md §2, public issue
-    /// #571). The message names the URL that answered and carries the
+    /// #571). The message names the URL the request started at and carries the
     /// registry's own message, made safe to print (`retired.rs`).
     SourceRetired(String),
     /// A build a verified, signed revocation refuses, or a `410 Gone` whose
@@ -80,11 +80,16 @@ pub enum Error {
     ArtifactRevoked(Revocation),
 }
 
+/// The exit status of a usage error.
+pub const EXIT_USAGE: u8 = 2;
+
 impl Error {
     /// The v1 error code name (`CHTYPES_ARTIFACT_MISSING`, and so on): one of
-    /// the generated `constants::code` constants.
-    pub fn code(&self) -> &'static str {
-        match self {
+    /// the generated `constants::code` constants. An argument that is refused has
+    /// none.
+    pub fn code(&self) -> Option<&'static str> {
+        Some(match self {
+            Error::InvalidInput(_) => return None,
             Error::ArtifactMissing(_) => code::ARTIFACT_MISSING,
             Error::ArtifactUntrusted(_) => code::ARTIFACT_UNTRUSTED,
             Error::ArtifactCorrupt(_) => code::ARTIFACT_CORRUPT,
@@ -93,11 +98,11 @@ impl Error {
             Error::SourceUnreachable(_) => code::SOURCE_UNREACHABLE,
             Error::SourceUnauthorized(_) => code::SOURCE_UNAUTHORIZED,
             Error::SourceForbidden(_) => code::SOURCE_FORBIDDEN,
-            Error::SourceIncompatible(_) | Error::InvalidInput(_) => code::SOURCE_INCOMPATIBLE,
+            Error::SourceIncompatible(_) => code::SOURCE_INCOMPATIBLE,
             Error::CacheUnusable(_) => code::CACHE_UNUSABLE,
             Error::SourceRetired(_) => code::SOURCE_RETIRED,
             Error::ArtifactRevoked(_) => code::ARTIFACT_REVOKED,
-        }
+        })
     }
 
     /// Whether this is a `410`'s answer, `CHTYPES_SOURCE_RETIRED` or (under
@@ -109,9 +114,12 @@ impl Error {
     }
 
     /// The process exit status `constants::ERROR_EXIT_CODES` assigns this
-    /// code, or `None` if the generated table and this match ever drift.
+    /// code, or `None` if the generated table and this match ever drift. A refused
+    /// argument is a usage error: [`EXIT_USAGE`].
     pub fn exit_code(&self) -> Option<u8> {
-        let code = self.code();
+        let Some(code) = self.code() else {
+            return Some(EXIT_USAGE);
+        };
         constants::ERROR_EXIT_CODES
             .iter()
             .find(|entry| entry.code == code)
@@ -216,7 +224,10 @@ pub fn unwritable(path: &Path) -> impl FnOnce(std::io::Error) -> Error + '_ {
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: {}", self.code(), self.message())
+        match self.code() {
+            Some(code) => write!(f, "{code}: {}", self.message()),
+            None => f.write_str(self.message()),
+        }
     }
 }
 
@@ -228,9 +239,11 @@ impl From<std::io::Error> for Error {
     }
 }
 
+/// Only a document this layer writes ends here: every one it reads goes through
+/// `json.rs`, whose errors hold none of the document's text.
 impl From<serde_json::Error> for Error {
-    fn from(e: serde_json::Error) -> Self {
-        Error::ArtifactCorrupt(format!("JSON: {e}"))
+    fn from(_: serde_json::Error) -> Self {
+        Error::ArtifactCorrupt("a document could not be written as JSON".to_string())
     }
 }
 

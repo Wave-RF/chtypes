@@ -6,10 +6,13 @@ use std::collections::HashMap;
 
 use serde::Deserialize;
 
+use super::checked::{self, Address};
 use super::constants;
 use super::error::{Error, Result};
-use super::http::{AuthConfig, Budget, Client};
-use super::url::Url;
+use super::http::{Answer, Ask, AuthConfig, Budget, Class, Client, Fault};
+use super::json;
+use super::printed;
+use super::url;
 
 /// One descriptor, as both the index's `manifests[]` and the referrers API's
 /// response use it.
@@ -17,6 +20,10 @@ use super::url::Url;
 pub struct Descriptor {
     #[serde(rename = "mediaType")]
     pub media_type: String,
+    /// Empty when the entry names none: one entry that cannot be used does not
+    /// make the document around it unreadable, and nothing is ever asked for by
+    /// a name that is no digest ([`fetch_by_digest`]).
+    #[serde(default, deserialize_with = "null_as_empty")]
     pub digest: String,
     #[serde(default)]
     pub size: u64,
@@ -45,11 +52,12 @@ pub struct Index {
     pub manifests: Vec<Descriptor>,
 }
 
-fn null_as_empty<'de, D>(d: D) -> std::result::Result<Vec<Descriptor>, D::Error>
+fn null_as_empty<'de, D, T>(d: D) -> std::result::Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
 {
-    Ok(Option::<Vec<Descriptor>>::deserialize(d)?.unwrap_or_default())
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
 
 /// An OCI image manifest (`application/vnd.oci.image.manifest.v1+json`):
@@ -81,40 +89,32 @@ pub struct Source<'a> {
     pub budget: Budget,
 }
 
-/// Build the real wire URL for `suffix` (e.g. `"manifests/26.8"`,
-/// `"blobs/sha256:abcd…"`) against one `base`.
+/// The URL of `suffix` (e.g. `"manifests/26.8"`, `"blobs/sha256:abcd…"`) at one
+/// registry's address.
 ///
-/// For `http`/`https`, a base names the host and repository
-/// (`https://registry.wavehouse.dev/chtypes/v1`); the OCI distribution
-/// spec's literal `/v2/` segment is inserted right after the authority, so
-/// the real request is `https://registry.wavehouse.dev/v2/chtypes/v1/<suffix>`.
-/// For `file://`, the base already names the full route-tree directory
-/// (`.../trees/basic/v2/chtypes/v1`, fixtures §3.2), so `suffix` is appended
-/// directly with no insertion.
-pub fn wire_url(base: &str, suffix: &str) -> Result<String> {
-    let base = base.trim_end_matches('/');
-    let suffix = suffix.trim_start_matches('/');
-    if let Some(path) = base.strip_prefix("file://") {
-        return Ok(format!("file://{path}/{suffix}"));
+/// An `http` or `https` address names the host and repository
+/// (`https://registry.wavehouse.dev/chtypes/v1`); the OCI distribution spec's
+/// literal `/v2/` segment stands between the two, so the request is
+/// `https://registry.wavehouse.dev/v2/chtypes/v1/<suffix>`. A `file://` one names
+/// the repository's folder (`.../trees/basic/v2/chtypes/v1`), and `suffix` is
+/// below it.
+fn wire_url(address: &Address, suffix: &str) -> String {
+    let text = &address.text;
+    let divided = url::divide_scheme(text).and_then(|(scheme, rest)| {
+        let (authority, repository) = rest.split_once('/')?;
+        Some((scheme, authority, repository))
+    });
+    match divided.filter(|_| address.folder.is_none()) {
+        Some((scheme, authority, repository)) => {
+            format!("{scheme}://{authority}/v2/{repository}/{suffix}")
+        }
+        None => format!("{text}/{suffix}"),
     }
-    let u =
-        Url::parse(base).map_err(|e| Error::SourceIncompatible(format!("base {base:?}: {e}")))?;
-    if !constants::ALLOWED_SCHEMES.contains(&u.scheme.as_str()) {
-        return Err(Error::SourceIncompatible(format!(
-            "base {base:?} uses scheme {:?}, not one of {:?}",
-            u.scheme,
-            constants::ALLOWED_SCHEMES
-        )));
-    }
-    let mut full = u.clone();
-    full.path = format!("/v2{}/{}", u.path, suffix);
-    Ok(full.to_string())
 }
 
-/// `GET` bytes for `suffix` against one base: `file://` reads the
-/// filesystem, `http(s)://` uses `client`. Returns `(status, body)`; a
-/// `file://` read that hits "not found" is reported as status 404 so
-/// callers share one branch with the HTTP path.
+/// `GET` bytes for `suffix` against one base, `file://` or `http(s)://`.
+/// Returns `(status, body)`; what a `file://` base does not have is a 404 there
+/// too, so callers share one branch for both.
 pub fn get_from_base(
     source: &Source<'_>,
     base: &str,
@@ -122,36 +122,241 @@ pub fn get_from_base(
     extra_headers: &[(String, String)],
     max_bytes: u64,
 ) -> Result<(u16, Vec<u8>)> {
-    let url = wire_url(base, suffix)?;
-    if let Some(path) = url.strip_prefix("file://") {
-        #[cfg(test)]
-        super::http::request_log::record("GET", &url);
-        return Ok(match std::fs::read(path) {
-            Ok(bytes) => {
-                if bytes.len() as u64 > max_bytes {
-                    return Err(Error::ArtifactCorrupt(format!(
-                        "{path} is {} bytes, over the {max_bytes}-byte cap",
-                        bytes.len()
-                    )));
-                }
-                (200, bytes)
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (404, Vec::new()),
-            Err(e) => return Err(Error::SourceUnreachable(format!("{path}: {e}"))),
-        });
-    }
-    let resp =
-        source
-            .client
-            .get_with(&url, extra_headers, source.auth, max_bytes, source.budget)?;
-    Ok((resp.status, resp.body))
+    let answer = ask_base(source, base, suffix, extra_headers, max_bytes, false)?;
+    Ok((answer.status, answer.body))
 }
 
-/// Where a lookup came from: which base satisfied it, used only for
-/// `Resolved.source` and diagnostics.
+/// [`Client::ask`] for `suffix` against one base, under the source's budget.
+pub fn ask_base(
+    source: &Source<'_>,
+    base: &str,
+    suffix: &str,
+    headers: &[(String, String)],
+    max_bytes: u64,
+    retry_404: bool,
+) -> std::result::Result<Answer, Fault> {
+    // The one place an address becomes a URL: it takes no other than a checked one.
+    let address = checked::address(base).map_err(Fault::answered)?;
+    if !address.port_usable {
+        return Err(Fault {
+            error: Error::SourceUnreachable(format!(
+                "the base {} has a port that cannot be used",
+                url::shown(base)
+            )),
+            // An address that cannot be reached has not answered.
+            class: Some(Class::Other),
+        });
+    }
+    let url = wire_url(&address, suffix);
+    let ask = Ask {
+        headers,
+        auth: source.auth,
+        max_bytes,
+        budget: source.budget,
+        retry_404,
+    };
+    match &address.folder {
+        Some(folder) => source.client.read(&url, folder, suffix, &ask),
+        None => source.client.ask(&url, &ask),
+    }
+}
+
+/// What asking one base came to.
+pub enum Step {
+    /// The loop over the bases ends.
+    Done,
+    /// The base did not have it, or did not answer: with the class of the
+    /// transport failure when it gave no whole answer.
+    Next(Option<Class>),
+}
+
+/// Asks each base in order until `ask` says [`Step::Done`], and reports whether
+/// one did.
+///
+/// A base whose host does not resolve is passed over without waiting. It is
+/// asked again only when no base answered: after a wait each time, as long as
+/// the call has any left for that ([`Client::wait_for_dns`]). A single-attempt
+/// source never waits.
+pub fn over_bases(source: &Source<'_>, mut ask: impl FnMut(usize, &str) -> Step) -> bool {
+    let mut order: Vec<usize> = (0..source.bases.len()).collect();
+    loop {
+        let mut answered = false;
+        let mut again = Vec::new();
+        for i in order {
+            match ask(i, &source.bases[i]) {
+                Step::Done => return true,
+                Step::Next(Some(Class::Dns)) => {
+                    source.client.note_unresolved();
+                    again.push(i);
+                }
+                Step::Next(class) => answered |= class.is_none(),
+            }
+        }
+        let wait = !answered && !again.is_empty() && !source.budget.single;
+        if !wait || !source.client.wait_for_dns() {
+            return false;
+        }
+        order = again;
+    }
+}
+
+/// Each base's last failure of one request, by the base's place in the list.
+#[derive(Default)]
+pub struct Failures(std::collections::BTreeMap<usize, (Error, Option<Class>)>);
+
+impl Failures {
+    /// Notes the failure of base `i`, and says to go on to the next.
+    pub fn note(&mut self, i: usize, fault: Fault) -> Step {
+        let class = fault.class;
+        self.0.insert(i, (fault.error, class));
+        Step::Next(class)
+    }
+
+    /// Base `i`, asked again, has answered: its failure is no more.
+    pub fn answered(&mut self, i: usize) {
+        self.0.remove(&i);
+    }
+
+    /// Each base's failure, by the base's place in the list.
+    pub fn each(&self) -> impl Iterator<Item = (usize, &Error)> {
+        self.0.iter().map(|(i, (e, _))| (*i, e))
+    }
+
+    /// The last base's.
+    pub fn last(&self) -> Option<&Error> {
+        self.0.values().next_back().map(|(e, _)| e)
+    }
+
+    /// The failure the request ends with. It is the one of the host that did
+    /// not resolve when none of the `bases` answered, because it is what the
+    /// call waited for; else the last base's; and in a lookup of a build's
+    /// `signature` the first that is not temporary, so that the order of the
+    /// bases does not decide between a refusal and an outage.
+    pub fn verdict(&self, bases: usize, signature: bool) -> Option<Error> {
+        let transport = |(_, class): &&(Error, Option<Class>)| class.is_some();
+        if self.0.len() == bases && self.0.values().all(|f| transport(&f)) {
+            let unresolved = |f: &&(Error, Option<Class>)| f.1 == Some(Class::Dns);
+            if let Some((e, _)) = self.0.values().rfind(unresolved) {
+                return Some(e.clone());
+            }
+        }
+        let lasting = |(e, _): &&(Error, Option<Class>)| !matches!(e, Error::SourceUnreachable(_));
+        self.0
+            .values()
+            .find(|f| signature && lasting(f))
+            .or_else(|| self.0.values().next_back())
+            .map(|(e, _)| e.clone())
+    }
+}
+
+/// Where a lookup came from: which base satisfied it, as [`url::shown`] names it,
+/// used only for `Resolved.source` and diagnostics.
 pub struct Fetched {
     pub bytes: Vec<u8>,
     pub base: String,
+}
+
+/// What a request asks for, which decides what a failure of one base means.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Search {
+    /// Any document. The failure is the last base's.
+    Content,
+    /// A document whose exact size its descriptor gives, and which is read no
+    /// further. A longer one is not the digest's own, so, like one that hashes
+    /// to another, it is not a reason to try the next base.
+    Described,
+    /// A document of a build's signature or revocation (docs/guides/fetch-v1.md
+    /// §4). A body over the cap is treated as for `Described`, a base that
+    /// refuses the request (a 401 or a 403) is passed over, and the failure is
+    /// the one [`Failures::verdict`] picks.
+    Signature,
+}
+
+/// What a 404 means.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Missing {
+    /// The base does not have the tag.
+    Tag,
+    /// As for a tag, and a 404 from every base is an answer of its own.
+    Alias,
+    /// A document something else names: the base is at fault, and the last one
+    /// is asked again.
+    Digest,
+}
+
+/// Fetches `suffix` from the first base that has it (docs/guides/fetch-v1.md §2,
+/// §7). A temporary failure, a redirect that is not followed and a 404 move on
+/// to the next base. A retired repository (a 410) ends the loop, and so do a 401
+/// and a 403, each with its own code, except in a signature lookup. `Ok(None)` is
+/// [`Missing::Alias`]'s 404 from every base.
+fn across_bases(
+    source: &Source<'_>,
+    suffix: &str,
+    max_bytes: u64,
+    missing: Missing,
+    search: Search,
+) -> std::result::Result<Option<Fetched>, Miss> {
+    let accept = manifest_accept_header();
+    let last = source.bases.len().saturating_sub(1);
+    let mut failures = Failures::default();
+    let mut answered = false;
+    let mut end: Option<std::result::Result<Fetched, Error>> = None;
+    over_bases(source, |i, base| {
+        let retry_404 = missing == Missing::Digest && i == last;
+        let answer = match ask_base(source, base, suffix, &accept, max_bytes, retry_404) {
+            Ok(answer) => answer,
+            Err(fault) => {
+                let over = matches!(fault.error, Error::ArtifactCorrupt(_));
+                if fault.ends_call() || (over && search != Search::Content) {
+                    // Other bytes than the digest's are no answer for it.
+                    answered = fault.error.is_gone();
+                    end = Some(Err(fault.error));
+                    return Step::Done;
+                }
+                return failures.note(i, fault);
+            }
+        };
+        match answer.status {
+            200 => {
+                end = Some(Ok(Fetched {
+                    bytes: answer.body,
+                    base: url::shown(base),
+                }));
+                Step::Done
+            }
+            404 => {
+                answered = true;
+                let url = &answer.url;
+                let error = match missing {
+                    Missing::Alias => return Step::Next(None),
+                    Missing::Tag => Error::ArtifactUnpublished(format!("no tag at {url}")),
+                    Missing::Digest => Error::SourceUnreachable(format!(
+                        "{url} answered 404: a listed digest that 404s is a host fault"
+                    )),
+                };
+                failures.note(i, Fault::answered(error))
+            }
+            401 | 403 if search != Search::Signature => {
+                end = Some(Err(status_error(&answer)));
+                Step::Done
+            }
+            _ => failures.note(i, Fault::answered(status_error(&answer))),
+        }
+    });
+    let error = match end {
+        Some(Ok(found)) => return Ok(Some(found)),
+        Some(Err(error)) => error,
+        None => match failures.verdict(source.bases.len(), search == Search::Signature) {
+            Some(error) => error,
+            None if missing == Missing::Alias && !source.bases.is_empty() => return Ok(None),
+            None => Error::SourceUnreachable("no base URL is configured".to_string()),
+        },
+    };
+    Err(Miss {
+        error: Box::new(error),
+        answered,
+        unreadable: None,
+    })
 }
 
 /// Fetch a manifest or index **by tag**, across the base list: a 404 moves
@@ -159,45 +364,9 @@ pub struct Fetched {
 /// (layout-v2 §7.5, A5).
 pub fn fetch_by_tag(source: &Source<'_>, tag: &str) -> Result<Fetched> {
     let suffix = format!("manifests/{tag}");
-    let accept = manifest_accept_header();
-    let mut last_err: Option<Error> = None;
-    for base in source.bases {
-        match get_from_base(
-            source,
-            base,
-            &suffix,
-            &accept,
-            constants::MANIFEST_MAX_BYTES,
-        ) {
-            Ok((200, bytes)) => {
-                return Ok(Fetched {
-                    bytes,
-                    base: base.clone(),
-                });
-            }
-            Ok((404, _)) => {
-                last_err = Some(Error::ArtifactUnpublished(format!(
-                    "no base publishes tag {tag:?} ({base} answered 404)"
-                )));
-            }
-            Ok((status, _)) => {
-                last_err = Some(status_error(
-                    status,
-                    &format!("{base}: unexpected status {status} resolving tag {tag:?}"),
-                ));
-            }
-            // A retired repository (a 410, §2) is permanent: never a reason to
-            // try the next base.
-            Err(e) if e.is_gone() => return Err(e),
-            Err(e) => last_err = Some(e),
-        }
-    }
-    match last_err {
-        Some(e) => Err(e),
-        None => Err(Error::ArtifactUnpublished(format!(
-            "no base publishes tag {tag:?}"
-        ))),
-    }
+    let max = constants::MANIFEST_MAX_BYTES;
+    let found = across_bases(source, &suffix, max, Missing::Tag, Search::Content)?;
+    found.ok_or_else(|| Error::ArtifactUnpublished("no base publishes the tag".to_string()))
 }
 
 /// The tag resolve of a version request (docs/guides/fetch-v1.md §3). Under a
@@ -228,49 +397,26 @@ pub fn fetch_by_request(source: &Source<'_>, request: &VersionRequest) -> Result
 /// build of another fingerprint.
 pub fn fetch_alias(source: &Source<'_>, alias: &str) -> Result<Option<Fetched>> {
     let suffix = format!("manifests/{alias}");
-    let accept = manifest_accept_header();
-    let mut failure: Option<Error> = None;
-    for base in source.bases {
-        match get_from_base(
-            source,
-            base,
-            &suffix,
-            &accept,
-            constants::MANIFEST_MAX_BYTES,
-        ) {
-            Ok((200, bytes)) => {
-                return Ok(Some(Fetched {
-                    bytes,
-                    base: base.clone(),
-                }));
-            }
-            Ok((404, _)) => {}
-            Ok((status, _)) => {
-                failure = Some(status_error(
-                    status,
-                    &format!("{base}: unexpected status {status} resolving tag {alias:?}"),
-                ));
-            }
-            // A retired repository (a 410, §2) is the answer: never the next
-            // base, and never a fall back to the tag.
-            Err(e) if e.is_gone() => return Err(e),
-            Err(e) => failure = Some(e),
-        }
-    }
-    match failure {
-        Some(e) => Err(e),
-        None => Ok(None),
-    }
+    let max = constants::MANIFEST_MAX_BYTES;
+    Ok(across_bases(
+        source,
+        &suffix,
+        max,
+        Missing::Alias,
+        Search::Content,
+    )?)
 }
 
-/// A non-200, non-404 status as the shared error code it names
+/// A non-200, non-404 answer as the shared error code it names
 /// (docs/guides/fetch-v1.md §8): 401 `SourceUnauthorized`, 403
 /// `SourceForbidden`, anything else `SourceUnreachable`.
-pub fn status_error(status: u16, detail: &str) -> Error {
+pub fn status_error(answer: &Answer) -> Error {
+    let (url, status) = (&answer.url, answer.status);
+    let why = answer.why.map(|w| format!("; {w}")).unwrap_or_default();
     match status {
-        401 => Error::SourceUnauthorized(detail.to_string()),
-        403 => Error::SourceForbidden(detail.to_string()),
-        _ => Error::SourceUnreachable(detail.to_string()),
+        401 => Error::SourceUnauthorized(format!("{url} returned 401{why}")),
+        403 => Error::SourceForbidden(format!("{url} returned 403")),
+        _ => Error::SourceUnreachable(format!("{url} returned unexpected status {status}")),
     }
 }
 
@@ -278,189 +424,108 @@ pub fn status_error(status: u16, detail: &str) -> Error {
 /// next base; on the last base, it is retried within the standard budget
 /// before `SourceUnreachable` ("a listed digest that 404s is a host fault",
 /// layout-v2 §7.5).
-pub fn fetch_by_digest(source: &Source<'_>, digest: &str, max_bytes: u64) -> Result<Fetched> {
-    Ok(try_fetch_by_digest(
-        source,
-        digest,
-        max_bytes,
-        Search::Content,
-    )?)
+pub fn fetch_by_digest(
+    source: &Source<'_>,
+    digest: &str,
+    max_bytes: u64,
+    search: Search,
+) -> std::result::Result<Fetched, Miss> {
+    fetch_bytes_by_digest(source, "manifests", digest, max_bytes, search)
 }
 
 /// As [`fetch_by_digest`], for a blob rather than a manifest.
-pub fn fetch_blob_by_digest(source: &Source<'_>, digest: &str, max_bytes: u64) -> Result<Fetched> {
-    Ok(try_fetch_blob_by_digest(
-        source,
-        digest,
-        max_bytes,
-        Search::Content,
-    )?)
+pub fn fetch_blob_by_digest(
+    source: &Source<'_>,
+    digest: &str,
+    max_bytes: u64,
+    search: Search,
+) -> std::result::Result<Fetched, Miss> {
+    fetch_bytes_by_digest(source, "blobs", digest, max_bytes, search)
 }
 
-/// What a digest is asked for, which decides what a failure means.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Search {
-    /// Any document. The failure is the last base's.
-    Content,
-    /// A document of a build's signature or revocation (docs/guides/fetch-v1.md
-    /// §4). A body over the cap is no more the digest's own than one that hashes
-    /// to another, so it is not a reason to try the next base either, and the
-    /// failure is the one [`Failures`] picks.
-    Signature,
-}
-
-/// The failures of one lookup of a build's signature, base by base. The one it
-/// ends with is the first that is not temporary, or the last when all are, so
-/// the order of the bases does not decide between a refusal and an outage.
-#[derive(Default)]
-pub struct Failures {
-    lasting: Option<Error>,
-    last: Option<Error>,
-}
-
-impl Failures {
-    pub fn note(&mut self, failure: Error) {
-        if !matches!(failure, Error::SourceUnreachable(_)) {
-            self.lasting.get_or_insert_with(|| failure.clone());
-        }
-        self.last = Some(failure);
+/// Fetches the blob `descriptor` names, of at most `max_bytes`: read no further
+/// than the size the descriptor gives, and of exactly that size.
+pub fn fetch_described(
+    source: &Source<'_>,
+    descriptor: &Descriptor,
+    max_bytes: u64,
+    what: &str,
+) -> std::result::Result<Fetched, Miss> {
+    let size = descriptor.size;
+    if size > max_bytes {
+        return Err(Miss::of_document(Error::ArtifactCorrupt(format!(
+            "{what} is declared as {size} bytes, over its limit of {max_bytes} bytes"
+        ))));
     }
-
-    /// The last failure noted.
-    pub fn last(&self) -> Option<&Error> {
-        self.last.as_ref()
+    let found = fetch_blob_by_digest(source, &descriptor.digest, size, Search::Described)?;
+    if found.bytes.len() as u64 != size {
+        return Err(Miss::of_document(Error::ArtifactCorrupt(format!(
+            "{what} is {} bytes, and its descriptor says {size}",
+            found.bytes.len()
+        ))));
     }
-
-    /// The failure the lookup ends with, when no base answered it.
-    pub fn verdict(self) -> Option<Error> {
-        self.lasting.or(self.last)
-    }
+    Ok(found)
 }
 
 /// Why a digest could not be fetched.
 #[derive(Debug)]
 pub struct Miss {
     /// The fetch's own error.
-    pub error: Error,
+    pub error: Box<Error>,
     /// Whether a base answered for the digest: with a 404, or with the digest's
     /// own bytes, which are no such document. False means that it was never
     /// read, because no base could be, or because one served other bytes, so
     /// nothing is known about it.
     pub answered: bool,
+    /// Why the digest's own bytes are no manifest at all: no JSON, no object, or
+    /// with a repeated key.
+    pub unreadable: Option<json::JsonError>,
+}
+
+impl Miss {
+    /// What a document that was read, and is not what was asked for, comes to.
+    pub fn of_document(error: Error) -> Miss {
+        Miss {
+            error: Box::new(error),
+            answered: true,
+            unreadable: None,
+        }
+    }
+
+    /// [`Fault::ends_call`], for what was asked for by its digest: no other
+    /// candidate is asked for after it either.
+    pub fn ends_call(&self) -> bool {
+        let refused = matches!(*self.error, Error::SourceIncompatible(_)) && !self.answered;
+        self.error.is_gone() || refused
+    }
 }
 
 impl From<Miss> for Error {
     fn from(miss: Miss) -> Error {
-        miss.error
+        *miss.error
     }
-}
-
-/// [`fetch_by_digest`], saying on a failure whether any base answered.
-pub fn try_fetch_by_digest(
-    source: &Source<'_>,
-    digest: &str,
-    max_bytes: u64,
-    search: Search,
-) -> std::result::Result<Fetched, Miss> {
-    let suffix = format!("manifests/{digest}");
-    fetch_bytes_by_digest(source, &suffix, digest, max_bytes, search)
-}
-
-/// [`fetch_blob_by_digest`], saying on a failure whether any base answered.
-pub fn try_fetch_blob_by_digest(
-    source: &Source<'_>,
-    digest: &str,
-    max_bytes: u64,
-    search: Search,
-) -> std::result::Result<Fetched, Miss> {
-    let suffix = format!("blobs/{digest}");
-    fetch_bytes_by_digest(source, &suffix, digest, max_bytes, search)
 }
 
 fn fetch_bytes_by_digest(
     source: &Source<'_>,
-    suffix: &str,
+    route: &str,
     digest: &str,
     max_bytes: u64,
     search: Search,
 ) -> std::result::Result<Fetched, Miss> {
-    let accept = manifest_accept_header();
-    let attempts = if source.budget.single {
-        1
-    } else {
-        constants::RETRY_ATTEMPTS
+    let miss = |error: Error| Miss {
+        error: Box::new(error),
+        answered: false,
+        unreadable: None,
     };
-    let mut failures = Failures::default();
-    let mut answered = false;
-    for (i, base) in source.bases.iter().enumerate() {
-        let is_last = i + 1 == source.bases.len();
-        let mut attempt = 0u32;
-        loop {
-            attempt += 1;
-            match get_from_base(source, base, suffix, &accept, max_bytes) {
-                Ok((200, bytes)) => {
-                    // Other bytes are never a reason to try the next base.
-                    verify_digest(&bytes, digest).map_err(|error| Miss {
-                        error,
-                        answered: false,
-                    })?;
-                    return Ok(Fetched {
-                        bytes,
-                        base: base.clone(),
-                    });
-                }
-                Ok((404, _)) => {
-                    answered = true;
-                    failures.note(Error::SourceUnreachable(format!(
-                        "{base}: {digest} answered 404 — a listed digest that 404s is a host fault"
-                    )));
-                    if !is_last || attempt >= attempts {
-                        break;
-                    }
-                    source.client.clock().sleep(
-                        constants::RETRY_FIRST_WAIT_S
-                            * constants::RETRY_MULTIPLIER.powi((attempt - 1) as i32),
-                    );
-                    continue;
-                }
-                Ok((status, _)) => {
-                    failures.note(status_error(
-                        status,
-                        &format!("{base}: unexpected status {status} fetching {digest}"),
-                    ));
-                    break;
-                }
-                // A retired repository (a 410, §2) is permanent: never a
-                // reason to try the next base.
-                Err(error) if error.is_gone() => {
-                    return Err(Miss {
-                        error,
-                        answered: true,
-                    });
-                }
-                Err(error @ Error::ArtifactCorrupt(_)) if search == Search::Signature => {
-                    return Err(Miss {
-                        error,
-                        answered: false,
-                    });
-                }
-                Err(e) => {
-                    failures.note(e);
-                    break;
-                }
-            }
-        }
-    }
-    let failure = match search {
-        Search::Content => failures.last,
-        Search::Signature => failures.verdict(),
-    };
-    let error = failure.unwrap_or_else(|| {
-        Error::SourceUnreachable(format!(
-            "{digest} 404s on every base — a listed digest that 404s is a host fault"
-        ))
-    });
-    Err(Miss { error, answered })
+    // What a document is named by goes into a URL only when it is a digest.
+    checked::registry_digest(digest).map_err(miss)?;
+    let suffix = format!("{route}/{digest}");
+    let found = across_bases(source, &suffix, max_bytes, Missing::Digest, search)?
+        .ok_or_else(|| miss(Error::SourceUnreachable(format!("{digest} was not found"))))?;
+    // Other bytes are never a reason to try the next base.
+    verify_digest(&found.bytes, digest).map_err(miss)?;
+    Ok(found)
 }
 
 /// Every `GET …/manifests/<ref>` — by tag or by digest, the fallback tag
@@ -491,13 +556,9 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 /// Verify `bytes` hashes to `digest` (`"sha256:<hex>"`). Size is implicitly
 /// covered: a size mismatch cannot produce the same hash.
 pub fn verify_digest(bytes: &[u8], digest: &str) -> Result<()> {
-    let Some(hex) = digest.strip_prefix("sha256:") else {
-        return Err(Error::ArtifactCorrupt(format!(
-            "digest {digest:?} is not sha256:<hex>"
-        )));
-    };
+    checked::registry_digest(digest)?;
     let got = sha256_hex(bytes);
-    if !got.eq_ignore_ascii_case(hex) {
+    if digest != format!("sha256:{got}") {
         return Err(Error::ArtifactCorrupt(format!(
             "digest mismatch: got sha256:{got}, want {digest}"
         )));
@@ -525,15 +586,21 @@ pub fn select_platform<'a>(index: &'a Index, platform_key: &str) -> Result<&'a D
         )));
     }
     first.ok_or_else(|| {
-        let offered: Vec<String> = index
-            .manifests
-            .iter()
-            .filter_map(|d| {
-                d.platform
-                    .as_ref()
-                    .map(|p| format!("{}-{}", p.os, p.architecture))
-            })
-            .collect();
+        // The platforms this SDK knows by name; the others are counted.
+        let mut offered = Vec::new();
+        let mut others = 0;
+        for p in index.manifests.iter().filter_map(|d| d.platform.as_ref()) {
+            let known = constants::PLATFORMS
+                .iter()
+                .find(|k| k.os == p.os && k.architecture == p.architecture);
+            match known {
+                Some(k) => offered.push(k.key.to_string()),
+                None => others += 1,
+            }
+        }
+        if others > 0 {
+            offered.push(format!("{others} this SDK does not know"));
+        }
         Error::ArtifactUnpublished(format!(
             "no manifest for platform {platform_key} (index offers: {})",
             offered.join(", ")
@@ -556,7 +623,14 @@ pub struct VersionRequest {
 }
 
 impl VersionRequest {
+    /// Refuses, as a usage error, what is no version and no tag, a bare digest
+    /// included: a build is pinned by its digest through a lock.
     pub fn parse(spelling: &str) -> Result<VersionRequest> {
+        if !checked::is_tag(spelling) {
+            return Err(Error::InvalidInput(format!(
+                "{spelling:?} is not a version or a tag"
+            )));
+        }
         if spelling.starts_with('v') {
             return Err(Error::InvalidInput(format!(
                 "version {spelling:?} is refused: this SDK spells versions without a leading 'v' (try {:?})",
@@ -645,13 +719,13 @@ impl VersionRequest {
 
 /// Check a parsed platform manifest against what v1 accepts
 /// (docs/guides/fetch-v1.md §3): the manifest's own `mediaType`, exactly one
-/// layer, and that layer's `mediaType`. An unrecognized `mediaType` is
+/// layer, that layer's `mediaType`, and the digests it names. An unrecognized `mediaType` is
 /// `SourceIncompatible` (a newer or foreign producer), not corruption.
 pub fn check_platform_manifest(manifest: &Manifest, what: &str) -> Result<()> {
     if manifest.media_type.as_deref() != Some(constants::MEDIA_TYPE_MANIFEST) {
         return Err(Error::SourceIncompatible(format!(
-            "{what} has unrecognized mediaType {:?}",
-            manifest.media_type
+            "{what} has another mediaType than {}",
+            constants::MEDIA_TYPE_MANIFEST
         )));
     }
     if manifest.layers.len() != 1 {
@@ -662,21 +736,69 @@ pub fn check_platform_manifest(manifest: &Manifest, what: &str) -> Result<()> {
     }
     if manifest.layers[0].media_type != constants::MEDIA_TYPE_LAYER {
         return Err(Error::SourceIncompatible(format!(
-            "{what} has an unrecognized layer mediaType {:?}",
-            manifest.layers[0].media_type
+            "{what} has a layer of another mediaType than {}",
+            constants::MEDIA_TYPE_LAYER
         )));
+    }
+    let named = manifest.layers.iter().chain(&manifest.config);
+    for descriptor in named {
+        checked::registry_digest(&descriptor.digest)?;
     }
     Ok(())
 }
 
-/// Parse an index fetched by tag and check its own `mediaType`.
+/// A platform manifest a call uses: its bytes, which its digest covers, what they
+/// say, and the base that served them.
+pub struct PlatformManifest {
+    pub bytes: Vec<u8>,
+    pub manifest: Manifest,
+    pub base: String,
+}
+
+/// Fetches and checks the platform manifest `digest`.
+pub fn fetch_platform_manifest(source: &Source<'_>, digest: &str) -> Result<PlatformManifest> {
+    let max = constants::MANIFEST_MAX_BYTES;
+    let Fetched { bytes, base } = fetch_by_digest(source, digest, max, Search::Content)?;
+    let what = format!("manifest {digest}");
+    let manifest = parse_manifest(&bytes, &what)?;
+    check_platform_manifest(&manifest, &what)?;
+    Ok(PlatformManifest {
+        bytes,
+        manifest,
+        base,
+    })
+}
+
+/// Parse a manifest, whose digest was verified.
+pub fn parse_manifest(bytes: &[u8], what: &str) -> Result<Manifest> {
+    json::strict(bytes)
+        .map_err(|e| Error::ArtifactCorrupt(format!("{what} is not valid JSON: {e}")))
+}
+
+/// Parse an index fetched by tag, and check its own `mediaType` and the digest and
+/// the platform of every entry. A platform this SDK does not know is well formed,
+/// and passed over ([`select_platform`]).
 pub fn parse_index(bytes: &[u8], what: &str) -> Result<Index> {
-    let index: Index = serde_json::from_slice(bytes)?;
+    let index: Index = json::strict(bytes)
+        .map_err(|e| Error::ArtifactCorrupt(format!("{what} is not valid JSON: {e}")))?;
     if index.media_type.as_deref() != Some(constants::MEDIA_TYPE_INDEX) {
         return Err(Error::SourceIncompatible(format!(
-            "{what} has unrecognized mediaType {:?}",
-            index.media_type
+            "{what} has another mediaType than {}",
+            constants::MEDIA_TYPE_INDEX
         )));
+    }
+    for entry in &index.manifests {
+        checked::registry_digest(&entry.digest)?;
+        let Some(platform) = &entry.platform else {
+            continue;
+        };
+        let name = format!("{}-{}", platform.os, platform.architecture);
+        if !checked::is_platform(&name) {
+            return Err(Error::ArtifactCorrupt(format!(
+                "{what} has an entry for {}, which is no platform",
+                printed::length_and_hash(&name)
+            )));
+        }
     }
     Ok(index)
 }
@@ -687,11 +809,8 @@ mod tests {
 
     #[test]
     fn wire_url_inserts_v2_for_http() {
-        let u = wire_url(
-            "https://registry.wavehouse.dev/chtypes/v1",
-            "manifests/26.8",
-        )
-        .unwrap();
+        let address = checked::address("https://registry.wavehouse.dev/chtypes/v1").unwrap();
+        let u = wire_url(&address, "manifests/26.8");
         assert_eq!(
             u,
             "https://registry.wavehouse.dev/v2/chtypes/v1/manifests/26.8"
@@ -700,7 +819,8 @@ mod tests {
 
     #[test]
     fn wire_url_appends_directly_for_file() {
-        let u = wire_url("file:///tmp/trees/basic/v2/chtypes/v1", "manifests/26.8").unwrap();
+        let address = checked::address("file:///tmp/trees/basic/v2/chtypes/v1").unwrap();
+        let u = wire_url(&address, "manifests/26.8");
         assert_eq!(u, "file:///tmp/trees/basic/v2/chtypes/v1/manifests/26.8");
     }
 

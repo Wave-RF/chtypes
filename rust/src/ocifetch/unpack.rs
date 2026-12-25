@@ -8,8 +8,8 @@ use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 
 use super::constants;
-use super::ensure::shown_text;
 use super::error::{Error, Result, unwritable};
+use super::printed::{length_and_hash, shown_digest};
 
 /// Decompress a (possibly multi-frame) zstd stream, enforcing
 /// `constants::ZSTD_WINDOW_LOG_MAX` on every frame and
@@ -27,16 +27,17 @@ pub fn decompress_zstd(compressed: &[u8]) -> Result<Vec<u8>> {
         let frame_start = cursor.position();
         let mut decoder = ruzstd::decoding::FrameDecoder::new();
         decoder.set_max_window_size(1u64 << constants::ZSTD_WINDOW_LOG_MAX);
-        let mut streaming = ruzstd::decoding::StreamingDecoder::new_with_decoder(
-            &mut cursor,
-            decoder,
-        )
-        .map_err(|e| {
-            Error::ArtifactCorrupt(format!("zstd frame header at byte {frame_start}: {e:?}"))
-        })?;
+        let mut streaming =
+            ruzstd::decoding::StreamingDecoder::new_with_decoder(&mut cursor, decoder).map_err(
+                |_| {
+                    Error::ArtifactCorrupt(format!(
+                        "the zstd frame header at byte {frame_start} could not be read"
+                    ))
+                },
+            )?;
         streaming
             .read_to_end(&mut out)
-            .map_err(|e| Error::ArtifactCorrupt(format!("zstd decode: {e}")))?;
+            .map_err(|_| Error::ArtifactCorrupt("the zstd stream could not be decoded".into()))?;
         if out.len() as u64 > constants::MAX_UNPACKED_BYTES {
             return Err(Error::ArtifactCorrupt(format!(
                 "decompressed output exceeds the {}-byte cap",
@@ -54,21 +55,18 @@ pub fn decompress_zstd(compressed: &[u8]) -> Result<Vec<u8>> {
 /// path, a `..` component, or a path repeated by a second entry — each
 /// refusal is `ArtifactCorrupt`, matching `tar-symlink`/`tar-hardlink`/
 /// `tar-device`/`tar-abs-path`/`tar-dotdot`/`tar-duplicate-entry` in the
-/// conformance suite. An entry's name is printed by [`shown_text`], so a name
-/// carrying a terminal escape never reaches a message as it is.
-pub fn unpack_tar(data: &[u8], dest: &Path) -> Result<HashSet<PathBuf>> {
+/// conformance suite. An entry's name reaches no message: it is named by its
+/// length and hash, and a failure to write one names the layer, whose digest is
+/// `layer`, or `dest` ([`not_unpacked`]).
+pub fn unpack_tar(data: &[u8], dest: &Path, layer: &str) -> Result<HashSet<PathBuf>> {
     let mut archive = tar::Archive::new(data);
     let mut seen = HashSet::new();
     let mut files = HashSet::new();
-    let entries = archive
-        .entries()
-        .map_err(|e| Error::ArtifactCorrupt(format!("tar: {e}")))?;
+    let unreadable = |_| Error::ArtifactCorrupt("the tar stream could not be read".to_string());
+    let entries = archive.entries().map_err(unreadable)?;
     for entry in entries {
-        let mut entry = entry.map_err(|e| Error::ArtifactCorrupt(format!("tar entry: {e}")))?;
-        let raw_path = entry
-            .path()
-            .map_err(|e| Error::ArtifactCorrupt(format!("tar entry path: {e}")))?
-            .into_owned();
+        let mut entry = entry.map_err(unreadable)?;
+        let raw_path = entry.path().map_err(unreadable)?.into_owned();
         let rel = safe_relative_path(&raw_path)?;
         if !seen.insert(rel.clone()) {
             return Err(Error::ArtifactCorrupt(format!(
@@ -79,34 +77,54 @@ pub fn unpack_tar(data: &[u8], dest: &Path) -> Result<HashSet<PathBuf>> {
         let header = entry.header().clone();
         if header.entry_type().is_dir() {
             let dir = dest.join(&rel);
-            std::fs::create_dir_all(&dir).map_err(unwritable(&dir))?;
+            std::fs::create_dir_all(&dir).map_err(|e| not_unpacked(e, dest, layer))?;
             continue;
         }
         if header.entry_type().is_file() {
             let out_path = dest.join(&rel);
             if let Some(parent) = out_path.parent() {
-                std::fs::create_dir_all(parent).map_err(unwritable(parent))?;
+                std::fs::create_dir_all(parent).map_err(|e| not_unpacked(e, dest, layer))?;
             }
-            let mut out_file = std::fs::File::create(&out_path).map_err(unwritable(&out_path))?;
-            std::io::copy(&mut entry, &mut out_file).map_err(|e| {
-                Error::ArtifactCorrupt(format!("writing {}: {e}", shown_path(&rel)))
-            })?;
+            std::fs::File::create(&out_path)
+                .and_then(|mut out| std::io::copy(&mut entry, &mut out))
+                .map_err(|e| not_unpacked(e, dest, layer))?;
             files.insert(rel);
             continue;
         }
         return Err(Error::ArtifactCorrupt(format!(
-            "tar entry {} has type {:?}; only regular files and directories are allowed",
+            "tar entry {} has type {}; only regular files and directories are allowed",
             shown_path(&rel),
-            header.entry_type()
+            header.entry_type().as_byte()
         )));
     }
     Ok(files)
 }
 
-/// A path from the layer (a tar entry's name, or the library a predicate
-/// names) as a refusal prints it: [`shown_text`] of its text.
+/// Why an entry was not written into `dest`, a directory that was empty when the
+/// unpack began. What the archive itself makes impossible, a file where another
+/// entry needs a directory or the reverse, or an entry that cannot be read, is
+/// the layer's fault. Anything else the filesystem refuses is the cache's, which
+/// is named by `dest` alone.
+fn not_unpacked(e: std::io::Error, dest: &Path, layer: &str) -> Error {
+    use std::io::ErrorKind as K;
+    // The archive is read from memory, so an error with a number is the write's.
+    let written = e.raw_os_error().is_some();
+    let shape = matches!(
+        e.kind(),
+        K::AlreadyExists | K::NotADirectory | K::IsADirectory | K::DirectoryNotEmpty
+    );
+    if written && !shape {
+        return unwritable(dest)(e);
+    }
+    Error::ArtifactCorrupt(format!(
+        "layer {} could not be unpacked",
+        shown_digest(layer)
+    ))
+}
+
+/// A tar entry's name as a refusal gives it.
 fn shown_path(p: &Path) -> String {
-    shown_text(&p.to_string_lossy())
+    length_and_hash(&p.to_string_lossy())
 }
 
 /// Refuse an absolute path or one with a `..` component; return the path

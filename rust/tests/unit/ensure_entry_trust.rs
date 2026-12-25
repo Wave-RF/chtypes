@@ -19,8 +19,7 @@ use super::*;
 
 /// The shared texts, spelled out rather than read from the constants, so a
 /// change to one fails this file.
-const A: &str = "chtypes: no referrer signature verified under a trusted key; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned";
-const LOCKED: &str = "chtypes: the locked bundle is unsigned or untrusted; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned";
+const A: &str = "chtypes: WARNING: no signature verified under a trusted key; this artifact is used unsigned because the call allows unsigned artifacts";
 const NO_SIGNER: &str = "an entry installed without a signature was not used, and no other installed artifact satisfies 26.8 for linux-arm64";
 const UNKNOWN_SIGNER: &str = "an entry whose signer this call does not trust was not used, and no other installed artifact satisfies 26.8 for linux-arm64";
 const BOTH_KINDS: &str = "an entry installed without a signature and an entry whose signer this call does not trust were not used, and no other installed artifact satisfies 26.8 for linux-arm64";
@@ -46,7 +45,7 @@ fn bytes_of(resolved: &Resolved) -> Vec<u8> {
 
 fn message(result: Result<Resolved>) -> (String, String) {
     let err = result.expect_err("a refusal");
-    (err.code().to_string(), err.to_string())
+    (err.code().unwrap_or_default().to_string(), err.to_string())
 }
 
 /// The warning the kept-newer rule adds.
@@ -100,7 +99,7 @@ fn an_offline_lookup_refuses_an_entry_this_call_does_not_trust() {
         assert_eq!(code, "CHTYPES_ARTIFACT_UNTRUSTED", "{text}");
         assert!(text.ends_with(want), "{text}");
         let err = resolve_installed("26.8", PLATFORM, options()).expect_err("a refusal");
-        assert_eq!(err.code(), "CHTYPES_ARTIFACT_UNTRUSTED", "{err}");
+        assert_eq!(err.code(), Some("CHTYPES_ARTIFACT_UNTRUSTED"), "{err}");
         assert!(err.to_string().ends_with(want), "{err}");
         assert_eq!(
             std::fs::read(dir.join(LIBRARY)).unwrap(),
@@ -304,7 +303,11 @@ fn a_pre_seeded_build_is_already_installed() {
             if pinned {
                 // `--frozen` with no network only looks: it unpacks nothing.
                 let err = call(true).expect_err("nothing is installed yet");
-                assert_eq!(err.code(), "CHTYPES_ARTIFACT_MISSING", "{what}: {err}");
+                assert_eq!(
+                    err.code(),
+                    Some("CHTYPES_ARTIFACT_MISSING"),
+                    "{what}: {err}"
+                );
             }
             assert!(!build.entry(&scratch.root()).exists(), "{what}");
             for (frozen, does) in [(false, "unpacks"), (false, "finds"), (true, "looks up")] {
@@ -372,7 +375,7 @@ fn the_dev_channel_refuses_an_untrusted_entry_with_allow_unsigned_set() {
             ..scratch.options(&[], &other)
         };
         let err = resolve_installed("26.8", PLATFORM, options()).expect_err("a refusal");
-        assert_eq!(err.code(), "CHTYPES_ARTIFACT_UNTRUSTED", "{err}");
+        assert_eq!(err.code(), Some("CHTYPES_ARTIFACT_UNTRUSTED"), "{err}");
         assert!(err.to_string().ends_with(want), "{err}");
         let (code, text) = message(ensure(
             "26.8",
@@ -420,12 +423,12 @@ fn check_installed_refuses_an_entry_this_call_does_not_trust() {
         ..scratch.options(&[], key)
     };
     let err = check_installed(&resolved, offline(false, &trusted)).expect_err("a refusal");
-    assert_eq!(err.code(), "CHTYPES_ARTIFACT_UNTRUSTED", "{err}");
+    assert_eq!(err.code(), Some("CHTYPES_ARTIFACT_UNTRUSTED"), "{err}");
     assert!(err.to_string().ends_with(UNKNOWN_SIGNER), "{err}");
-    for options in [offline(true, &trusted), offline(false, &other)] {
-        let warnings = check_installed(&resolved, options).unwrap();
-        assert!(warnings.is_empty(), "{warnings:?}");
-    }
+    let warnings = check_installed(&resolved, offline(true, &trusted)).unwrap();
+    assert_eq!(warnings, [constants::TEXT_WARNING_UNSIGNED]);
+    let warnings = check_installed(&resolved, offline(false, &other)).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
 }
 
 // ---- a fetch -----------------------------------------------------------------
@@ -661,7 +664,7 @@ fn an_unsigned_build_yields_to_any_newer_install() {
     let run = |installed: &[(&Build, &str)]| {
         let scratch = Scratch::new(name);
         let site = Site::start();
-        site.publish(&offered, &[]);
+        site.publish(&offered, &[&other]);
         site.tag("26.8", &[&offered]);
         for build in [&second, &third, &fourth] {
             site.publish(build, &[&trusted]);
@@ -709,8 +712,9 @@ fn an_unsigned_build_yields_to_any_newer_install() {
     assert_eq!(got.warnings, vec![kept_newer(&third, &offered)]);
 }
 
-/// A newer unsigned build still installs beside an older signed one, with
-/// warning A alone.
+/// A newer unsigned build still installs beside an older signed one. The listing
+/// names no signature, so it says nothing of a revocation either: one warning, or
+/// a refusal, before the layer, for a call that requires the check.
 #[test]
 fn a_newer_unsigned_build_installs_beside_an_older_signed_one() {
     let _v2 = channel::use_prod_v2_for_tests();
@@ -723,17 +727,32 @@ fn a_newer_unsigned_build_installs_beside_an_older_signed_one() {
     older.plant(&scratch.root(), &trusted.id, &older.library);
     site.publish(&newer, &[]);
     site.tag("26.8", &[&newer]);
-    let got = ensure(
-        "26.8",
-        Options {
-            allow_unsigned: true,
-            ..scratch.options(&[&site], &trusted)
-        },
-    )
-    .unwrap();
+    let options = |require_revocation_check| Options {
+        allow_unsigned: true,
+        require_revocation_check,
+        ..scratch.options(&[&site], &trusted)
+    };
+    let not_checked = format!(
+        "chtypes: revocation status not checked for manifest {}",
+        newer.manifest
+    );
+    let err = ensure("26.8", options(true)).expect_err("the check is required");
+    assert!(
+        err.to_string()
+            .ends_with(": the listing names no signature"),
+        "{err}"
+    );
+    assert_eq!(layer_requests(&site, &newer), 0);
+    let got = ensure("26.8", options(false)).unwrap();
     assert_eq!(got.version, "26.8.2.2");
     assert_unsigned(&got, "the unsigned build");
-    assert_eq!(got.warnings, vec![A.to_string()]);
+    assert_eq!(got.warnings.len(), 2, "{:?}", got.warnings);
+    assert_eq!(got.warnings[0], A);
+    assert!(
+        got.warnings[1].starts_with(&not_checked),
+        "{:?}",
+        got.warnings
+    );
     assert_eq!(bytes_of(&got), newer.library);
     assert!(
         layout::read_verified(&older.entry(&scratch.root()))
@@ -1205,39 +1224,40 @@ fn a_verified_install_wins_over_an_untrusted_entry_written_meanwhile() {
 
 /// An entry another process puts in place while this call downloads the same
 /// build is a build used without a download, so it is checked for a revocation
-/// like any other: an unsigned candidate, which no revocation check sees, never
-/// comes back as a signed build that is revoked.
+/// like any other: one that appears after this call checked the unsigned build it
+/// was offered, in the registry's listing or stored beside the entry, is still
+/// found.
 #[test]
 fn a_revoked_entry_written_meanwhile_is_refused() {
     let _v2 = channel::use_prod_v2_for_tests();
     let (trusted, other) = (Key::new(1), Key::new(2));
-    // The revocation is in the registry's listing, or stored beside the entry.
-    // Each has a build of its own: the check's answer is kept per manifest for
+    // Each way has a build of its own: the check's answer is kept per manifest for
     // the whole process.
     for (listed, build_id) in [(true, "20260801.000001"), (false, "20260801.000002")] {
         let name = "revoked-meanwhile";
         let build = Build::new(name, "26.8.1.1", build_id);
-        let site = Site::start();
-        site.publish(&build, &[]);
-        site.tag("26.8", &[&build]);
         let revocation = build.revocation(&trusted);
-        if listed {
-            site.refer(
-                &build.manifest,
-                &[
-                    (constants::MEDIA_TYPE_BUNDLE, build.signature(&other)),
-                    (constants::REVOCATION_ARTIFACT_TYPE, revocation.clone()),
-                ],
-            );
-        }
         for allow_revoked in [false, true] {
+            let site = std::sync::Arc::new(Site::start());
+            site.publish(&build, &[&other]);
+            site.tag("26.8", &[&build]);
             let scratch = Scratch::new(name);
             let (root, theirs, signer) = (scratch.root(), build.clone(), trusted.id.clone());
-            let stored = (!listed).then(|| revocation.clone());
+            let (registry, revocation) = (site.clone(), revocation.clone());
+            let signature = build.signature(&other);
             site.before(&format!("blobs/{}", build.layer), move || {
                 let dir = theirs.plant(&root, &signer, PLANTED);
-                if let Some(stored) = stored {
-                    std::fs::write(dir.join(constants::CACHE_REVOCATION_RECORD), stored).unwrap();
+                if listed {
+                    registry.refer(
+                        &theirs.manifest,
+                        &[
+                            (constants::MEDIA_TYPE_BUNDLE, signature),
+                            (constants::REVOCATION_ARTIFACT_TYPE, revocation),
+                        ],
+                    );
+                } else {
+                    std::fs::write(dir.join(constants::CACHE_REVOCATION_RECORD), revocation)
+                        .unwrap();
                 }
             });
             let got = ensure(
@@ -1248,6 +1268,7 @@ fn a_revoked_entry_written_meanwhile_is_refused() {
                     ..scratch.options(&[&site], &trusted)
                 },
             );
+            assert_eq!(layer_requests(&site, &build), 1, "listed {listed}");
             if !allow_revoked {
                 let (code, text) = message(got);
                 assert_eq!(code, "CHTYPES_ARTIFACT_REVOKED", "listed {listed}: {text}");
@@ -1264,6 +1285,163 @@ fn a_revoked_entry_written_meanwhile_is_refused() {
                 "listed {listed}: {:?}",
                 got.warnings
             );
+        }
+    }
+}
+
+/// An unsigned build offered by the registry is checked for a revocation as a
+/// signed one is: before its layer is requested, from the listing its signature
+/// was looked for in, and by its two digests alone, whatever its own document
+/// says. The message names what the revocation says it revokes.
+#[test]
+fn a_revoked_build_is_not_installed_unsigned() {
+    let _v2 = channel::use_prod_v2_for_tests();
+    let (trusted, other) = (Key::new(1), Key::new(2));
+    let name = "unsigned-revoked";
+    let build = Build::new(name, "26.8.1.1", "20260801.000001");
+    let mut signed_as = build.clone();
+    signed_as.predicate["build"] = json!("20260801.000777");
+    signed_as.predicate["clickhouse_version"] = json!("26.8.1.7");
+    let site = Site::start();
+    site.publish_with(
+        &build,
+        &[
+            (constants::MEDIA_TYPE_BUNDLE, build.signature(&other)),
+            (
+                constants::REVOCATION_ARTIFACT_TYPE,
+                signed_as.revocation(&trusted),
+            ),
+        ],
+    );
+    site.tag("26.8", &[&build]);
+    let listings = |requests: &[String]| {
+        let named = listing_paths(&build);
+        requests.iter().filter(|r| named.contains(r)).count()
+    };
+    let scratch = Scratch::new(name);
+    let options = |allow_revoked| Options {
+        allow_unsigned: true,
+        allow_revoked,
+        ..scratch.options(&[&site], &trusted)
+    };
+    let (code, text) = message(ensure("26.8", options(false)));
+    let revoked = format!(
+        "26.8.1.7 linux-arm64 build 20260801.000777 (manifest {}) is revoked: TEST-1 https://example.com/TEST-1 (crash): a test",
+        build.manifest
+    );
+    assert_eq!(text, format!("{code}: {revoked}"));
+    assert_eq!(code, "CHTYPES_ARTIFACT_REVOKED");
+    let asked = site.requests();
+    assert_eq!(listings(&asked), 1, "{asked:?}");
+    assert!(!asked.iter().any(|r| r.contains(&build.layer)), "{asked:?}");
+    assert!(!build.entry(&scratch.root()).exists());
+
+    let got = ensure("26.8", options(true)).unwrap();
+    assert_unsigned(&got, "with the override");
+    let allowed = format!("chtypes: allowing a revoked build: {revoked}");
+    assert_eq!(got.warnings, [A.to_string(), allowed]);
+    let asked = site.requests();
+    assert_eq!(listings(&asked), 1, "{asked:?}");
+    // It is stored beside the entry, for a call that makes no request.
+    let (code, text) = message(ensure(
+        "26.8",
+        Options {
+            offline: true,
+            ..options(false)
+        },
+    ));
+    assert_eq!(text, format!("{code}: {revoked}"));
+}
+
+/// `chtypes verify` reports records as they are, so whether an entry is signed is
+/// asked of this call's trust list and never of the record: an entry whose signer
+/// it does not trust is matched to its stored revocation by the two digests
+/// alone, and a trusted entry by its signed predicate too.
+#[test]
+fn verify_finds_the_revocation_of_an_entry_this_call_does_not_trust() {
+    let _v2 = channel::use_prod_v2_for_tests();
+    let (trusted, other) = (Key::new(1), Key::new(2));
+    let name = "verify-unsigned";
+    let build = Build::new(name, "26.8.1.1", "20260801.000001");
+    let mut signed_as = build.clone();
+    signed_as.predicate["build"] = json!("20260801.000777");
+    for (signed_by, revoked) in [
+        (String::new(), true),
+        (other.id.clone(), true),
+        (trusted.id.clone(), false),
+    ] {
+        let scratch = Scratch::new(name);
+        let dir = build.plant(&scratch.root(), &signed_by, PLANTED);
+        std::fs::write(
+            dir.join(constants::CACHE_REVOCATION_RECORD),
+            signed_as.revocation(&trusted),
+        )
+        .unwrap();
+        let found = verify_installed(scratch.options(&[], &trusted)).unwrap();
+        assert_eq!(found.len(), 1, "{signed_by:?}");
+        assert!(found[0].ok, "{signed_by:?}: {}", found[0].detail);
+        assert_eq!(found[0].revocation.is_some(), revoked, "{signed_by:?}");
+        assert_eq!(
+            found[0].detail.contains("build 20260801.000777 "),
+            revoked,
+            "{signed_by:?}: {}",
+            found[0].detail
+        );
+    }
+}
+
+/// The answer kept for the process is filed by the manifest and by how the call
+/// judged the build. Both calls are made in one process, in both orders.
+#[test]
+fn a_kept_revocation_answer_never_crosses_between_signed_and_unsigned() {
+    let _v2 = channel::use_prod_v2_for_tests();
+    let _serial = super::super::revocation::MEMO_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let (signer, revoker) = (Key::new(1), Key::new(2));
+    for (signed_first, build_id) in [(true, "20260801.000011"), (false, "20260801.000012")] {
+        let name = "kept-answer";
+        let build = Build::new(name, "26.8.1.1", build_id);
+        let mut another = build.clone();
+        another.predicate["build"] = json!("20260801.000777");
+        let site = Site::start();
+        site.publish_with(
+            &build,
+            &[
+                (constants::MEDIA_TYPE_BUNDLE, build.signature(&signer)),
+                (
+                    constants::REVOCATION_ARTIFACT_TYPE,
+                    another.revocation(&revoker),
+                ),
+            ],
+        );
+        site.tag("26.8", &[&build]);
+        for signed in [signed_first, !signed_first] {
+            let what = format!("signed first {signed_first}, signed {signed}");
+            // A cache of its own, so nothing a call stored reaches the other.
+            let scratch = Scratch::new(name);
+            build.plant(&scratch.root(), &signer.id, PLANTED);
+            let mut trusted_keys = vec![revoker.hex.clone()];
+            if signed {
+                trusted_keys.push(signer.hex.clone());
+            }
+            for again in [false, true] {
+                let got = ensure(
+                    "26.8",
+                    Options {
+                        allow_unsigned: true,
+                        trusted_keys: Some(trusted_keys.clone()),
+                        ..scratch.options(&[&site], &revoker)
+                    },
+                );
+                if signed {
+                    let got = got.unwrap_or_else(|e| panic!("{what}, again {again}: {e}"));
+                    assert_eq!(got.signed_by, signer.id, "{what}");
+                } else {
+                    let (code, text) = message(got);
+                    assert_eq!(code, "CHTYPES_ARTIFACT_REVOKED", "{what}: {text}");
+                }
+            }
         }
     }
 }
@@ -1433,7 +1611,7 @@ fn a_revocation_stored_in_a_system_directory_refuses_the_cached_build() {
             .expect("the cached build");
         assert_eq!(found.dir, dir);
         let err = check_installed(&found, options()).expect_err("a refusal");
-        assert_eq!(err.code(), "CHTYPES_ARTIFACT_REVOKED", "{err}");
+        assert_eq!(err.code(), Some("CHTYPES_ARTIFACT_REVOKED"), "{err}");
         let verified = verify_installed(options()).unwrap();
         let mine = verified
             .iter()
@@ -1565,26 +1743,26 @@ fn a_pin_is_answered_by_a_trusted_entry_first() {
             // 2. Only a trusted entry can disagree with the pin.
             let err = run(&another, Some(&signed_by), Some(&trusted.id), frozen)
                 .expect_err("the trusted entry disagrees");
-            assert_eq!(err.code(), "CHTYPES_ARTIFACT_PINNED", "{err}");
+            assert_eq!(err.code(), Some("CHTYPES_ARTIFACT_PINNED"), "{err}");
             // 3. An untrusted entry alone, whatever it records.
             for pin in [PLANTED_BUNDLE, &another] {
                 let err = run(pin, Some(&signed_by), None, frozen).expect_err("a refusal");
-                assert_eq!(err.code(), "CHTYPES_ARTIFACT_UNTRUSTED", "{err}");
+                assert_eq!(err.code(), Some("CHTYPES_ARTIFACT_UNTRUSTED"), "{err}");
                 assert!(err.to_string().ends_with(want), "{err}");
             }
         }
         // 4. Nothing at all.
         let err = run(PLANTED_BUNDLE, None, None, frozen).expect_err("nothing is installed");
-        assert_eq!(err.code(), "CHTYPES_ARTIFACT_MISSING", "{err}");
+        assert_eq!(err.code(), Some("CHTYPES_ARTIFACT_MISSING"), "{err}");
     }
 }
 
-/// Allow-unsigned does not change which build an offline request under a lock
-/// takes first: a trusted install that matches the pin, in the cache or a system
-/// directory, then the signed build among the cache's blobs, and only then the
-/// untrusted entry at the pinned manifest, as an unsigned build.
+/// Allow-unsigned does not change what answers an offline request under a lock:
+/// a trusted install that matches the pin, in the cache or a system directory,
+/// then the signed build among the cache's blobs, and never the untrusted entry
+/// at the pinned manifest.
 #[test]
-fn an_offline_pin_takes_a_trusted_build_before_an_untrusted_entry() {
+fn an_offline_pin_takes_a_trusted_build_and_never_an_untrusted_entry() {
     let _v2 = channel::use_prod_v2_for_tests();
     let (trusted, other) = (Key::new(1), Key::new(2));
     let name = "offline-pin-order";
@@ -1592,7 +1770,7 @@ fn an_offline_pin_takes_a_trusted_build_before_an_untrusted_entry() {
     let signature = build.signature(&trusted);
     let signed_by_another = build.signature(&other);
     const SYSTEM: &[u8] = b"the system directory's library";
-    for (signed_by, _) in untrusted_signers(&other) {
+    for (signed_by, refusal) in untrusted_signers(&other) {
         // The untrusted entry is always in the cache. Each case adds a trusted
         // install in the system directory, a signature among the cache's blobs,
         // or both.
@@ -1617,17 +1795,20 @@ fn an_offline_pin_takes_a_trusted_build_before_an_untrusted_entry() {
                     ..scratch.options(&[], &trusted)
                 },
             )
-            .unwrap();
-            assert_eq!(got.request, "26.8");
-            assert!(got.already_installed);
-            let bytes = bytes_of(&got);
+            .map(|got| {
+                assert_eq!(got.request, "26.8");
+                assert!(got.already_installed);
+                let bytes = bytes_of(&got);
+                (got, bytes)
+            });
             let cached = layout::read_verified(&build.entry(&scratch.root())).unwrap();
-            (got, bytes, cached.unwrap().signed_by)
+            (got, cached.unwrap().signed_by)
         };
         // 1. The trusted install that matches the pin, with or without a signed
         // build among the blobs; the cache's entry stays as it was.
         for blobs in [None, Some(signature.as_slice())] {
-            let (got, bytes, cached) = run(PLANTED_BUNDLE, true, blobs);
+            let (got, cached) = run(PLANTED_BUNDLE, true, blobs);
+            let (got, bytes) = got.unwrap();
             assert_eq!(bytes, SYSTEM, "signed by {signed_by:?}");
             assert_eq!(got.signed_by, trusted.id);
             assert!(got.source.starts_with("system:"), "{}", got.source);
@@ -1635,18 +1816,20 @@ fn an_offline_pin_takes_a_trusted_build_before_an_untrusted_entry() {
             assert_eq!(cached, signed_by);
         }
         // 2. The signed build among the cache's blobs takes the entry's place.
-        let (got, bytes, cached) = run(&digest(&signature), false, Some(&signature));
+        let (got, cached) = run(&digest(&signature), false, Some(&signature));
+        let (got, bytes) = got.unwrap();
         assert_eq!(bytes, build.library, "signed by {signed_by:?}");
         assert_eq!(got.signed_by, trusted.id);
         assert_eq!(got.digests.bundle, Some(digest(&signature)));
         assert_eq!(got.source, "cache");
         assert_eq!(got.warnings, Vec::<String>::new());
         assert_eq!(cached, trusted.id);
-        // 3. With neither, the untrusted entry, as an unsigned build.
+        // 3. With neither, a refusal that names the entry, with no hint.
         for blobs in [None, Some(signed_by_another.as_slice())] {
-            let (got, bytes, cached) = run(PLANTED_BUNDLE, false, blobs);
-            assert_eq!(bytes, PLANTED, "signed by {signed_by:?}");
-            assert_unsigned(&got, "the untrusted entry");
+            let (got, cached) = run(PLANTED_BUNDLE, false, blobs);
+            let (code, text) = message(got.map(|(got, _)| got));
+            assert_eq!(code, "CHTYPES_ARTIFACT_UNTRUSTED", "{text}");
+            assert!(text.ends_with(refusal), "{text}");
             assert_eq!(cached, signed_by);
         }
     }
@@ -1683,7 +1866,137 @@ fn a_pinned_fetch_replaces_an_untrusted_entry() {
         assert_eq!(got.dir, dir);
         assert_eq!(bytes_of(&got), build.library);
         assert!(got.warnings.is_empty(), "{:?}", got.warnings);
-        assert!(!got.warnings.iter().any(|w| w == LOCKED));
+    }
+}
+
+/// A pin is never answered by an unsigned build, allow-unsigned or not: when the
+/// bundle it names does not verify, `--frozen`, and a plain fetch that follows
+/// the lock, are refused with the shared text, whole and with no hint, before
+/// the layer is requested. An untrusted entry already at the pinned manifest
+/// changes nothing.
+#[test]
+fn a_pin_whose_bundle_does_not_verify_is_refused_whatever_the_call_allows() {
+    let _v2 = channel::use_prod_v2_for_tests();
+    let (trusted, other) = (Key::new(1), Key::new(2));
+    let name = "pin-not-verified";
+    let build = Build::new(name, "26.8.1.1", "20260801.000001");
+    let site = Site::start();
+    site.publish(&build, &[&other]);
+    site.tag("26.8", &[&build]);
+    for frozen in [false, true] {
+        for allow_unsigned in [false, true] {
+            for installed in [None, Some(String::new()), Some(other.id.clone())] {
+                let what =
+                    format!("frozen {frozen}, allowed {allow_unsigned}, installed {installed:?}");
+                let scratch = Scratch::new(name);
+                if let Some(signed_by) = &installed {
+                    build.plant(&scratch.root(), signed_by, PLANTED);
+                }
+                let lock = scratch.dir.join("chtypes.lock");
+                // The bundle the registry serves, which only another key signed.
+                write_lock(&lock, &build, &digest(&build.signature(&other)));
+                let _ = site.requests();
+                let (code, text) = message(ensure(
+                    "26.8",
+                    Options {
+                        frozen,
+                        allow_unsigned,
+                        lock_path: Some(lock),
+                        ..scratch.options(&[&site], &trusted)
+                    },
+                ));
+                assert_eq!(code, "CHTYPES_ARTIFACT_UNTRUSTED", "{what}: {text}");
+                assert_eq!(
+                    text,
+                    format!("{code}: {}", constants::TEXT_PINNED_BUNDLE_NOT_VERIFIED),
+                    "{what}"
+                );
+                assert_eq!(layer_requests(&site, &build), 0, "{what}");
+            }
+        }
+    }
+}
+
+/// An untrusted entry that matches the pin in every digest never answers it with
+/// allow-unsigned on: the pinned bundle is fetched, verifies, and the verified
+/// build takes the entry's place.
+#[test]
+fn an_untrusted_entry_that_matches_the_pin_does_not_answer_it() {
+    let _v2 = channel::use_prod_v2_for_tests();
+    let (trusted, other) = (Key::new(1), Key::new(2));
+    let name = "pin-matches";
+    let build = Build::new(name, "26.8.1.1", "20260801.000001");
+    let bundle = digest(&build.signature(&trusted));
+    let site = Site::start();
+    site.publish(&build, &[&trusted]);
+    for frozen in [false, true] {
+        let scratch = Scratch::new(name);
+        let entry = build.plant(&scratch.root(), &other.id, PLANTED);
+        let record = entry.join(constants::CACHE_VERIFIED_RECORD);
+        let text = std::fs::read_to_string(&record).unwrap();
+        std::fs::write(&record, text.replace(PLANTED_BUNDLE, &bundle)).unwrap();
+        let lock = scratch.dir.join("chtypes.lock");
+        write_lock(&lock, &build, &bundle);
+        let got = ensure(
+            "26.8",
+            Options {
+                frozen,
+                allow_unsigned: true,
+                lock_path: Some(lock),
+                ..scratch.options(&[&site], &trusted)
+            },
+        )
+        .unwrap();
+        assert_eq!(got.signed_by, trusted.id, "frozen {frozen}");
+        assert_eq!(bytes_of(&got), build.library, "frozen {frozen}");
+        assert_eq!(got.warnings, Vec::<String>::new(), "frozen {frozen}");
+    }
+}
+
+/// Another process's untrusted build takes the place of the pinned one after its
+/// install and before the call reads it back. Allow-unsigned is off for the whole
+/// of a pinned call, so that build is not the answer: the verified one goes in
+/// again, from the one layer the call downloaded.
+#[test]
+fn a_pinned_install_never_answers_with_an_untrusted_entry_put_in_place_meanwhile() {
+    let (_v2, _hooks) = (channel::use_prod_v2_for_tests(), Hooks);
+    let (trusted, other) = (Key::new(1), Key::new(2));
+    let name = "pin-raced";
+    let build = Build::new(name, "26.8.1.1", "20260801.000001");
+    let bundle = digest(&build.signature(&trusted));
+    for frozen in [false, true] {
+        for signer in [String::new(), other.id.clone()] {
+            let what = format!("frozen {frozen}, by {signer:?}");
+            let site = Site::start();
+            site.publish(&build, &[&trusted]);
+            let scratch = Scratch::new(name);
+            let (root, theirs) = (scratch.root(), build.clone());
+            let raced = std::rc::Rc::new(std::cell::Cell::new(false));
+            let race = raced.clone();
+            on_step(&layout::BEFORE_READ_BACK, move |entry| {
+                if !race.replace(true) {
+                    std::fs::remove_dir_all(entry).unwrap();
+                    theirs.plant(&root, &signer, PLANTED);
+                }
+            });
+            let lock = scratch.dir.join("chtypes.lock");
+            write_lock(&lock, &build, &bundle);
+            let got = ensure(
+                "26.8",
+                Options {
+                    frozen,
+                    allow_unsigned: true,
+                    lock_path: Some(lock),
+                    ..scratch.options(&[&site], &trusted)
+                },
+            )
+            .unwrap();
+            assert!(raced.get(), "{what}: the other process never ran");
+            assert_eq!(got.signed_by, trusted.id, "{what}");
+            assert_eq!(bytes_of(&got), build.library, "{what}");
+            assert_eq!(got.warnings, Vec::<String>::new(), "{what}");
+            assert_eq!(layer_requests(&site, &build), 1, "{what}");
+        }
     }
 }
 
@@ -1772,6 +2085,97 @@ fn a_lock_is_refused_for_a_host_build_this_call_does_not_trust() {
     assert!(lock.exists());
 }
 
+// ---- the hint ----------------------------------------------------------------------
+
+/// The refusal of a build none of whose signatures verifies says how to take it
+/// unsigned, only where that helps: on a fetch and on `resolve`, before the count
+/// of unreadable referrers, which ends the message. A call that writes or updates
+/// a lock, a fixtures or goldens fetch, and a channel that ignores the option
+/// say nothing of it.
+#[test]
+fn an_unsigned_build_is_refused_with_a_hint_only_where_it_helps() {
+    use super::super::resolve::resolve;
+    let hint = format!(
+        "under a trusted key ({})",
+        constants::TEXT_HINT_ALLOW_UNSIGNED
+    );
+    let (trusted, other) = (Key::new(1), Key::new(2));
+    let name = "hint";
+    let skipped = "; unreadable referrers skipped: 1";
+    let site = Site::start();
+    let scratch = Scratch::new(name);
+    let lock = scratch.dir.join("chtypes.lock");
+    let publish = |readable: bool| {
+        let build = Build::new(name, "26.8.1.1", "20260801.000001");
+        let bundle = if readable {
+            build.signature(&other)
+        } else {
+            b"{}".to_vec()
+        };
+        site.publish_with(&build, &[(constants::MEDIA_TYPE_BUNDLE, bundle)]);
+        site.tag("26.8", &[&build]);
+        build
+    };
+    let untrusted = |result: Result<()>| {
+        let err = result.expect_err("a refusal");
+        assert_eq!(err.code(), Some("CHTYPES_ARTIFACT_UNTRUSTED"), "{err}");
+        let text = err.to_string();
+        assert!(!text.contains(constants::ENV_ALLOW_UNSIGNED_NAME), "{text}");
+        text
+    };
+    {
+        let _v2 = channel::use_prod_v2_for_tests();
+        let options = || scratch.options(&[&site], &trusted);
+        for (readable, end) in [(true, String::new()), (false, skipped.to_string())] {
+            publish(readable);
+            let want = format!("{hint}{end}");
+            let text = untrusted(ensure("26.8", options()).map(drop));
+            assert!(text.ends_with(&want), "fetch: {text}");
+            let text = untrusted(resolve("26.8", options()).map(drop));
+            assert!(text.ends_with(&want), "resolve: {text}");
+            for update in [false, true] {
+                let text = untrusted(
+                    ensure(
+                        "26.8",
+                        Options {
+                            lock_path: Some(lock.clone()),
+                            lock_write: !update,
+                            update,
+                            ..options()
+                        },
+                    )
+                    .map(drop),
+                );
+                let want = format!("under a trusted key{end}");
+                assert!(text.ends_with(&want), "update {update}: {text}");
+            }
+        }
+        let build = publish(true);
+        for predicate_type in [
+            constants::PREDICATE_TYPE_FIXTURES,
+            constants::PREDICATE_TYPE_GOLDENS,
+        ] {
+            site.refer(
+                &build.manifest,
+                &[
+                    (constants::MEDIA_TYPE_BUNDLE, build.signature(&other)),
+                    (constants::GOLDENS_ARTIFACT_TYPE, b"{}".to_vec()),
+                ],
+            );
+            let bases = [site.base.clone()];
+            let text = untrusted(
+                fetch_signed(&bases, &build.manifest, predicate_type, &mut options()).map(drop),
+            );
+            let end = "a trusted key";
+            assert!(text.ends_with(end), "{predicate_type}: {text}");
+        }
+    }
+    // The dev channel ignores the option. Its fetches reach only its own base, so
+    // the hint is asked for directly.
+    let _dev = channel::use_dev_channel_for_tests();
+    assert_eq!(channel::unsigned_hint(&Options::default()), "");
+}
+
 // ---- a signature that could not be read --------------------------------------------
 
 /// With allow-unsigned, a signature that could not be read is not a signature
@@ -1823,7 +2227,11 @@ fn allow_unsigned_does_not_cover_a_signature_no_base_answered_for() {
     let refused = |sites: &[&Site], code: &str, what: &str| {
         for installed in [false, true] {
             let err = run(sites, installed).expect_err(what);
-            assert_eq!(err.code(), code, "{what}, installed {installed}: {err}");
+            assert_eq!(
+                err.code(),
+                Some(code),
+                "{what}, installed {installed}: {err}"
+            );
         }
     };
     let served = |sites: &[&Site], what: &str| {
@@ -1980,7 +2388,7 @@ fn resolve_and_a_lock_do_not_take_an_unread_signature_for_none() {
 
     site.fail(&format!("referrers/{}", amd.manifest), 503);
     let err = super::super::resolve::resolve("26.8", options()).expect_err("unread");
-    assert_eq!(err.code(), "CHTYPES_SOURCE_UNREACHABLE", "{err}");
+    assert_eq!(err.code(), Some("CHTYPES_SOURCE_UNREACHABLE"), "{err}");
     let lock = scratch.dir.join("chtypes.lock");
     let (code, text) = message(ensure(
         "26.8",
@@ -2073,10 +2481,11 @@ fn with_referrers(
     site
 }
 
-/// A base that answers for a build and names no signature of it says nothing
-/// about the next base: its referrers API is asked too, with allow-unsigned or
-/// without, by a fetch, by an update, for each platform a new lock pins, and by
-/// the online `resolve`.
+/// A base that has no signature of a build to name says nothing about the next
+/// base: its referrers API is asked too, with allow-unsigned or without, by a
+/// fetch, by an update, for each platform a new lock pins, and by the online
+/// `resolve`. A base that gave no listing may have a revocation it did not show,
+/// so the status of each build the call uses or pins is then not checked.
 #[test]
 fn a_signature_only_the_second_base_lists_is_found() {
     let _v2 = channel::use_prod_v2_for_tests();
@@ -2110,7 +2519,26 @@ fn a_signature_only_the_second_base_lists_is_found() {
                 )
                 .unwrap_or_else(|e| panic!("{what}: {e}"));
                 assert_eq!(got.signed_by, trusted.id, "{what}");
-                assert_eq!(got.warnings, Vec::<String>::new(), "{what}");
+                let answers = ["404", "an empty listing", "a listing of goldens"];
+                let unchecked: &[&Build] = match call {
+                    _ if answers.contains(&answer) => &[],
+                    "lock" => &[&build, &amd],
+                    _ => &[&build],
+                };
+                assert_eq!(got.warnings.len(), unchecked.len(), "{what}: {got:?}");
+                for b in unchecked {
+                    let not_checked = format!(
+                        "chtypes: revocation status not checked for manifest {} (bases: {m}, {r}): {m} gave no listing, and {r}, asked after it, ",
+                        b.manifest,
+                        m = mirror.base,
+                        r = registry.base
+                    );
+                    assert!(
+                        got.warnings.iter().any(|w| w.starts_with(&not_checked)),
+                        "{what}: {:?}",
+                        got.warnings
+                    );
+                }
                 assert_eq!(bytes_of(&got), build.library, "{what}");
                 let asked = registry.requests();
                 let [api, fallback] = listing_paths(&build);
@@ -2205,7 +2633,7 @@ fn the_first_listing_that_names_a_signature_is_the_one_read() {
     let untrusted = listed_by(&other);
     registry.requests();
     let err = run(&[&untrusted, &registry], false).expect_err("a refusal");
-    assert_eq!(err.code(), "CHTYPES_ARTIFACT_UNTRUSTED", "{err}");
+    assert_eq!(err.code(), Some("CHTYPES_ARTIFACT_UNTRUSTED"), "{err}");
     assert_eq!(
         run(&[&untrusted, &registry], true).unwrap(),
         (String::new(), vec![A.to_string()])
@@ -2307,12 +2735,12 @@ fn a_signed_document_is_not_taken_unsigned_when_its_signature_is_unread() {
     };
     let refused = |sites: &[&Site], manifest: &str, code: &str, what: &str| {
         let err = run(sites, manifest, true).map(|got| got.warnings);
-        assert_eq!(err.expect_err(what).code(), code, "{what}");
+        assert_eq!(err.expect_err(what).code(), Some(code), "{what}");
         let err = run(sites, manifest, false).map(|got| got.warnings);
         let off = err.expect_err(what);
         assert_eq!(
             off.code(),
-            "CHTYPES_ARTIFACT_UNTRUSTED",
+            Some("CHTYPES_ARTIFACT_UNTRUSTED"),
             "{what}, without it"
         );
     };
@@ -2320,11 +2748,19 @@ fn a_signed_document_is_not_taken_unsigned_when_its_signature_is_unread() {
         let got = run(sites, manifest, true).unwrap_or_else(|e| panic!("{what}: {e}"));
         assert_eq!(got.bytes, document, "{what}");
         assert!(got.statement.is_null(), "{what}");
-        assert_eq!(got.warnings, [WARN_UNSIGNED_SIGNED], "{what}");
+        // A listing a base refused to give is named after the warning's text.
+        let [warning] = &got.warnings[..] else {
+            panic!("{what}: {:?}", got.warnings);
+        };
+        let rest = warning.strip_prefix(A).expect(what);
+        assert!(
+            rest.is_empty() || rest.starts_with("; the signature listing at http://"),
+            "{what}: {warning}"
+        );
         let err = run(sites, manifest, false).map(|got| got.warnings);
         assert_eq!(
             err.expect_err(what).code(),
-            "CHTYPES_ARTIFACT_UNTRUSTED",
+            Some("CHTYPES_ARTIFACT_UNTRUSTED"),
             "{what}, without it"
         );
     };
@@ -2499,7 +2935,7 @@ fn a_signature_served_as_other_bytes_is_passed_over_and_never_missing() {
         assert_eq!(registry.requests(), Vec::<String>::new(), "the second base");
         let layers = layer_requests(&mirror, &build);
         got.map(|got| (got.signed_by, got.warnings))
-            .map_err(|e| (e.code().to_string(), layers))
+            .map_err(|e| (e.code().unwrap_or_default().to_string(), layers))
     };
     for (body, manifest) in [
         (b"other bytes".to_vec(), true),
@@ -2737,7 +3173,7 @@ fn a_revocation_only_the_second_base_serves_is_found() {
                         .unwrap();
                     check_installed(&found, options())
                         .map(|_| ())
-                        .map_err(|e| e.code().to_string())
+                        .map_err(|e| e.code().unwrap_or_default().to_string())
                 }
                 _ => {
                     let lock = scratch.dir.join("chtypes.lock");
@@ -2754,7 +3190,7 @@ fn a_revocation_only_the_second_base_serves_is_found() {
                         },
                     )
                     .map(|_| ())
-                    .map_err(|e| e.code().to_string())
+                    .map_err(|e| e.code().unwrap_or_default().to_string())
                 }
             };
             assert_eq!(code, Err("CHTYPES_ARTIFACT_REVOKED".to_string()), "{what}");
@@ -2790,7 +3226,7 @@ fn offline_resolve_leaves_out_an_untrusted_platform() {
     build(first).plant(&scratch.root(), &other.id, PLANTED);
 
     let err = resolve("26.8", options(false)).expect_err("nothing is answered");
-    assert_eq!(err.code(), "CHTYPES_ARTIFACT_UNTRUSTED", "{err}");
+    assert_eq!(err.code(), Some("CHTYPES_ARTIFACT_UNTRUSTED"), "{err}");
     assert!(
         err.to_string().ends_with(&format!(
             "an entry whose signer this call does not trust was not used, and no other installed artifact satisfies 26.8 for {first}"
@@ -2880,7 +3316,7 @@ fn an_oversized_config_blob_is_refused_before_it_is_requested() {
     over.set_config(descriptor(&over, Some(4_194_305)));
     let (result, requests) = run(&over);
     let err = result.expect_err("a refusal");
-    assert_eq!(err.code(), "CHTYPES_ARTIFACT_CORRUPT", "{err}");
+    assert_eq!(err.code(), Some("CHTYPES_ARTIFACT_CORRUPT"), "{err}");
     assert!(
         err.to_string().ends_with(&format!(
             "config blob {}'s descriptor names 4194305 bytes, over the 4194304-byte cap",
@@ -2908,7 +3344,7 @@ fn an_oversized_config_blob_is_refused_before_it_is_requested() {
     huge.set_config(descriptor(&huge, None));
     let (result, requests) = run(&huge);
     let err = result.expect_err("a blob over the cap");
-    assert_eq!(err.code(), "CHTYPES_ARTIFACT_CORRUPT", "{err}");
+    assert_eq!(err.code(), Some("CHTYPES_ARTIFACT_CORRUPT"), "{err}");
     assert!(
         !requests.contains(&format!("blobs/{}", huge.layer)),
         "the layer was requested: {requests:?}"
@@ -2991,7 +3427,7 @@ fn a_goldens_document_a_bundle_verifies_for_is_never_unsigned() {
                 let err = fetch(&documents, allow_unsigned).expect_err(what);
                 assert_eq!(
                     err.code(),
-                    "CHTYPES_ARTIFACT_CORRUPT",
+                    Some("CHTYPES_ARTIFACT_CORRUPT"),
                     "{what}, {} documents, allow-unsigned {allow_unsigned}: {err}",
                     documents.len()
                 );
@@ -3003,6 +3439,329 @@ fn a_goldens_document_a_bundle_verifies_for_is_never_unsigned() {
                 let (bytes, warnings) = fetch(&documents, allow_unsigned).unwrap();
                 assert_eq!(bytes, one, "{what}");
                 assert_eq!(warnings, 0, "{what}");
+            }
+        }
+    }
+}
+
+/// The bundle a lock pins holds a statement of the artifact predicate type, with
+/// everything else in it as the lock says.
+#[test]
+fn a_pinned_statement_has_the_artifact_predicate_type() {
+    let _v2 = channel::use_prod_v2_for_tests();
+    let trusted = Key::new(1);
+    let name = "pinned-type";
+    let build = Build::new(name, "26.8.1.1", "20260801.000001");
+    for predicate_type in [
+        constants::PREDICATE_TYPE_ARTIFACT,
+        constants::PREDICATE_TYPE_REVOCATION,
+        constants::PREDICATE_TYPE_GOLDENS,
+        "",
+    ] {
+        let subject = build.layer.trim_start_matches("sha256:");
+        let bundle = trusted.bundle(&json!({
+            "_type": constants::STATEMENT_TYPE,
+            "subject": [{"name": LIBRARY, "digest": {"sha256": subject}}],
+            "predicateType": predicate_type,
+            "predicate": build.predicate,
+        }));
+        let scratch = Scratch::new(name);
+        let site = Site::start();
+        site.publish_with(&build, &[(constants::MEDIA_TYPE_BUNDLE, bundle.clone())]);
+        let lock = scratch.dir.join("chtypes.lock");
+        write_lock(&lock, &build, &digest(&bundle));
+        let got = ensure(
+            "26.8",
+            Options {
+                frozen: true,
+                lock_path: Some(lock),
+                ..scratch.options(&[&site], &trusted)
+            },
+        );
+        if predicate_type == constants::PREDICATE_TYPE_ARTIFACT {
+            assert_eq!(bytes_of(&got.expect("the right type")), build.library);
+            continue;
+        }
+        let err = got.expect_err("another type");
+        assert_eq!(err.code(), Some("CHTYPES_ARTIFACT_CORRUPT"), "{err}");
+        assert!(err.to_string().contains("predicateType is"), "{err}");
+        assert!(
+            !site.requests().iter().any(|r| r.contains(&build.layer)),
+            "{predicate_type:?}: the layer was requested"
+        );
+    }
+}
+
+/// `resolve` gives one warning for each platform it takes unsigned, which names
+/// a listing that was refused; so does its refusal.
+#[test]
+fn resolve_warns_for_each_unsigned_platform_and_names_a_refused_listing() {
+    let _v2 = channel::use_prod_v2_for_tests();
+    let trusted = Key::new(1);
+    let name = "resolve-warnings";
+    let build = |platform| Build::on(platform, name, "26.8.1.1", "20260801.000001");
+    let builds = ["linux-amd64", "linux-arm64", "darwin-arm64"].map(build);
+    let (signers, none): (&[&Key], &[&Key]) = (&[&trusted], &[]);
+    let publish = |site: &Site| {
+        for build in &builds {
+            let signed = build.platform == "linux-arm64";
+            site.publish(build, if signed { signers } else { none });
+        }
+        site.tag("26.8", &[&builds[0], &builds[1], &builds[2]]);
+    };
+    let (first, second) = (Site::start(), Site::start());
+    publish(&first);
+    publish(&second);
+    let scratch = Scratch::new(name);
+    let ask = |allow_unsigned| {
+        super::super::resolve::resolve(
+            "26.8",
+            Options {
+                allow_unsigned,
+                ..scratch.options(&[&first, &second], &trusted)
+            },
+        )
+    };
+    let (found, warnings) = ask(true).unwrap();
+    assert_eq!(found.len(), 3, "{found:?}");
+    assert_eq!(warnings, [A, A]);
+
+    let refused = &builds[0].manifest;
+    first.fail(&format!("referrers/{refused}"), 403);
+    // A repository is asked under `/v2/` of its host.
+    let asked = first.base.replacen("/chtypes", "/v2/chtypes", 1);
+    let named = format!("; the signature listing at {asked}/referrers/{refused} answered 403");
+    let (_, warnings) = ask(true).unwrap();
+    assert_eq!(warnings, [format!("{A}{named}"), A.to_string()]);
+    let err = ask(false).expect_err("no signature verifies").to_string();
+    assert!(err.contains(&named[2..]), "{err}");
+
+    // The one base alone: its own refusal is the answer.
+    let alone = super::super::resolve::resolve(
+        "26.8",
+        Options {
+            allow_unsigned: true,
+            ..scratch.options(&[&first], &trusted)
+        },
+    );
+    let err = alone.expect_err("the listing was refused");
+    assert_eq!(err.code(), Some("CHTYPES_SOURCE_FORBIDDEN"), "{err}");
+    assert!(
+        !err.to_string().contains("the signature listing at"),
+        "{err}"
+    );
+}
+
+/// Bases that are not used, each with what every call that reads its options says
+/// of it, before any request and also when it makes none.
+const BASES_NOT_USED: [(&str, &str); 13] = [
+    ("https://", NO_HOST),
+    ("https:///r", NO_HOST),
+    ("https://?x", NO_HOST),
+    ("https://:443/r", NO_HOST),
+    (
+        "https://bob:Zq7Marker@reg.test/r?x=Zq7Query",
+        WITH_USER_SHOWN,
+    ),
+    (
+        "bob:Zq7Marker@reg.test/r?next=https://x.test/Zq7Query",
+        WITH_USER,
+    ),
+    (
+        "bob:Zq7Marker@reg.test?next=https://x.test/y@Zq7Query",
+        WITH_USER,
+    ),
+    ("https:\\\\bob:Zq7Marker@reg.test", WITH_USER),
+    ("//bob:Zq7Marker@reg.test/r?Zq7Query", NOT_A_URL),
+    ("http:/bob:Zq7Marker@reg.test/r?Zq7Query", NOT_A_URL),
+    (
+        "reg.test/r#https://bob:Zq7Marker@x.test/Zq7Query",
+        NOT_A_URL,
+    ),
+    ("Zq7 $&'()=~\u{1b}[31m", NOT_A_URL),
+    ("https:///bob:Zq7Marker@reg.test/r?Zq7Query", NO_HOST),
+];
+const NO_HOST: &str = "the base https://(unreadable host) names no host";
+const NOT_A_URL: &str = "the base (not shown) is not a URL";
+const WITH_USER: &str = "the base (not shown) was given with user information, which is not accepted; set CHTYPES_DOWNLOAD_TOKEN instead";
+const WITH_USER_SHOWN: &str = "the base https://reg.test/r was given with user information, which is not accepted; set CHTYPES_DOWNLOAD_TOKEN instead";
+
+/// Every public call that takes bases, by name, and whether it makes a request.
+type Call<'a> = (&'a str, bool, Box<dyn Fn(Options) -> Option<Error> + 'a>);
+
+/// The shared table's rows of bases that are not well formed.
+fn malformed_bases() -> Vec<serde_json::Value> {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/redirect-rules/cases.json");
+    let table: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(path).expect("the shared table")).unwrap();
+    let rows = table["malformed_bases"]
+        .as_array()
+        .expect("the section")
+        .clone();
+    assert!(rows.len() >= 47, "{} rows", rows.len());
+    rows
+}
+
+fn every_call<'a>(scratch: &'a Scratch, installed: &'a Resolved) -> Vec<Call<'a>> {
+    vec![
+        (
+            "list tags",
+            true,
+            Box::new(|o| super::super::tags::published_versions(&o).err()),
+        ),
+        (
+            "resolve",
+            true,
+            Box::new(|o| super::super::resolve::resolve("26.8", o).err()),
+        ),
+        ("ensure", true, Box::new(|o| ensure("26.8", o).err())),
+        (
+            "update",
+            true,
+            Box::new(|o| {
+                let lock_path = Some(scratch.dir.join("chtypes.lock"));
+                ensure(
+                    "26.8",
+                    Options {
+                        update: true,
+                        lock_path,
+                        ..o
+                    },
+                )
+                .err()
+            }),
+        ),
+        (
+            "fetch_signed",
+            true,
+            Box::new(|mut o| {
+                let bases = o.bases.clone().unwrap();
+                let reference = &installed.digests.manifest;
+                fetch_signed(
+                    &bases,
+                    reference,
+                    constants::PREDICATE_TYPE_FIXTURES,
+                    &mut o,
+                )
+                .err()
+            }),
+        ),
+        (
+            "offline ensure",
+            false,
+            Box::new(|o| ensure("26.8", Options { offline: true, ..o }).err()),
+        ),
+        (
+            "resolve_installed",
+            false,
+            Box::new(|o| resolve_installed("26.8", PLATFORM, o).err()),
+        ),
+        (
+            "list_installed",
+            false,
+            Box::new(|o| list_installed(o).err()),
+        ),
+        (
+            "verify_installed",
+            false,
+            Box::new(|o| verify_installed(o).err()),
+        ),
+        (
+            "installed_lines",
+            false,
+            Box::new(|o| installed_lines(o).err()),
+        ),
+        (
+            "prune",
+            false,
+            Box::new(|o| super::super::prune::prune(o, None, 1, true).err()),
+        ),
+        (
+            "strict check_installed",
+            true,
+            Box::new(|o| {
+                check_installed(
+                    installed,
+                    Options {
+                        require_revocation_check: true,
+                        ..o
+                    },
+                )
+                .err()
+            }),
+        ),
+        (
+            "missing_notes",
+            false,
+            Box::new(|o| {
+                let notes = missing_notes(&o).join("; ");
+                assert!(!notes.contains("Zq7") && !notes.contains("zz-"), "{notes}");
+                None
+            }),
+        ),
+    ]
+}
+
+/// Every public call refuses a base it cannot use, with one text and before any
+/// request, and says nothing of what the base holds; a token of another form is
+/// named before it. The rows of the shared table say what may be printed.
+#[test]
+fn no_call_prints_the_text_of_a_base_that_is_not_used() {
+    let _v2 = channel::use_prod_v2_for_tests();
+    let key = Key::new(1);
+    let name = "bases-not-used";
+    let build = Build::new(name, "26.8.1.1", "20260801.000001");
+    let scratch = Scratch::new(name);
+    build.plant(&scratch.root(), &key.id, &build.library);
+    let installed = resolve_installed("26.8", PLATFORM, scratch.options(&[], &key));
+    let installed = installed.unwrap().expect("the planted build");
+    let ask = |call: &Call<'_>, bases: &[String], token: Option<&str>| {
+        let options = Options {
+            bases: Some(bases.to_vec()),
+            token: token.map(str::to_string),
+            ..scratch.options(&[], &key)
+        };
+        call.2(options).map(|e| (e.code().unwrap_or_default(), e.to_string()))
+    };
+    for call in &every_call(&scratch, &installed) {
+        let what = call.0;
+        if what != "missing_notes" {
+            for (base, why) in BASES_NOT_USED {
+                // Second in the list: every base is judged before one is asked.
+                let bases = ["http://127.0.0.1:1/r".to_string(), base.to_string()];
+                let (code, text) = ask(call, &bases, None).expect(what);
+                assert_eq!(code, "CHTYPES_SOURCE_INCOMPATIBLE", "{what} {base}");
+                assert_eq!(text, format!("{code}: {why}"), "{what} {base}");
+                let (_, text) = ask(call, &bases, Some("Zq7 token")).expect(what);
+                assert!(
+                    text.contains("the token option holds a line break"),
+                    "{what}: {text}"
+                );
+            }
+        }
+        for row in malformed_bases() {
+            // A `setting` is for the variable alone (tests/cli_prodv2.rs).
+            let Some(base) = row["base"].as_str() else {
+                continue;
+            };
+            let got = ask(call, &[base.to_string()], None);
+            assert!(got.is_some() || !call.1, "{what}: {row}");
+            let Some((code, text)) = got else { continue };
+            let want = row["text"].as_str().unwrap();
+            if let Some(refused) = row["code"].as_str() {
+                assert_eq!(code, refused, "{what}: {row}");
+                assert_eq!(text, format!("{refused}: {want}"), "{what}: {row}");
+            } else {
+                // Refused by the request to it, whose text names it.
+                assert_eq!(code, "CHTYPES_SOURCE_UNREACHABLE", "{what}: {row}");
+                assert!(call.1 && text.contains(want), "{what}: {row}: {text}");
+            }
+            for hidden in row["hidden"].as_array().unwrap() {
+                assert!(
+                    !text.contains(hidden.as_str().unwrap()),
+                    "{what}: {row}: {text}"
+                );
             }
         }
     }

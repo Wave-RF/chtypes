@@ -14,6 +14,8 @@ use sha2::{Digest, Sha256};
 
 use super::constants;
 use super::error::{Error, Result};
+use super::json;
+use super::printed::signed_text;
 
 /// A pinned ed25519 public key this module may trust a signature against.
 #[derive(Clone)]
@@ -157,6 +159,22 @@ pub enum BundleCheck {
     Unreadable(String),
 }
 
+/// A trusted key signed the bundle, over a payload that is no statement of the
+/// type asked for.
+#[derive(Debug)]
+pub struct BadStatement {
+    pub detail: String,
+    /// Whether the statement repeats a key: what it says depends on the reader,
+    /// so no call goes past it.
+    pub repeats_key: bool,
+}
+
+impl From<BadStatement> for Error {
+    fn from(bad: BadStatement) -> Error {
+        Error::ArtifactCorrupt(bad.detail)
+    }
+}
+
 /// The envelope of a signature bundle and its decoded payload, or why the
 /// bytes are not a bundle this fetcher reads.
 fn read_envelope(bundle_bytes: &[u8]) -> std::result::Result<(DsseEnvelope, Vec<u8>), String> {
@@ -167,14 +185,12 @@ fn read_envelope(bundle_bytes: &[u8]) -> std::result::Result<(DsseEnvelope, Vec<
             constants::BUNDLE_MAX_BYTES
         ));
     }
-    check_no_duplicate_keys(bundle_bytes).map_err(|e| format!("signature bundle: {e}"))?;
-    let bundle: Bundle = serde_json::from_slice(bundle_bytes)
+    let bundle: Bundle = json::strict(bundle_bytes)
         .map_err(|e| format!("signature bundle is not valid JSON: {e}"))?;
     let env = bundle.dsse_envelope;
     if env.payload_type != constants::DSSE_PAYLOAD_TYPE {
         return Err(format!(
-            "DSSE payloadType {:?}, want {:?}",
-            env.payload_type,
+            "the bundle has another DSSE payloadType than {}",
             constants::DSSE_PAYLOAD_TYPE
         ));
     }
@@ -189,7 +205,7 @@ fn read_envelope(bundle_bytes: &[u8]) -> std::result::Result<(DsseEnvelope, Vec<
         ));
     }
     let payload =
-        b64_decode(&env.payload).map_err(|e| format!("DSSE payload is not base64: {e}"))?;
+        b64_decode(&env.payload).map_err(|_| "the DSSE payload is not base64".to_string())?;
     Ok((env, payload))
 }
 
@@ -201,8 +217,8 @@ fn read_envelope(bundle_bytes: &[u8]) -> std::result::Result<(DsseEnvelope, Vec<
 /// [`BundleCheck::Unreadable`], and a bundle no signature of which verifies
 /// under a trusted key is [`BundleCheck::NotVerified`]: neither is an error,
 /// and a caller trying several referrers moves on to the next
-/// (docs/guides/fetch-v1.md §4). The one `Err` is `ArtifactCorrupt`, for a
-/// bundle whose signature verified under a trusted key over a payload that is
+/// (docs/guides/fetch-v1.md §4). The one `Err`, `ArtifactCorrupt` as an
+/// [`Error`], is for a bundle whose signature verified under a trusted key over a payload that is
 /// not a statement of `expected_statement_type`.
 ///
 /// `bundle_bytes` is the raw layer blob (already size/digest verified by the
@@ -211,7 +227,11 @@ pub fn check_bundle(
     bundle_bytes: &[u8],
     trust: &[TrustedKey],
     expected_statement_type: &str,
-) -> Result<BundleCheck> {
+) -> std::result::Result<BundleCheck, BadStatement> {
+    let bad = |detail: String| BadStatement {
+        detail,
+        repeats_key: false,
+    };
     let (env, payload) = match read_envelope(bundle_bytes) {
         Ok(read) => read,
         Err(reason) => return Ok(BundleCheck::Unreadable(reason)),
@@ -241,14 +261,14 @@ pub fn check_bundle(
         return Ok(BundleCheck::NotVerified);
     };
 
-    check_no_duplicate_keys(&payload)
-        .map_err(|e| Error::ArtifactCorrupt(format!("in-toto statement: {e}")))?;
-    let statement: Statement = serde_json::from_slice(&payload)
-        .map_err(|e| Error::ArtifactCorrupt(format!("in-toto statement is not valid JSON: {e}")))?;
+    let statement: Statement = json::strict(&payload).map_err(|e| BadStatement {
+        detail: format!("in-toto statement is not valid JSON: {e}"),
+        repeats_key: e.class == json::Class::RepeatedKey,
+    })?;
     if statement.statement_type != expected_statement_type {
-        return Err(Error::ArtifactCorrupt(format!(
-            "statement _type {:?}, want {:?}",
-            statement.statement_type, expected_statement_type
+        return Err(bad(format!(
+            "statement _type is {}, want {expected_statement_type:?}",
+            signed_text("_type", &statement.statement_type)
         )));
     }
     // Whether `predicate_type` is the one the caller actually wanted (an
@@ -256,14 +276,10 @@ pub fn check_bundle(
     // check, not this function's: `fetch_signed` and the platform-manifest
     // path each know which predicate type they asked for.
     let Some(subject) = statement.subject.first() else {
-        return Err(Error::ArtifactCorrupt(
-            "statement has no subject".to_string(),
-        ));
+        return Err(bad("statement has no subject".to_string()));
     };
     let Some(subject_sha256) = subject.digest.get("sha256") else {
-        return Err(Error::ArtifactCorrupt(
-            "statement subject has no sha256 digest".to_string(),
-        ));
+        return Err(bad("statement subject has no sha256 digest".to_string()));
     };
 
     Ok(BundleCheck::Verified(VerifiedStatement {
@@ -313,98 +329,6 @@ fn b64_decode(s: &str) -> std::result::Result<Vec<u8>, base64::DecodeError> {
     base64::engine::general_purpose::STANDARD.decode(s.trim())
 }
 
-/// Refuse a JSON document that repeats an object key anywhere, at any depth
-/// (plan §1.1.3's DSSE "duplicate-key check"; the Go lane walks the
-/// `json.Decoder` token stream, Python uses `object_pairs_hook` — this is
-/// the same rule, generically, over `serde`).
-pub fn check_no_duplicate_keys(bytes: &[u8]) -> std::result::Result<(), String> {
-    use serde::de::DeserializeSeed as _;
-    let mut de = serde_json::Deserializer::from_slice(bytes);
-    DupCheckVisitor
-        .deserialize(&mut de)
-        .map_err(|e: serde_json::Error| e.to_string())?;
-    Ok(())
-}
-
-/// A `Visitor` (used directly as a `DeserializeSeed`-free one-shot
-/// deserializer via `Deserialize::deserialize`) that walks the whole
-/// document and errors on the first duplicate object key.
-struct DupCheckVisitor;
-
-impl<'de> serde::de::DeserializeSeed<'de> for DupCheckVisitor {
-    type Value = ();
-
-    fn deserialize<D>(self, deserializer: D) -> std::result::Result<Self::Value, D::Error>
-    where
-        D: serde::de::Deserializer<'de>,
-    {
-        deserializer.deserialize_any(self)
-    }
-}
-
-impl<'de> serde::de::Visitor<'de> for DupCheckVisitor {
-    type Value = ();
-
-    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "any JSON value")
-    }
-
-    fn visit_bool<E>(self, _v: bool) -> std::result::Result<Self::Value, E> {
-        Ok(())
-    }
-    fn visit_i64<E>(self, _v: i64) -> std::result::Result<Self::Value, E> {
-        Ok(())
-    }
-    fn visit_u64<E>(self, _v: u64) -> std::result::Result<Self::Value, E> {
-        Ok(())
-    }
-    fn visit_f64<E>(self, _v: f64) -> std::result::Result<Self::Value, E> {
-        Ok(())
-    }
-    fn visit_str<E>(self, _v: &str) -> std::result::Result<Self::Value, E> {
-        Ok(())
-    }
-    fn visit_string<E>(self, _v: String) -> std::result::Result<Self::Value, E> {
-        Ok(())
-    }
-    fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
-        Ok(())
-    }
-    fn visit_none<E>(self) -> std::result::Result<Self::Value, E> {
-        Ok(())
-    }
-    fn visit_some<D>(self, d: D) -> std::result::Result<Self::Value, D::Error>
-    where
-        D: serde::de::Deserializer<'de>,
-    {
-        d.deserialize_any(self)
-    }
-
-    fn visit_seq<A>(self, mut seq: A) -> std::result::Result<Self::Value, A::Error>
-    where
-        A: serde::de::SeqAccess<'de>,
-    {
-        while seq.next_element_seed(DupCheckVisitor)?.is_some() {}
-        Ok(())
-    }
-
-    fn visit_map<A>(self, mut map: A) -> std::result::Result<Self::Value, A::Error>
-    where
-        A: serde::de::MapAccess<'de>,
-    {
-        let mut seen = std::collections::HashSet::new();
-        while let Some(key) = map.next_key::<String>()? {
-            if !seen.insert(key.clone()) {
-                return Err(serde::de::Error::custom(format!(
-                    "duplicate object key {key:?}"
-                )));
-            }
-            map.next_value_seed(DupCheckVisitor)?;
-        }
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -417,23 +341,6 @@ mod tests {
             got,
             b"DSSEv1 29 http://example.com/HelloWorld 11 hello world".to_vec()
         );
-    }
-
-    #[test]
-    fn duplicate_top_level_key_is_refused() {
-        let err = check_no_duplicate_keys(br#"{"a":1,"b":2,"a":3}"#).unwrap_err();
-        assert!(err.contains("duplicate"), "{err}");
-    }
-
-    #[test]
-    fn duplicate_nested_key_is_refused() {
-        let err = check_no_duplicate_keys(br#"{"a":{"x":1,"x":2}}"#).unwrap_err();
-        assert!(err.contains("duplicate"), "{err}");
-    }
-
-    #[test]
-    fn no_duplicates_is_fine() {
-        check_no_duplicate_keys(br#"{"a":1,"b":{"c":2},"d":[1,2,3]}"#).unwrap();
     }
 
     use base64::Engine as _;
@@ -545,7 +452,7 @@ mod tests {
                 Ok(BundleCheck::Unreadable(reason)) => assert!(!reason.is_empty(), "{what}"),
                 Ok(BundleCheck::Verified(_)) => panic!("{what}: verified"),
                 Ok(BundleCheck::NotVerified) => panic!("{what}: read as a bundle"),
-                Err(e) => panic!("{what}: {e}"),
+                Err(e) => panic!("{what}: {}", e.detail),
             }
             match verify_bundle(&doc, &trust(&signer), constants::STATEMENT_TYPE) {
                 Err(Error::ArtifactUntrusted(_)) => {}
@@ -589,7 +496,8 @@ mod tests {
             let what = String::from_utf8_lossy(payload);
             assert!(
                 matches!(
-                    check_bundle(&doc, &trust(&signer), constants::STATEMENT_TYPE),
+                    check_bundle(&doc, &trust(&signer), constants::STATEMENT_TYPE)
+                        .map_err(Error::from),
                     Err(Error::ArtifactCorrupt(_))
                 ),
                 "{what}"

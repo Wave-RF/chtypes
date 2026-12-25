@@ -606,7 +606,7 @@ fn the_dev_channel_requests_its_own_alias_first() {
             Ok(_) => panic!("alias {alias_status}: resolved, though nothing is published"),
             Err(e) => e,
         };
-        assert_eq!(err.code(), code, "alias {alias_status}: {err}");
+        assert_eq!(err.code(), Some(code), "alias {alias_status}: {err}");
         let mut want = vec![alias.clone(); attempts];
         if alias_status == 404 {
             want.push(tag.clone());

@@ -16,17 +16,17 @@
 //! refusal: the tests below compare each whole message with its literal, over
 //! hand-built documents and over the corpus's `unsigned-config` tree.
 
+use super::entry_trust_support::Loopback;
 use super::*;
 
-/// The three texts, spelled out here rather than read from the constants, so
-/// a change to a constant fails this file.
-const REFERRER: &str = "chtypes: no referrer signature verified under a trusted key; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned";
-const LOCKED: &str = "chtypes: the locked bundle is unsigned or untrusted; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned";
-const SIGNED: &str =
-    "chtypes: no signature found; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned";
+/// The one warning, spelled out here rather than read from the constant, so a
+/// change to the constant fails this file.
+const UNSIGNED: &str = "chtypes: WARNING: no signature verified under a trusted key; this artifact is used unsigned because the call allows unsigned artifacts";
 
 fn fixtures() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/fetch-v1")
+    // Without the `..`, which no `file://` address may hold.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/fetch-v1");
+    path.canonicalize().expect("the fixtures")
 }
 
 /// A tree's registry base on the `file` transport, as the conformance runner
@@ -107,22 +107,38 @@ const ONE_GOLDENS_CONTENT: &str =
 const TWO_GOLDENS_SUBJECT: &str =
     "sha256:3f87702ecc5a56424e9f36ac45fced05d79a9e5724fb7589e210e1ec90fb9fda";
 
+/// The generated texts of an unsigned artifact, each spelled out once: every
+/// other test reads the constant, so a changed text fails here.
 #[test]
-fn the_three_texts_are_the_shared_ones_exactly() {
-    assert_eq!(WARN_UNSIGNED_REFERRER, REFERRER);
-    assert_eq!(WARN_UNSIGNED_LOCKED, LOCKED);
-    assert_eq!(WARN_UNSIGNED_SIGNED, SIGNED);
+fn the_shared_texts_are_these_exactly() {
+    for (text, want) in [
+        (constants::TEXT_WARNING_UNSIGNED, UNSIGNED),
+        (
+            constants::TEXT_WARNING_VARIABLE_NOT_READ,
+            "chtypes: WARNING: {name} is set, and this channel does not read it; it is ignored",
+        ),
+        (
+            constants::TEXT_HINT_ALLOW_UNSIGNED,
+            "to use it unsigned anyway, pass --allow-unsigned or set the allow-unsigned option of the call",
+        ),
+        (
+            constants::TEXT_PINNED_BUNDLE_NOT_VERIFIED,
+            "the bundle the lock pins does not verify under a trusted key; re-lock with fetch --lock",
+        ),
+    ] {
+        assert_eq!(text, want);
+    }
 }
 
 /// A fixture whose only signature no trusted key made is taken unsigned with
-/// the no-signature text alone: its content, no statement and no bundle.
+/// the unsigned text alone: its content, no statement and no bundle.
 /// Without allow-unsigned the same fetch is refused as untrusted, and with
 /// the key that signed it the same fetch verifies and warns nothing.
 #[test]
-fn an_unsigned_fixture_is_taken_with_the_no_signature_text_alone() {
+fn an_unsigned_fixture_is_taken_with_the_unsigned_text_alone() {
     let _v1 = channel::use_fetch_v1_for_tests();
     let got = fetch_fixture("fixtures-digest-pin", FIXTURE_MANIFEST, "other-key", true).unwrap();
-    assert_eq!(got.warnings, vec![SIGNED.to_string()]);
+    assert_eq!(got.warnings, vec![UNSIGNED.to_string()]);
     assert_eq!(got.statement, serde_json::Value::Null);
     assert_eq!(got.digests.manifest, FIXTURE_MANIFEST);
     assert_eq!(
@@ -144,13 +160,13 @@ fn an_unsigned_fixture_is_taken_with_the_no_signature_text_alone() {
 }
 
 /// One goldens document that no trusted key signed is taken unsigned with the
-/// no-signature text alone. Without allow-unsigned it is refused as
+/// unsigned text alone. Without allow-unsigned it is refused as
 /// untrusted, and with the key that signed it, it verifies and warns nothing.
 #[test]
-fn one_unsigned_goldens_document_is_taken_with_the_no_signature_text_alone() {
+fn one_unsigned_goldens_document_is_taken_with_the_unsigned_text_alone() {
     let _v1 = channel::use_fetch_v1_for_tests();
     let got = goldens_fetch("generic", ONE_GOLDENS_SUBJECT, "other-key", true).unwrap();
-    assert_eq!(got.warnings, vec![SIGNED.to_string()]);
+    assert_eq!(got.warnings, vec![UNSIGNED.to_string()]);
     assert_eq!(got.statement, serde_json::Value::Null);
     assert_eq!(got.digests.manifest, ONE_GOLDENS_MANIFEST);
     assert_eq!(
@@ -194,9 +210,9 @@ fn two_unsigned_goldens_documents_are_corrupt() {
 }
 
 /// An ensure of a platform manifest with no signature referrer
-/// (`no-bundle-allow-unsigned`) returns the referrer text alone.
+/// (`no-bundle-allow-unsigned`) returns the unsigned text alone.
 #[test]
-fn an_unsigned_platform_manifest_returns_the_referrer_text_alone() {
+fn an_unsigned_platform_manifest_returns_the_unsigned_text_alone() {
     let _v1 = channel::use_fetch_v1_for_tests();
     let base_dir = scratch("ensure");
     let cache = base_dir.join("cache");
@@ -205,17 +221,17 @@ fn an_unsigned_platform_manifest_returns_the_referrer_text_alone() {
         options("trust", "test-key", Some(&cache), true),
     )
     .unwrap();
-    assert_eq!(got.warnings, vec![REFERRER.to_string()]);
+    assert_eq!(got.warnings, vec![UNSIGNED.to_string()]);
     assert_eq!(got.version, "26.8.1.12");
     assert!(got.signed_by.is_empty());
     let _ = std::fs::remove_dir_all(&base_dir);
 }
 
 /// A `--frozen` ensure whose locked bundle does not verify
-/// (`frozen-locked-bundle-unreadable`) goes on under allow-unsigned with the
-/// locked-bundle text alone, and without it is refused as untrusted.
+/// (`frozen-locked-bundle-unreadable`) is refused with the shared text alone,
+/// with allow-unsigned or without: no hint, since nothing lets a pin through.
 #[test]
-fn a_locked_bundle_that_does_not_verify_returns_the_locked_text_alone() {
+fn a_locked_bundle_that_does_not_verify_is_refused_with_the_shared_text_alone() {
     let _v1 = channel::use_fetch_v1_for_tests();
     let base_dir = scratch("frozen");
     let lock_path = base_dir.join("chtypes.lock");
@@ -225,37 +241,32 @@ fn a_locked_bundle_that_does_not_verify_returns_the_locked_text_alone() {
         &lock_path,
     )
     .unwrap();
-    let frozen = |cache: &str, allow: bool| {
+    for allow in [false, true] {
         let mut o = options(
             "trust-referrers-refused",
             "test-key",
-            Some(&base_dir.join(cache)),
+            Some(&base_dir.join("cache")),
             allow,
         );
         o.frozen = true;
         o.lock_path = Some(lock_path.clone());
-        ensure("26.8.3.3", o)
-    };
-    let got = frozen("cache-allowed", true).unwrap();
-    assert_eq!(got.warnings, vec![LOCKED.to_string()]);
-    assert_eq!(
-        (got.version.as_str(), got.build.as_str()),
-        ("26.8.3.3", "20260803.000003")
-    );
-    assert!(got.signed_by.is_empty());
-
-    let refused = frozen("cache-refused", false);
-    assert!(
-        matches!(refused, Err(Error::ArtifactUntrusted(_))),
-        "{refused:?}"
-    );
+        let refused = ensure("26.8.3.3", o).expect_err("a refusal");
+        assert_eq!(
+            refused.to_string(),
+            format!(
+                "CHTYPES_ARTIFACT_UNTRUSTED: {}",
+                constants::TEXT_PINNED_BUNDLE_NOT_VERIFIED
+            ),
+            "allow {allow}"
+        );
+    }
     let _ = std::fs::remove_dir_all(&base_dir);
 }
 
 /// `chtypes resolve` of a line whose one platform has no verified signature
-/// (`resolve-build-untrusted`) returns the referrer text once, alone.
+/// (`resolve-build-untrusted`) returns the unsigned text once, alone.
 #[test]
-fn resolve_returns_the_referrer_text_once_per_unsigned_platform() {
+fn resolve_returns_the_unsigned_text_once_per_unsigned_platform() {
     let _v1 = channel::use_fetch_v1_for_tests();
     let base_dir = scratch("resolve");
     let (resolutions, warnings) = super::super::resolve::resolve(
@@ -269,7 +280,7 @@ fn resolve_returns_the_referrer_text_once_per_unsigned_platform() {
     )
     .unwrap();
     assert_eq!(resolutions.len(), 1, "{resolutions:?}");
-    assert_eq!(warnings, vec![REFERRER.to_string()]);
+    assert_eq!(warnings, vec![UNSIGNED.to_string()]);
     let _ = std::fs::remove_dir_all(&base_dir);
 }
 
@@ -303,9 +314,10 @@ fn config_doc(
 
 /// `check_config_matches_request`'s answer for `doc` against `26.9.1` on
 /// `linux-arm64`: `None` when it passes, else the whole error text.
-fn config_check(doc: &serde_json::Value, request: &str, what: &str) -> Option<String> {
+fn config_check(doc: &serde_json::Value, request: &str) -> Option<String> {
     let request = VersionRequest::parse(request).unwrap();
-    match check_config_matches_request(doc, "linux-arm64", &request, what) {
+    let config = parse_config_blob(doc.to_string().as_bytes()).unwrap();
+    match check_config_matches_request(&config, "linux-arm64", &request) {
         Ok(()) => None,
         Err(e) => {
             assert!(matches!(e, Error::ArtifactCorrupt(_)), "{e:?}");
@@ -374,30 +386,25 @@ fn server_values_print_bare_or_as_length_and_checksum() {
 
 /// Every config refusal, in the shared rule's order, against its whole
 /// literal text: the missing config, the parse, the object, abi, platform,
-/// version, the string fields and `library_bytes`, and the pin. A signed
-/// predicate's refusal names it instead.
+/// version, the string fields and `library_bytes`, and the pin.
 #[test]
 fn config_checks_carry_the_shared_texts() {
     use serde_json::json;
     let _v1 = channel::use_fetch_v1_for_tests();
     const C: &str = "CHTYPES_ARTIFACT_CORRUPT: ";
     let refused = |edit: fn(&mut serde_json::Map<String, serde_json::Value>)| {
-        config_check(&config_doc(edit), "26.9.1", WHAT_CONFIG)
+        config_check(&config_doc(edit), "26.9.1")
     };
 
     assert_eq!(NO_CONFIG_BLOB, NO_CONFIG);
-    assert_eq!(
-        config_check(&config_doc(|_| {}), "26.9.1", WHAT_CONFIG),
-        None
-    );
+    assert_eq!(config_check(&config_doc(|_| {}), "26.9.1"), None);
     // A literal tag names no range: any string version answers it.
     assert_eq!(
         config_check(
             &config_doc(|d| {
                 d.insert("clickhouse_version".into(), json!("x"));
             }),
-            "nightly",
-            WHAT_CONFIG
+            "nightly"
         ),
         None
     );
@@ -409,7 +416,6 @@ fn config_checks_carry_the_shared_texts() {
                 d.insert("abi".into(), v);
             }),
             "26.9.1",
-            WHAT_CONFIG,
         )
     };
     assert_eq!(
@@ -433,16 +439,39 @@ fn config_checks_carry_the_shared_texts() {
         }),
         Some(format!("{C}config blob abi is not an integer"))
     );
-    assert_eq!(
-        config_check(
-            &config_doc(|d| {
-                d.insert("abi".into(), json!(2));
-            }),
-            "26.9.1",
-            WHAT_SIGNED
-        ),
-        Some(format!("{C}signed predicate abi=2, want 1"))
-    );
+    // A literal prints as the config writes it, whatever a JSON parser makes of
+    // it.
+    let written = |name: &str, literal: &str| {
+        let mut doc = config_doc(|_| {});
+        doc[name] = json!("Zq7");
+        let text = doc.to_string().replace("\"Zq7\"", literal);
+        let config = parse_config_blob(text.as_bytes()).unwrap();
+        let request = VersionRequest::parse("26.9.1").unwrap();
+        check_config_matches_request(&config, "linux-arm64", &request)
+            .unwrap_err()
+            .to_string()
+    };
+    for (literal, want) in [
+        ("-0", "abi=-0, want 1"),
+        ("18446744073709551616", "abi=18446744073709551616, want 1"),
+        ("1.0", "abi is not an integer"),
+        ("1e0", "abi is not an integer"),
+    ] {
+        assert_eq!(written("abi", literal), format!("{C}config blob {want}"));
+    }
+    for (literal, want) in [
+        ("1.50", "1.50"),
+        ("1e2", "1e2"),
+        ("-0", "-0"),
+        ("26.90", "26.90"),
+        ("[1, 2]", &shown_text("[1, 2]")),
+        ("{\"b\":1,\"a\":2}", &shown_text("{\"b\":1,\"a\":2}")),
+    ] {
+        assert_eq!(
+            written("clickhouse_version", literal),
+            format!("{C}config blob version {want} does not lie within requested 26.9.1")
+        );
+    }
 
     // platform
     assert_eq!(
@@ -496,7 +525,7 @@ fn config_checks_carry_the_shared_texts() {
         ))
     );
     assert_eq!(
-        config_check(&config_doc(|_| {}), "26.9.1.2", WHAT_CONFIG),
+        config_check(&config_doc(|_| {}), "26.9.1.2"),
         Some(format!(
             "{C}config blob version 26.9.1.1 does not lie within requested 26.9.1.2"
         ))
@@ -531,8 +560,7 @@ fn config_checks_carry_the_shared_texts() {
                 &config_doc(|d| {
                     d.insert("library_bytes".into(), bad.clone());
                 }),
-                "26.9.1",
-                WHAT_CONFIG
+                "26.9.1"
             ),
             Some(format!(
                 "{C}config blob missing integer field library_bytes"
@@ -559,13 +587,13 @@ fn config_checks_carry_the_shared_texts() {
     assert_eq!(
         parse(b"not json\n"),
         Err(format!(
-            "{C}config blob is not valid JSON: expected ident at line 1 column 2"
+            "{C}config blob is not valid JSON: syntax error at byte 2"
         ))
     );
     assert_eq!(
         parse(br#"{"build":"a","build":"b"}"#),
         Err(format!(
-            "{C}config blob is not valid JSON: duplicate object key \"build\" at line 1 column 20"
+            "{C}config blob is not valid JSON: duplicate key at byte 20"
         ))
     );
     let not_utf8 = parse(b"{\"build\":\"\xff\"}").unwrap_err();
@@ -576,7 +604,7 @@ fn config_checks_carry_the_shared_texts() {
     let deep = parse(format!("{}{}", "[".repeat(200), "]".repeat(200)).as_bytes()).unwrap_err();
     assert!(
         deep.starts_with(&format!(
-            "{C}config blob is not valid JSON: recursion limit exceeded"
+            "{C}config blob is not valid JSON: syntax error at byte "
         )),
         "{deep}"
     );
@@ -590,27 +618,24 @@ fn config_checks_carry_the_shared_texts() {
     }
     assert_eq!(parse(b"{}"), Ok(()));
 
-    // The pin: its version and build against the predicate's, on both paths,
-    // every value printed by the rule above, the lock's included.
-    const P: &str = "CHTYPES_ARTIFACT_PINNED: chtypes: --frozen: the ";
+    // The pin: its version and build against the signed predicate's, every
+    // value printed by the rule above, the lock's included.
+    const P: &str =
+        "CHTYPES_ARTIFACT_PINNED: chtypes: --frozen: the signed predicate's version/build ";
     let doc = config_doc(|_| {});
-    assert!(check_pin(&doc, &pin("26.9.1.1", "20260901.000001"), WHAT_CONFIG).is_ok());
-    let pinned = |doc: &serde_json::Value, entry: LockEntry, what: &str| {
-        let e = check_pin(doc, &entry, what).unwrap_err();
+    assert!(check_pin(&doc, &pin("26.9.1.1", "20260901.000001")).is_ok());
+    let pinned = |doc: &serde_json::Value, entry: LockEntry| {
+        let e = check_pin(doc, &entry).unwrap_err();
         assert!(matches!(e, Error::ArtifactPinned(_)), "{e:?}");
         e.to_string()
     };
     assert_eq!(
-        pinned(&doc, pin("26.9.1.0", "20260901.000001"), WHAT_CONFIG),
-        format!(
-            "{P}config blob's version/build 26.9.1.1/20260901.000001 disagreed with the lock's 26.9.1.0/20260901.000001"
-        )
+        pinned(&doc, pin("26.9.1.0", "20260901.000001")),
+        format!("{P}26.9.1.1/20260901.000001 disagreed with the lock's 26.9.1.0/20260901.000001")
     );
     assert_eq!(
-        pinned(&doc, pin("26.9.1.1", "20260901.000000"), WHAT_SIGNED),
-        format!(
-            "{P}signed predicate's version/build 26.9.1.1/20260901.000001 disagreed with the lock's 26.9.1.1/20260901.000000"
-        )
+        pinned(&doc, pin("26.9.1.1", "20260901.000000")),
+        format!("{P}26.9.1.1/20260901.000001 disagreed with the lock's 26.9.1.1/20260901.000000")
     );
     assert_eq!(
         pinned(
@@ -618,20 +643,15 @@ fn config_checks_carry_the_shared_texts() {
                 d.insert("build".into(), json!("20260902.000021\u{1b}[31m"));
             }),
             pin("26.9.1.1", "20260901.000001"),
-            WHAT_CONFIG
         ),
         format!(
-            "{P}config blob's version/build 26.9.1.1/(20 bytes, sha256 834d64340f99b057) disagreed with the lock's 26.9.1.1/20260901.000001"
+            "{P}26.9.1.1/(20 bytes, sha256 834d64340f99b057) disagreed with the lock's 26.9.1.1/20260901.000001"
         )
     );
     assert_eq!(
-        pinned(
-            &doc,
-            pin("26.9.2.0\u{1b}]0;x\u{7}", "20260901.000001"),
-            WHAT_CONFIG
-        ),
+        pinned(&doc, pin("26.9.2.0\u{1b}]0;x\u{7}", "20260901.000001"),),
         format!(
-            "{P}config blob's version/build 26.9.1.1/20260901.000001 disagreed with the lock's (14 bytes, sha256 d7b4e12cb8b20766)/20260901.000001"
+            "{P}26.9.1.1/20260901.000001 disagreed with the lock's (14 bytes, sha256 d7b4e12cb8b20766)/20260901.000001"
         )
     );
     assert_eq!(
@@ -640,11 +660,8 @@ fn config_checks_carry_the_shared_texts() {
                 d.remove("clickhouse_version");
             }),
             pin("26.9.1.1", "20260901.000001"),
-            WHAT_CONFIG
         ),
-        format!(
-            "{P}config blob's version/build null/20260901.000001 disagreed with the lock's 26.9.1.1/20260901.000001"
-        )
+        format!("{P}null/20260901.000001 disagreed with the lock's 26.9.1.1/20260901.000001")
     );
 }
 
@@ -794,6 +811,7 @@ fn the_library_is_found_only_among_the_unpacked_files() {
             ("lib/other.so", tar::EntryType::Regular, &b"other"[..]),
         ]),
         &tmp,
+        LAYER,
     )
     .unwrap();
     assert_eq!(
@@ -860,9 +878,7 @@ fn the_library_is_found_only_among_the_unpacked_files() {
     let got = verify("libchtypes.so\u{1b}[2J", inside_sha, 6, WHAT_SIGNED).unwrap_err();
     assert_eq!(
         got,
-        format!(
-            "{C}tarball contains no file at (17 bytes, sha256 f2c6a23fa37b80a4) (the signed predicate's library path)"
-        )
+        format!("{C}tarball contains no file at the signed predicate's library path")
     );
     assert!(!got.contains('\u{1b}'), "{got:?}");
     // A directory the layer holds is not a file.
@@ -875,6 +891,68 @@ fn the_library_is_found_only_among_the_unpacked_files() {
     let _ = std::fs::remove_dir_all(&base_dir);
 }
 
+/// The digest of a layer that was unpacked, for its refusals.
+const LAYER: &str = "sha256:5555555555555555555555555555555555555555555555555555555555555555";
+
+/// An archive that cannot be written names no entry of it, in the message, in a
+/// field, in the debug text or in a source. One whose own shape is the reason is
+/// the layer's fault; any other failure names the unpack directory alone.
+#[test]
+fn an_archive_that_cannot_be_written_names_no_entry() {
+    use std::error::Error as _;
+    let base_dir = scratch("tar-shape");
+    let file = tar::EntryType::Regular;
+    let long = format!("Zq7\u{1b}[2J{}", "x".repeat(300));
+    type Entries<'a> = Vec<(&'a str, tar::EntryType, &'a [u8])>;
+    let shapes: [(&str, Entries); 4] = [
+        (
+            "a file where a directory is needed",
+            vec![("Zq7\u{1b}[2J", file, b"a"), ("Zq7\u{1b}[2J/b", file, b"b")],
+        ),
+        (
+            "a file in the way of a directory entry",
+            vec![
+                ("Zq7\u{1b}[2J", file, b"a"),
+                ("Zq7\u{1b}[2J/b", tar::EntryType::Directory, b""),
+            ],
+        ),
+        (
+            "a directory in the way of a file",
+            vec![("Zq7\u{1b}[2J/b", file, b"a"), ("Zq7\u{1b}[2J", file, b"b")],
+        ),
+        ("a name too long to write", vec![(&long, file, b"a")]),
+    ];
+    for (n, (what, entries)) in shapes.iter().enumerate() {
+        let dest = base_dir.join(n.to_string());
+        std::fs::create_dir_all(&dest).unwrap();
+        let e = unpack::unpack_tar(&tar_with(entries), &dest, LAYER).expect_err(what);
+        if n < 3 {
+            assert_eq!(
+                e.to_string(),
+                format!("CHTYPES_ARTIFACT_CORRUPT: layer {LAYER} could not be unpacked"),
+                "{what}"
+            );
+        } else {
+            let Error::CacheUnusable(fault) = &e else {
+                panic!("{what}: {e:?}");
+            };
+            assert_eq!(fault.path, dest, "{what}");
+            assert_eq!(fault.reason, "unwritable", "{what}");
+            assert_eq!(fault.os_error.as_deref(), Some("ENAMETOOLONG"), "{what}");
+        }
+        // The crate's own error is made of these texts and fields.
+        assert!(e.source().is_none(), "{what}");
+        let texts = [e.to_string(), format!("{e:?}")];
+        for text in texts {
+            assert!(
+                !text.contains("Zq7") && !text.contains('\u{1b}'),
+                "{what}: {text:?}"
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&base_dir);
+}
+
 /// A tar entry's name reaches a refusal only as the rule for server values
 /// prints it, so a name carrying a terminal escape never does as it is.
 #[test]
@@ -884,7 +962,7 @@ fn tar_entry_names_print_by_the_rule() {
     let refused = |entries: &[(&str, tar::EntryType, &[u8])], n: usize| {
         let dest = base_dir.join(n.to_string());
         std::fs::create_dir_all(&dest).unwrap();
-        let e = unpack::unpack_tar(&tar_with(entries), &dest).unwrap_err();
+        let e = unpack::unpack_tar(&tar_with(entries), &dest, LAYER).unwrap_err();
         assert!(matches!(e, Error::ArtifactCorrupt(_)), "{e:?}");
         let text = e.to_string();
         assert!(!text.contains('\u{1b}'), "{text:?}");
@@ -895,7 +973,7 @@ fn tar_entry_names_print_by_the_rule() {
             &[(escaped, tar::EntryType::Symlink, &b"libchtypes.so"[..])],
             0
         ),
-        "CHTYPES_ARTIFACT_CORRUPT: tar entry (5 bytes, sha256 08328e11ac4517b9) has type Symlink; only regular files and directories are allowed"
+        "CHTYPES_ARTIFACT_CORRUPT: tar entry (5 bytes, sha256 08328e11ac4517b9) has type 50; only regular files and directories are allowed"
     );
     assert_eq!(
         refused(
@@ -1053,9 +1131,11 @@ fn signed_predicate_fields_carry_the_shared_texts() {
         ] {
             assert_eq!(
                 library(name),
-                Err(format!(
-                    "{C}{what} library is not a plain file path: {shown}"
-                )),
+                Err(if what == WHAT_CONFIG {
+                    format!("{C}{what} library is not a plain file path: {shown}")
+                } else {
+                    format!("{C}{what} library is not a plain file path")
+                }),
                 "{name}"
             );
         }
@@ -1065,7 +1145,7 @@ fn signed_predicate_fields_carry_the_shared_texts() {
         let mut doc = config_doc(|_| {});
         doc[name] = json!("");
         assert_eq!(
-            config_check(&doc, "26.9.1", WHAT_CONFIG),
+            config_check(&doc, "26.9.1"),
             Some(format!("{C}config blob missing string field {name}")),
             "{name}"
         );
@@ -1126,8 +1206,8 @@ fn signed_predicate_fields_carry_the_shared_texts() {
     let _ = std::fs::remove_dir_all(&base_dir);
 }
 
-/// The `unsigned-config` tree's cases: each artifact, unsigned, is fetched,
-/// frozen and resolved, and each refusal's WHOLE text is compared, where the
+/// The `unsigned-config` tree's cases: each artifact, unsigned, is fetched, and
+/// each refusal's WHOLE text is compared, where the
 /// corpus can only match a substring. The ok case installs the config's
 /// version and build.
 #[test]
@@ -1139,7 +1219,7 @@ fn config_refusals_carry_the_shared_texts() {
         ("26.9.1.1", corrupt(NO_CONFIG)),
         (
             "26.9.1.2",
-            corrupt("config blob is not valid JSON: expected ident at line 1 column 2"),
+            corrupt("config blob is not valid JSON: syntax error at byte 2"),
         ),
         ("26.9.1.3", corrupt("config blob is not a JSON object")),
         (
@@ -1167,9 +1247,7 @@ fn config_refusals_carry_the_shared_texts() {
         ),
         (
             "26.9.1.10",
-            corrupt(
-                "config blob is not valid JSON: duplicate object key \"build\" at line 11 column 9",
-            ),
+            corrupt("config blob is not valid JSON: duplicate key at byte 339"),
         ),
         ("26.9.1.12", corrupt("config blob abi is not an integer")),
         ("26.9.1.13", corrupt("config blob abi is not an integer")),
@@ -1232,68 +1310,6 @@ fn config_refusals_carry_the_shared_texts() {
         ))
     );
 
-    // Each frozen artifact's lock pins the version and build it was published
-    // under, so the wrong-version and no-build rows also disagree with the pin:
-    // their CORRUPT texts pin the order, the request and field checks before
-    // the pin's.
-    let frozen: Vec<(&str, &str, String)> = vec![
-        (
-            "frozen-unsigned-config-missing",
-            "26.9.2.1",
-            corrupt(NO_CONFIG),
-        ),
-        (
-            "frozen-unsigned-config-not-json",
-            "26.9.2.2",
-            corrupt("config blob is not valid JSON: expected ident at line 1 column 2"),
-        ),
-        (
-            "frozen-unsigned-config-array",
-            "26.9.2.3",
-            corrupt("config blob is not a JSON object"),
-        ),
-        (
-            "frozen-unsigned-config-library-sha256-mismatch",
-            "26.9.2.4",
-            corrupt(
-                "library sha256 eabb9300121e0553f68274e97522f43b8bdf4dc6fb276b5bd93238112def1a14 disagreed with the config blob's 3e4ce1fea430c88c183cb060da75130506b881dd8f83139f87db84a3fb5f8a00",
-            ),
-        ),
-        (
-            "frozen-unsigned-config-library-bytes-mismatch",
-            "26.9.2.5",
-            corrupt("library size 90 disagreed with the config blob's 91"),
-        ),
-        (
-            "frozen-unsigned-config-wrong-abi",
-            "26.9.2.6",
-            corrupt("config blob abi=2, want 1"),
-        ),
-        (
-            "frozen-unsigned-config-wrong-os",
-            "26.9.2.7",
-            corrupt("config blob platform darwin-arm64 disagreed with requested linux-arm64"),
-        ),
-        (
-            "frozen-unsigned-config-wrong-version",
-            "26.9.2.8",
-            corrupt("config blob version 26.7.1.1 does not lie within requested 26.9.2.8"),
-        ),
-        (
-            "frozen-unsigned-config-no-build",
-            "26.9.2.9",
-            corrupt("config blob missing string field build"),
-        ),
-    ];
-    for (case, request, want) in &frozen {
-        let got = frozen_ensure("unsigned-config", case, None, request, &base_dir, true);
-        assert_eq!(
-            got.map(|r| r.version).map_err(|e| e.to_string()),
-            Err(want.clone()),
-            "{case}"
-        );
-    }
-
     let ok = ensure(
         "26.9.1",
         options(
@@ -1308,7 +1324,7 @@ fn config_refusals_carry_the_shared_texts() {
         (ok.version.as_str(), ok.build.as_str()),
         ("26.9.1.20", "20260901.000020")
     );
-    assert_eq!(ok.warnings, vec![REFERRER.to_string()]);
+    assert_eq!(ok.warnings, vec![UNSIGNED.to_string()]);
     assert!(ok.signed_by.is_empty());
     assert_eq!(ok.digests.bundle, None);
     let _ = std::fs::remove_dir_all(&base_dir);
@@ -1322,7 +1338,6 @@ fn frozen_ensure(
     repin: Option<(&str, &str)>,
     request: &str,
     base_dir: &Path,
-    allow_unsigned: bool,
 ) -> Result<Resolved> {
     let mut lock: serde_json::Value = serde_json::from_slice(
         &std::fs::read(fixtures().join(format!("locks/inputs/{lock_case}.json"))).unwrap(),
@@ -1344,116 +1359,13 @@ fn frozen_ensure(
     std::fs::create_dir_all(&dir).unwrap();
     let lock_path = dir.join("chtypes.lock");
     std::fs::write(&lock_path, serde_json::to_vec(&lock).unwrap()).unwrap();
-    let mut o = options(tree, "test-key", Some(&dir.join("cache")), allow_unsigned);
+    let mut o = options(tree, "test-key", Some(&dir.join("cache")), false);
     o.frozen = true;
     o.lock_path = Some(lock_path);
     ensure(request, o)
 }
 
-/// An unsigned `--frozen` install takes nothing from the pin: a pin whose
-/// version or build is not the config's is refused (every value printed by
-/// the rule, an escape included), and one that agrees installs the config's
-/// version and build with no bundle digest, in the result and on disk.
-#[test]
-fn an_unsigned_frozen_install_takes_nothing_from_the_pin() {
-    let _v1 = channel::use_fetch_v1_for_tests();
-    let base_dir = scratch("frozen-pin");
-    const P: &str = "CHTYPES_ARTIFACT_PINNED: chtypes: --frozen: the ";
-
-    let err = frozen_ensure(
-        "unsigned-config",
-        "frozen-unsigned-config-version-not-the-pins",
-        None,
-        "26.9.2",
-        &base_dir,
-        true,
-    )
-    .unwrap_err();
-    assert_eq!(
-        err.to_string(),
-        format!(
-            "{P}config blob's version/build 26.9.2.20/20260902.000020 disagreed with the lock's 26.9.2.19/20260902.000019"
-        )
-    );
-    let err = frozen_ensure(
-        "unsigned-config",
-        "frozen-unsigned-config-build-escape",
-        None,
-        "26.9.2.21",
-        &base_dir,
-        true,
-    )
-    .unwrap_err()
-    .to_string();
-    assert_eq!(
-        err,
-        format!(
-            "{P}config blob's version/build 26.9.2.21/(20 bytes, sha256 834d64340f99b057) disagreed with the lock's 26.9.2.21/20260902.000099"
-        )
-    );
-    assert!(!err.contains('\u{1b}'), "{err:?}");
-
-    // The same artifact, pinned with the config's own version and build.
-    let got = frozen_ensure(
-        "unsigned-config",
-        "frozen-unsigned-config-version-not-the-pins",
-        Some(("26.9.2.20", "20260902.000020")),
-        "26.9.2",
-        &base_dir,
-        true,
-    )
-    .unwrap();
-    assert_eq!(
-        (got.version.as_str(), got.build.as_str()),
-        ("26.9.2.20", "20260902.000020")
-    );
-    assert_eq!(got.warnings, vec![LOCKED.to_string()]);
-    assert_eq!(got.digests.bundle, None);
-    let record = layout::read_verified(&got.dir).unwrap().unwrap();
-    assert_eq!(record.bundle_digest, None);
-    assert_eq!(
-        (record.version.as_str(), record.build.as_str()),
-        ("26.9.2.20", "20260902.000020")
-    );
-
-    // An older tree's locked bundle that does not verify: the same holds, and
-    // a pin that names another version is refused rather than recorded.
-    let got = frozen_ensure(
-        "trust-referrers-refused",
-        "frozen-locked-bundle-unreadable",
-        None,
-        "26.8.3.3",
-        &base_dir,
-        true,
-    )
-    .unwrap();
-    assert_eq!(got.digests.bundle, None);
-    assert_eq!(
-        layout::read_verified(&got.dir)
-            .unwrap()
-            .unwrap()
-            .bundle_digest,
-        None
-    );
-    let err = frozen_ensure(
-        "trust-referrers-refused",
-        "frozen-locked-bundle-unreadable",
-        Some(("26.8.3.2", "20260803.000003")),
-        "26.8.3.3",
-        &base_dir,
-        true,
-    )
-    .unwrap_err();
-    assert_eq!(
-        err.to_string(),
-        format!(
-            "{P}config blob's version/build 26.8.3.3/20260803.000003 disagreed with the lock's 26.8.3.2/20260803.000003"
-        )
-    );
-    let _ = std::fs::remove_dir_all(&base_dir);
-}
-
-/// A signed `--frozen` install takes nothing from the pin either: a pin whose
+/// A `--frozen` install takes nothing from the pin: a pin whose
 /// version or build is not the signed predicate's is refused, and one that
 /// agrees records the predicate's values and the digest of the bundle that
 /// verified.
@@ -1467,7 +1379,6 @@ fn a_signed_frozen_install_takes_nothing_from_the_pin() {
         None,
         "26.9.4.1",
         &base_dir,
-        false,
     )
     .unwrap_err();
     assert_eq!(
@@ -1492,7 +1403,6 @@ fn a_signed_frozen_install_takes_nothing_from_the_pin() {
         Some(("26.9.4.1", "20260904.000001")),
         "26.9.4.1",
         &base_dir,
-        false,
     )
     .unwrap();
     assert_eq!(
@@ -1519,7 +1429,7 @@ fn resolve_refuses_a_config_outside_the_request() {
     let base_dir = scratch("resolve-config");
     for (spelling, want) in [
         ("26.9.3.1", format!("CHTYPES_ARTIFACT_CORRUPT: {NO_CONFIG}")),
-        ("26.9.3.2", "CHTYPES_ARTIFACT_CORRUPT: config blob is not valid JSON: expected ident at line 1 column 2".to_string()),
+        ("26.9.3.2", "CHTYPES_ARTIFACT_CORRUPT: config blob is not valid JSON: syntax error at byte 2".to_string()),
         ("26.9.3.8", "CHTYPES_ARTIFACT_CORRUPT: config blob version 26.7.1.1 does not lie within requested 26.9.3.8".to_string()),
     ] {
         let got = super::super::resolve::resolve(
@@ -1544,33 +1454,27 @@ impl super::super::http::Clock for CountingClock {
 }
 
 /// A loopback registry that answers every request with `status` and an empty
-/// body; returns its base and its request count. Its thread ends with the
-/// test process.
-fn answering(status: u16) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+/// body, and its request count.
+fn answering(status: u16) -> (Loopback, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
     use std::io::{Read as _, Write as _};
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
     let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counted = count.clone();
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { continue };
-            let mut head = Vec::new();
-            let mut chunk = [0u8; 1024];
-            while !head.windows(4).any(|w| w == b"\r\n\r\n") {
-                match stream.read(&mut chunk) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => head.extend_from_slice(&chunk[..n]),
-                }
+    let server = Loopback::start(move |mut stream| {
+        let mut head = Vec::new();
+        let mut chunk = [0u8; 1024];
+        while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+            match stream.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => head.extend_from_slice(&chunk[..n]),
             }
-            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let _ = write!(
-                stream,
-                "HTTP/1.1 {status} Status\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-            );
         }
+        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let _ = write!(
+            stream,
+            "HTTP/1.1 {status} Status\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
     });
-    (format!("http://{addr}/v2/chtypes/v1"), count)
+    (server, count)
 }
 
 /// A config blob the registry does not serve is the transport's error, never a
@@ -1596,11 +1500,11 @@ fn an_unserved_config_is_the_transports_error() {
         ),
         (410, "CHTYPES_SOURCE_RETIRED", 1, 0),
     ] {
-        let (base, count) = answering(status);
+        let (server, count) = answering(status);
         let slept = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let client = Client::with_clock(Box::new(CountingClock(slept.clone())));
         let auth = AuthConfig::default();
-        let bases = [base];
+        let bases = [format!("http://{}/v2/chtypes/v1", server.address)];
         let source = Source {
             bases: &bases,
             client: &client,
@@ -1608,7 +1512,7 @@ fn an_unserved_config_is_the_transports_error() {
             budget: super::super::http::Budget::default(),
         };
         let err = unsigned_config(&source, &manifest, "linux-arm64", &request).unwrap_err();
-        assert_eq!(err.code(), code, "{status}: {err}");
+        assert_eq!(err.code(), Some(code), "{status}: {err}");
         assert_eq!(
             count.load(std::sync::atomic::Ordering::SeqCst),
             requests,

@@ -12,9 +12,10 @@
 
 use super::constants;
 use super::dsse::{self, BundleCheck, TrustedKey};
-use super::ensure::{Digests, SignedArtifact, WARN_UNSIGNED_SIGNED};
+use super::ensure::{Digests, SignedArtifact};
 use super::error::{Error, Result};
-use super::oci::{self, Search, Source};
+use super::oci::{self, Miss, Search, Source};
+use super::printed::{signed, signed_text};
 use super::referrers;
 
 /// The largest revision every binding accepts: the largest integer a
@@ -47,7 +48,8 @@ pub fn predicate_revision(predicate: &serde_json::Value) -> Result<u64> {
     };
     let serde_json::Value::Number(n) = value else {
         return Err(Error::ArtifactCorrupt(format!(
-            "a goldens predicate \"revision\" is {value}, not a non-negative JSON integer"
+            "a goldens predicate \"revision\" is {}, not a non-negative JSON integer",
+            signed("revision", Some(value))
         )));
     };
     let text = n.to_string();
@@ -56,13 +58,14 @@ pub fn predicate_revision(predicate: &serde_json::Value) -> Result<u64> {
         && (text == "0" || !text.starts_with('0'));
     if !canonical {
         return Err(Error::ArtifactCorrupt(format!(
-            "a goldens predicate \"revision\" is {text}, not a non-negative JSON integer"
+            "a goldens predicate \"revision\" is {}, not a non-negative JSON integer",
+            signed("revision", Some(value))
         )));
     }
     match text.parse::<u64>() {
         Ok(v) if v <= MAX_GOLDENS_REVISION => Ok(v),
         _ => Err(Error::ArtifactCorrupt(format!(
-            "a goldens predicate \"revision\" {text} is larger than {MAX_GOLDENS_REVISION}"
+            "a goldens predicate \"revision\" is larger than {MAX_GOLDENS_REVISION}"
         ))),
     }
 }
@@ -116,16 +119,17 @@ pub fn select(candidates: Vec<Candidate>) -> Result<Candidate> {
 /// unambiguous document can be returned, since an unsigned document has no
 /// revision to choose by: exactly one document whose bytes fetched and which no
 /// bundle verifies for is returned with a `Null` statement, no bundle digests
-/// and [`WARN_UNSIGNED_SIGNED`]; two or more are `ArtifactCorrupt`.
+/// and [`constants::TEXT_WARNING_UNSIGNED`]; two or more are `ArtifactCorrupt`.
 pub fn fetch_goldens(
     source: &Source<'_>,
     subject: &str,
     trust: &[TrustedKey],
     allow_unsigned: bool,
 ) -> Result<SignedArtifact> {
-    if !subject.starts_with("sha256:") {
+    if !super::checked::is_digest(subject) {
         return Err(Error::ArtifactCorrupt(format!(
-            "a goldens fetch names a platform manifest by digest, not {subject:?}"
+            "a goldens fetch names a platform manifest by digest, not {}",
+            super::printed::length_and_hash(subject)
         )));
     }
     let listed = referrers::find_candidates(source, subject, constants::GOLDENS_ARTIFACT_TYPE)?;
@@ -154,9 +158,12 @@ pub fn fetch_goldens(
             Ok(v) => v,
             // A retired repository (a 410, §2) is the answer, never a
             // candidate to pass over.
-            Err(e) if e.is_gone() => return Err(e),
-            Err(e) => {
-                first_failure.get_or_insert(e);
+            // The end of the call's time is no answer either.
+            Err(miss) if miss.ends_call() || source.budget.passed() => {
+                return Err(*miss.error);
+            }
+            Err(miss) => {
+                first_failure.get_or_insert(*miss.error);
                 continue;
             }
         };
@@ -170,9 +177,11 @@ pub fn fetch_goldens(
             // whose bundle does not verify, or verifies over a payload that is
             // not a statement, is the failure to report if nothing verifies.
             let (bundle_bytes, bundle_layer) =
-                match referrers::fetch_bundle(source, bundle, Search::Content) {
+                match referrers::fetch_signature(source, &referrer.digest, bundle) {
                     Ok(fetched) => fetched,
-                    Err(e) if e.is_gone() => return Err(e),
+                    Err(miss) if miss.ends_call() || source.budget.passed() => {
+                        return Err(*miss.error);
+                    }
                     Err(_) => continue,
                 };
             let stmt = match dsse::check_bundle(&bundle_bytes, trust, constants::STATEMENT_TYPE) {
@@ -186,14 +195,14 @@ pub fn fetch_goldens(
                 }
                 // Verified, over a payload that is not a statement.
                 Err(e) => {
-                    mismatch.get_or_insert(e);
+                    mismatch.get_or_insert(e.into());
                     continue;
                 }
             };
             if stmt.predicate_type != constants::PREDICATE_TYPE_GOLDENS {
                 mismatch.get_or_insert(Error::ArtifactCorrupt(format!(
-                    "signed predicateType is {:?}, want {:?}",
-                    stmt.predicate_type,
+                    "signed predicateType is {}, want {}",
+                    signed_text("predicateType", &stmt.predicate_type),
                     constants::PREDICATE_TYPE_GOLDENS
                 )));
                 continue;
@@ -239,7 +248,7 @@ pub fn fetch_goldens(
                     bundle: None,
                     bundle_manifest: None,
                 },
-                warnings: vec![WARN_UNSIGNED_SIGNED.to_string()],
+                warnings: vec![constants::TEXT_WARNING_UNSIGNED.to_string()],
             });
         }
         return Err(first_failure.unwrap_or_else(|| {
@@ -265,23 +274,28 @@ pub fn fetch_goldens(
 
 /// One goldens referrer manifest's single layer, verified against its
 /// descriptor: `(layer digest, bytes)`.
-fn fetch_goldens_blob(source: &Source<'_>, manifest_digest: &str) -> Result<(String, Vec<u8>)> {
-    let fetched = oci::fetch_by_digest(source, manifest_digest, constants::MANIFEST_MAX_BYTES)?;
-    let manifest: oci::Manifest = serde_json::from_slice(&fetched.bytes)
-        .map_err(|e| Error::ArtifactCorrupt(format!("goldens manifest {manifest_digest}: {e}")))?;
+fn fetch_goldens_blob(
+    source: &Source<'_>,
+    manifest_digest: &str,
+) -> std::result::Result<(String, Vec<u8>), Miss> {
+    let max = constants::MANIFEST_MAX_BYTES;
+    let fetched = oci::fetch_by_digest(source, manifest_digest, max, Search::Content)?;
+    let what = format!("goldens manifest {manifest_digest}");
+    let manifest = oci::parse_manifest(&fetched.bytes, &what).map_err(Miss::of_document)?;
     if manifest.media_type.as_deref() != Some(constants::MEDIA_TYPE_MANIFEST) {
-        return Err(Error::SourceIncompatible(format!(
-            "{manifest_digest} has unrecognized mediaType {:?}",
-            manifest.media_type
-        )));
+        return Err(Miss::of_document(Error::SourceIncompatible(format!(
+            "{what} has another mediaType than {}",
+            constants::MEDIA_TYPE_MANIFEST
+        ))));
     }
     let [layer] = manifest.layers.as_slice() else {
-        return Err(Error::ArtifactCorrupt(format!(
-            "{manifest_digest} has {} layers, want exactly 1",
+        return Err(Miss::of_document(Error::ArtifactCorrupt(format!(
+            "{what} has {} layers, want exactly 1",
             manifest.layers.len()
-        )));
+        ))));
     };
-    let blob = oci::fetch_blob_by_digest(source, &layer.digest, constants::MAX_UNPACKED_BYTES)?;
+    let what = "the goldens document";
+    let blob = oci::fetch_described(source, layer, constants::GOLDENS_MAX_BYTES, what)?;
     Ok((layer.digest.clone(), blob.bytes))
 }
 

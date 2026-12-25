@@ -14,7 +14,7 @@
 //! and runs its pairs one after another, on one thread, in a process of its
 //! own.
 
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 /// The open log's lines, or `None` while no log is open.
 static LOG: Mutex<Option<Vec<String>>> = Mutex::new(None);
@@ -23,8 +23,38 @@ fn log() -> MutexGuard<'static, Option<Vec<String>>> {
     LOG.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// What a test does before each request, on the thread that makes it.
+type Act = Arc<dyn Fn() + Send + Sync>;
+
+static BEFORE_REQUESTS: Mutex<Option<Act>> = Mutex::new(None);
+
+/// Runs `act` before every request of this process, on the thread that makes it,
+/// until the value returned is dropped. A panic of `act` is that thread's.
+#[allow(dead_code)]
+#[must_use = "act is forgotten when this value drops"]
+pub fn before_requests(act: impl Fn() + Send + Sync + 'static) -> BeforeRequests {
+    *BEFORE_REQUESTS.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(act));
+    BeforeRequests(())
+}
+
+/// Forgets what [`before_requests`] was given.
+pub struct BeforeRequests(());
+
+impl Drop for BeforeRequests {
+    fn drop(&mut self) {
+        *BEFORE_REQUESTS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
 /// Records one request in the open log; with no log open, nothing.
 pub fn record(method: &str, url: &str) {
+    let act = BEFORE_REQUESTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if let Some(act) = act {
+        act();
+    }
     if let Some(lines) = log().as_mut() {
         lines.push(format!("{method} {url}"));
     }

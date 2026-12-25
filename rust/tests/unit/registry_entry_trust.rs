@@ -22,7 +22,7 @@ use crate::ocifetch::ensure::entry_trust_support::{Build, Key, LIBRARY, Scratch,
 use crate::registry_stub_tests::ENV_STUBS;
 use crate::{Error, FetchOptions, Registry, RegistryOptions};
 
-const A: &str = "chtypes: no referrer signature verified under a trusted key; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned";
+const A: &str = "chtypes: WARNING: no signature verified under a trusted key; this artifact is used unsigned because the call allows unsigned artifacts";
 
 /// What an entry written by hand holds as its library.
 const PLANTED: &[u8] = b"the library of an entry written by hand\n";
@@ -131,6 +131,39 @@ fn an_open_never_loads_an_entry_the_registry_does_not_trust() {
     }
 }
 
+/// An entry that holds the record of another manifest is no answer for an open
+/// either: with autofetch on, the open fetches the build, and with it off nothing
+/// is installed.
+#[test]
+fn an_open_never_loads_an_entry_with_another_builds_record() {
+    let _overrides = channel::allow_overrides_for_tests();
+    let name = "an_open_never_loads_an_entry_with_another_builds_record";
+    let Some(platform) = host(name) else { return };
+    let key = Key::new(1);
+    for request in ["26.8", "26.8.1.1"] {
+        let scratch = Scratch::new("open-other-record");
+        let site = Site::start();
+        let build = Build::on(platform, name, "26.8.1.1", "20260801.000001");
+        let other = Build::on(platform, name, "26.8.2.1", "20260802.000001");
+        site.publish(&build, &[&key]);
+        site.tag(request, &[&build]);
+        let dir = build.plant(&scratch.root(), &key.id, PLANTED);
+        let theirs = other.plant(&scratch.dir.join("other"), &key.id, PLANTED);
+        let record = constants::CACHE_VERIFIED_RECORD;
+        std::fs::copy(theirs.join(record), dir.join(record)).unwrap();
+
+        let (closed, _) = registry(&scratch, &site, &key, false, false);
+        let err = closed.for_version(request).expect_err("nothing installed");
+        assert!(matches!(err, Error::ArtifactMissing(_)), "{err:?}");
+        assert_eq!(site.requests(), Vec::<String>::new(), "no request is made");
+        assert_eq!(library_bytes(&dir), PLANTED);
+
+        let (open, _) = registry(&scratch, &site, &key, true, false);
+        open.for_version(request).expect_err("no loadable library");
+        assert_eq!(library_bytes(&dir), build.library, "{request}");
+    }
+}
+
 /// With allow-unsigned, the warning of an untrusted build an open uses is
 /// printed once: when it was installed already (no signature is looked for),
 /// and when the open fetches it.
@@ -199,6 +232,36 @@ fn an_open_prints_the_cache_warnings() {
     );
 }
 
+/// An open says every time that the status of the build it uses could not be
+/// checked: a process keeps no such status, so none of its opens is silent.
+#[test]
+fn every_open_says_that_a_status_was_not_checked() {
+    let _overrides = channel::allow_overrides_for_tests();
+    let name = "every_open_says_that_a_status_was_not_checked";
+    let Some(platform) = host(name) else { return };
+    let trusted = Key::new(1);
+    let scratch = Scratch::new("open-not-checked");
+    let site = Site::start();
+    site.down(503);
+    let build = Build::on(platform, name, "26.8.1.1", "20260801.000001");
+    build.plant(&scratch.root(), &trusted.id, PLANTED);
+    let (registry, printed) = registry(&scratch, &site, &trusted, false, false);
+    let not_checked = format!(
+        "chtypes: revocation status not checked for manifest {}",
+        build.manifest
+    );
+    for open in 1..=3 {
+        // No loader accepts the library, so no open is answered by a loaded one.
+        registry.for_version("26.8").expect_err("no library");
+        let printed = printed.lock().unwrap();
+        assert_eq!(printed.len(), open, "{printed:?}");
+        assert!(
+            printed.iter().all(|w| w.starts_with(&not_checked)),
+            "{printed:?}"
+        );
+    }
+}
+
 /// An open answered by a library already loaded prints nothing.
 #[test]
 fn a_memoized_open_prints_no_warning() {
@@ -250,4 +313,41 @@ fn a_memoized_open_prints_no_warning() {
     let second = registry.for_version("26.8").expect("the loaded library");
     assert!(Arc::ptr_eq(&first, &second));
     assert_eq!(printed.lock().unwrap().len(), warned, "{printed:?}");
+}
+
+/// An open and a fetch through a registry whose base is no URL say so without its
+/// text, and so does one with user information.
+#[test]
+fn an_open_prints_no_text_of_a_base_that_is_not_used() {
+    let _overrides = channel::allow_overrides_for_tests();
+    let key = Key::new(1);
+    for (base, want) in [
+        (
+            "bob:Zq7Marker@reg.test/r?next=https://x.test/Zq7Query",
+            "the base (not shown) was given with user information, which is not accepted; set CHTYPES_DOWNLOAD_TOKEN instead",
+        ),
+        (
+            "//bob:Zq7Marker@reg.test/r?Zq7Query",
+            "the base (not shown) is not a URL",
+        ),
+    ] {
+        let scratch = Scratch::new("open-base");
+        let registry = Registry::new(RegistryOptions {
+            fetch: FetchOptions {
+                bases: Some(vec![base.to_string()]),
+                cache_dir: Some(scratch.cache().to_string_lossy().into_owned()),
+                system_dirs: Some(vec![scratch.system()]),
+                trusted_keys: Some(vec![key.hex.clone()]),
+                ..Default::default()
+            },
+            autofetch: Some(true),
+            preload: Vec::new(),
+        })
+        .expect("construction opens nothing");
+        let opened = registry.for_version("26.8").err().map(|e| e.to_string());
+        let fetched = registry.fetch("26.8").err().map(|e| e.to_string());
+        for text in [opened, fetched] {
+            assert_eq!(text, Some(format!("CHTYPES_SOURCE_INCOMPATIBLE: {want}")));
+        }
+    }
 }

@@ -51,6 +51,7 @@ use crate::ocifetch::hold::{self, HoldState};
 use crate::ocifetch::layout;
 use crate::ocifetch::oci::VersionRequest;
 use crate::ocifetch::printed::printed;
+use crate::ocifetch::url;
 use crate::setup;
 
 /// What the fetch layer is configured with, under its own names
@@ -65,7 +66,10 @@ use crate::setup;
 /// `lock_write` and `update` are refused as [`Error::Usage`] before any
 /// network call; and `cache_dir` (or `CHTYPES_CACHE`) is used through its
 /// subroot `<cache_dir>/v2-dev`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+///
+/// `{:?}` shows of the token only that there is one, and of each base what an
+/// error names it by: no user information, query or fragment.
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct FetchOptions {
     /// Base URLs, most-preferred first. `None` is `$CHTYPES_ARTIFACTS_URL`, else
     /// the built-in default. Ignored by this 2.0.0-dev SDK, which fetches only
@@ -114,8 +118,51 @@ pub struct FetchOptions {
     /// or an update pin a revoked build.
     pub allow_revoked: bool,
     /// A revocation status that cannot be read is the transport's error rather
-    /// than one warning.
+    /// than one warning. The check asks the first server that lists a signature
+    /// for this build. A mirror that lags behind can miss a newer revocation; list
+    /// the registry first if that matters to you.
     pub require_revocation_check: bool,
+}
+
+impl std::fmt::Debug for FetchOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Every field by name, so that a new one is not left out unseen.
+        let FetchOptions {
+            bases,
+            cache_dir,
+            system_dirs,
+            offline,
+            frozen,
+            lock_path,
+            lock_write,
+            update,
+            allow_unsigned,
+            trusted_keys,
+            token,
+            strict_cache,
+            allow_revoked,
+            require_revocation_check,
+        } = self;
+        let shown = |bases: &Vec<String>| bases.iter().map(|b| url::shown(b)).collect();
+        let bases: Option<Vec<String>> = bases.as_ref().map(shown);
+        let token = token.as_ref().map(|_| "(not shown)");
+        f.debug_struct("FetchOptions")
+            .field("bases", &bases)
+            .field("cache_dir", cache_dir)
+            .field("system_dirs", system_dirs)
+            .field("offline", offline)
+            .field("frozen", frozen)
+            .field("lock_path", lock_path)
+            .field("lock_write", lock_write)
+            .field("update", update)
+            .field("allow_unsigned", allow_unsigned)
+            .field("trusted_keys", trusted_keys)
+            .field("token", &token)
+            .field("strict_cache", strict_cache)
+            .field("allow_revoked", allow_revoked)
+            .field("require_revocation_check", require_revocation_check)
+            .finish()
+    }
 }
 
 impl FetchOptions {
@@ -598,8 +645,8 @@ impl Registry {
             Some(r) => {
                 // The installed-build revocation check, before anything reads
                 // the library (`check_installed`; docs/guides/fetch-v1.md,
-                // "Build-level revocation"): the stored record, then at most
-                // one check per build per process.
+                // "Build-level revocation"). A status that could not be checked
+                // is a warning of every open.
                 let checked = ensure::check_installed(&r, self.fetch.to_options())?;
                 for warning in r.warnings.iter().chain(&checked) {
                     self.warn(warning);

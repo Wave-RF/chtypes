@@ -9,6 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use super::channel;
+use super::checked::{is_digest, is_hex64};
 use super::constants;
 use super::error::{Error, REASON_CONTENDED, Result, unwritable};
 
@@ -39,18 +40,6 @@ pub struct VerifiedRecord {
     pub library_sha256: String,
     pub library_bytes: u64,
     pub predicate: serde_json::Value,
-}
-
-/// 64 lowercase hex digits: a blob's or an entry's name.
-pub fn is_hex64(s: &str) -> bool {
-    s.len() == 64
-        && s.bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-/// `sha256:` and 64 lowercase hex digits.
-pub fn is_digest(s: &str) -> bool {
-    s.strip_prefix("sha256:").is_some_and(is_hex64)
 }
 
 impl VerifiedRecord {
@@ -206,8 +195,7 @@ pub fn cache_root(cache_env_override: Option<&str>) -> Result<PathBuf> {
         .filter(|d| !d.is_empty())
         .map(PathBuf::from)
         .or_else(|| {
-            std::env::var(constants::ENV_CACHE_NAME)
-                .ok()
+            std::env::var_os(constants::ENV_CACHE_NAME)
                 .filter(|dir| !dir.is_empty())
                 .map(PathBuf::from)
         });
@@ -218,15 +206,10 @@ pub fn cache_root(cache_env_override: Option<&str>) -> Result<PathBuf> {
             None => dir,
         });
     }
-    let base = std::env::var("XDG_CACHE_HOME")
-        .ok()
+    let base = std::env::var_os("XDG_CACHE_HOME")
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var("HOME")
-                .ok()
-                .map(|h| PathBuf::from(h).join(".cache"))
-        })
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
         .ok_or_else(|| {
             Error::SourceIncompatible(
                 "neither CHTYPES_CACHE, XDG_CACHE_HOME nor HOME is set".to_string(),
@@ -291,11 +274,17 @@ pub fn ensure_layout(root: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn blob_path(root: &Path, digest: &str) -> Result<PathBuf> {
-    let hex = digest
+/// The hex digits of `digest`, which name a blob and an entry. A text that is no
+/// digest names no path.
+fn hex_of(digest: &str) -> Result<&str> {
+    digest
         .strip_prefix("sha256:")
-        .ok_or_else(|| Error::InvalidInput(format!("digest {digest:?} is not sha256:<hex>")))?;
-    Ok(root.join("blobs").join("sha256").join(hex))
+        .filter(|_| is_digest(digest))
+        .ok_or_else(|| Error::InvalidInput(format!("{digest:?} is not a digest")))
+}
+
+pub fn blob_path(root: &Path, digest: &str) -> Result<PathBuf> {
+    Ok(root.join("blobs").join("sha256").join(hex_of(digest)?))
 }
 
 /// Store `bytes` under its digest if not already present. Blobs are
@@ -355,10 +344,9 @@ pub(crate) mod blob_reads {
 }
 
 pub fn unpacked_dir(root: &Path, manifest_digest: &str) -> Result<PathBuf> {
-    let hex = manifest_digest.strip_prefix("sha256:").ok_or_else(|| {
-        Error::InvalidInput(format!("digest {manifest_digest:?} is not sha256:<hex>"))
-    })?;
-    Ok(root.join(constants::CACHE_UNPACKED_DIR).join(hex))
+    Ok(root
+        .join(constants::CACHE_UNPACKED_DIR)
+        .join(hex_of(manifest_digest)?))
 }
 
 /// Read back an existing `unpacked/sha256/<hex>/verified.json`. A record
@@ -372,6 +360,17 @@ pub fn read_verified(dir: &Path) -> Result<Option<VerifiedRecord>> {
         Ok(bytes) => Ok(VerifiedRecord::from_json_bytes(&bytes).ok()),
         Err(_) => Ok(None),
     }
+}
+
+/// The record of the entry at `dir`, when it is that entry's own: it names the
+/// manifest the directory is named by. A record of another manifest says nothing
+/// of this build, so the entry counts as not installed, and an install replaces
+/// it ([`EntryPolicy::keeps`](super::entrypolicy::EntryPolicy::keeps)).
+pub fn read_own(dir: &Path) -> Result<Option<VerifiedRecord>> {
+    Ok(read_verified(dir)?.filter(|record| {
+        let hex = record.manifest_digest.strip_prefix("sha256:");
+        hex.is_some() && hex == dir.file_name().and_then(|name| name.to_str())
+    }))
 }
 
 /// Install one unpacked artifact atomically: `build` populates a fresh temp
@@ -485,16 +484,33 @@ const GONE: &str = "install succeeded but no verified.json was written";
 
 /// The record of the entry at `dir`, which an install has just left there.
 fn read_back(dir: &Path) -> Result<VerifiedRecord> {
+    read_verified_within(dir, READ_BACK_WAIT)?
+        .ok_or_else(|| Error::ArtifactCorrupt(GONE.to_string()))
+}
+
+fn read_verified_within(dir: &Path, wait: std::time::Duration) -> Result<Option<VerifiedRecord>> {
     let start = std::time::Instant::now();
     loop {
-        if let Some(record) = read_verified(dir)? {
+        let record = read_verified(dir)?;
+        if record.is_some() || start.elapsed() >= wait {
             return Ok(record);
-        }
-        if start.elapsed() >= READ_BACK_WAIT {
-            return Err(Error::ArtifactCorrupt(GONE.to_string()));
         }
         std::thread::sleep(READ_BACK_STEP);
     }
+}
+
+/// How long a call that found an entry waits for its record to be there again.
+const READ_AGAIN_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// [`read_verified`] of an entry this call found installed a moment ago. An
+/// installer that replaces it moves it aside first, so an entry that is not there
+/// is looked for a little longer before it is gone.
+pub fn read_verified_again(dir: &Path) -> Result<Option<VerifiedRecord>> {
+    let record = read_verified(dir)?;
+    if record.is_some() || dir.join(constants::CACHE_VERIFIED_RECORD).exists() {
+        return Ok(record);
+    }
+    read_verified_within(dir, READ_AGAIN_WAIT)
 }
 
 /// Whether the entry at `dir` stays: it holds an acceptable record, and `keep`
@@ -679,6 +695,19 @@ fn is_entry_name(name: &std::ffi::OsStr) -> bool {
 /// (public issue #486): the cache-fault probe warns about it, or in strict
 /// mode refuses it, before any listing is trusted.
 pub fn list_verified(root: &Path) -> Result<Vec<(PathBuf, VerifiedRecord)>> {
+    list_with(root, read_verified)
+}
+
+/// [`list_verified`] without the entries whose record is another manifest's
+/// ([`read_own`]): what a lookup may answer with.
+pub fn list_own(root: &Path) -> Result<Vec<(PathBuf, VerifiedRecord)>> {
+    list_with(root, read_own)
+}
+
+fn list_with(
+    root: &Path,
+    read: fn(&Path) -> Result<Option<VerifiedRecord>>,
+) -> Result<Vec<(PathBuf, VerifiedRecord)>> {
     let dir = root.join(constants::CACHE_UNPACKED_DIR);
     let mut out = Vec::new();
     let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -692,7 +721,7 @@ pub fn list_verified(root: &Path) -> Result<Vec<(PathBuf, VerifiedRecord)>> {
     names.sort();
     for name in names {
         let entry = dir.join(name);
-        if let Some(record) = read_verified(&entry)? {
+        if let Some(record) = read(&entry)? {
             out.push((entry, record));
         }
     }
