@@ -414,13 +414,13 @@ Every one of the checks above runs **in this order**, and a failure at any step 
 
 <!-- BEGIN GENERATED: fetch-v1 constants -->
 
-Generated from `spec/fetch-v1/constants.json` (sha256:`ae4fe4a3f1684f74c4084053ebf4a0010262940bf24d669b3c252f1732c929b0`) by `scripts/fetch-v1/gen-constants.py`; do not hand-edit between the markers. Covers this guide's §7 and §8, plus a quick reference for the media types, predicate types and default trust key introduced in earlier sections.
+Generated from `spec/fetch-v1/constants.json` (sha256:`c4d0e4e0339d0121e6cc7dd3d477d6988cd1e1a3e2a4328731b54a832c22a106`) by `scripts/fetch-v1/gen-constants.py`; do not hand-edit between the markers. Covers this guide's §7 and §8, plus a quick reference for the media types, predicate types and default trust key introduced in earlier sections.
 
 ## Reference
 
 - schema `1` · ABI generation `1`
 - default base(s): `https://registry.wavehouse.dev/chtypes/v1`
-- production generation-2 channel `v2`: ABI `2`, record schema `2`, cache leaf `v2`, base(s) `https://registry.wavehouse.dev/chtypes/v2`, system dirs `/usr/local/share/chtypes/v2`, `/opt/chtypes/v2`, signature algorithm `Ed25519`, no trusted key yet
+- production generation-2 channel `v2`: ABI `2`, record schema `2`, cache leaf `v2`, base(s) `https://registry.wavehouse.dev/chtypes/v2`, system dirs `/usr/local/share/chtypes/v2`, `/opt/chtypes/v2`, signature algorithm `MLDSA65-Ed25519-SHA512`, no trusted key yet
 - development channel: signature algorithm `Ed25519`, trusted key id(s) `824345f9bcf8e5bf`
 - the file `--trusted-keys` names: schema `1`, at most 65536 bytes
 - platforms: `linux-amd64`, `linux-arm64`, `darwin-arm64`

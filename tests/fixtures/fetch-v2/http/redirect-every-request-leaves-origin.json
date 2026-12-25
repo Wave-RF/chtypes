@@ -41,24 +41,24 @@
     },
     {
       "method": "GET",
-      "path": "/v2/chtypes/v1/manifests/sha256:63d0419eded600a92ecef68b22e72b57a6ebb3c69759d58e65ff01678d3a5938",
+      "path": "/v2/chtypes/v1/manifests/sha256:e25768bbcb3044c96a0199ef50beae4308c0e6420b825a266a24c5939d764730",
       "responses": [
         {
           "status": 302,
           "headers": {
-            "Location": "{second-origin}/v2/s-redirect-every-request-leaves-origin/chtypes/v1/manifests/sha256:63d0419eded600a92ecef68b22e72b57a6ebb3c69759d58e65ff01678d3a5938"
+            "Location": "{second-origin}/v2/s-redirect-every-request-leaves-origin/chtypes/v1/manifests/sha256:e25768bbcb3044c96a0199ef50beae4308c0e6420b825a266a24c5939d764730"
           }
         }
       ]
     },
     {
       "method": "GET",
-      "path": "/v2/chtypes/v1/blobs/sha256:ddd1d515d1723f87e896f647b30bd15a28f2320fc7c4164ee9ba68c9a62c0a6a",
+      "path": "/v2/chtypes/v1/blobs/sha256:7b01bc720d373decc3433dbf3066bae57a5b713953d4c135cb8936b6c783f7d5",
       "responses": [
         {
           "status": 302,
           "headers": {
-            "Location": "{second-origin}/v2/s-redirect-every-request-leaves-origin/chtypes/v1/blobs/sha256:ddd1d515d1723f87e896f647b30bd15a28f2320fc7c4164ee9ba68c9a62c0a6a"
+            "Location": "{second-origin}/v2/s-redirect-every-request-leaves-origin/chtypes/v1/blobs/sha256:7b01bc720d373decc3433dbf3066bae57a5b713953d4c135cb8936b6c783f7d5"
           }
         }
       ]
@@ -106,7 +106,7 @@
     },
     {
       "method": "GET",
-      "path": "/v2/chtypes/v1/manifests/sha256:63d0419eded600a92ecef68b22e72b57a6ebb3c69759d58e65ff01678d3a5938",
+      "path": "/v2/chtypes/v1/manifests/sha256:e25768bbcb3044c96a0199ef50beae4308c0e6420b825a266a24c5939d764730",
       "responses": [
         {
           "from_tree": true
@@ -115,7 +115,7 @@
     },
     {
       "method": "GET",
-      "path": "/v2/chtypes/v1/blobs/sha256:ddd1d515d1723f87e896f647b30bd15a28f2320fc7c4164ee9ba68c9a62c0a6a",
+      "path": "/v2/chtypes/v1/blobs/sha256:7b01bc720d373decc3433dbf3066bae57a5b713953d4c135cb8936b6c783f7d5",
       "responses": [
         {
           "from_tree": true

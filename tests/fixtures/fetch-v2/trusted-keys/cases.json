@@ -6,28 +6,28 @@
       "file": "one-key.json",
       "ok": true,
       "keyids": [
-        "6c3468e4ec653ac0"
+        "7b6952bd79f3c7ae"
       ],
-      "text": "chtypes: WARNING: trusting 1 key(s) from the --trusted-keys file instead of the default trust list: 6c3468e4ec653ac0"
+      "text": "chtypes: WARNING: trusting 1 key(s) from the --trusted-keys file instead of the default trust list: 7b6952bd79f3c7ae"
     },
     {
       "name": "two-keys",
       "file": "two-keys.json",
       "ok": true,
       "keyids": [
-        "2b6f5b17bda4d575",
-        "6c3468e4ec653ac0"
+        "3ccbc0cf687ac262",
+        "7b6952bd79f3c7ae"
       ],
-      "text": "chtypes: WARNING: trusting 2 key(s) from the --trusted-keys file instead of the default trust list: 2b6f5b17bda4d575, 6c3468e4ec653ac0"
+      "text": "chtypes: WARNING: trusting 2 key(s) from the --trusted-keys file instead of the default trust list: 3ccbc0cf687ac262, 7b6952bd79f3c7ae"
     },
     {
       "name": "at-the-size-limit",
       "file": "at-the-size-limit.json",
       "ok": true,
       "keyids": [
-        "6c3468e4ec653ac0"
+        "7b6952bd79f3c7ae"
       ],
-      "text": "chtypes: WARNING: trusting 1 key(s) from the --trusted-keys file instead of the default trust list: 6c3468e4ec653ac0"
+      "text": "chtypes: WARNING: trusting 1 key(s) from the --trusted-keys file instead of the default trust list: 7b6952bd79f3c7ae"
     },
     {
       "name": "missing",
@@ -265,14 +265,14 @@
       "file": "other-algorithm.json",
       "ok": false,
       "keyids": [],
-      "text": "chtypes: the --trusted-keys file: entry 1 is of algorithm MLDSA65-Ed25519-SHA512; this channel requires Ed25519"
+      "text": "chtypes: the --trusted-keys file: entry 1 is of algorithm Ed25519; this channel requires MLDSA65-Ed25519-SHA512"
     },
     {
       "name": "wrong-length",
       "file": "wrong-length.json",
       "ok": false,
       "keyids": [],
-      "text": "chtypes: the --trusted-keys file: entry 1 is 31 bytes; an Ed25519 public key is 32"
+      "text": "chtypes: the --trusted-keys file: entry 1 is 1983 bytes; an MLDSA65-Ed25519-SHA512 public key is 1984"
     },
     {
       "name": "small-order",
@@ -314,14 +314,14 @@
       "file": "other-algorithm-and-wrong-length.json",
       "ok": false,
       "keyids": [],
-      "text": "chtypes: the --trusted-keys file: entry 1 is of algorithm MLDSA65-Ed25519-SHA512; this channel requires Ed25519"
+      "text": "chtypes: the --trusted-keys file: entry 1 is of algorithm Ed25519; this channel requires MLDSA65-Ed25519-SHA512"
     },
     {
       "name": "wrong-length-and-wrong-keyid",
       "file": "wrong-length-and-wrong-keyid.json",
       "ok": false,
       "keyids": [],
-      "text": "chtypes: the --trusted-keys file: entry 1 is 31 bytes; an Ed25519 public key is 32"
+      "text": "chtypes: the --trusted-keys file: entry 1 is 1983 bytes; an MLDSA65-Ed25519-SHA512 public key is 1984"
     },
     {
       "name": "small-order-and-wrong-keyid",

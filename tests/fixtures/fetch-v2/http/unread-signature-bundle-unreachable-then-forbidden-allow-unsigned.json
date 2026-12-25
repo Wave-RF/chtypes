@@ -5,7 +5,7 @@
   "routes": [
     {
       "method": "GET",
-      "path": "/v2/chtypes/v1/blobs/sha256:bcb2d097a9f0e3ddebdf9fbf447534e028754b363afde18bdd198c2188b7853e",
+      "path": "/v2/chtypes/v1/blobs/sha256:a816b3831ba4bef9cc77f4708429c49bf0e4463be093fd87ffbd72d5132f0a12",
       "responses": [
         {
           "status": 503
@@ -25,7 +25,7 @@
     },
     {
       "method": "GET",
-      "path": "/v2/chtypes/v1/blobs/sha256:bcb2d097a9f0e3ddebdf9fbf447534e028754b363afde18bdd198c2188b7853e",
+      "path": "/v2/chtypes/v1/blobs/sha256:a816b3831ba4bef9cc77f4708429c49bf0e4463be093fd87ffbd72d5132f0a12",
       "responses": [
         {
           "status": 403

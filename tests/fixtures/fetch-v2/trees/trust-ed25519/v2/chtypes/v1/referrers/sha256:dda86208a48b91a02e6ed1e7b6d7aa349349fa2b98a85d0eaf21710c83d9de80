@@ -10,19 +10,19 @@
     },
     {
       "mediaType": "application/vnd.oci.image.manifest.v1+json",
-      "digest": "sha256:1f685b720ff2321fe05d6f8dbac1d22428006b4e281f861840c306dc1c810dd9",
+      "digest": "sha256:bd324f93d56e85aba1d40408265f509b530d6f1cc17b5c07e0df455320bad859",
       "size": 748,
       "artifactType": "application/vnd.wavehouse.chtypes.revocation.v1"
     },
     {
       "mediaType": "application/vnd.oci.image.manifest.v1+json",
-      "digest": "sha256:7d1de8277e08c326203b950367caacb94305e9c1afef52f18f770360fd24223a",
+      "digest": "sha256:70833a14f981448d41b65a7ad209020bc338a730bd850e79786cdb48e21be1ea",
       "size": 748,
       "artifactType": "application/vnd.wavehouse.chtypes.revocation.v1"
     },
     {
       "mediaType": "application/vnd.oci.image.manifest.v1+json",
-      "digest": "sha256:30b2720e0990b6e06efe38c73cbcbfda4a04d197bf23ffd84abb6b19c3b9c28f",
+      "digest": "sha256:7fcc94ac519c617e3b8025defbe6e431aa6daab2774ec039eb3e837dfafe5271",
       "size": 748,
       "artifactType": "application/vnd.wavehouse.chtypes.revocation.v1"
     }

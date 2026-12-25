@@ -12,7 +12,7 @@
           "headers": {
             "Content-Type": "application/vnd.oci.image.index.v1+json"
           },
-          "body": "{\n  \"schemaVersion\": 2,\n  \"mediaType\": \"application/vnd.oci.image.index.v1+json\",\n  \"manifests\": [\n    {\n      \"mediaType\": \"application/vnd.oci.image.manifest.v1+json\",\n      \"digest\": \"sha256:fef293fef8c8570d98074178f97c3b0426c1394f2af681325c8ebc05666be7f0\",\n      \"size\": 746,\n      \"artifactType\": \"application/vnd.dev.sigstore.bundle.v0.3+json\"\n    }\n  ],\"manifests\":[]\n}\n"
+          "body": "{\n  \"schemaVersion\": 2,\n  \"mediaType\": \"application/vnd.oci.image.index.v1+json\",\n  \"manifests\": [\n    {\n      \"mediaType\": \"application/vnd.oci.image.manifest.v1+json\",\n      \"digest\": \"sha256:2ea820908f24527909444aeb40cf09e7416053dac541e00925ed6dd9bc841d36\",\n      \"size\": 746,\n      \"artifactType\": \"application/vnd.dev.sigstore.bundle.v0.3+json\"\n    }\n  ],\"manifests\":[]\n}\n"
         }
       ]
     },
