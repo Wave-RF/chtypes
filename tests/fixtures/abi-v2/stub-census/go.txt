@@ -1016,7 +1016,6 @@ github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestPrintableValue
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestProdV2ChannelCacheRoots
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestProdV2ChannelHonorsOverridesAndPins
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestProdV2ChannelValues
-github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestProdV2IsNotTheDefault
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestProxyFailures
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestPruneKeepsWhatAnotherProcessHolds
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestPruneKeepsWhatOnlyUntrustedBuildsSupersede
@@ -1068,6 +1067,7 @@ github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestStrictComesFromTheOptionT
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestTheChallengeGrammar
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestTheConnectLimitEndsWithTheConnection
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestTheDNSWaitIsTheCallsOwn
+github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestTheDefaultChannelIsTheOneOfThisVersion
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestTheDevChannelIgnoresTheTrustedKeysFile
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestTheDevChannelRefusesAnUntrustedEntry
 github.com/wave-rf/chtypes/go/v2/internal/ocifetch TestTheDevChannelSaysItIgnoresTheUnsignedSettings

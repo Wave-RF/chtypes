@@ -88,14 +88,3 @@ func TestProdV2ChannelCacheRoots(t *testing.T) {
 		t.Errorf("system dirs = %v", ro.systemDirs)
 	}
 }
-
-// A non-test binary still speaks the dev channel: with no test seam selected,
-// active() is devChannel, and prodV2Channel is reachable only through
-// UseProdV2ForTests.
-func TestProdV2IsNotTheDefault(t *testing.T) {
-	prev := current.Swap(nil)
-	t.Cleanup(func() { current.Store(prev) })
-	if active() != &devChannel || ChannelName() != "v2-dev" {
-		t.Fatalf("the default channel is %q, want v2-dev", ChannelName())
-	}
-}

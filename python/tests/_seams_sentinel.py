@@ -73,7 +73,8 @@ def problems() -> list[str]:
     if _channel.active is not SHIPPED_ACTIVE:
         return ["_channel.active is replaced at setup: a switch is still selected"]
     found: list[str] = []
-    # Which of the two is right for this version: cli/test_help_notice.py.
+    # Which of the two is right for this version: cli/test_help_notice.py and
+    # ocifetch/test_defaultchannel.py.
     if SHIPPED_ACTIVE() not in (_channel.DEV_CHANNEL, _channel.PROD_V2_CHANNEL):
         found.append("the shipped _channel.active() returns neither generation-2 channel")
     try:

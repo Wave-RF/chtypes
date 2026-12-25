@@ -10,8 +10,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { activeChannel, channelName } from '../../src/ocifetch/channel.js';
-import { useDevChannelForTests, useProdV2ForTests } from '../support/active.js';
+import { activeChannel } from '../../src/ocifetch/channel.js';
+import { useProdV2ForTests } from '../support/active.js';
 import { DEV_V2_KEYS, PROD_V2_KEYS, PROD_V2_SIGNATURE_ALGORITHM, RELEASE_KEYS } from '../../src/ocifetch/constants.gen.js';
 import { effectiveFetchOptions } from '../../src/ocifetch/ensure.js';
 import { cacheRoot, systemDirs } from '../../src/ocifetch/layout.js';
@@ -58,19 +58,6 @@ describe('the production generation-2 channel', () => {
       expect(effectiveFetchOptions({}).bases).toEqual(['https://mirror.example/chtypes/v2']);
     } finally {
       restore();
-    }
-  });
-
-  it('is not the default: a process with no seam selected speaks the dev channel', () => {
-    const restoreDev = useDevChannelForTests();
-    try {
-      expect(channelName()).toBe('v2-dev');
-      const restore = useProdV2ForTests();
-      expect(channelName()).toBe('v2');
-      restore();
-      expect(channelName()).toBe('v2-dev');
-    } finally {
-      restoreDev();
     }
   });
 });
