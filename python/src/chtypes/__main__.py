@@ -4,11 +4,13 @@
     chtypes fetch <spelling>... | --all  [--platform <os-arch>] [--cache <dir>] [--lock <file>]
                                          [--frozen] [--offline] [--update] [--strict]
                                          [--allow-revoked] [--require-revocation-check]
-                                         [--allow-unsigned]
-    chtypes verify [--cache <dir>] [--strict]   re-verify every installed build
+                                         [--allow-unsigned] [--trusted-keys <file>]
+    chtypes verify [--cache <dir>] [--strict] [--trusted-keys <file>]
+                   re-verify every installed build
     chtypes list   [--cache <dir>] [--offline] [--strict]
     chtypes where  [--cache <dir>] [--strict] [--all]   the cache root; --all: every search dir
     chtypes resolve <spelling> [--json] [--cache <dir>] [--offline] [--strict] [--allow-unsigned]
+                               [--trusted-keys <file>]
                    the build and manifest each platform resolves to, verified; installs nothing
     chtypes prune  [--line <line>] [--keep <n>] [--dry-run] [--cache <dir>] [--strict]
                    remove the builds of each line newer ones supersede, keeping the newest n
@@ -23,7 +25,7 @@ stdout.
 v2 dev channel (spec/abi-v2/docs.md, rules r5 and r6): it fetches only from
 https://registry-staging.wavehouse.dev/chtypes/v2-dev and trusts only the
 staging key; CHTYPES_ARTIFACTS_URL, CHTYPES_TRUSTED_KEYS and
-CHTYPES_ALLOW_UNSIGNED, and --allow-unsigned, are ignored, each with one warning;
+CHTYPES_ALLOW_UNSIGNED, and --allow-unsigned and --trusted-keys, are ignored, each with one warning;
 --lock, --frozen and --update are refused before any network call; its default cache is
 ${XDG_CACHE_HOME:-~/.cache}/chtypes/v2-dev, and an explicit one (--cache,
 CHTYPES_CACHE) is used through its v2-dev subroot.
@@ -37,6 +39,7 @@ import os
 import re
 import sys
 from collections.abc import Iterable, Sequence
+from dataclasses import replace
 
 from . import __version__ as chtypes_version
 from . import _ocifetch as fetch_layer
@@ -55,8 +58,9 @@ from ._ocifetch._http import fetch_from_bases, json_object
 from ._ocifetch._layout import resolve_cache_root, search_roots
 from ._ocifetch._lock import load_lock
 from ._ocifetch._prune import is_line, line_of
+from ._ocifetch._trust import trusted_keys_from_file
 from ._printed import one_line, printed
-from .errors import ChtypesError
+from .errors import ChtypesError, UsageError
 from .registry import FetchOptions
 
 __all__ = ["main"]
@@ -126,7 +130,7 @@ def build_parser() -> argparse.ArgumentParser:
             "2.0.0-dev: UNSTABLE, staging only, not for production. Fetches only from the staging "
             "dev channel and trusts only its key; --lock, --frozen and --update are refused; "
             "CHTYPES_ARTIFACTS_URL, CHTYPES_TRUSTED_KEYS and CHTYPES_ALLOW_UNSIGNED, and "
-            "--allow-unsigned, are ignored (spec/abi-v2/docs.md, rule r6)."
+            "--allow-unsigned and --trusted-keys, are ignored (spec/abi-v2/docs.md, rule r6)."
         ),
     )
     parser.add_argument("--version", action="version", version=f"chtypes {_display_version()}")
@@ -139,6 +143,14 @@ def build_parser() -> argparse.ArgumentParser:
             action="store_true",
             help="use a build no trusted signature covers, with one warning "
             "(this call only; never a lock's pin)",
+        )
+
+    def trusted_keys_option(p: argparse.ArgumentParser) -> None:
+        p.add_argument(
+            "--trusted-keys",
+            metavar="<file>",
+            help="trust the public keys this JSON file lists, and no other "
+            "(docs/guides/fetch-v1.md section 4)",
         )
 
     def cache_option(p: argparse.ArgumentParser) -> None:
@@ -210,6 +222,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="a revocation status that cannot be read is the transport's error, not a warning",
     )
     allow_unsigned_option(fetch)
+    trusted_keys_option(fetch)
 
     verify = sub.add_parser(
         "verify",
@@ -217,6 +230,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="Re-hash every installed library against its own verified record.",
     )
     cache_option(verify)
+    trusted_keys_option(verify)
 
     listing = sub.add_parser(
         "list",
@@ -267,6 +281,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="answer from the cache; no network (or set CHTYPES_OFFLINE=1)",
     )
     allow_unsigned_option(resolving)
+    trusted_keys_option(resolving)
 
     pruning = sub.add_parser(
         "prune",
@@ -316,7 +331,18 @@ def _options(args: argparse.Namespace, *, platform: str | None = None):
         require_revocation_check=getattr(args, "require_revocation_check", False),
         allow_unsigned=getattr(args, "allow_unsigned", False),
     )
-    return fetch._to_options(platform)
+    options = fetch._to_options(platform)
+    keys_file = getattr(args, "trusted_keys", None)
+    if keys_file is None:
+        return options
+    channel = _channel.active()
+    # A channel that ignores the option ignores the file, and does not open it.
+    keys = (
+        trusted_keys_from_file(keys_file, channel.signature_algorithm)
+        if channel.overridable
+        else ()
+    )
+    return replace(options, trusted_keys=keys, trust_source=C.TEXT_TRUST_LIST_FILE)
 
 
 # The published lines: exactly two parts, no leading zeros (Go's `lineTag`).
@@ -388,6 +414,9 @@ def _cmd_fetch(args: argparse.Namespace) -> int:
     asked = [fetch_layer.Request(s) for s in args.spellings]
     options = _options(args, platform=args.platform)
     platform = options.resolved_platform()
+    # One command is one operation, for however many versions, and `--all` asks the
+    # registry for its tags: the keys come before that.
+    options = options.begin_operation()
     options.check_sources()
     if args.all:
         if args.frozen or args.update:
@@ -562,7 +591,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return exc.code if isinstance(exc.code, int) else EXIT_USAGE
     try:
         return _COMMANDS[args.command](args)
-    except ValueError as exc:  # a bad spelling or option combination
+    except (ValueError, UsageError) as exc:  # a bad spelling, option or trust list
         _say(str(exc))
         return EXIT_USAGE
     except (FetchError, ChtypesError) as exc:

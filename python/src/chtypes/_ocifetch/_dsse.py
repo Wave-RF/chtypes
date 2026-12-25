@@ -2,8 +2,10 @@
 
 layout-v2 spec §4.2/§4.3: sigstore-python cannot verify a certificate-less
 bundle, so each SDK implements the small verifier itself — a DSSE PAE
-encoding plus one ed25519 check, reusing the primitive the binding already
-ships. Here that primitive is `chtypes._ed25519` (imported, never copied).
+encoding plus one signature check, by the trusted key's own algorithm:
+`chtypes._ed25519` for Ed25519, `_composite` for MLDSA65-Ed25519-SHA512. A key's
+algorithm is its channel's (`_trust.py`), so a channel accepts signatures of
+exactly one, whatever a bundle holds.
 
 Trust is a brute-force check against every trusted key's raw bytes, not a
 lookup by the envelope's own `keyid`/`publicKey.hint`: those are hints a
@@ -21,14 +23,15 @@ import base64
 import hashlib
 import os
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from chtypes import _ed25519
 from chtypes._ocifetch import _constants as C
 from chtypes._ocifetch import _strict_json
-from chtypes._ocifetch._composite import small_order_key
+from chtypes._ocifetch._composite import small_order_key, verify_composite
 from chtypes._ocifetch._errors import ArtifactCorruptError, RepeatedKeyError
 from chtypes._ocifetch._printed import signed_value
+from chtypes.errors import _misuse as misuse
 
 __all__ = [
     "SkippedReferrers",
@@ -50,7 +53,17 @@ __all__ = [
 @dataclass(frozen=True)
 class TrustedKey:
     keyid: str
-    public_key: bytes  # raw 32 bytes
+    public_key: bytes = field(repr=False)  # the raw key, as long as its algorithm's
+    algorithm: str = C.SIGNATURE_ALGORITHM_ED25519
+
+    def verifies(self, message: bytes, signature: bytes) -> bool:
+        """Whether `signature` is this key's signature of `message`, in this key's
+        algorithm. A check that cannot be made is a `UsageError`, never False."""
+        if self.algorithm == C.SIGNATURE_ALGORITHM_ED25519:
+            return _ed25519.verify(self.public_key, message, signature)
+        if self.algorithm == C.SIGNATURE_ALGORITHM_MLDSA65_ED25519_SHA512:
+            return verify_composite(self.public_key, message, signature)
+        raise misuse(f"chtypes: trusted key {self.keyid} is of no algorithm this package verifies")
 
 
 @dataclass(frozen=True)
@@ -111,7 +124,7 @@ def _hex_to_bytes(s: str) -> bytes:
 
 
 def release_trusted_keys() -> tuple[TrustedKey, ...]:
-    """The default trust list: the release key(s) from the generated
+    """The v1 contract's default trust list: the release key(s) from the generated
     constants, and nothing else. A `test_keys` entry is never in here —
     `v1-constants` asserts that in the source JSON (PLAN §3.1)."""
     return tuple(
@@ -121,10 +134,11 @@ def release_trusted_keys() -> tuple[TrustedKey, ...]:
 
 
 def env_trusted_keys() -> tuple[TrustedKey, ...] | None:
-    """`CHTYPES_TRUSTED_KEYS` (comma-separated 32-byte public keys, hex): when
-    set and non-empty it REPLACES the default trust list, never extends it
-    (docs/guides/fetch-v1.md section 4). Unset or blank returns None. The key
-    id is the generated constants' algorithm, sha256-first16hex of the raw key."""
+    """The v1 contract's `CHTYPES_TRUSTED_KEYS` (comma-separated 32-byte public
+    keys, hex), which no other channel reads: when set and non-empty it REPLACES
+    the default trust list, never extends it (docs/guides/fetch-v1.md section 4).
+    Unset or blank returns None. The key id is the generated constants' algorithm,
+    sha256-first16hex of the raw key."""
     raw = os.environ.get(C.ENV_TRUSTED_KEYS_NAME, "")
     items = [part.strip() for part in raw.split(",") if part.strip()]
     if not items:
@@ -134,8 +148,7 @@ def env_trusted_keys() -> tuple[TrustedKey, ...] | None:
 
 def trusted_keys_from_hex(items: Sequence[str], where: str) -> tuple[TrustedKey, ...]:
     """Raw 32-byte ed25519 public keys, each as 64 hex digits (the
-    `CHTYPES_TRUSTED_KEYS` spelling, and the `trusted_keys` option's, as in
-    every binding), as trust-list records whose key id is the generated
+    `CHTYPES_TRUSTED_KEYS` spelling), as trust-list records whose key id is the generated
     constants' algorithm, sha256-first16hex of the raw key. A bad key is a
     ValueError naming `where`."""
     keys = []
@@ -226,7 +239,9 @@ def check_bundle(
     other referrer bundles tries the next one (docs/guides/fetch-v1.md §4).
 
     Raises `ArtifactCorruptError` when a signature verified under a trusted
-    key and the payload it covers is not a statement.
+    key and the payload it covers is not a statement, and a `UsageError` when this
+    installation cannot check a trusted key's algorithm: that is never "does not
+    verify", and no caller passes over it.
     """
     if not isinstance(bundle, dict):
         return UnreadableBundle("a signature bundle was not a JSON object")
@@ -266,7 +281,7 @@ def check_bundle(
         except ValueError:
             continue
         for key in trusted_keys:
-            if _ed25519.verify(key.public_key, pae, sig):
+            if key.verifies(pae, sig):
                 statement = _parse_statement(payload)
                 return VerifiedBundle(statement=statement, signed_by=key.keyid, payload=payload)
     return None

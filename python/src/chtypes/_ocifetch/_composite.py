@@ -6,8 +6,8 @@ ML-DSA-65 comes from the `cryptography` package and Ed25519 from
 only the combining: split the key and the signature, frame the message, and
 require both parts.
 
-`cryptography` is imported by the first check, never when chtypes is imported.
-Nothing calls this module yet: every channel still verifies Ed25519 (`_dsse.py`).
+`cryptography` is imported by the first check, never when chtypes is imported, and
+never by a call whose channel verifies Ed25519.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ import threading
 
 from chtypes import _ed25519
 from chtypes._ocifetch import _constants as C
+from chtypes.errors import _STATUS_INVALID_ARGUMENT, UsageError
 
 __all__ = [
     "CompositeUnavailableError",
@@ -26,16 +27,21 @@ __all__ = [
 ]
 
 
-class CompositeUnavailableError(ValueError):
+class CompositeUnavailableError(UsageError):
     """This installation cannot verify composite signatures at all: a
-    configuration error, never "this signature does not verify"."""
+    configuration error, never "this signature does not verify".
+
+    It is no `ValueError`, `OSError` or `FetchError`: every handler that passes over
+    a document it cannot read catches some of those, and none may catch this."""
 
     def __init__(self, missing: str) -> None:
-        super().__init__(
-            f"chtypes: cannot verify {C.SIGNATURE_ALGORITHM_MLDSA65_ED25519_SHA512} signatures: "
-            f"{missing}; install cryptography 48.0.1 or later from its published wheels, or build "
-            "it against OpenSSL 3.5 or later"
+        text = C.TEXT_ALGORITHM_UNAVAILABLE.format(
+            algorithm=C.SIGNATURE_ALGORITHM_MLDSA65_ED25519_SHA512,
+            missing=missing,
+            fix="install cryptography 48.0.1 or later from its published wheels, or build it "
+            "against OpenSSL 3.5 or later",
         )
+        super().__init__(_STATUS_INVALID_ARGUMENT, message=text.encode("utf-8"))
 
 
 _lock = threading.Lock()
@@ -87,9 +93,24 @@ def _verify_parts(public_key: bytes, message: bytes, signature: bytes) -> bool:
         return False
     if len(signature) != C.MLDSA65_ED25519_SHA512_SIGNATURE_BYTES:
         return False
+    try:
+        return _verify_halves(public_key, _framed(message), signature)
+    except CompositeUnavailableError:
+        raise
+    except Exception as e:
+        raise CompositeUnavailableError(f"the check failed ({type(e).__name__})") from e
+    except BaseException as e:
+        # What a Rust panic inside `cryptography` raises is no `Exception`. Any other
+        # one, such as an interrupt, ends the call.
+        if type(e).__name__ != "PanicException":
+            raise
+        raise CompositeUnavailableError("the check failed (PanicException)") from e
+
+
+def _verify_halves(public_key: bytes, framed: bytes, signature: bytes) -> bool:
+    """Both halves, each over `framed`: one alone is no signature."""
     key_split = C.MLDSA65_ED25519_SHA512_MLDSA_PUBLIC_KEY_BYTES
     signature_split = C.MLDSA65_ED25519_SHA512_MLDSA_SIGNATURE_BYTES
-    framed = _framed(message)
     label = C.MLDSA65_ED25519_SHA512_LABEL.encode("ascii")
     return _verify_mldsa65(
         public_key[:key_split], framed, signature[:signature_split], label
