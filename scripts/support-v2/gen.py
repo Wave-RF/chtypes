@@ -192,7 +192,7 @@ from chtypes._ocifetch import (  # noqa: E402
     resolve_each,
 )
 from chtypes._ocifetch import _constants as C  # noqa: E402
-from chtypes._ocifetch import _http  # noqa: E402
+from chtypes._ocifetch import _http, _transport  # noqa: E402
 from chtypes._ocifetch._dsse import (  # noqa: E402
     loads_no_duplicate_keys,
     trusted_keys_from_hex,
@@ -460,25 +460,26 @@ def _link_headers():
     fetch layer's one opener instead, for this block only. If that layer ever stops
     using it, no answer is seen and the caller refuses."""
     answers: list[list[str]] = []
-    real = _http._opener
+    real = _transport._opener
 
-    def opener(url: str):
-        built = real(url)
+    def opener(*args, **kwargs):
+        built = real(*args, **kwargs)
         unwatched = built.open
 
         def watched(*args, **kwargs):
             answer = unwatched(*args, **kwargs)
-            answers.append(answer.headers.get_all("Link") or [])
+            if answer is not None:
+                answers.append(answer.headers.get_all("Link") or [])
             return answer
 
         built.open = watched
         return built
 
-    _http._opener = opener
+    _transport._opener = opener
     try:
         yield answers
     finally:
-        _http._opener = real
+        _transport._opener = real
 
 
 def _read_listing(bases, what: str, policy: FetchPolicy, retry: RetryPolicy) -> tuple[object, str]:
@@ -504,8 +505,10 @@ def _read_listing(bases, what: str, policy: FetchPolicy, retry: RetryPolicy) -> 
         raise ChannelRefused("listing", f"{what}: the fetch layer's answer was not seen")
     try:
         doc = loads_no_duplicate_keys(resp.body)
-    except (ArtifactCorruptError, ValueError) as exc:  # ValueError: an integer past Python's digit limit
+    except (ArtifactCorruptError, ValueError) as exc:
         raise ChannelRefused("listing-shape", f"{what} is not JSON") from exc
+    if _non_finite(doc):  # an integer past Python's digit limit is read as an infinity
+        raise ChannelRefused("listing-shape", f"{what} holds a number JSON cannot carry")
     return doc, ", ".join(answers[-1])
 
 
@@ -1822,14 +1825,14 @@ def _channel_plants(other: tuple[bytes, str]) -> list[tuple[str, str, Callable[[
         # Every bundle that counts must be value-equal, in either order.
         ("second-counted-bundle-differs", "layer-value", lambda ch: ch.publish(signers=[ch.signer, ch.signer], statement_of=[None, other_value])),
         ("first-counted-bundle-differs", "layer-value", lambda ch: ch.publish(signers=[ch.signer, ch.signer], statement_of=[other_value, None])),
-        ("layer-nan", "layer-json", layer_with(b"NaN", float("nan"))),
-        ("layer-infinity", "layer-json", layer_with(b"Infinity", float("inf"))),
-        ("layer-overflow", "layer-json", layer_with(b"1e400", float("inf"))),
+        ("layer-nan", "layer-json", layer_with(b"NaN", 1)),
+        ("layer-infinity", "layer-json", layer_with(b"Infinity", 1)),
+        ("layer-overflow", "layer-json", layer_with(b"1e400", 1)),
         # An integer past a double's range is no more a JSON value than 1e400 is; one past
         # Python's own digit limit is refused by name too, not left to crash.
         ("layer-integer-401-digits", "layer-json", layer_with(b"1" + b"0" * 400, 10**400)),
         ("layer-integer-5001-digits", "layer-json", layer_with(b"1" + b"0" * 5000, 1)),
-        ("predicate-infinite-layer-not", "layer-value", predicate_only_infinite),
+        ("predicate-infinite-layer-not", "bundle-unreadable", predicate_only_infinite),
         # Rule 5.
         ("schema-2", "schema", schema_two_newest),
         ("schema-true", "schema", lambda ch: statement_doc(ch, lambda d: d.update(schema=True))),
@@ -2866,7 +2869,7 @@ def _selftest() -> int:
     check(LISTING_PAGE == 1000 and asked == ["n=1000"], "a listing is asked for with n=1000")
 
     # The opener the watch swaps in is put back when the read fails, not only when it succeeds.
-    real_opener = _http._opener
+    real_opener = _transport._opener
 
     def failing(*_a, **_k):
         raise TransportError("planted")
@@ -2879,7 +2882,7 @@ def _selftest() -> int:
         failed = refused.name
     finally:
         globals()["fetch_from_bases"] = unwatched
-    check(failed == "listing" and _http._opener is real_opener, "a failed listing read puts the fetch layer's opener back")
+    check(failed == "listing" and _transport._opener is real_opener, "a failed listing read puts the fetch layer's opener back")
 
     # lines.json's source is read with the reader that refuses a repeated member.
     check(
