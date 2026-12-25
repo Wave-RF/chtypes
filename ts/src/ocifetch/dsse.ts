@@ -1,10 +1,8 @@
 /**
  * Trust (`docs/guides/fetch-v1.md` §4): verifying one Sigstore bundle v0.3 by
  * hand — never a Sigstore client library, which cannot verify a key-only
- * bundle at all (`layout-v2.md` §4.3). `node:crypto`'s `verify(null, …)` is
- * ed25519 (no digest algorithm to name), matching Go `crypto/ed25519`,
- * Python's own RFC 8032 verifier and Rust's `ed25519-dalek` — the primitive
- * every binding already ships for v0.
+ * bundle at all (`layout-v2.md` §4.3). One signature is verified by the
+ * channel's one algorithm (`trust.ts`).
  *
  * The split this module enforces (guide §4): a bundle whose SIGNATURE does
  * not verify under any trusted key is simply "not this one" — a caller tries
@@ -16,13 +14,10 @@
  * inconsistency, never something to paper over by trying another referrer.
  */
 
-import { createHash, createPublicKey, verify as cryptoVerify } from 'node:crypto';
 import { activeChannel } from './channel.js';
 import {
   DSSE_MAX_SIGNATURES,
   DSSE_PAYLOAD_TYPE,
-  ED25519_PUBLIC_KEY_BYTES,
-  ED25519_REFUSED_PUBLIC_KEYS_HEX,
   MEDIA_TYPE_BUNDLE,
   SPELLING_REGEX,
 } from './constants.gen.js';
@@ -32,6 +27,7 @@ import { fetchBundleByDigest, fetchReferrerManifestBytes, type ManifestInfo, par
 import { printSigned } from './printed.js';
 import type { ReferrerDescriptor } from './referrers.js';
 import { type JsonFailure, readJson, readJsonObject, toPlain } from './strictjson.js';
+import { verifySignature } from './trust.js';
 import type { ArtifactPredicate, Statement, TrustedKey } from './types.js';
 import { hexOfDigest } from './types.js';
 
@@ -48,14 +44,9 @@ export function parseJsonNoDuplicates(bytes: Buffer): unknown {
   return toPlain(value);
 }
 
-// ------------------------------------------------------------------- ed25519
+// ----------------------------------------------------------------------- PAE
 
 /** DSSE's pre-authentication encoding (PAE): `DSSEv1 LEN(type) SP type LEN(body) SP body`. */
-/** A key's id: `sha256-first16hex`, the first 16 hex characters of sha256 over the raw 32-byte public key (`spec/fetch-v1/constants.json`, `trust.keyid_algorithm`). */
-export function keyIdOfRawKey(publicKeyHex: string): string {
-  return createHash('sha256').update(Buffer.from(publicKeyHex, 'hex')).digest('hex').slice(0, 16);
-}
-
 export function dssePAE(payloadType: string, payload: Buffer): Buffer {
   const typeBytes = Buffer.from(payloadType, 'utf8');
   return Buffer.concat([
@@ -68,36 +59,6 @@ export function dssePAE(payloadType: string, payload: Buffer): Buffer {
     Buffer.from(' ', 'ascii'),
     payload,
   ]);
-}
-
-/**
- * Whether the Ed25519 key that ends a raw public key, a whole Ed25519 key or a
- * composite one, names a point of small order. Anyone can sign for such a key,
- * so no trust list may hold one.
- */
-export function isSmallOrderKey(publicKey: Buffer): boolean {
-  const hex = publicKey.subarray(-ED25519_PUBLIC_KEY_BYTES).toString('hex');
-  return (ED25519_REFUSED_PUBLIC_KEYS_HEX as readonly string[]).includes(hex);
-}
-
-/** Verifies one ed25519 signature over `message` against a raw 32-byte public key given as hex. */
-export function verifyEd25519(publicKeyHex: string, message: Buffer, signature: Buffer): boolean {
-  const keyBytes = Buffer.from(publicKeyHex, 'hex');
-  if (keyBytes.length !== 32) return false;
-  let keyObject: ReturnType<typeof createPublicKey>;
-  try {
-    keyObject = createPublicKey({
-      key: { kty: 'OKP', crv: 'Ed25519', x: keyBytes.toString('base64url') },
-      format: 'jwk',
-    });
-  } catch {
-    return false;
-  }
-  try {
-    return cryptoVerify(null, message, keyObject, signature);
-  } catch {
-    return false;
-  }
 }
 
 // -------------------------------------------------------------------- bundle
@@ -206,6 +167,9 @@ export interface SkippedReferrers {
  * Returns the trusted key id that verified it, or `undefined` when none did
  * (including an unparseable bundle) — callers try the next candidate.
  *
+ * Only a signature of the channel's algorithm counts, by a key of it
+ * (`verifySignature`), and a check that itself fails is thrown.
+ *
  * This checks the SIGNATURE only. The caller parses and checks the
  * statement's content afterward, using the authenticated `payload` bytes.
  */
@@ -219,7 +183,7 @@ export function verifyBundleSignature(
   const pae = dssePAE(envelope.payloadType, envelope.payload);
   for (const sig of envelope.signatures) {
     for (const key of trustedKeys) {
-      if (verifyEd25519(key.ed25519Hex, pae, sig.sig)) {
+      if (verifySignature(key, pae, sig.sig)) {
         return { signedBy: key.keyid, payload: envelope.payload };
       }
     }

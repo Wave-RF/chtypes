@@ -83,6 +83,20 @@ export abstract class ChtypesError extends Error {
 }
 
 /**
+ * A trust list a call cannot use, or an installation that cannot verify the
+ * channel's signature algorithm. It is the caller's configuration, never a
+ * verdict on an artifact, so it has no code: the registry answers it as a
+ * `UsageError`, and the CLI exits with the usage status. It ends the call
+ * wherever it is met (`endsCall`).
+ */
+export class TrustConfigurationError extends Error {
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = new.target.name;
+  }
+}
+
+/**
  * Base of every error this module throws, exported as `ArtifactError`: the
  * code, and a loader refusal's fields (`reason`, `path`, `want`, `got`), as
  * Go's `*ArtifactError` and Python's `ArtifactError` carry them

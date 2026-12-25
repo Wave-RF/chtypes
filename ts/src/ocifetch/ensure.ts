@@ -91,16 +91,10 @@ import { checkBases, checkToken, nextHop, parseHttpAddress, printableUrl, sameOr
 import { readJson } from './strictjson.js';
 import { defaultLockPath, emptyLock, getPin, type LockFile, type LockPin, readLock, withPin, writeLock } from './lock.js';
 import { digestOfHex, endpointUrl, hexOfDigest, isPlatformKey, platformInfo, realClock, resolvePlatformOption } from './types.js';
+import { prepareTrust, resolvedTrust, trustOf } from './trust.js';
 import type { ArtifactPredicate, FetchV1Options, PlatformKey, Resolved, Statement, TrustedKey, VerifyResult } from './types.js';
 import { checkSignedPredicateFields, pinDisagreement, readUnsignedConfig } from './unsignedconfig.js';
 import { fetchLayer, measureLibrary, verifyAndUnpackLayerBytes, verifyInstalledLibrary } from './unpack.js';
-
-/** The trust list: the caller's when the active contract honors one, else the contract's own (the staging key alone on the dev channel, rule r6). */
-function defaultTrustedKeys(options: FetchV1Options): readonly TrustedKey[] {
-  const channel = activeChannel();
-  if (channel.overridable && options.trustedKeys !== undefined) return options.trustedKeys;
-  return channel.keys;
-}
 
 /** The bases as they were given: the caller's or `CHTYPES_ARTIFACTS_URL` when the active contract honors them, else the contract's own (the staging dev channel alone, rule r6). */
 export function configuredBases(options: FetchV1Options): readonly string[] {
@@ -132,12 +126,12 @@ export function effectiveFetchOptions(options: FetchV1Options): {
   readonly trustedKeys: readonly TrustedKey[];
   readonly allowUnsigned: boolean;
 } {
-  return { bases: resolveBases(options), trustedKeys: defaultTrustedKeys(options), allowUnsigned: allowUnsigned(options) };
+  return { bases: resolveBases(options), trustedKeys: resolvedTrust(options), allowUnsigned: allowUnsigned(options) };
 }
 
 /** The policy a call with `options` judges an installed entry by: its own trust list, and whether it allows unsigned artifacts (never on the dev channel). */
 export function entryPolicy(options: FetchV1Options): EntryPolicy {
-  return new EntryPolicy(defaultTrustedKeys(options), allowUnsigned(options));
+  return new EntryPolicy(trustOf(options), allowUnsigned(options));
 }
 
 /**
@@ -161,6 +155,16 @@ export function checkSettings(options: FetchV1Options, bases: readonly string[] 
   checkBases(bases, token !== '');
 }
 
+/**
+ * The options a call goes on with once its settings (`checkSettings`) and then
+ * its trust list (`prepareTrust`) are checked. A caller of several calls that
+ * are one operation makes them all with what this returns.
+ */
+export async function prepareCall(options: FetchV1Options, bases?: readonly string[]): Promise<FetchV1Options> {
+  checkSettings(options, bases);
+  return prepareTrust(options);
+}
+
 /** The request options every fetch over `bases` sends: the clock, the token for the configured bases' origins only, and what the requests of this one call share. */
 export function requestOptionsFor(options: FetchV1Options, bases: readonly string[]): Omit<RequestOptions, 'maxBytes'> & { readonly call: CallState } {
   return {
@@ -181,7 +185,7 @@ export function revocationContext(options: FetchV1Options, request?: RevocationC
   const bases = resolveBases(options);
   return {
     bases,
-    trustedKeys: defaultTrustedKeys(options),
+    trustedKeys: trustOf(options),
     request: request ?? requestOptionsFor(options, bases),
     cacheRoot: cacheRoot(options.cacheDir),
     roots: searchDirs(options),
@@ -214,13 +218,14 @@ export interface InstalledCheck {
  * (`checkInstalledOnce`). The warnings the open prints, on every open, are
  * returned even when the build is refused. The v1 contract has no revocation.
  */
-export async function checkInstalled(found: Resolved, options: FetchV1Options = {}): Promise<InstalledCheck> {
+export async function checkInstalled(found: Resolved, callOptions: FetchV1Options = {}): Promise<InstalledCheck> {
   try {
-    checkSettings(options);
+    checkSettings(callOptions);
   } catch (err) {
     if (err instanceof FetchV1Error) return { warnings: [], error: err };
     throw err;
   }
+  const options = await prepareTrust(callOptions);
   const record = await recordNow(found.dir, found.digests.manifest);
   if (record === undefined) return { warnings: [], error: goneSince(found.request, found.dir) };
   const res = resolvedFromRecord(record, found.platform, found.request, found.dir, found.source, found.alreadyInstalled, []);
@@ -347,18 +352,18 @@ function resolvedFromRecord(
 export async function resolveInstalled(
   request: string,
   platform: PlatformKey,
-  options: FetchV1Options = {},
+  callOptions: FetchV1Options = {},
 ): Promise<Resolved | undefined> {
-  noteIgnoredOverrides(options);
+  noteIgnoredOverrides(callOptions);
   checkSpelling(request);
   checkPlatform(platform);
-  checkSettings(options);
+  const options = await prepareCall(callOptions);
   const root = cacheRoot(options.cacheDir);
   const warnings = await probeRoots(
     searchRoots(options).map((r) => r.root),
     strictMode(options.strictCache),
   );
-  const trustedKeys = defaultTrustedKeys(options);
+  const trustedKeys = trustOf(options);
   const policy = entryPolicy(options);
   await verifyPreseededEntries(root, root, platform, trustedKeys);
   for (const sysDir of systemDirs(options.systemDirs)) {
@@ -625,9 +630,9 @@ export async function listInstalled(options: FetchV1Options = {}): Promise<reado
 // ----------------------------------------------------------------- verifyInstalled
 
 /** Re-checks every installed library's bytes against its own `verified.json` record (guide §9). */
-export async function verifyInstalled(options: FetchV1Options = {}): Promise<readonly VerifyResult[]> {
-  noteIgnoredOverrides(options);
-  checkSettings(options);
+export async function verifyInstalled(callOptions: FetchV1Options = {}): Promise<readonly VerifyResult[]> {
+  noteIgnoredOverrides(callOptions);
+  const options = await prepareCall(callOptions);
   await probeCache(options);
   const rctx = revocationContext(options);
   const out: VerifyResult[] = [];
@@ -665,13 +670,13 @@ export async function verifyInstalled(options: FetchV1Options = {}): Promise<rea
  * any request, and every base, trust or unsigned override is ignored with one
  * warning (spec/abi-v2/docs.md, rule r6).
  */
-export async function ensure(request: string, options: FetchV1Options = {}): Promise<Resolved> {
-  refusePinning(options);
-  noteIgnoredOverrides(options);
-  // In this order: what was asked for, every address, the lock, and only then the cache.
+export async function ensure(request: string, callOptions: FetchV1Options = {}): Promise<Resolved> {
+  refusePinning(callOptions);
+  noteIgnoredOverrides(callOptions);
+  // In this order: what was asked for, every address, the trust list, the lock, and only then the cache.
   checkSpelling(request);
-  const platform = resolvePlatformOption(options.platform, os.platform(), os.arch());
-  checkSettings(options);
+  const platform = resolvePlatformOption(callOptions.platform, os.platform(), os.arch());
+  const options = await prepareCall(callOptions);
   try {
     return await ensureIn(request, platform, options);
   } catch (err) {
@@ -732,7 +737,7 @@ async function ensureIn(request: string, platform: PlatformKey, options: FetchV1
 async function ensureOnline(request: string, platform: PlatformKey, options: FetchV1Options, root: string): Promise<Resolved> {
   const bases = resolveBases(options);
   const baseReqOptions = requestOptionsFor(options, bases);
-  const trustedKeys = defaultTrustedKeys(options);
+  const trustedKeys = trustOf(options);
   const policy = entryPolicy(options);
   const rctx = revocationContext(options, baseReqOptions);
 
@@ -994,7 +999,7 @@ export async function verifyManifestTrust(
     bases,
     manifest.digest,
     listing.signatures,
-    defaultTrustedKeys(options),
+    trustOf(options),
     (statement) =>
       checkArtifactStatement(statement, PREDICATE_TYPE_ARTIFACT, manifest.layer.digest, {
         os: info.os,
@@ -1168,7 +1173,7 @@ async function ensureFrozen(request: string, platform: PlatformKey, callOptions:
   // Under generation 2, the one listing a warm --frozen fetch makes (guide §6,
   // "Build-level revocation").
   if (installed !== undefined) return withWarnings(installed, withNew(await checkFrozenInstalled(rctx, installed), baseReqOptions.call.warnings));
-  const trustedKeys = defaultTrustedKeys(options);
+  const trustedKeys = trustOf(options);
   const info = platformInfo(platform);
 
   // `--frozen` skips resolution and discovery entirely (guide §6): every
@@ -1347,7 +1352,7 @@ async function writeLockEntry(
 
   if (options.lockAllPlatforms !== false) {
     const manifests = items(field(readJson(indexBytes).value, 'manifests'));
-    const trustedKeys = defaultTrustedKeys(options);
+    const trustedKeys = trustOf(options);
     for (const m of manifests) {
       const p = field(m, 'platform');
       const key = `${asString(field(p, 'os'))}-${asString(field(p, 'architecture'))}`;
@@ -1447,20 +1452,20 @@ export async function fetchSigned(
   repository: string | readonly string[],
   ref: string,
   predicateType: string,
-  options: FetchV1Options = {},
+  callOptions: FetchV1Options = {},
 ): Promise<FetchSignedResult> {
-  noteIgnoredOverrides(options);
+  noteIgnoredOverrides(callOptions);
   checkReference(ref);
   const named = channelRepositories(typeof repository === 'string' ? [repository] : repository);
   if (predicateType === PREDICATE_TYPE_GOLDENS && named.length !== 1) {
     throw new RangeError(`chtypes: a goldens fetch reads one repository, not ${named.length}`);
   }
-  checkSettings(options, named);
+  const options = await prepareCall(callOptions, named);
   const repositories = addressesOf(named);
   const root = cacheRoot(options.cacheDir);
   await ensureLayout(root);
   const baseReqOptions = requestOptionsFor(options, repositories);
-  const trustedKeys = defaultTrustedKeys(options);
+  const trustedKeys = trustOf(options);
 
   if (predicateType === PREDICATE_TYPE_GOLDENS) {
     return fetchGoldens(repositories[0] as string, ref, root, trustedKeys, allowUnsigned(options), { ...baseReqOptions, maxBytes: 0 });

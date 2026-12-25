@@ -5,7 +5,7 @@
  * adds is only the combining: split the key and the signature, frame the message,
  * and require both parts.
  *
- * Nothing imports it yet: every channel still verifies Ed25519 (`dsse.ts`).
+ * `trust.ts` loads it for the first call whose channel verifies this algorithm.
  */
 
 import { createHash } from 'node:crypto';
@@ -23,16 +23,17 @@ import {
   MLDSA65_ED25519_SHA512_SIGNATURE_BYTES,
   SIGNATURE_ALGORITHM_MLDSA65_ED25519_SHA512,
 } from './constants.gen.js';
-import { isSmallOrderKey, verifyEd25519 } from './dsse.js';
+import { checkEd25519, isSmallOrderKey } from './ed25519.js';
+import { algorithmUnavailable } from './texts.js';
 
 /** This installation cannot verify composite signatures at all: a configuration error, never "this signature does not verify". */
 export class CompositeUnavailableError extends Error {
   override readonly name = 'CompositeUnavailableError';
+  /** What the installation lacks, as `algorithm_unavailable` names it. */
+  readonly missing: string;
   constructor(missing: string, options?: ErrorOptions) {
-    super(
-      `chtypes: cannot verify ${SIGNATURE_ALGORITHM_MLDSA65_ED25519_SHA512} signatures: ${missing}; reinstall @wavehouse/chtypes with the exact @noble/post-quantum version it names`,
-      options,
-    );
+    super(algorithmUnavailable(SIGNATURE_ALGORITHM_MLDSA65_ED25519_SHA512, missing), options);
+    this.missing = missing;
   }
 }
 
@@ -78,7 +79,7 @@ export function requireComposite(): void {
   checked.require(verifyParts);
 }
 
-/** Whether `signature` is a composite signature of `message` by `publicKey`. A key or signature of the wrong length, and a key whose Ed25519 half has small order, do not verify. */
+/** Whether `signature` is a composite signature of `message` by `publicKey`. A key or signature of the wrong length, and a key whose Ed25519 half has small order, do not verify. A check that itself fails throws. */
 export function verifyComposite(publicKey: Buffer, message: Buffer, signature: Buffer): boolean {
   requireComposite();
   return verifyParts(publicKey, message, signature);
@@ -93,7 +94,7 @@ function verifyParts(publicKey: Buffer, message: Buffer, signature: Buffer): boo
   const edSignature = signature.subarray(MLDSA65_ED25519_SHA512_MLDSA_SIGNATURE_BYTES);
   const framed = compositeMessage(message);
   const label = Buffer.from(MLDSA65_ED25519_SHA512_LABEL, 'ascii');
-  return verifyMlDsa65(mldsaKey, framed, mldsaSignature, label) && verifyEd25519(edKey.toString('hex'), framed, edSignature);
+  return verifyMlDsa65(mldsaKey, framed, mldsaSignature, label) && checkEd25519(edKey, framed, edSignature);
 }
 
 /**

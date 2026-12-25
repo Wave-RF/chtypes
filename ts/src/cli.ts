@@ -10,17 +10,20 @@
  *
  *   chtypes fetch <version>... | --all  [--frozen] [--offline] [--lock <file>] [--update] [--strict]
  *                                       [--allow-revoked] [--require-revocation-check] [--allow-unsigned]
- *   chtypes verify                      re-hash every installed library against its verified record
+ *                                       [--trusted-keys <file>]
+ *   chtypes verify [--trusted-keys <file>]
+ *                                       re-hash every installed library against its verified record
  *   chtypes list                        what is installed, and the lines the registry publishes
  *   chtypes where [--all]               the v1 cache root; --all: every directory searched
- *   chtypes resolve <version> [--json] [--allow-unsigned]
+ *   chtypes resolve <version> [--json] [--allow-unsigned] [--trusted-keys <file>]
  *                                       the build and manifest each platform resolves to, verified; installs nothing
  *   chtypes prune [--line <line>] [--keep <n>] [--dry-run]
  *                                       remove the builds of each line newer ones supersede, keeping the newest n
  *
  * Options per cli-common: `fetch` takes `--platform`, `--cache`, `--lock`, `--frozen`,
- * `--offline`, `--update`, `--allow-revoked`, `--require-revocation-check`, `--allow-unsigned`; `verify`, `list` and `where` take `--cache` (`list` also
- * `--offline`); `resolve` takes `--cache`, `--offline`, `--json` and `--allow-unsigned`; `prune` takes
+ * `--offline`, `--update`, `--allow-revoked`, `--require-revocation-check`, `--allow-unsigned`, `--trusted-keys`; `verify`, `list` and `where` take
+ * `--cache` (`list` also `--offline`, `verify` also `--trusted-keys`); `resolve` takes `--cache`,
+ * `--offline`, `--json`, `--allow-unsigned` and `--trusted-keys`; `prune` takes
  * `--cache`, `--line`, `--keep` and `--dry-run`; every command takes `--strict`;
  * `-h/--help` anywhere, `--version` at top level. The registry base comes only from
  * `CHTYPES_ARTIFACTS_URL`.
@@ -44,7 +47,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { ChtypesError, UsageError } from './abi2/index.js';
 import { withEnvironment } from './env.js';
-import { CODE_ARTIFACT_CORRUPT, CODE_ARTIFACT_REVOKED, ERROR_EXIT_CODES } from './ocifetch/constants.gen.js';
+import { CODE_ARTIFACT_CORRUPT, CODE_ARTIFACT_REVOKED, ERROR_EXIT_CODES, TEXT_TRUST_LIST_FILE } from './ocifetch/constants.gen.js';
 import { compareSpellings } from './ocifetch/ensure.js';
 import { strictMode } from './ocifetch/faults.js';
 import {
@@ -72,11 +75,14 @@ import {
   PinningRefusedError,
   type PlatformKey,
   pinningRequested,
+  prepareCall,
   probeCache,
   prune,
+  readTrustedKeysFile,
   resolveBuilds,
   searchDirs,
   SpellingRefusedError,
+  TrustConfigurationError,
   verifyInstalled,
   withNotes,
 } from './ocifetch/index.js';
@@ -100,11 +106,11 @@ export interface CliIo {
 const USAGE = `usage: chtypes <command> [options]
 
   chtypes fetch <version>... | --all  [--frozen] [--offline] [--lock <file>] [--update] [--strict]
-                                      [--allow-revoked] [--require-revocation-check] [--allow-unsigned]
-  chtypes verify [--strict]
+                                      [--allow-revoked] [--require-revocation-check] [--allow-unsigned] [--trusted-keys <file>]
+  chtypes verify [--strict] [--trusted-keys <file>]
   chtypes list [--strict]
   chtypes where [--strict] [--all]
-  chtypes resolve <version> [--json] [--offline] [--strict] [--allow-unsigned]
+  chtypes resolve <version> [--json] [--offline] [--strict] [--allow-unsigned] [--trusted-keys <file>]
                                       the build and manifest each platform resolves to, verified; installs nothing
   chtypes prune [--line <line>] [--keep <n>] [--dry-run] [--strict]
                                       remove the builds of each line newer ones supersede, keeping the newest n (default 1)
@@ -125,16 +131,16 @@ const USAGE = `usage: chtypes <command> [options]
   --allow-revoked             use a revoked build anyway, with a warning (this call only; never a lock or an update)
   --require-revocation-check  a revocation status that cannot be read is an error, not a warning
   --allow-unsigned            with 'fetch' and 'resolve': use a build no trusted signature covers, with a warning (this call only; never one a lock pins)
+  --trusted-keys <file>       with 'fetch', 'resolve' and 'verify': trust exactly the public keys this JSON file lists, instead of the default trust list
   -h, --help  this text;  --version  "chtypes <version>"
 
 this is a 2.0.0-dev CLI (UNSTABLE, staging only, not for production): it fetches only from
 ${DEV_CHANNEL_BASE} and trusts only the staging key ${DEV_KEY_ID};
-CHTYPES_ARTIFACTS_URL, CHTYPES_TRUSTED_KEYS and CHTYPES_ALLOW_UNSIGNED are ignored with a warning,
+CHTYPES_ARTIFACTS_URL, CHTYPES_TRUSTED_KEYS, CHTYPES_ALLOW_UNSIGNED, --allow-unsigned and --trusted-keys are ignored with a warning,
 and --frozen, --lock and --update are refused (a dev build is replaceable, so nothing may pin one)
 
 exit status: 0 ok, 2 usage; a fetch error exits with its code's status in spec/fetch-v1/constants.json
-environment: CHTYPES_ARTIFACTS_URL, CHTYPES_CACHE, CHTYPES_DOWNLOAD_TOKEN, CHTYPES_TRUSTED_KEYS,
-             CHTYPES_TARGET, CHTYPES_CACHE_STRICT
+environment: CHTYPES_ARTIFACTS_URL, CHTYPES_CACHE, CHTYPES_DOWNLOAD_TOKEN, CHTYPES_TARGET, CHTYPES_CACHE_STRICT
 `;
 
 /** What the commands write to: both outputs through `printed`, and `directory` for a directory alone on its line, for a script to read. */
@@ -167,6 +173,7 @@ const CONFIG = {
     'allow-revoked': { type: 'boolean' },
     'require-revocation-check': { type: 'boolean' },
     'allow-unsigned': { type: 'boolean' },
+    'trusted-keys': { type: 'string' },
     json: { type: 'boolean' },
     line: { type: 'string' },
     keep: { type: 'string' },
@@ -181,6 +188,9 @@ const RESOLVE_AND_PRUNE_OPTIONS = ['json', 'line', 'keep', 'dry-run'] as const;
 
 /** The options only `fetch` takes (build-level revocation): every other command refuses them. */
 const FETCH_ONLY_REVOCATION_OPTIONS = ['allow-revoked', 'require-revocation-check'] as const;
+
+/** The option only `fetch`, `resolve` and `verify` take: every other command refuses it. */
+const TRUST_OPTIONS = ['trusted-keys'] as const;
 
 /** The option only `fetch` and `resolve` take, the commands that may answer with an unsigned build: every other command refuses it. */
 const FETCH_AND_RESOLVE_OPTIONS = ['allow-unsigned'] as const;
@@ -242,10 +252,10 @@ export async function runCli(argv: readonly string[], given: CliIo = defaultIo):
         refuseOptions(command, values, [...RESOLVE_AND_PRUNE_OPTIONS, ...FETCH_ONLY_REVOCATION_OPTIONS, ...FETCH_AND_RESOLVE_OPTIONS]);
         return await cmdVerify(rest, values, io);
       case 'list':
-        refuseOptions(command, values, [...RESOLVE_AND_PRUNE_OPTIONS, ...FETCH_ONLY_REVOCATION_OPTIONS, ...FETCH_AND_RESOLVE_OPTIONS]);
+        refuseOptions(command, values, [...RESOLVE_AND_PRUNE_OPTIONS, ...FETCH_ONLY_REVOCATION_OPTIONS, ...FETCH_AND_RESOLVE_OPTIONS, ...TRUST_OPTIONS]);
         return await cmdList(rest, values, io);
       case 'where':
-        refuseOptions(command, values, [...RESOLVE_AND_PRUNE_OPTIONS, ...FETCH_ONLY_REVOCATION_OPTIONS, ...FETCH_AND_RESOLVE_OPTIONS]);
+        refuseOptions(command, values, [...RESOLVE_AND_PRUNE_OPTIONS, ...FETCH_ONLY_REVOCATION_OPTIONS, ...FETCH_AND_RESOLVE_OPTIONS, ...TRUST_OPTIONS]);
         return await cmdWhere(rest, values, io);
       case 'resolve':
         return await cmdResolve(rest, values, io);
@@ -283,6 +293,7 @@ function fetchOptions(values: Values, forFetch: boolean): FetchV1Options {
     ...(lockPath !== undefined ? { lockPath } : {}),
     ...(values.strict === true ? { strictCache: true } : {}),
     ...(values['allow-unsigned'] === true ? { allowUnsigned: true } : {}),
+    ...trustedKeysOption(values['trusted-keys']),
     ...(forFetch
       ? {
           ...(values.offline === true ? { offline: true } : {}),
@@ -296,16 +307,23 @@ function fetchOptions(values: Values, forFetch: boolean): FetchV1Options {
   });
 }
 
+/** `--trusted-keys <file>` as the call's trust list. A channel that honors none ignores the option with its one warning, and the file is not opened. */
+function trustedKeysOption(file: string | undefined): Pick<FetchV1Options, 'trustedKeys' | 'trustedKeysFrom'> {
+  if (file === undefined) return {};
+  return { trustedKeys: activeChannel().overridable ? readTrustedKeysFile(file) : [], trustedKeysFrom: TEXT_TRUST_LIST_FILE };
+}
+
 function say(io: PrintIo, _values: Values, message: string): void {
   io.stderr(`==> ${message}\n`);
 }
 
 async function cmdFetch(requests: readonly string[], values: Values, io: PrintIo): Promise<number> {
-  const options = fetchOptions(values, true);
+  let options = fetchOptions(values, true);
   let todo: readonly string[] = requests;
   if (values.all) {
     if (requests.length > 0) throw new CliUsageError(`--all fetches every published line; drop the version argument (${requests.join(', ')})`);
     if (values.frozen) throw new CliUsageError('--all and --frozen contradict: a frozen fetch makes no discovery, so it fetches only what you name');
+    options = await prepareCall(options); // before the tag list is asked for
     todo = await allLines(options);
     if (todo.length === 0 && offlineMode(options.offline)) {
       const platform = options.platform ?? hostPlatformKey(os.platform(), os.arch()) ?? `${os.platform()}-${os.arch()}`;
@@ -316,6 +334,7 @@ async function cmdFetch(requests: readonly string[], values: Values, io: PrintIo
     throw new CliUsageError('a version is required (or --all)');
   }
   for (const request of requests) checkSpelling(request); // every one before the first is fetched
+  options = await prepareCall(options); // once for every request of the command
   let installed = 0;
   let skipped = 0;
   /** The exit status of the lines that had only entries this call does not trust. */
@@ -450,7 +469,7 @@ async function cmdResolve(rest: readonly string[], values: Values, io: PrintIo):
 
 /** `chtypes prune` (public issue #494): remove the builds of each line newer installed builds supersede, keeping the newest n per platform, never one in use. */
 async function cmdPrune(rest: readonly string[], values: Values, io: PrintIo): Promise<number> {
-  refuseOptions('prune', values, ['all', 'frozen', 'update', 'lock', 'platform', 'offline', 'json', ...FETCH_ONLY_REVOCATION_OPTIONS, ...FETCH_AND_RESOLVE_OPTIONS]);
+  refuseOptions('prune', values, ['all', 'frozen', 'update', 'lock', 'platform', 'offline', 'json', ...FETCH_ONLY_REVOCATION_OPTIONS, ...FETCH_AND_RESOLVE_OPTIONS, ...TRUST_OPTIONS]);
   if (rest.length > 0) throw new CliUsageError(`prune takes no positional arguments (${rest.join(' ')}); a line is --line <line>`);
   const keepText = values.keep ?? '1';
   if (!/^[+-]?[0-9]+$/.test(keepText)) throw new CliUsageError(`--keep takes a number of builds, at least 1, not ${JSON.stringify(keepText)}`);
@@ -495,7 +514,7 @@ function report(err: unknown, io: PrintIo): number {
     io.stderr(`chtypes: ${err.message}\n${USAGE}`);
     return EXIT_USAGE;
   }
-  if (err instanceof PinningRefusedError || err instanceof SpellingRefusedError) {
+  if (err instanceof PinningRefusedError || err instanceof SpellingRefusedError || err instanceof TrustConfigurationError) {
     // The caller's misuse, never an artifact failure: the usage status.
     io.stderr(`${err.message}\n`);
     return EXIT_USAGE;

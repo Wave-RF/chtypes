@@ -148,6 +148,13 @@ export function usageError(message: string | Buffer): UsageError {
   return new UsageError(binding(Status.InvalidArgument, message));
 }
 
+/** A `usageError` for a sentence that already names itself: its message is `message` as it stands, the words every binding gives. */
+export function usageErrorAsWritten(message: string): UsageError {
+  const err = usageError(message);
+  err.message = message;
+  return err;
+}
+
 /** A document or a value that breaks the library's own contract. */
 export function internalError(message: string): InternalError {
   return new InternalError(binding(Status.Internal, message));
