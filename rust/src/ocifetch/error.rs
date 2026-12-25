@@ -62,6 +62,10 @@ pub enum Error {
     /// platform or a digest that is none, a key that cannot be read. It has no
     /// code.
     InvalidInput(String),
+    /// This build cannot verify the signatures its channel requires: a
+    /// configuration error, with no code, like a refused argument. It says
+    /// nothing of any signature, so no call passes over it.
+    CannotVerify(String),
     /// A cache directory or entry this layer could not read or write, or one
     /// strict mode refuses (`CHTYPES_CACHE_UNUSABLE`): never "not installed"
     /// and never the network's `SourceUnreachable`.
@@ -89,7 +93,7 @@ impl Error {
     /// none.
     pub fn code(&self) -> Option<&'static str> {
         Some(match self {
-            Error::InvalidInput(_) => return None,
+            Error::InvalidInput(_) | Error::CannotVerify(_) => return None,
             Error::ArtifactMissing(_) => code::ARTIFACT_MISSING,
             Error::ArtifactUntrusted(_) => code::ARTIFACT_UNTRUSTED,
             Error::ArtifactCorrupt(_) => code::ARTIFACT_CORRUPT,
@@ -111,6 +115,12 @@ impl Error {
     /// (docs/guides/fetch-v1.md §2).
     pub fn is_gone(&self) -> bool {
         matches!(self, Error::SourceRetired(_) | Error::ArtifactRevoked(_))
+    }
+
+    /// Whether this is [`Error::CannotVerify`], which a call that goes on past a
+    /// signature or a candidate it cannot use returns instead.
+    pub fn is_cannot_verify(&self) -> bool {
+        matches!(self, Error::CannotVerify(_))
     }
 
     /// The process exit status `constants::ERROR_EXIT_CODES` assigns this
@@ -138,6 +148,7 @@ impl Error {
             | Error::SourceForbidden(m)
             | Error::SourceIncompatible(m)
             | Error::InvalidInput(m)
+            | Error::CannotVerify(m)
             | Error::SourceRetired(m) => m,
             Error::CacheUnusable(f) => &f.message,
             Error::ArtifactRevoked(r) => r.message(),

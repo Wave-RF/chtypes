@@ -8,88 +8,13 @@
 
 use std::collections::HashMap;
 
-use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 
 use super::constants;
 use super::error::{Error, Result};
 use super::json;
 use super::printed::signed_text;
-
-/// A pinned ed25519 public key this module may trust a signature against.
-#[derive(Clone)]
-pub struct TrustedKey {
-    pub keyid: String,
-    pub key: [u8; 32],
-}
-
-impl TrustedKey {
-    /// A key from its raw 32-byte public key as 64 hex digits; the key id is
-    /// derived (`keyid_algorithm` `sha256-first16hex`: the first 16 hex
-    /// characters of sha256 over the raw key).
-    pub fn from_hex(hex: &str) -> Result<TrustedKey> {
-        let key = hex32(hex.trim())?;
-        let digest = Sha256::digest(key);
-        let keyid = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
-        Ok(TrustedKey { keyid, key })
-    }
-}
-
-/// The trust list for one call (docs/guides/fetch-v1.md §4): `explicit` (the
-/// caller's own list, raw 32-byte keys as hex) if it is non-empty, else
-/// `$CHTYPES_TRUSTED_KEYS` (comma-separated hex) if it is set, else the
-/// contract's key. An explicit list or the environment REPLACES the default;
-/// it never appends to it, and the fixture-only test key is trusted only when
-/// a list names it. Under the dev channel this build speaks
-/// (`super::channel`), the staging key alone, always: neither the list nor the
-/// variable is honored (spec/abi-v2/docs.md, rule r6).
-pub fn trusted_keys(explicit: Option<&[String]>) -> Result<Vec<TrustedKey>> {
-    let mut out = Vec::new();
-    for (keyid, hex) in super::channel::trusted_key_hexes(explicit) {
-        out.push(match keyid {
-            Some(keyid) => TrustedKey {
-                keyid: keyid.to_string(),
-                key: hex32(&hex)?,
-            },
-            None => TrustedKey::from_hex(&hex)?,
-        });
-    }
-    Ok(out)
-}
-
-fn hex32(s: &str) -> Result<[u8; 32]> {
-    if s.len() != 64 {
-        return Err(Error::InvalidInput(format!(
-            "key hex {s:?} is not 32 bytes"
-        )));
-    }
-    let mut out = [0u8; 32];
-    for i in 0..32 {
-        out[i] = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16)
-            .map_err(|e| Error::InvalidInput(format!("key hex {s:?}: {e}")))?;
-    }
-    if small_order_key(&out) {
-        return Err(Error::InvalidInput(format!(
-            "key hex {s:?} is an ed25519 public key of small order: anyone can sign for it"
-        )));
-    }
-    Ok(out)
-}
-
-/// Whether the Ed25519 key that ends a raw public key, a whole Ed25519 key or a
-/// composite one, names a point of small order. Anyone can sign for such a key,
-/// so no trust list may hold one.
-pub fn small_order_key(public_key: &[u8]) -> bool {
-    let at = public_key
-        .len()
-        .saturating_sub(constants::ED25519_PUBLIC_KEY_BYTES);
-    let hex: String = public_key[at..]
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    constants::ED25519_REFUSED_PUBLIC_KEYS_HEX.contains(&hex.as_str())
-}
+use super::trust::TrustedKey;
 
 /// A Sigstore bundle v0.3, reduced to the key-based shape layout-v2 §4.2
 /// produces: `{"verificationMaterial":{"publicKey":{"hint":...}},
@@ -111,7 +36,7 @@ struct DsseEnvelope {
 
 #[derive(Deserialize)]
 struct DsseSignature {
-    /// Base64-encoded raw ed25519 signature.
+    /// Base64-encoded raw signature.
     sig: String,
 }
 
@@ -169,9 +94,27 @@ pub struct BadStatement {
     pub repeats_key: bool,
 }
 
-impl From<BadStatement> for Error {
-    fn from(bad: BadStatement) -> Error {
-        Error::ArtifactCorrupt(bad.detail)
+/// Why [`check_bundle`] has no answer.
+#[derive(Debug)]
+pub enum CheckError {
+    Statement(BadStatement),
+    /// This build cannot tell whether the signature verifies: the error of the
+    /// call, never a bundle to pass over.
+    CannotVerify(Error),
+}
+
+impl From<BadStatement> for CheckError {
+    fn from(bad: BadStatement) -> CheckError {
+        CheckError::Statement(bad)
+    }
+}
+
+impl From<CheckError> for Error {
+    fn from(e: CheckError) -> Error {
+        match e {
+            CheckError::Statement(bad) => Error::ArtifactCorrupt(bad.detail),
+            CheckError::CannotVerify(e) => e,
+        }
     }
 }
 
@@ -217,9 +160,14 @@ fn read_envelope(bundle_bytes: &[u8]) -> std::result::Result<(DsseEnvelope, Vec<
 /// [`BundleCheck::Unreadable`], and a bundle no signature of which verifies
 /// under a trusted key is [`BundleCheck::NotVerified`]: neither is an error,
 /// and a caller trying several referrers moves on to the next
-/// (docs/guides/fetch-v1.md §4). The one `Err`, `ArtifactCorrupt` as an
-/// [`Error`], is for a bundle whose signature verified under a trusted key over a payload that is
-/// not a statement of `expected_statement_type`.
+/// (docs/guides/fetch-v1.md §4). An `Err` is a bundle whose signature verified
+/// under a trusted key over a payload that is not a statement of
+/// `expected_statement_type` (`ArtifactCorrupt` as an [`Error`]), or a signature
+/// this build cannot check.
+///
+/// A signature counts only under the algorithm of the key it is tried with
+/// ([`TrustedKey::verifies`]), and every key of a call's list is of its channel's
+/// one algorithm.
 ///
 /// `bundle_bytes` is the raw layer blob (already size/digest verified by the
 /// caller, the same byte-order rule as the artifact layer itself).
@@ -227,7 +175,7 @@ pub fn check_bundle(
     bundle_bytes: &[u8],
     trust: &[TrustedKey],
     expected_statement_type: &str,
-) -> std::result::Result<BundleCheck, BadStatement> {
+) -> std::result::Result<BundleCheck, CheckError> {
     let bad = |detail: String| BadStatement {
         detail,
         repeats_key: false,
@@ -240,18 +188,12 @@ pub fn check_bundle(
 
     let mut signed_by: Option<String> = None;
     'keys: for tk in trust {
-        let Ok(vk) = VerifyingKey::from_bytes(&tk.key) else {
-            continue;
-        };
         for sig in &env.signatures {
-            let Ok(raw_sig) = b64_decode(&sig.sig) else {
+            let Ok(signature) = b64_decode(&sig.sig) else {
                 continue;
             };
-            let Ok(raw_sig): std::result::Result<[u8; 64], _> = raw_sig.try_into() else {
-                continue;
-            };
-            let signature = Signature::from_bytes(&raw_sig);
-            if vk.verify(&pae_bytes, &signature).is_ok() {
+            let verifies = tk.verifies(&pae_bytes, &signature);
+            if verifies.map_err(CheckError::CannotVerify)? {
                 signed_by = Some(tk.keyid.clone());
                 break 'keys;
             }
@@ -269,17 +211,18 @@ pub fn check_bundle(
         return Err(bad(format!(
             "statement _type is {}, want {expected_statement_type:?}",
             signed_text("_type", &statement.statement_type)
-        )));
+        ))
+        .into());
     }
     // Whether `predicate_type` is the one the caller actually wanted (an
     // artifact vs. a goldens vs. a fixtures statement) is the caller's
     // check, not this function's: `fetch_signed` and the platform-manifest
     // path each know which predicate type they asked for.
     let Some(subject) = statement.subject.first() else {
-        return Err(bad("statement has no subject".to_string()));
+        return Err(bad("statement has no subject".to_string()).into());
     };
     let Some(subject_sha256) = subject.digest.get("sha256") else {
-        return Err(bad("statement subject has no sha256 digest".to_string()));
+        return Err(bad("statement subject has no sha256 digest".to_string()).into());
     };
 
     Ok(BundleCheck::Verified(VerifiedStatement {
@@ -351,9 +294,15 @@ mod tests {
     }
 
     fn trust(signer: &SigningKey) -> Vec<TrustedKey> {
+        let hex: String = signer
+            .verifying_key()
+            .to_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
         vec![TrustedKey {
             keyid: "the-key".to_string(),
-            key: signer.verifying_key().to_bytes(),
+            ..TrustedKey::from_hex(&hex).unwrap()
         }]
     }
 
@@ -452,7 +401,7 @@ mod tests {
                 Ok(BundleCheck::Unreadable(reason)) => assert!(!reason.is_empty(), "{what}"),
                 Ok(BundleCheck::Verified(_)) => panic!("{what}: verified"),
                 Ok(BundleCheck::NotVerified) => panic!("{what}: read as a bundle"),
-                Err(e) => panic!("{what}: {}", e.detail),
+                Err(e) => panic!("{what}: {e:?}"),
             }
             match verify_bundle(&doc, &trust(&signer), constants::STATEMENT_TYPE) {
                 Err(Error::ArtifactUntrusted(_)) => {}

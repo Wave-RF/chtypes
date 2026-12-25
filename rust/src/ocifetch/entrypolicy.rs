@@ -12,10 +12,10 @@
 //! answer differently from the others.
 
 use super::constants;
-use super::dsse::TrustedKey;
 use super::ensure::Resolved;
 use super::error::{Error, Result};
 use super::layout::VerifiedRecord;
+use super::trust::TrustedKey;
 
 /// One call's trust list and its allow-unsigned setting.
 #[derive(Clone, Copy)]
