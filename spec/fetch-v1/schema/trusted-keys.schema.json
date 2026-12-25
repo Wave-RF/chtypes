@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://chtypes.wave-rf.dev/spec/fetch-v1/schema/trusted-keys.schema.json",
+  "title": "chtypes trusted-keys file (schema 1)",
+  "description": "The file `--trusted-keys <file>` names (docs/guides/fetch-v1.md §4): the public keys one command trusts instead of the channel's default trust list. A reader reads it strictly: it is one JSON document in UTF-8 of at most trusted_keys_file.max_bytes bytes (constants.json), and a member named twice is refused. `schema` is the integer written 1: JSON Schema alone would take 1.0 and 1e0 too, and a reader refuses them. Beyond this schema a reader refuses an entry whose algorithm is not its channel's, whose key is not as long as its algorithm's, whose key is an Ed25519 key of small order or holds one, and whose keyid is not the first 16 hex characters of sha256 over the raw key.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "keys"],
+  "properties": {
+    "schema": {"const": 1},
+    "keys": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["keyid", "algorithm", "public_key_hex"],
+        "properties": {
+          "keyid": {"type": "string", "pattern": "^[0-9a-f]{16}$"},
+          "algorithm": {"type": "string", "enum": ["Ed25519", "MLDSA65-Ed25519-SHA512"]},
+          "public_key_hex": {"type": "string", "pattern": "^([0-9a-f]{2})+$"}
+        }
+      }
+    }
+  }
+}

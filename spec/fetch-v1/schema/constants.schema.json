@@ -8,8 +8,8 @@
   "required": [
     "schema", "abi_generation", "registry", "env", "spelling", "platforms",
     "media_types", "dsse", "statement_type", "predicate_types", "signature_algorithms", "trust",
-    "test_keys", "retry", "timeouts", "limits", "cache", "prod_v2", "lock", "autofetch", "texts",
-    "errors"
+    "test_keys", "retry", "timeouts", "limits", "cache", "dev_v2", "prod_v2", "trusted_keys_file", "lock",
+    "autofetch", "texts", "errors"
   ],
   "properties": {
     "schema": {"const": 1},
@@ -185,8 +185,9 @@
     "trust": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["release_keys", "keyid_algorithm"],
+      "required": ["signature_algorithm", "release_keys", "keyid_algorithm"],
       "properties": {
+        "signature_algorithm": {"description": "The one algorithm the v1 contract verifies.", "type": "string", "const": "Ed25519"},
         "release_keys": {
           "type": "array",
           "items": {
@@ -205,14 +206,29 @@
     "test_keys": {
       "type": "array",
       "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["keyid", "ed25519_hex", "trusted_by_default"],
-        "properties": {
-          "keyid": {"type": "string", "pattern": "^[0-9a-f]{16}$"},
-          "ed25519_hex": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
-          "trusted_by_default": {"type": "boolean", "const": false}
-        }
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["keyid", "ed25519_hex", "trusted_by_default"],
+            "properties": {
+              "keyid": {"type": "string", "pattern": "^[0-9a-f]{16}$"},
+              "ed25519_hex": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+              "trusted_by_default": {"type": "boolean", "const": false}
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["keyid", "algorithm", "public_key_hex", "trusted_by_default"],
+            "properties": {
+              "keyid": {"type": "string", "pattern": "^[0-9a-f]{16}$"},
+              "algorithm": {"type": "string", "const": "MLDSA65-Ed25519-SHA512"},
+              "public_key_hex": {"type": "string", "pattern": "^[0-9a-f]{3968}$"},
+              "trusted_by_default": {"type": "boolean", "const": false}
+            }
+          }
+        ]
       }
     },
     "retry": {
@@ -353,17 +369,44 @@
         "annotation_prefix": {"type": "string"}
       }
     },
+    "dev_v2": {
+      "description": "The development channel's trust: one signature algorithm, and the keys of that algorithm it trusts.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["signature_algorithm", "keys"],
+      "properties": {
+        "signature_algorithm": {"$ref": "#/$defs/algorithm"},
+        "keys": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/trust_entry"}}
+      }
+    },
     "prod_v2": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["name", "abi_generation", "record_schema", "cache_leaf", "default_bases", "system_dirs"],
+      "required": ["name", "abi_generation", "record_schema", "cache_leaf", "default_bases", "system_dirs",
+                   "signature_algorithm", "keys"],
       "properties": {
         "name": {"type": "string"},
         "abi_generation": {"type": "integer", "const": 2},
         "record_schema": {"type": "integer", "const": 2},
         "cache_leaf": {"type": "string"},
         "default_bases": {"type": "array", "minItems": 1, "items": {"type": "string"}},
-        "system_dirs": {"type": "array", "items": {"type": "string", "pattern": "^/"}}
+        "system_dirs": {"type": "array", "items": {"type": "string", "pattern": "^/"}},
+        "signature_algorithm": {"$ref": "#/$defs/algorithm"},
+        "keys": {
+          "description": "The default trust list. While it is empty, a call that gives no list of its own is refused (texts.trust_no_default).",
+          "type": "array",
+          "items": {"$ref": "#/$defs/trust_entry"}
+        }
+      }
+    },
+    "trusted_keys_file": {
+      "description": "The file the command line's --trusted-keys names (trusted-keys.schema.json): its schema number and the most bytes it may have.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema", "max_bytes"],
+      "properties": {
+        "schema": {"type": "integer", "const": 1},
+        "max_bytes": {"type": "integer", "minimum": 1}
       }
     },
     "lock": {
@@ -389,7 +432,11 @@
       "additionalProperties": false,
       "required": [
         "warning_unsigned", "warning_variable_not_read", "hint_allow_unsigned", "pinned_bundle_not_verified",
-        "entry_no_signer", "entry_unknown_signer", "entry_both_signers", "entry_not_used"
+        "entry_no_signer", "entry_unknown_signer", "entry_both_signers", "entry_not_used",
+        "trust_list_option", "trust_list_file", "trust_unknown_algorithm", "trust_wrong_algorithm",
+        "trust_not_hex", "trust_wrong_length", "trust_small_order", "trust_wrong_keyid",
+        "trust_file_unreadable", "trust_file_too_large", "trust_file_malformed", "trust_file_wrong_shape",
+        "trust_file_no_keys", "trust_no_default", "algorithm_unavailable", "warning_trust_replaced"
       ],
       "properties": {
         "warning_unsigned": {
@@ -423,6 +470,70 @@
         "entry_not_used": {
           "description": "The refusal of a request that only such entries could have answered. {entry} is one of the three texts above.",
           "type": "string", "minLength": 1
+        },
+        "trust_list_option": {
+          "description": "Where an entry came from: the call's option. One of the values of {where} and {source}.",
+          "type": "string", "minLength": 1
+        },
+        "trust_list_file": {
+          "description": "Where an entry came from: the command line's file. One of the values of {where} and {source}. The file's path is never printed.",
+          "type": "string", "pattern": "--trusted-keys"
+        },
+        "trust_unknown_algorithm": {
+          "description": "The refusal of an entry whose tag is no algorithm of signature_algorithms. {n} counts the list's entries from 1. No trust-list text prints anything of the entry itself.",
+          "type": "string", "pattern": "^chtypes: "
+        },
+        "trust_wrong_algorithm": {
+          "description": "The refusal of an entry of another algorithm than the channel's. {got} and {want} are names of signature_algorithms.",
+          "type": "string", "pattern": "^chtypes: "
+        },
+        "trust_not_hex": {
+          "description": "The refusal of an entry whose key is not an even number of hex digits and nothing else.",
+          "type": "string", "pattern": "^chtypes: "
+        },
+        "trust_wrong_length": {
+          "description": "The refusal of a key of another length than its algorithm's. {got} and {want} are numbers of bytes.",
+          "type": "string", "pattern": "^chtypes: "
+        },
+        "trust_small_order": {
+          "description": "The refusal of a key whose Ed25519 key, whole or half, is in refused_public_keys_hex.",
+          "type": "string", "pattern": "^chtypes: "
+        },
+        "trust_wrong_keyid": {
+          "description": "The refusal of a file's entry whose keyid is not derived from its key.",
+          "type": "string", "pattern": "^chtypes: "
+        },
+        "trust_file_unreadable": {
+          "description": "The refusal of a trusted-keys file that is not there, is no regular file or cannot be read.",
+          "type": "string", "pattern": "^chtypes: "
+        },
+        "trust_file_too_large": {
+          "description": "The refusal of a file longer than trusted_keys_file.max_bytes, which {limit} is.",
+          "type": "string", "pattern": "^chtypes: "
+        },
+        "trust_file_malformed": {
+          "description": "The refusal of a file the strict JSON reader refuses.",
+          "type": "string", "pattern": "^chtypes: "
+        },
+        "trust_file_wrong_shape": {
+          "description": "The refusal of a document that trusted-keys.schema.json refuses, but for an empty keys list and an entry the other texts name.",
+          "type": "string", "pattern": "^chtypes: "
+        },
+        "trust_file_no_keys": {
+          "description": "The refusal of a file whose keys list is empty.",
+          "type": "string", "pattern": "^chtypes: "
+        },
+        "trust_no_default": {
+          "description": "The refusal, before any request, of a call whose channel has no default key, with no list given and unsigned artifacts not allowed by the call's own option.",
+          "type": "string", "pattern": "--trusted-keys"
+        },
+        "algorithm_unavailable": {
+          "description": "The refusal, before any request, of a call on an installation that cannot verify the channel's algorithm. It is never the answer for a signature that does not verify. {missing} and {fix} are the binding's own.",
+          "type": "string", "pattern": "^chtypes: "
+        },
+        "warning_trust_replaced": {
+          "description": "The warning, once per call, of a call that trusts another list than the channel's default. {keyids} are the list's key ids in its order, separated by a comma and a space.",
+          "type": "string", "pattern": "^chtypes: WARNING: "
         }
       }
     },
@@ -450,6 +561,24 @@
         "CHTYPES_CACHE_UNUSABLE": {"type": "integer", "minimum": 1, "maximum": 255},
         "CHTYPES_SOURCE_RETIRED": {"type": "integer", "minimum": 1, "maximum": 255},
         "CHTYPES_ARTIFACT_REVOKED": {"type": "integer", "minimum": 1, "maximum": 255}
+      }
+    }
+  },
+  "$defs": {
+    "algorithm": {
+      "description": "A name of signature_algorithms.",
+      "type": "string",
+      "enum": ["Ed25519", "MLDSA65-Ed25519-SHA512"]
+    },
+    "trust_entry": {
+      "description": "One trusted public key. gen-constants.py also holds the algorithm to the channel's, the length to the algorithm's and the keyid to the key.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["keyid", "algorithm", "public_key_hex"],
+      "properties": {
+        "keyid": {"type": "string", "pattern": "^[0-9a-f]{16}$"},
+        "algorithm": {"$ref": "#/$defs/algorithm"},
+        "public_key_hex": {"type": "string", "pattern": "^([0-9a-f]{64}|[0-9a-f]{3968})$"}
       }
     }
   }

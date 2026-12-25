@@ -91,6 +91,7 @@
     }
   },
   "trust": {
+    "signature_algorithm": "Ed25519",
     "release_keys": [
       {
         "keyid": "deb275922dbff76e",
@@ -153,13 +154,29 @@
     "revocation_record": "revocation.json",
     "annotation_prefix": "dev.wavehouse.chtypes."
   },
+  "dev_v2": {
+    "signature_algorithm": "Ed25519",
+    "keys": [
+      {
+        "keyid": "824345f9bcf8e5bf",
+        "algorithm": "Ed25519",
+        "public_key_hex": "5cd30c53c65a1ebc2d85836a41deb06661bb0ae7b658adb9eb116ec2db8e9b1c"
+      }
+    ]
+  },
   "prod_v2": {
     "name": "v2",
     "abi_generation": 2,
     "record_schema": 2,
     "cache_leaf": "v2",
     "default_bases": ["https://registry.wavehouse.dev/chtypes/v2"],
-    "system_dirs": ["/usr/local/share/chtypes/v2", "/opt/chtypes/v2"]
+    "system_dirs": ["/usr/local/share/chtypes/v2", "/opt/chtypes/v2"],
+    "signature_algorithm": "Ed25519",
+    "keys": []
+  },
+  "trusted_keys_file": {
+    "schema": 1,
+    "max_bytes": 65536
   },
   "lock": {
     "schema": 3,
@@ -176,7 +193,23 @@
     "entry_no_signer": "an entry installed without a signature was not used",
     "entry_unknown_signer": "an entry whose signer this call does not trust was not used",
     "entry_both_signers": "an entry installed without a signature and an entry whose signer this call does not trust were not used",
-    "entry_not_used": "{entry}, and no other installed artifact satisfies {request} for {platform}"
+    "entry_not_used": "{entry}, and no other installed artifact satisfies {request} for {platform}",
+    "trust_list_option": "the trusted-keys option",
+    "trust_list_file": "the --trusted-keys file",
+    "trust_unknown_algorithm": "chtypes: {where}: entry {n} names an algorithm that is not one of Ed25519, MLDSA65-Ed25519-SHA512",
+    "trust_wrong_algorithm": "chtypes: {where}: entry {n} is of algorithm {got}; this channel requires {want}",
+    "trust_not_hex": "chtypes: {where}: entry {n} is not hex",
+    "trust_wrong_length": "chtypes: {where}: entry {n} is {got} bytes; an {algorithm} public key is {want}",
+    "trust_small_order": "chtypes: {where}: entry {n} holds an Ed25519 public key of small order: anyone can sign for it",
+    "trust_wrong_keyid": "chtypes: {where}: entry {n} has a keyid that is not the id of its key",
+    "trust_file_unreadable": "chtypes: {where}: it cannot be read",
+    "trust_file_too_large": "chtypes: {where}: it is over {limit} bytes",
+    "trust_file_malformed": "chtypes: {where}: it is not one JSON document in UTF-8 that names each member once",
+    "trust_file_wrong_shape": "chtypes: {where}: it does not hold exactly schema (the integer, written 1) and keys, a list whose entries hold exactly keyid, algorithm and public_key_hex, in lowercase hex",
+    "trust_file_no_keys": "chtypes: {where}: it lists no key",
+    "trust_no_default": "chtypes: this build carries no production key yet; use a development release of chtypes, or pass your own trusted keys (--trusted-keys or the trusted-keys option) where the call takes them",
+    "algorithm_unavailable": "chtypes: cannot verify {algorithm} signatures, which this channel requires: {missing}; {fix}",
+    "warning_trust_replaced": "chtypes: WARNING: trusting {n} key(s) from {source} instead of the default trust list: {keyids}"
   },
   "errors": {
     "CHTYPES_ARTIFACT_MISSING": 1,
