@@ -1039,10 +1039,13 @@ def render_calls(model) -> str:
         " * and freed) and every new handle wrapped. No raw buffer or error handle ever escapes.",
         " * The accessors and frees of those two kinds, and the handshake, tombstone and tooling",
         " * exports, get no method: the generic engine and the loader own them.",
+        " *",
+        " * Every handle a call is given goes through `givenPointer`, which refuses one that has no",
+        " * pointer. Only `null` is an absent handle: NULL has a meaning of its own there.",
         " */",
         "",
         "import { SYMBOL } from './decls.gen.js';",
-        "import { type Abi1Handle, wrapHandle } from './handles.js';",
+        "import { type Abi1Handle, givenPointer, wrapHandle } from './handles.js';",
         "import { asBuffer, checkStatus, type HandleRef, NULL_EXTERNAL, type RawApi, rawCall } from './raw.js';",
         "",
     ]
@@ -1069,10 +1072,10 @@ def render_calls(model) -> str:
                 t = _handle_type_name(model, p.type)
                 if p.nullable:
                     sig.append(f"{n}: {t} | null")
-                    args.append(f"{n} === null ? NULL_EXTERNAL : {n}.ptr")
+                    args.append(f"{n} === null ? NULL_EXTERNAL : givenPointer({n})")
                 else:
                     sig.append(f"{n}: {t}")
-                    args.append(f"{n}.ptr")
+                    args.append(f"givenPointer({n})")
             else:
                 raise ValueError(f"emit/ts.py: unexpected input param kind {p.kind!r} on {fn.name}")
 

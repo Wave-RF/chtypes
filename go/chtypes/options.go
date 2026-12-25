@@ -4,6 +4,8 @@ import (
 	"encoding/base64"
 	"strconv"
 	"unicode/utf8"
+
+	"github.com/wave-rf/chtypes/go/v2/internal/abi2"
 )
 
 // options.go — the call options (bindings-v1.md section 2, "The call options").
@@ -17,11 +19,11 @@ type callConfig struct {
 	timezone    *string
 	columns     []string
 	haveColumns bool
-	filter      *Filter
+	filter      object[*abi2.Filter] // nil: the option was left out (give)
 	export      Format
 	docFlags    DocFlags
 	params      map[string]string
-	server      *Server
+	server      object[*abi2.Server] // nil: the option was left out (give)
 	// The three options documents (rule r1), built member by member.
 	schemaOpts, insertOpts, filterOpts optionDoc
 }
@@ -134,8 +136,8 @@ func (o columnsOpt) applyEval(c *callConfig)   { o.apply(c) }
 
 type rowFilterOpt struct{ f *Filter }
 
-func (o rowFilterOpt) applyRows(c *callConfig)   { c.filter = o.f }
-func (o rowFilterOpt) applyInsert(c *callConfig) { c.filter = o.f }
+func (o rowFilterOpt) applyRows(c *callConfig)   { c.filter = give(o.f) }
+func (o rowFilterOpt) applyInsert(c *callConfig) { c.filter = give(o.f) }
 
 type exportOpt Format
 
@@ -151,7 +153,7 @@ func (o paramsOpt) applyFilter(c *callConfig) { c.params = o }
 
 type serverOpt struct{ s *Server }
 
-func (o serverOpt) applyCompile(c *callConfig) { c.server = o.s }
+func (o serverOpt) applyCompile(c *callConfig) { c.server = give(o.s) }
 
 // WithSettings sets the call's settings: a map of strings to strings,
 // serialized as a JSON object and passed verbatim. No value is ever rewritten:
@@ -181,6 +183,10 @@ func WithColumns(names []string) ColumnsOption {
 // computes it (only the t rows are output), and without it every accepted row is
 // output.
 // The filter must have been compiled on the schema the call is made on.
+//
+// A filter that can't be used (nil, closed, or not made by CompileFilter) is a
+// *UsageError, raised before any call; leave the option out for no filter. Nil
+// is an error because a CompileFilter that failed returns a nil filter.
 func WithRowFilter(f *Filter) RowFilterOption {
 	return rowFilterOpt{f}
 }
@@ -206,10 +212,11 @@ func WithFilterParams(params map[string]string) FilterOption {
 // (chs_schema_create's server): the schema's home zone is the server's
 // timezone, the server's settings layer under the schema's own, and a
 // Replicated engine's ZooKeeper path and replica name expand the server's
-// macros. A closed server is a *UsageError, raised before any call; a server
-// from another Library is that library's own refusal, also a *UsageError.
-// OnServer(nil) is no server, the same as leaving the option out: the
-// schema is on the image's own server.
+// macros. A server that can't be used (nil, closed, or not made by NewServer)
+// is a *UsageError, raised before any call; a server from another Library is
+// that library's own refusal, also a *UsageError. Leave the option out for no
+// server: the schema is then on the image's own server. Nil is an error
+// because a NewServer that failed returns a nil server.
 //
 //	srv, err := lib.NewServer(chtypes.ServerProfile{Timezone: "Asia/Tokyo"})
 //	schema, err := lib.CompileTable(stmt, chtypes.OnServer(srv), chtypes.WithSettings(settings))

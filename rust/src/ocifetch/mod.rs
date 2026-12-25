@@ -40,6 +40,10 @@ pub mod constants;
 pub mod abi_fingerprint;
 // The fetch contract this build speaks: the ABI v2 dev channel (channel.rs).
 pub mod channel;
+// The `WWW-Authenticate` of a 401.
+pub mod challenge;
+// What may become part of a request or of a path.
+pub mod checked;
 // The composite post-quantum signature check; no channel uses it yet.
 pub mod composite;
 pub mod dsse;
@@ -53,9 +57,12 @@ pub mod goldens;
 // every build it opens or fetches, and the exclusive one a prune takes.
 pub mod hold;
 pub mod http;
+// The one JSON reader for a server's documents: a repeated key is refused.
+pub mod json;
 pub mod layout;
 pub mod lock;
 pub mod oci;
+// What a message may hold of what a server sent, and how a line is printed.
 pub mod printed;
 // `chtypes prune` (public issue #494).
 pub mod prune;
@@ -68,6 +75,7 @@ pub mod retired;
 pub mod revocation;
 pub mod tags;
 pub mod unpack;
+// Where a request may go: redirects, realms and bases.
 pub mod url;
 
 // Deliberately no top-level `pub use` of the seam here: nothing in this

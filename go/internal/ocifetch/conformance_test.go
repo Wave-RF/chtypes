@@ -22,8 +22,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
@@ -49,7 +51,9 @@ type confCase struct {
 	Setup      confSetup         `json:"setup"`
 	Request    confRequest       `json:"request"`
 	Env        map[string]string `json:"env"`
-	Expect     confExpect        `json:"expect"`
+	Expect     confExpect        `json:"expect"` // once decoded, what is expected in Go
+	// ExpectIn holds the exceptions that were decided (conformance_proxy_test.go).
+	ExpectIn map[string]confException `json:"expect_in"`
 }
 
 type confSetup struct {
@@ -86,6 +90,15 @@ type confRequest struct {
 	AllowRevoked           bool `json:"allow_revoked"`
 	RequireRevocationCheck bool `json:"require_revocation_check"`
 	Opens                  *int `json:"opens"`
+	// Calls, when set, makes an ensure case's call that many times in one
+	// process: the last is judged, and every call's warnings are counted.
+	Calls *int `json:"calls"`
+	// Steps, when set, gives each open its own request and expected outcome, and
+	// RevocationCheckS the revocation check's deadline (conformance_steps_test.go).
+	Steps            []confStep `json:"steps"`
+	RevocationCheckS *float64   `json:"revocation_check_s"`
+	// RevocationRetryS how long a check that ran into its deadline is remembered.
+	RevocationRetryS *float64 `json:"revocation_retry_s"`
 }
 
 type confStored struct {
@@ -143,6 +156,17 @@ type confExpect struct {
 	// entries that must hold a stored revocation afterwards.
 	WarningsMax       *int         `json:"warnings_max"`
 	StoredRevocations []confStored `json:"stored_revocations"`
+	// ContentExcludes is what a server sent and nothing may repeat: not the
+	// error's text, not a warning, not a dump of the error object.
+	ContentExcludes []string `json:"content_excludes"`
+	// Notices is every line written to standard error during the case's calls,
+	// whole and in order; absent, they write nothing.
+	Notices []string `json:"notices"`
+	// Untouched asks that the call leave every directory it was given as it
+	// found it: the same names, contents and modes, the lock file's included.
+	Untouched bool `json:"untouched"`
+	// Proxy is what came to the case's stand-in proxy (checkProxy).
+	Proxy string `json:"proxy"`
 }
 
 // confSigner is a member that names a signer: a key id, or null for none. It
@@ -177,10 +201,21 @@ type confRequestsExpect struct {
 	// in the registry's own request log. A nil list is a corpus that does not
 	// say, and is refused (an empty list says there is none).
 	RedirectsFollowed []confRedirect `json:"redirects_followed"`
+	// Authorization names requests the case must make and the header each must
+	// carry, in the server's log.
+	Authorization []confAuthorization `json:"authorization"`
 }
 
-// confRedirect is one place a redirect leads: the origin ("primary" or
-// "second") and the path as the registry logs it.
+// confAuthorization is one place a case's requests go and the whole
+// Authorization header every one of them carries: null is none.
+type confAuthorization struct {
+	Origin string  `json:"origin"`
+	Path   string  `json:"path"`
+	Value  *string `json:"value"`
+}
+
+// confRedirect is one place a redirect leads: the origin ("primary", "second"
+// or "secure") and the path as the registry logs it.
 type confRedirect struct {
 	Origin string `json:"origin"`
 	Path   string `json:"path"`
@@ -201,7 +236,7 @@ type casesFile struct {
 // decodeCorpus decodes cases.json into v with this runner's own decoder: a
 // repeated key is refused (as everywhere in this package), and so is a key the
 // structs above do not declare, at any depth. Only each case's env is a free
-// map. The runner never takes a key it does not implement on trust.
+// map. An expect_in that is not one of the decided exceptions is refused too. The runner never takes a key it does not implement on trust.
 func decodeCorpus(raw []byte, v any) error {
 	if err := checkNoDuplicateKeys(raw); err != nil {
 		return err
@@ -213,6 +248,9 @@ func decodeCorpus(raw []byte, v any) error {
 	}
 	if _, err := dec.Token(); err != io.EOF {
 		return fmt.Errorf("trailing data after the corpus")
+	}
+	if cf, ok := v.(*casesFile); ok {
+		return applyExceptions(cf.Cases, "go")
 	}
 	return nil
 }
@@ -284,8 +322,11 @@ type confT interface {
 // makes. confSystemDirProbe, when set, runs after the system directories are
 // read-only and before the call, and an error from it is the call's.
 var (
+	confEnsure         = Ensure
 	confCheckInstalled = CheckInstalled
 	confSystemDirProbe func(systemDirs []string) error
+	confBeforeCall     func()                // when set, runs just before a pair's call
+	confInCache        func(cacheDir string) // the same, and is told the call's cache directory
 )
 
 // confCaseFunc runs one (case, transport) pair and returns its row.
@@ -311,6 +352,9 @@ const (
 	envRegistryBaseV2 = "CHTYPES_V2_REGISTRY_BASE"
 )
 
+// httpsPairsRun is whether this platform's verifier reads SSL_CERT_FILE.
+const httpsPairsRun = runtime.GOOS == "linux"
+
 func runConformance(t confT, run confRun) {
 	fixturesDir := os.Getenv(run.envFixtures)
 	if fixturesDir == "" {
@@ -325,6 +369,11 @@ func runConformance(t confT, run confRun) {
 	if in.registryBase == "" {
 		// registry-transport results come from a run that names a registry
 		in.notRun["registry"] = run.envRegistry + " is not set"
+	}
+	if !httpsPairsRun {
+		// The https origin's CA is trusted through SSL_CERT_FILE, which the
+		// system verifier of another platform does not read.
+		in.notRun["https"] = "only Linux reads the test CA from SSL_CERT_FILE"
 	}
 	runCorpus(t, run, in)
 }
@@ -383,13 +432,28 @@ func runCorpus(t confT, run confRun, in confInputs) {
 		t.Logf("%s conformance selection: %s not run (%s): %d pair(s): %s", run.channel, transport, in.notRun[transport], len(leftOut), strings.Join(leftOut, ", "))
 	}
 
-	// The fixture server is needed exactly when an http pair is expected. One
+	// The fixture server is needed exactly when an http or https pair is expected. One
 	// that is not found, or does not start, fails the run there.
 	var port, port2 int
-	if perTransport["http"] > 0 {
+	if perTransport["http"]+perTransport["https"] > 0 {
 		var stop func()
 		port, port2, stop = startFixtureServer(t, fixturesDir)
 		defer stop()
+	}
+	if perTransport["https"] > 0 {
+		// The CA is trusted for the whole process and the whole run: the
+		// system roots are read once, at the first certificate checked.
+		_, ca, err := secureOrigin(port)
+		if err != nil {
+			t.Fatalf("the https origin: %v", err)
+		}
+		caFile := filepath.Join(t.TempDir(), "ca.pem")
+		if err := os.WriteFile(caFile, []byte(ca), 0o600); err != nil {
+			t.Fatalf("the https origin: %v", err)
+		}
+		if err := os.Setenv("SSL_CERT_FILE", caFile); err != nil {
+			t.Fatalf("the https origin: %v", err)
+		}
 	}
 
 	report := confReport{Schema: 1, Binding: "go", Toolchain: goToolchainID(), CasesSHA256: casesSHA256}
@@ -403,7 +467,12 @@ func runCorpus(t confT, run confRun, in confInputs) {
 			if _, leftOut := in.notRun[transport]; leftOut {
 				continue // named in the selection above, and not an expected pair
 			}
-			result := runCaseRecovered(runCase, t, fixturesDir, run.subroot, port, port2, in.registryBase, c, transport)
+			var result reportResult
+			if in.runCase == nil && port != 0 && (namesProxy(c) || namesNoHost(c)) {
+				result = runInOwnProcess(t, fixturesDir, run.subroot, port, port2, c, transport)
+			} else {
+				result = runCaseRecovered(runCase, t, fixturesDir, run.subroot, port, port2, in.registryBase, c, transport)
+			}
 			if in.keepRow == nil || in.keepRow(result) {
 				report.Results = append(report.Results, result)
 			}
@@ -560,8 +629,26 @@ func runCaseRecovered(runCase confCaseFunc, t confT, fixturesDir, subroot string
 			row = reportResult{ID: c.ID, Transport: transport, Verdict: "fail", Detail: fmt.Sprintf("the runner panicked: %v\n%s", r, panicSite(debug.Stack()))}
 		}
 	}()
-	defer applyCaseEnv(c.Env)()
+	defer applyCaseEnv(expandEnv(c.ID, c.Env, port, port2))()
 	return runCase(t, fixturesDir, subroot, port, port2, registryBase, c, transport)
+}
+
+// expandEnv is a case's env with "{second-origin}" as in a script: the fixture
+// server's second origin, for a case whose proxy is one that logs what it is
+// asked. "{proxy}" is the host and port of the case's stand-in proxy, opened here.
+func expandEnv(caseID string, env map[string]string, port, port2 int) map[string]string {
+	out := make(map[string]string, len(env))
+	for name, value := range env {
+		if strings.Contains(value, "{proxy}") {
+			at, err := openProxy(port, caseID)
+			if err != nil {
+				panic(fmt.Sprintf("opening the stand-in proxy: %v", err))
+			}
+			value = strings.ReplaceAll(value, "{proxy}", at)
+		}
+		out[name] = strings.ReplaceAll(value, "{second-origin}", fmt.Sprintf("http://127.0.0.1:%d", port2))
+	}
+	return out
 }
 
 // caseEnvPrefix is the namespace of every variable the fetch layer and its
@@ -569,9 +656,9 @@ func runCaseRecovered(runCase confCaseFunc, t confT, fixturesDir, subroot string
 const caseEnvPrefix = "CHTYPES_"
 
 // applyCaseEnv gives one pair the environment its case names, and nothing else
-// of that namespace: every CHTYPES_ variable the process holds is unset, so a
-// run does not depend on the shell it was started from, and then the case's env
-// map is set. The returned function puts the process environment back exactly
+// of that namespace: every CHTYPES_ variable the process holds is unset, and
+// every one that names a proxy, so a run does not depend on the shell it was
+// started from, and then the case's env map is set. The returned function puts the process environment back exactly
 // as it was. The runner translates no variable into an option: the fetch layer
 // reads them.
 //
@@ -585,7 +672,7 @@ func applyCaseEnv(env map[string]string) (restore func()) {
 	}
 	before := map[string]was{}
 	for _, kv := range os.Environ() {
-		if name, value, _ := strings.Cut(kv, "="); strings.HasPrefix(name, caseEnvPrefix) {
+		if name, value, _ := strings.Cut(kv, "="); strings.HasPrefix(name, caseEnvPrefix) || proxyVariable(name) {
 			before[name] = was{value, true}
 		}
 	}
@@ -655,12 +742,18 @@ func goToolchainID() string {
 
 var goMinorRE = regexp.MustCompile(`^(go\d+\.\d+)(?:\.\d+|rc\d+|beta\d+)?`)
 
+// fixtureTLSDir is where the fixture servers keep their https origin's CA
+// (server.py --tls-dir); TestMain makes it and removes it.
+var fixtureTLSDir string
+
 // startFixtureServer starts the fixtures lane's scripted server (under
 // scripts/fetch-v1/) and parses its "LISTENING <port> <port2>" line.
 func startFixtureServer(t confT, fixturesDir string) (port, port2 int, stop func()) {
 	t.Helper()
 	scriptPath := findServerScript(t)
-	cmd := exec.CommandContext(context.Background(), "python3", scriptPath, "--fixtures", fixturesDir, "--port", "0")
+	// One test CA for every server of this process: the system roots are read
+	// once, so the second corpus's server must use the first one's.
+	cmd := exec.CommandContext(context.Background(), "python3", scriptPath, "--fixtures", fixturesDir, "--port", "0", "--tls-dir", fixtureTLSDir)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatalf("StdoutPipe: %v", err)
@@ -698,6 +791,31 @@ func startFixtureServer(t confT, fixturesDir string) (port, port2 int, stop func
 	return p1, p2, func() { _ = cmd.Process.Kill() }
 }
 
+// secureOrigin asks the fixture server where its https origin is and which CA,
+// as PEM, a client must trust to reach it (server.py: GET /_secure).
+func secureOrigin(port int) (origin, ca string, err error) {
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/_secure", port), nil)
+	if err != nil {
+		return "", "", err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", "", err
+	}
+	defer resp.Body.Close()
+	var at struct {
+		Origin string `json:"origin"`
+		CA     string `json:"ca"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&at); err != nil {
+		return "", "", err
+	}
+	if resp.StatusCode != http.StatusOK || at.Origin == "" || at.CA == "" {
+		return "", "", fmt.Errorf("GET /_secure answered %d %+v", resp.StatusCode, at)
+	}
+	return at.Origin, at.CA, nil
+}
+
 func findServerScript(t confT) string {
 	t.Helper()
 	// go/internal/ocifetch -> repository root -> scripts/fetch-v1/ -> server.py
@@ -718,6 +836,17 @@ func findServerScript(t confT) string {
 // the script's own second_origin_routes with its own response-sequence
 // cursor.
 func expandBase(template, transport, fixturesDir, tree, caseID, registryBase string, port, port2 int) (string, error) {
+	if strings.Contains(template, "{http-base}") { // an https pair whose chain starts at the first http origin
+		return strings.ReplaceAll(template, "{http-base}", fmt.Sprintf("http://127.0.0.1:%d/s-%s/chtypes/v1", port, caseID)), nil
+	}
+	if strings.Contains(template, "{wildcard-base}") { // the same, at this machine's address that is not loopback
+		return strings.ReplaceAll(template, "{wildcard-base}", fmt.Sprintf("http://0.0.0.0:%d/s-%s/chtypes/v1", port, caseID)), nil
+	}
+	if strings.Contains(template, "{BASE}") { // "{base}" with its scheme in capitals
+		base, err := expandBase("{base}", transport, fixturesDir, tree, caseID, registryBase, port, port2)
+		scheme, rest, _ := strings.Cut(base, ":")
+		return strings.ReplaceAll(template, "{BASE}", strings.ToUpper(scheme)+":"+rest), err
+	}
 	switch transport {
 	case "file":
 		abs, err := filepath.Abs(filepath.Join(fixturesDir, "trees", tree, "v2", "chtypes", "v1"))
@@ -729,6 +858,12 @@ func expandBase(template, transport, fixturesDir, tree, caseID, registryBase str
 		out := strings.ReplaceAll(template, "{base}", fmt.Sprintf("http://127.0.0.1:%d/s-%s/chtypes/v1", port, caseID))
 		out = strings.ReplaceAll(out, "{base2}", fmt.Sprintf("http://127.0.0.1:%d/s-%s/chtypes/v1", port2, caseID))
 		return out, nil
+	case "https":
+		origin, _, err := secureOrigin(port)
+		if err != nil {
+			return "", fmt.Errorf("the https origin: %w", err)
+		}
+		return strings.ReplaceAll(template, "{base}", origin+"/s-"+caseID+"/chtypes/v1"), nil
 	case "registry":
 		if registryBase == "" {
 			return "", fmt.Errorf("registry transport requested with no registry base set")
@@ -739,10 +874,42 @@ func expandBase(template, transport, fixturesDir, tree, caseID, registryBase str
 	}
 }
 
+// expandTexts gives the texts c expects, a message or a warning of the case or of
+// one of its steps, the addresses that "{base}" and "{base2}" stand for.
+func expandTexts(c *confCase, expand func(string) (string, error)) (err error) {
+	one := func(text string) string {
+		if err == nil && strings.Contains(text, "{base") {
+			text, err = expand(text)
+		}
+		return text
+	}
+	message := func(text *string) *string {
+		if text == nil {
+			return nil
+		}
+		expanded := one(*text)
+		return &expanded
+	}
+	all := func(texts []string) []string {
+		texts = slices.Clone(texts)
+		for i := range texts {
+			texts[i] = one(texts[i])
+		}
+		return texts
+	}
+	c.Expect.MessageContains, c.Expect.Warnings = message(c.Expect.MessageContains), all(c.Expect.Warnings)
+	c.Request.Steps = slices.Clone(c.Request.Steps)
+	for i := range c.Request.Steps {
+		want := &c.Request.Steps[i].Expect
+		want.MessageContains, want.Warnings = message(want.MessageContains), all(want.Warnings)
+	}
+	return err
+}
+
 // runOneCase executes c against one transport and returns its report row.
-func runOneCase(t confT, fixturesDir, subroot string, port, port2 int, registryBase string, c confCase, transport string) reportResult {
+func runOneCase(t confT, fixturesDir, subroot string, port, port2 int, registryBase string, c confCase, transport string) (row reportResult) {
 	t.Helper()
-	row := reportResult{ID: c.ID, Transport: transport}
+	row = reportResult{ID: c.ID, Transport: transport}
 	// Every case starts as a new process would: no kept revocation outcome
 	// (the cases reuse manifests across cache directories).
 	ResetRevocationMemoForTests()
@@ -760,10 +927,44 @@ func runOneCase(t confT, fixturesDir, subroot string, port, port2 int, registryB
 		row.Verdict, row.Detail = "fail", detail
 		return row
 	}
+	calls := 1
+	if c.Request.Calls != nil {
+		if calls = *c.Request.Calls; kind != kindEnsure || calls < 1 {
+			row.Verdict, row.Detail = "fail", fmt.Sprintf("request.calls is %d on a %s call", calls, kind)
+			return row
+		}
+	}
+	if detail := checkSteps(c.Request, kind); detail != "" {
+		row.Verdict, row.Detail = "fail", detail
+		return row
+	}
+	if s := c.Request.RevocationCheckS; s != nil {
+		restore, derr := shortenCheckDeadline(*s)
+		if derr != nil {
+			row.Verdict, row.Detail = "fail", derr.Error()
+			return row
+		}
+		defer restore()
+	}
+	if s := c.Request.RevocationRetryS; s != nil {
+		restore, rerr := shortenCheckRetry(*s)
+		if rerr != nil {
+			row.Verdict, row.Detail = "fail", rerr.Error()
+			return row
+		}
+		defer restore()
+	}
 
+	expand := func(template string) (string, error) {
+		return expandBase(template, transport, fixturesDir, c.Tree, c.ID, registryBase, port, port2)
+	}
+	if err := expandTexts(&c, expand); err != nil {
+		row.Verdict, row.Detail = "fail", err.Error()
+		return row
+	}
 	bases := make([]string, 0, len(c.Request.Bases))
 	for _, tmpl := range c.Request.Bases {
-		b, err := expandBase(tmpl, transport, fixturesDir, c.Tree, c.ID, registryBase, port, port2)
+		b, err := expand(tmpl)
 		if err != nil {
 			row.Verdict, row.Detail = "fail", err.Error()
 			return row
@@ -771,7 +972,34 @@ func runOneCase(t confT, fixturesDir, subroot string, port, port2 int, registryB
 		bases = append(bases, b)
 	}
 
-	cacheDir := t.TempDir()
+	// A variable that holds an address is written as one of request.bases is.
+	// runCaseRecovered puts the environment back.
+	for name, tmpl := range c.Env {
+		if !strings.Contains(tmpl, "{base") {
+			continue
+		}
+		value, err := expandBase(tmpl, transport, fixturesDir, c.Tree, c.ID, registryBase, port, port2)
+		if err == nil {
+			err = os.Setenv(name, value)
+		}
+		if err != nil {
+			row.Verdict, row.Detail = "fail", err.Error()
+			return row
+		}
+	}
+
+	// The pair's own directory. The cache lies three folders down in it, so that
+	// a path that climbs out of the cache still ends where wroteOutside looks.
+	pairDir := t.TempDir()
+	cacheDir := filepath.Join(pairDir, "a", "b", "cache")
+	var stepCacheDirs []string // one for each open of a case with steps
+	for i := range c.Request.Steps {
+		stepCacheDirs = append(stepCacheDirs, filepath.Join(pairDir, "a", "b", fmt.Sprintf("cache-of-open-%d", i+1)))
+	}
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		row.Verdict, row.Detail = "fail", err.Error()
+		return row
+	}
 	// An explicit cache directory is used through the contract's subroot, so
 	// that is where a seeded layout lives (empty for the v1 contract).
 	layoutDir := filepath.Join(cacheDir, subroot)
@@ -789,8 +1017,8 @@ func runOneCase(t confT, fixturesDir, subroot string, port, port2 int, registryB
 	// Never nil: a nil list is the binding's default, its built-in directories,
 	// and a case that names no system directory searches none.
 	systemDirs := []string{}
-	for _, name := range c.Setup.SystemDirs {
-		sysDir := t.TempDir()
+	for i, name := range c.Setup.SystemDirs {
+		sysDir := filepath.Join(filepath.Dir(cacheDir), fmt.Sprintf("system-%d", i))
 		if err := copyDir(filepath.Join(fixturesDir, "layouts", name), sysDir); err != nil {
 			row.Verdict, row.Detail = "fail", fmt.Sprintf("seeding the system-dir fixture %q: %v", name, err)
 			return row
@@ -798,10 +1026,7 @@ func runOneCase(t confT, fixturesDir, subroot string, port, port2 int, registryB
 		systemDirs = append(systemDirs, sysDir)
 	}
 
-	trustedKeysHex := []string{}
-	if c.Request.Trust == "test" {
-		trustedKeysHex = []string{testKeyHexForConformance(t, fixturesDir)}
-	}
+	trustedKeysHex := confTrustedKeys(t, fixturesDir, c.Request.Trust)
 	preInstallKeys, err := resolvePreInstallKeys(trustedKeysHex)
 	if err != nil {
 		row.Verdict, row.Detail = "fail", err.Error()
@@ -932,6 +1157,18 @@ func runOneCase(t confT, fixturesDir, subroot string, port, port2 int, registryB
 		defer UseOwnFingerprintForTests(*fp)()
 	}
 
+	// untouched: everything under the cache directory (the lock file is in it)
+	// and each system directory, compared after the call.
+	watched := append([]string{cacheDir}, systemDirs...)
+	var treesBefore []map[string]string
+	if c.Expect.Untouched {
+		var serr error
+		if treesBefore, serr = snapshotTrees(watched); serr != nil {
+			row.Verdict, row.Detail = "fail", "untouched: before the call: "+serr.Error()
+			return row
+		}
+	}
+
 	// The case's env map is in the process environment for this pair
 	// (applyCaseEnv): the fetch layer reads each variable itself, and opts
 	// holds only what the case's request names and the harness needs.
@@ -959,37 +1196,63 @@ func runOneCase(t confT, fixturesDir, subroot string, port, port2 int, registryB
 	var warnings, listedTags []string
 	var resolutions []Resolution
 	var pruned []Superseded
+	var opened []confOpened // the registry-open driver's opens
 	var runErr error
 
+	// What the calls print goes to the case, from here until they return.
+	stdio, serr := captureStdio(t.TempDir())
+	if serr != nil {
+		row.Verdict, row.Detail = "fail", "capturing what the call prints: "+serr.Error()
+		return row
+	}
+	defer func() {
+		// A call that panicked still shows what it had printed.
+		if !stdio.done {
+			if out, errOut, err := stdio.finish(); err == nil && out+errOut != "" {
+				t.Logf("%s [%s]: the call did not return, having printed %q on standard output and %q on standard error", c.ID, transport, out, errOut)
+			}
+		}
+	}()
+	if confBeforeCall != nil {
+		confBeforeCall()
+	}
+	if confInCache != nil {
+		confInCache(cacheDir)
+	}
 	switch kind {
 	case kindOpen:
 		// The registry-open driver (docs/guides/fetch-v1.md §10): the two calls
 		// a registry makes before it loads a build, resolve_installed then
 		// check_installed, N times in one process; the last open is judged and
 		// every open's warnings are counted.
-		for i := 0; i < *c.Request.Opens; i++ {
-			resolvedManifest, resolvedLibrarySHA256, resolvedVersion, resolvedBuild = "", "", nil, nil
-			returned = nil
-			resolved, ferr := ResolveInstalled(Request{Spelling: c.Request.Spelling, Platform: c.Request.Platform}, c.Request.Platform, opts)
-			if ferr == nil && resolved == nil {
-				ferr = newError(CodeArtifactMissing, c.Request.Spelling, c.Request.Platform, "", nil, "no installed artifact satisfies %s", c.Request.Spelling)
-			}
-			if ferr == nil {
-				warnings = append(warnings, resolved.Warnings...)
-				var w []string
-				w, ferr = confCheckInstalled(ctx, resolved, opts)
-				// A failed check contributes no warnings; the opens before
-				// it, and this open's resolve, still count.
-				if ferr == nil {
-					warnings = append(warnings, w...)
+		// A case with steps gives each open its own request, and judges each.
+		if c.Request.Steps != nil {
+			var oerr error
+			if opened, oerr = openSteps(ctx, t, fixturesDir, subroot, stepCacheDirs, c, *opts, expand, func() (int, error) {
+				if transport == "http" || transport == "https" {
+					entries, err := serverRequestLog(port, c.ID)
+					return len(entries), err
 				}
+				reqMu.Lock()
+				defer reqMu.Unlock()
+				return len(reqTexts), nil
+			}); oerr != nil {
+				row.Verdict, row.Detail = "fail", oerr.Error()
+				return row
 			}
-			runErr = ferr
-			if ferr == nil {
-				resolvedManifest = string(resolved.Digests.Manifest)
-				resolvedLibrarySHA256 = sha256FileHex(resolved.LibraryPath)
-				resolvedVersion, resolvedBuild = &resolved.Version, &resolved.Build
-				returned = resolved
+		} else {
+			for i := 0; i < *c.Request.Opens; i++ {
+				opened = append(opened, openOnce(ctx, c.Request.Spelling, c.Request.Platform, opts, nil))
+			}
+		}
+		for _, o := range opened {
+			warnings = append(warnings, o.warnings...)
+			resolvedManifest, resolvedLibrarySHA256, resolvedVersion, resolvedBuild = "", "", nil, nil
+			runErr, returned = o.err, o.resolved
+			if returned != nil {
+				resolvedManifest = string(returned.Digests.Manifest)
+				resolvedLibrarySHA256 = sha256FileHex(returned.LibraryPath)
+				resolvedVersion, resolvedBuild = &returned.Version, &returned.Build
 			}
 		}
 	case kindResolveBuild:
@@ -1044,18 +1307,62 @@ func runOneCase(t confT, fixturesDir, subroot string, port, port2 int, registryB
 			warnings = resolved.Warnings
 		}
 	default:
-		resolved, ferr := Ensure(ctx, Request{Spelling: c.Request.Spelling, Platform: c.Request.Platform}, opts)
-		runErr = ferr
-		if ferr == nil {
-			resolvedManifest = string(resolved.Digests.Manifest)
-			resolvedLibrarySHA256 = sha256FileHex(resolved.LibraryPath)
-			resolvedVersion, resolvedBuild = &resolved.Version, &resolved.Build
-			returned = resolved
-			warnings = resolved.Warnings
+		for i := 0; i < calls; i++ {
+			resolvedManifest, resolvedLibrarySHA256, resolvedVersion, resolvedBuild = "", "", nil, nil
+			returned = nil
+			resolved, ferr := confEnsure(ctx, Request{Spelling: c.Request.Spelling, Platform: c.Request.Platform}, opts)
+			runErr = ferr
+			if ferr == nil {
+				resolvedManifest = string(resolved.Digests.Manifest)
+				resolvedLibrarySHA256 = sha256FileHex(resolved.LibraryPath)
+				resolvedVersion, resolvedBuild = &resolved.Version, &resolved.Build
+				returned = resolved
+				warnings = append(warnings, resolved.Warnings...)
+			}
 		}
 	}
 
-	if detail := compareOutcome(c.Expect, runErr, resolvedVersion, resolvedBuild, resolvedManifest, resolvedLibrarySHA256, warnings, sleeps); detail != "" {
+	stdout, stderr, serr := stdio.finish()
+	if serr != nil {
+		row.Verdict, row.Detail = "fail", "reading what the call printed: "+serr.Error()
+		return row
+	}
+	notices := ""
+	if os.Getenv(envPiped) == "" {
+		notices = checkNotices(c.Expect.Notices, stdout, stderr)
+	}
+	// A row that fails for another reason says what was wrongly printed too.
+	defer func() {
+		if row.Verdict == "fail" && !strings.Contains(row.Detail, notices) {
+			row.Detail += "; " + notices
+		}
+	}()
+
+	if detail := checkContentExcluded(c.Expect.ContentExcludes, runErr, warnings); detail != "" {
+		row.Verdict, row.Detail = "fail", detail
+		return row
+	}
+	if detail := judgeSteps(c.Request.Steps, opened); detail != "" {
+		row.Verdict, row.Detail = "fail", detail
+		return row
+	}
+	// Of a repeated call, the last one's own warnings are what it is judged by.
+	judgedWarnings := warnings
+	if calls > 1 {
+		judgedWarnings = nil
+		if returned != nil {
+			judgedWarnings = returned.Warnings
+		}
+	}
+	if detail := compareOutcome(c.Expect, runErr, resolvedVersion, resolvedBuild, resolvedManifest, resolvedLibrarySHA256, warnings, judgedWarnings, sleeps); detail != "" {
+		row.Verdict, row.Detail = "fail", detail
+		return row
+	}
+	if notices != "" {
+		row.Verdict, row.Detail = "fail", notices
+		return row
+	}
+	if detail := wroteOutside(pairDir, slices.Concat([]string{cacheDir}, stepCacheDirs, systemDirs)); detail != "" {
 		row.Verdict, row.Detail = "fail", detail
 		return row
 	}
@@ -1077,6 +1384,19 @@ func runOneCase(t confT, fixturesDir, subroot string, port, port2 int, registryB
 		if err != nil || !reflect.DeepEqual(after, intactBefore[d]) {
 			row.Verdict, row.Detail = "fail", fmt.Sprintf("records_intact: the install of %s changed (%d file(s) before, %d after, %v)", d, len(intactBefore[d]), len(after), err)
 			return row
+		}
+	}
+	if c.Expect.Untouched {
+		after, err := snapshotTrees(watched)
+		if err != nil {
+			row.Verdict, row.Detail = "fail", "untouched: after the call: "+err.Error()
+			return row
+		}
+		for i := range watched {
+			if d := treeDifference(treesBefore[i], after[i]); d != "" {
+				row.Verdict, row.Detail = "fail", fmt.Sprintf("untouched: the call changed %s: %s", filepath.Base(watched[i]), d)
+				return row
+			}
 		}
 	}
 	if c.Expect.Tags != nil && runErr == nil && strings.Join(listedTags, " ") != strings.Join(*c.Expect.Tags, " ") {
@@ -1111,7 +1431,7 @@ func runOneCase(t confT, fixturesDir, subroot string, port, port2 int, registryB
 	// logged (GET /_log/s-<case-id>, docs/guides/fetch-v1.md §10), which every
 	// binding's runner reads: what was served, not what this process believes
 	// it asked for.
-	if transport == "http" {
+	if transport == "http" || transport == "https" {
 		entries, err := serverRequestLog(port, c.ID)
 		if err != nil {
 			row.Verdict, row.Detail = "fail", "reading the registry's request log: "+err.Error()
@@ -1122,6 +1442,23 @@ func runOneCase(t confT, fixturesDir, subroot string, port, port2 int, registryB
 			return row
 		}
 		if detail := checkRedirectsFollowed(c.Expect.Requests.RedirectsFollowed, entries); detail != "" {
+			row.Verdict, row.Detail = "fail", detail
+			return row
+		}
+		if detail := checkAuthorization(c.Expect.Requests.Authorization, entries); detail != "" {
+			row.Verdict, row.Detail = "fail", detail
+			return row
+		}
+	}
+
+	// What came to the stand-in proxy of a case that has one.
+	if c.Expect.Proxy != "" {
+		var seen proxySeen
+		if err := askProxy(port, "/_proxy/s-"+c.ID, &seen); err != nil {
+			row.Verdict, row.Detail = "fail", "reading what the stand-in proxy saw: "+err.Error()
+			return row
+		}
+		if detail := checkProxy(c.Expect.Proxy, c.Expect.ContentExcludes, seen); detail != "" {
 			row.Verdict, row.Detail = "fail", detail
 			return row
 		}
@@ -1234,11 +1571,7 @@ func copyDir(src, dst string) error {
 
 func testKeyHexForConformance(t confT, fixturesDir string) string {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join(fixturesDir, "test-key", "public.hex"))
-	if err != nil {
-		t.Fatalf("reading the fixtures' test-key/public.hex: %v", err)
-	}
-	return strings.TrimSpace(string(b))
+	return confKeyHex(t, fixturesDir, "test-key")
 }
 
 func sha256FileHex(path string) string {
@@ -1253,7 +1586,7 @@ func sha256FileHex(path string) string {
 // compareOutcome checks the outcome of one Ensure/FetchSigned call against
 // expect and returns an empty string on a match, or the failed assertion
 // otherwise.
-func compareOutcome(expect confExpect, runErr error, version, build *string, manifest, librarySHA256 string, warnings []string, sleeps []time.Duration) string {
+func compareOutcome(expect confExpect, runErr error, version, build *string, manifest, librarySHA256 string, warnings, judgedWarnings []string, sleeps []time.Duration) string {
 	if expect.OK {
 		if runErr != nil {
 			return fmt.Sprintf("expected ok, got error: %v", runErr)
@@ -1288,6 +1621,8 @@ func compareOutcome(expect confExpect, runErr error, version, build *string, man
 		if string(fe.Code) != *expect.Code {
 			return fmt.Sprintf("code = %s, want %s: %v", fe.Code, *expect.Code, runErr)
 		}
+	} else if !isUsageError(runErr) {
+		return fmt.Sprintf("expected a usage error, got: %v", runErr)
 	}
 	if !expect.OK && runErr != nil {
 		text := runErr.Error()
@@ -1312,18 +1647,164 @@ func compareOutcome(expect confExpect, runErr error, version, build *string, man
 	}
 	for _, want := range expect.Warnings {
 		found := false
-		for _, got := range warnings {
+		for _, got := range judgedWarnings {
 			if strings.Contains(got, want) {
 				found = true
 				break
 			}
 		}
 		if !found {
-			return fmt.Sprintf("warnings %v do not contain a warning matching %q", warnings, want)
+			return fmt.Sprintf("warnings %v do not contain a warning matching %q", judgedWarnings, want)
 		}
 	}
 	if expect.WarningsMax != nil && len(warnings) > *expect.WarningsMax {
 		return fmt.Sprintf("%d warnings, want at most %d: %q", len(warnings), *expect.WarningsMax, warnings)
+	}
+	return ""
+}
+
+// isUsageError is whether err refuses what the caller asked for, which is what
+// `code: null` asks of a failed call: a *SpellingError, and no FetchError
+// anywhere in the chain. Any other error without a code is a failure of its own.
+func isUsageError(err error) bool {
+	var fe *FetchError
+	var refused *SpellingError
+	return !fetchErrorAs(err, &fe) && errors.As(err, &refused)
+}
+
+// The process's own streams, taken as the package loads: under `go test -json`
+// the testing package later sets os.Stderr to os.Stdout, which it does in no
+// program a user runs.
+var processStdout, processStderr = os.Stdout, os.Stderr
+
+// capturedStdio is this process's standard output and standard error while a
+// case's calls run: descriptors 1 and 2 themselves, each on a file of its own,
+// so a line reaches the case however it was printed (os.Stderr, also one kept
+// from before, log, the println builtin). Only a copy of descriptor 1 or 2 made
+// before the call would still reach the original. The runner's pairs run one
+// at a time and print nothing during a call, so what is there is the fetch
+// layer's.
+type capturedStdio struct {
+	files  [2]*os.File // what descriptors 1 and 2 are now
+	saved  [2]*os.File // what they were
+	vars   [2]*os.File // what os.Stdout and os.Stderr were
+	warned map[string]bool
+	done   bool
+}
+
+// captureStdio starts a capture, with no setting warned about in this process,
+// as a new process would start. The caller always calls restore.
+func captureStdio(dir string) (*capturedStdio, error) {
+	c := &capturedStdio{}
+	if os.Getenv(envPiped) != "" {
+		c.done = true // this process's own descriptors are what is judged (conformance_piped_test.go)
+		return c, nil
+	}
+	for i, name := range []string{"stdout", "stderr"} {
+		f, err := os.Create(filepath.Join(dir, "captured-"+name))
+		if err != nil {
+			c.closeFiles()
+			return nil, err
+		}
+		c.files[i] = f
+		if c.saved[i], err = dupDescriptor(i + 1); err != nil {
+			c.closeFiles()
+			return nil, err
+		}
+	}
+	ignoredMu.Lock()
+	c.warned, ignoredWarned = ignoredWarned, map[string]bool{}
+	ignoredMu.Unlock()
+	// Each name is on its own descriptor for the while, however the tests run.
+	c.vars = [2]*os.File{os.Stdout, os.Stderr}
+	os.Stdout, os.Stderr = processStdout, processStderr
+	// A crash or a test timeout during the call still reports where it always
+	// did: the runtime writes it to this descriptor too.
+	err := debug.SetCrashOutput(c.saved[1], debug.CrashOptions{})
+	for i := range c.files {
+		if err == nil {
+			err = redirectDescriptor(int(c.files[i].Fd()), i+1)
+		}
+	}
+	if err != nil {
+		return nil, errors.Join(err, c.restore())
+	}
+	return c, nil
+}
+
+// restore puts both descriptors back, and the settings warned about before.
+// A second call does nothing.
+func (c *capturedStdio) restore() error {
+	if c.done {
+		return nil
+	}
+	c.done = true
+	os.Stdout, os.Stderr = c.vars[0], c.vars[1]
+	err := errors.Join(
+		redirectDescriptor(int(c.saved[0].Fd()), 1),
+		redirectDescriptor(int(c.saved[1].Fd()), 2),
+		debug.SetCrashOutput(nil, debug.CrashOptions{}),
+	)
+	ignoredMu.Lock()
+	ignoredWarned = c.warned
+	ignoredMu.Unlock()
+	c.closeFiles()
+	return err
+}
+
+func (c *capturedStdio) closeFiles() {
+	for i := range c.files {
+		if c.files[i] != nil {
+			c.files[i].Close()
+		}
+		if c.saved[i] != nil {
+			c.saved[i].Close()
+		}
+	}
+}
+
+// finish restores, and returns what was printed on each.
+func (c *capturedStdio) finish() (stdout, stderr string, err error) {
+	if err := c.restore(); err != nil {
+		return "", "", err
+	}
+	if c.files[0] == nil {
+		return "", "", nil // nothing was captured
+	}
+	out, outErr := os.ReadFile(c.files[0].Name())
+	errOut, errErr := os.ReadFile(c.files[1].Name())
+	return string(out), string(errOut), errors.Join(outErr, errErr)
+}
+
+// noNewline ends a printed line that its newline does not.
+const noNewline = " (with no newline at its end)"
+
+// printedLines is what was printed as its lines, such that two texts give the
+// same lines only if they are the same bytes: a carriage return stays in its
+// line, and a last line with no newline says so.
+func printedLines(text string) []string {
+	if text == "" {
+		return nil
+	}
+	lines := strings.Split(text, "\n")
+	if last := len(lines) - 1; lines[last] == "" {
+		lines = lines[:last]
+	} else {
+		lines[last] += noNewline
+	}
+	return lines
+}
+
+// checkNotices holds what the case's calls printed to expect.notices: those
+// lines on standard error, whole and in order, no others, and nothing on
+// standard output, which is a program's own.
+func checkNotices(want []string, stdout, stderr string) string {
+	got := printedLines(stderr)
+	if !slices.Equal(got, want) {
+		return fmt.Sprintf("printed %q, want %q", got, want)
+	}
+	if stdout != "" {
+		return fmt.Sprintf("printed on standard output %q, want nothing", stdout)
 	}
 	return ""
 }
@@ -1488,10 +1969,106 @@ func snapshotInstall(cacheDir, d string) (map[string]string, error) {
 	return out, err
 }
 
+// snapshotTrees is, for each directory of dirs, everything in it by relative
+// path, the directory itself included: its mode, and a file's sha256 or a
+// link's target. What expect.untouched compares before and after a call.
+func snapshotTrees(dirs []string) ([]map[string]string, error) {
+	var out []map[string]string
+	for _, root := range dirs {
+		tree := map[string]string{}
+		err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+			if err != nil {
+				return err
+			}
+			entry := info.Mode().String()
+			switch {
+			case info.Mode()&os.ModeSymlink != 0:
+				target, err := os.Readlink(path)
+				if err != nil {
+					return err
+				}
+				entry += " " + target
+			case info.Mode().IsRegular():
+				b, err := os.ReadFile(path)
+				if err != nil {
+					return err
+				}
+				sum := sha256.Sum256(b)
+				entry += " " + hex.EncodeToString(sum[:])
+			}
+			rel, err := filepath.Rel(root, path)
+			tree[rel] = entry
+			return err
+		})
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, tree)
+	}
+	return out, nil
+}
+
+// wroteOutside names the first thing in a pair's directory that lies in none of
+// the directories the call was given (the lock file is in the cache's), or "".
+func wroteOutside(pairDir string, given []string) string {
+	found := ""
+	err := filepath.Walk(pairDir, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		for _, dir := range given {
+			if path == dir {
+				return filepath.SkipDir
+			}
+			if strings.HasPrefix(dir, path+string(filepath.Separator)) {
+				return nil // on the way to it
+			}
+		}
+		found, err = filepath.Rel(pairDir, path)
+		if err != nil {
+			return err
+		}
+		return filepath.SkipAll
+	})
+	if err != nil {
+		return "looking for what the call wrote outside the cache: " + err.Error()
+	}
+	if found == "" {
+		return ""
+	}
+	return "wrote outside the cache: " + found
+}
+
+// treeDifference names the first entry, by name, that two snapshots of one
+// directory do not share, or "".
+func treeDifference(before, after map[string]string) string {
+	names := map[string]bool{}
+	for name := range before {
+		names[name] = true
+	}
+	for name := range after {
+		names[name] = true
+	}
+	for _, name := range sortedKeys(names) {
+		was, had := before[name]
+		is, has := after[name]
+		switch {
+		case !had:
+			return fmt.Sprintf("%q is new", name)
+		case !has:
+			return fmt.Sprintf("%q is gone", name)
+		case was != is:
+			return fmt.Sprintf("%q was %s and is %s", name, was, is)
+		}
+	}
+	return ""
+}
+
 // serverEntry is one request the fixture server logged.
 type serverEntry struct {
 	method, path, origin string
-	authorized           bool // carried an Authorization header, by any spelling
+	authorized           bool   // carried an Authorization header, by any spelling
+	authorization        string // that header's value
 }
 
 type serverLog []serverEntry
@@ -1544,9 +2121,9 @@ func serverRequestLog(port int, caseID string) (serverLog, error) {
 	out := make(serverLog, 0, len(entries))
 	for _, e := range entries {
 		entry := serverEntry{method: e.Method, path: e.Path, origin: e.Origin}
-		for k := range e.Headers {
+		for k, v := range e.Headers {
 			if strings.EqualFold(k, "Authorization") {
-				entry.authorized = true
+				entry.authorized, entry.authorization = true, v
 			}
 		}
 		out = append(out, entry)
@@ -1575,6 +2152,114 @@ func checkRedirectsFollowed(want []confRedirect, log serverLog) string {
 	return ""
 }
 
+// checkAuthorization requires, for each place named, at least one request in
+// the registry's own log, and exactly the named Authorization header (or none)
+// on every request there.
+func checkAuthorization(want []confAuthorization, log serverLog) string {
+	text := func(set bool, value string) string {
+		if !set {
+			return "no Authorization header"
+		}
+		return fmt.Sprintf("Authorization %q", value)
+	}
+	for _, w := range want {
+		wanted := ""
+		if w.Value != nil {
+			wanted = *w.Value
+		}
+		requests := 0
+		for _, e := range log {
+			if path, _, _ := strings.Cut(e.path, "?"); e.origin != w.Origin || path != w.Path {
+				continue
+			}
+			requests++
+			if e.authorized != (w.Value != nil) || e.authorization != wanted {
+				return fmt.Sprintf("authorization: a request to the %s origin for %s carried %s, want %s", w.Origin, w.Path, text(e.authorized, e.authorization), text(w.Value != nil, wanted))
+			}
+		}
+		if requests == 0 {
+			return fmt.Sprintf("authorization: no request logged on the %s origin for %s", w.Origin, w.Path)
+		}
+	}
+	return ""
+}
+
+// checkContentExcluded requires that no text in bad is in a failed call's
+// message, in a warning, or anywhere in the error object: its fields, exported
+// or not, and every error it wraps.
+func checkContentExcluded(bad []string, runErr error, warnings []string) string {
+	for _, b := range bad {
+		if runErr != nil && strings.Contains(runErr.Error(), b) {
+			return fmt.Sprintf("content_excludes: the error message contains %q: %.300q", b, runErr.Error())
+		}
+		for _, w := range warnings {
+			if strings.Contains(w, b) {
+				return fmt.Sprintf("content_excludes: a warning contains %q: %.300q", b, w)
+			}
+		}
+		if at := findInValue(reflect.ValueOf(runErr), b, "error", map[uintptr]bool{}); at != "" {
+			return fmt.Sprintf("content_excludes: the error object contains %q at %s", b, at)
+		}
+	}
+	return ""
+}
+
+// findInValue is where text is held in v, as a path of fields, or "". It reads
+// strings and byte slices through every pointer, interface, struct, slice and
+// map, unexported fields included.
+func findInValue(v reflect.Value, text, at string, seen map[uintptr]bool) string {
+	switch v.Kind() {
+	case reflect.String:
+		if strings.Contains(v.String(), text) {
+			return at
+		}
+	case reflect.Interface:
+		if !v.IsNil() {
+			return findInValue(v.Elem(), text, at, seen)
+		}
+	case reflect.Pointer:
+		if v.IsNil() || seen[v.Pointer()] {
+			return ""
+		}
+		seen[v.Pointer()] = true
+		return findInValue(v.Elem(), text, at, seen)
+	case reflect.Struct:
+		for i := range v.NumField() {
+			if found := findInValue(v.Field(i), text, at+"."+v.Type().Field(i).Name, seen); found != "" {
+				return found
+			}
+		}
+	case reflect.Slice, reflect.Array:
+		if v.Type().Elem().Kind() == reflect.Uint8 {
+			held := make([]byte, v.Len())
+			for i := range held {
+				held[i] = byte(v.Index(i).Uint())
+			}
+			if bytes.Contains(held, []byte(text)) {
+				return at
+			}
+			return ""
+		}
+		for i := range v.Len() {
+			if found := findInValue(v.Index(i), text, fmt.Sprintf("%s[%d]", at, i), seen); found != "" {
+				return found
+			}
+		}
+	case reflect.Map:
+		for it := v.MapRange(); it.Next(); {
+			for _, part := range []reflect.Value{it.Key(), it.Value()} {
+				if found := findInValue(part, text, at+"[...]", seen); found != "" {
+					return found
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// confOrigins are the fixture server's origins, as its log names them.
+var confOrigins = map[string]bool{"primary": true, "second": true, "secure": true}
+
 // checkCorpusShape refuses a corpus that does not say where each case's
 // redirects lead (the field is required; an empty list says there are none).
 func checkCorpusShape(cases []confCase) error {
@@ -1583,8 +2268,13 @@ func checkCorpusShape(cases []confCase) error {
 			return fmt.Errorf("case %s: expect.requests.redirects_followed is missing", c.ID)
 		}
 		for _, r := range c.Expect.Requests.RedirectsFollowed {
-			if (r.Origin != "primary" && r.Origin != "second") || r.Path == "" {
-				return fmt.Errorf("case %s: expect.requests.redirects_followed entry %+v needs origin primary or second and a path", c.ID, r)
+			if !confOrigins[r.Origin] || r.Path == "" {
+				return fmt.Errorf("case %s: expect.requests.redirects_followed entry %+v needs an origin (primary, second or secure) and a path", c.ID, r)
+			}
+		}
+		for _, a := range c.Expect.Requests.Authorization {
+			if !confOrigins[a.Origin] || a.Path == "" {
+				return fmt.Errorf("case %s: expect.requests.authorization entry %+v needs an origin (primary, second or secure) and a path", c.ID, a)
 			}
 		}
 	}
@@ -1837,10 +2527,31 @@ func runConformancePlants(t *testing.T) {
 	t.Run("plant-version-on-a-listing", plantVersionOnAListing)
 	t.Run("plant-build-on-a-listing", plantBuildOnAListing)
 	t.Run("plant-signed-fetch-warning-counted", plantSignedFetchWarningCounted)
+	t.Run("plant-notice-not-printed", plantNoticeNotPrinted)
+	t.Run("plant-notice-not-expected", plantNoticeNotExpected)
+	t.Run("plant-stray-print", plantStrayPrint)
+	t.Run("piped", pipedCases)
+	t.Run("plant-piped", plantPiped)
+	t.Run("plant-piped-mark-set-by-hand", plantPipedMarkSetByHand)
+	t.Run("plant-exceptions", plantExceptions)
+	t.Run("plant-proxy-seen", plantProxySeen)
+	t.Run("plant-proxy", plantProxy)
+	t.Run("plant-calls-are-made", plantCallsAreMade)
+	t.Run("plant-warning-only-once", plantWarningOnlyOnce)
+	t.Run("plant-calls-on-a-listing", plantCallsOnAListing)
+	t.Run("plant-steps", plantSteps)
 	t.Run("plant-signer-missing", plantSignerMissing)
 	t.Run("plant-signer-on-a-refusal", plantSignerOnARefusal)
 	t.Run("plant-wrong-signer", plantWrongSigner)
 	t.Run("plant-wrong-record-signer", plantWrongRecordSigner)
+	t.Run("plant-wrong-authorization", plantWrongAuthorization)
+	t.Run("plant-authorization-never-requested", plantAuthorizationNeverRequested)
+	t.Run("plant-content-in-the-message", plantContentInTheMessage)
+	t.Run("plant-content-in-a-warning", plantContentInAWarning)
+	t.Run("plant-content-in-the-error-object", plantContentInTheErrorObject)
+	t.Run("plant-touched", plantTouched)
+	t.Run("plant-wrote-outside", plantWroteOutside)
+	t.Run("plant-not-a-usage-error", plantNotAUsageError)
 }
 
 // confRecorder stands in for *testing.T in a planted run: it keeps what the
@@ -1958,7 +2669,7 @@ func runPlantedOn(t *testing.T, spec plantSpec, in confInputs) confPlanted {
 		}
 	}
 	in.reportPath = filepath.Join(t.TempDir(), "report.json")
-	in.notRun = map[string]string{"http": confNotSelected, "registry": confNotSelected}
+	in.notRun = map[string]string{"http": confNotSelected, "https": confNotSelected, "registry": confNotSelected}
 	transports := spec.transports
 	if len(transports) == 0 {
 		transports = []string{"file"}
@@ -2175,7 +2886,7 @@ func plantCorpus(t *testing.T, n int, edit func(cases []any)) string {
 // variable of its own: no pair sees a stray one, only that case's pair sees its
 // variable, the strays are back when the run ends, and no verdict moves.
 func plantCaseEnvironment(t *testing.T) {
-	const cases, withEnv, own = 26, 1, "set for one pair"
+	const cases, withEnv, own = 26, 1, "set-for-one-pair"
 	stray := map[string]string{EnvAllowUnsignedName: "1", EnvTrustedKeysName: strings.Repeat("0", 64)}
 	for name, value := range stray {
 		t.Setenv(name, value)
@@ -2535,6 +3246,206 @@ func plantFailedCheckInstalledWarnings(t *testing.T) {
 	}.run(t)
 }
 
+// A line a case expects and its call never prints fails the row.
+func plantNoticeNotPrinted(t *testing.T) {
+	plantedPair{
+		ids:  []string{"line-ok"},
+		edit: setExpect("notices", []any{"planted notice"}),
+		want: `printed [], want ["planted notice"]`,
+	}.run(t)
+}
+
+// A line the fetch layer prints and the case does not expect fails the row, on
+// a call that succeeds as on one that is refused: here the plant prints one
+// before the call, through the fetch layer's own printer.
+func plantNoticeNotExpected(t *testing.T) {
+	for _, id := range []string{"line-ok", "no-bundle"} {
+		plantedPair{
+			ids: []string{id},
+			before: func() func() {
+				confBeforeCall = func() { warnIgnored("a planted setting") }
+				return func() { confBeforeCall = nil }
+			},
+			want: `printed ["chtypes: WARNING: a planted setting is set and IGNORED`,
+		}.run(t)
+	}
+}
+
+// strayChild has a process of its own print, on the standard error it inherits.
+func strayChild() {
+	cmd := exec.CommandContext(context.Background(), "sh", "-c", "echo a stray line >&2")
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		panic(err)
+	}
+}
+
+// A line that does not go through the fetch layer's own printer fails the row
+// too, whatever printed it, on standard error or standard output.
+func plantStrayPrint(t *testing.T) {
+	for _, stray := range []struct {
+		name  string
+		print func()
+		want  string
+	}{
+		{"fmt to os.Stderr", func() { fmt.Fprintln(os.Stderr, "a stray line") }, `printed ["a stray line"], want []`},
+		{"a stream kept from before", func() { fmt.Fprintln(processStderr, "a stray line") }, `printed ["a stray line"], want []`},
+		{"no newline", func() { fmt.Fprint(os.Stderr, "a stray line") }, `printed ["a stray line (with no newline at its end)"], want []`},
+		{"a carriage return", func() { fmt.Fprint(os.Stderr, "a stray line\r\n") }, `printed ["a stray line\r"], want []`},
+		{"a child process", strayChild, `printed ["a stray line"], want []`},
+		{"log", func() { log.Print("a stray line") }, `a stray line"], want []`},
+		{"the println builtin", func() { println("a stray line") }, `printed ["a stray line"], want []`},
+		{"fmt to standard output", func() { fmt.Println("a stray line") }, `printed on standard output "a stray line\n", want nothing`},
+	} {
+		// Also with os.Stderr set to os.Stdout around the run, as `go test
+		// -json` has it, so this plant says the same however it is run.
+		for _, aliased := range []bool{false, true} {
+			t.Logf("%s (os.Stderr set to os.Stdout: %t)", stray.name, aliased)
+			plantedPair{
+				ids: []string{"line-ok"},
+				before: func() func() {
+					confBeforeCall = stray.print
+					stderr := os.Stderr
+					if aliased {
+						os.Stderr = os.Stdout
+					}
+					return func() { confBeforeCall, os.Stderr = nil, stderr }
+				},
+				want: stray.want,
+			}.run(t)
+		}
+	}
+}
+
+// request.calls makes the call that many times and counts every call's
+// warnings: a case whose one call returns one warning returns two in two calls.
+func plantCallsAreMade(t *testing.T) {
+	plantedPair{
+		ids: []string{"no-bundle-allow-unsigned"},
+		edit: func(c map[string]any) {
+			request, _ := c["request"].(map[string]any)
+			request["calls"] = 2
+			setExpect("warnings_max", 1)(c)
+		},
+		want: "2 warnings, want at most 1",
+	}.run(t)
+}
+
+// A warning the first call returns and the last does not fails the row: a
+// result says how it was taken every time, not once per process.
+func plantWarningOnlyOnce(t *testing.T) {
+	plantedPair{
+		ids: []string{"no-bundle-allow-unsigned"},
+		edit: func(c map[string]any) {
+			request, _ := c["request"].(map[string]any)
+			request["calls"] = 2
+			setExpect("warnings_max", 2)(c)
+		},
+		before: func() func() {
+			warned := false
+			confEnsure = func(ctx context.Context, req Request, opts *Options) (*Resolved, error) {
+				resolved, err := Ensure(ctx, req, opts)
+				if err == nil && warned {
+					resolved.Warnings = nil
+				}
+				warned = true
+				return resolved, err
+			}
+			return func() { confEnsure = Ensure }
+		},
+		want: "warnings [] do not contain a warning matching",
+	}.run(t)
+}
+
+// request.calls on a call the runner does not repeat is a corpus error.
+func plantCallsOnAListing(t *testing.T) {
+	plantedPair{
+		ids: []string{"list-tags-empty-repository"},
+		edit: func(c map[string]any) {
+			request, _ := c["request"].(map[string]any)
+			request["calls"] = 2
+		},
+		want: "request.calls is 2 on a list-tags call",
+	}.run(t)
+}
+
+// A call that writes fails a case that asks it to leave everything as it was.
+func plantTouched(t *testing.T) {
+	plantedPair{
+		ids:  []string{"line-ok"},
+		edit: setExpect("untouched", true),
+		want: "untouched: the call changed ",
+	}.run(t)
+	// A name, a content, a mode, a link's target and an entry that goes are
+	// each seen, and an unchanged tree has no difference.
+	dir := t.TempDir()
+	file, link := filepath.Join(dir, "file"), filepath.Join(dir, "link")
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(os.WriteFile(file, []byte("a"), 0o600))
+	must(os.Symlink("file", link))
+	take := func() map[string]string {
+		trees, err := snapshotTrees([]string{dir})
+		must(err)
+		return trees[0]
+	}
+	before := take()
+	if d := treeDifference(before, take()); d != "" {
+		t.Fatalf("an unchanged tree differs: %s", d)
+	}
+	for _, step := range []struct {
+		name string
+		do   func() error
+	}{
+		{"content", func() error { return os.WriteFile(file, []byte("b"), 0o600) }},
+		{"mode", func() error { return os.Chmod(file, 0o400) }},
+		{"new entry", func() error { return os.Mkdir(filepath.Join(dir, "new"), 0o700) }},
+		{"link", func() error { return errors.Join(os.Remove(link), os.Symlink("new", link)) }},
+		{"entry gone", func() error { return os.Remove(link) }},
+	} {
+		must(step.do())
+		after := take()
+		if treeDifference(before, after) == "" {
+			t.Fatalf("NOT CAUGHT: %s", step.name)
+		}
+		before = after
+	}
+}
+
+// A call that makes a directory two folders above its cache fails a case that
+// asks nothing about it.
+func plantWroteOutside(t *testing.T) {
+	plantedPair{
+		ids: []string{"line-ok"},
+		before: func() func() {
+			confInCache = func(cacheDir string) {
+				if err := os.Mkdir(filepath.Join(cacheDir, "..", "..", "checked-names-outside"), 0o755); err != nil {
+					t.Error(err)
+				}
+			}
+			return func() { confInCache = nil }
+		},
+		want: "wrote outside the cache: " + filepath.Join("a", "checked-names-outside"),
+	}.run(t)
+}
+
+// A failure that carries a code, and one that is only an error, are not the
+// refusal of a request that `code: null` asks for.
+func plantNotAUsageError(t *testing.T) {
+	plantedPair{
+		ids:  []string{"tampered-layer"},
+		edit: setExpect("code", nil),
+		want: "expected a usage error, got: ",
+	}.run(t)
+	if isUsageError(errors.New("an error of its own")) {
+		t.Fatal("NOT CAUGHT: an error with no code read as a usage error")
+	}
+}
+
 // A version or a build expected of a listing is a corpus error: the call
 // returns neither.
 func plantVersionOnAListing(t *testing.T) {
@@ -2702,4 +3613,75 @@ func plantSignedFetchWarningCounted(t *testing.T) {
 			}.run(t)
 		})
 	}
+}
+
+// setAuthorization plants one expect.requests.authorization entry.
+func setAuthorization(path string, value any) func(c map[string]any) {
+	return func(c map[string]any) {
+		expect, _ := c["expect"].(map[string]any)
+		requests, _ := expect["requests"].(map[string]any)
+		requests["authorization"] = []any{map[string]any{"origin": "primary", "path": path, "value": value}}
+	}
+}
+
+// A request that carries another Authorization header than the case names is a
+// failure: here the token is sent, and the planted case says none is.
+func plantWrongAuthorization(t *testing.T) {
+	const path = "/v2/s-download-token-sent/chtypes/v1/manifests/26.12"
+	plantedPair{
+		spec: plantSpec{transports: []string{"http"}},
+		ids:  []string{"download-token-sent"},
+		edit: setAuthorization(path, nil),
+		want: "authorization: a request to the primary origin for " + path + ` carried Authorization "Bearer test-static-token", want no Authorization header`,
+	}.run(t)
+}
+
+// A place nothing was requested from says nothing about a header, and fails.
+func plantAuthorizationNeverRequested(t *testing.T) {
+	const path = "/v2/s-download-token-sent/chtypes/v1/manifests/never"
+	plantedPair{
+		spec: plantSpec{transports: []string{"http"}},
+		ids:  []string{"download-token-sent"},
+		edit: setAuthorization(path, nil),
+		want: "authorization: no request logged on the primary origin for " + path,
+	}.run(t)
+}
+
+// Text a case excludes is looked for in the message of the failed call.
+func plantContentInTheMessage(t *testing.T) {
+	plantedPair{
+		ids:  []string{"unsigned-config-wrong-version"},
+		edit: setExpect("content_excludes", []any{"26.7.1.1"}),
+		want: `content_excludes: the error message contains "26.7.1.1"`,
+	}.run(t)
+}
+
+// And in every warning of a call that returned.
+func plantContentInAWarning(t *testing.T) {
+	plantedPair{
+		ids:  []string{"config-unknown-member-allow-unsigned"},
+		edit: setExpect("content_excludes", []any{"unsigned"}),
+		want: `content_excludes: a warning contains "unsigned"`,
+	}.run(t)
+}
+
+// plantedCause is an error whose text says nothing and which keeps a body in a
+// field nobody exports.
+type plantedCause struct{ body []byte }
+
+func (*plantedCause) Error() string { return "the cause" }
+
+// And in the error object, where neither the message nor a warning shows it.
+func plantContentInTheErrorObject(t *testing.T) {
+	const text = "planted-content"
+	clean := newError(CodeArtifactCorrupt, "", "", "", &plantedCause{body: []byte("nothing")}, "corrupt")
+	if got := checkContentExcluded([]string{text}, clean, nil); got != "" {
+		t.Fatalf("the unplanted error is refused: %s", got)
+	}
+	planted := newError(CodeArtifactCorrupt, "", "", "", fmt.Errorf("wrapped: %w", &plantedCause{body: []byte("a " + text)}), "corrupt")
+	const want = `content_excludes: the error object contains "planted-content" at error.Err.err.body`
+	if got := checkContentExcluded([]string{text}, planted, nil); got != want {
+		t.Fatalf("NOT CAUGHT: got %q, want %q", got, want)
+	}
+	t.Logf("caught: %s", want)
 }

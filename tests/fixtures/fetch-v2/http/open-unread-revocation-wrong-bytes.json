@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "id": "open-unread-revocation-wrong-bytes",
+  "tree": "revocation-kept",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/sha256:c8a1a4181e5a1a604ed22479336320e4e389f3ef9c6f1a61743a479e5cfce794",
+      "responses": [
+        {
+          "status": 200,
+          "body": "{}\n"
+        },
+        {
+          "from_tree": true
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/blobs/sha256:d6a31c2b3259ceb46835b69fa4c87f4e8fcb7a78fad15745164842b3f9a0e460",
+      "responses": [
+        {
+          "status": 200,
+          "body": "{}\n"
+        },
+        {
+          "from_tree": true
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": []
+}

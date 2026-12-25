@@ -13,16 +13,16 @@ import { lstat, readdir, readFile, rename, rm, unlink, writeFile } from 'node:fs
 import path from 'node:path';
 import { noteIgnoredOverrides, visibleToChannel } from './channel.js';
 import { CACHE_UNPACKED_DIR, MANIFEST_MAX_BYTES, PLATFORMS } from './constants.gen.js';
-import { entryPolicy } from './ensure.js';
+import { checkSettings, entryPolicy } from './ensure.js';
 import { probeRoots, strictMode, unwritable } from './faults.js';
 import { claim } from './hold.js';
 import { blobsDir, cacheRoot, listVerified, type VerifiedRecord } from './layout.js';
+import { isDigest } from './printed.js';
 import { type FetchV1Options, hexOfDigest, type PlatformKey } from './types.js';
 
 /** A two-part line spelling, `26.8`. */
 const LINE = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
 const HEX64 = /^[0-9a-f]{64}$/;
-const DIGEST = /^sha256:[0-9a-f]{64}$/;
 
 /** How many times a fresh aside directory, or an `index.json` rewrite, is tried before the failure stands. */
 const ATTEMPTS = 8;
@@ -92,6 +92,7 @@ export async function prune(options: FetchV1Options, request: PruneOptions): Pro
     throw new RangeError(`chtypes: --line takes a two-part line such as 26.8, not ${JSON.stringify(line)}`);
   }
   noteIgnoredOverrides(options);
+  checkSettings(options);
   const root = cacheRoot(options.cacheDir);
   try {
     return await pruneIn(root, options, line, request.keep, request.dryRun === true);
@@ -162,7 +163,7 @@ async function pruneIn(root: string, options: FetchV1Options, line: string, keep
   const blobs = await blobsOf(root, new Set(removed.map((r) => r.entry.manifest)));
   for (const { entry } of removed) {
     for (const d of [entry.record.layerDigest, entry.record.bundleDigest, entry.record.bundleManifestDigest]) {
-      if (d !== null && DIGEST.test(d)) blobs.add(d);
+      if (d !== null && isDigest(d)) blobs.add(d);
     }
   }
   // Never a blob a remaining build names, whatever its fingerprint.
@@ -285,11 +286,11 @@ function manifestDoc(bytes: Buffer): ManifestDoc | undefined {
     for (const layer of rawLayers) {
       const digest = descriptorDigest(layer);
       if (digest === undefined) return undefined;
-      if (DIGEST.test(digest)) layers.push(digest);
+      if (isDigest(digest)) layers.push(digest);
     }
   }
   return {
-    config: DIGEST.test(config) ? config : undefined,
+    config: isDigest(config) ? config : undefined,
     layers,
     subject: subject === '' ? undefined : subject,
   };

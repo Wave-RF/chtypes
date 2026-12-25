@@ -383,7 +383,9 @@ func buildRevocationCases(fs *FileSet) []Case {
 	for _, v := range variants {
 		ref, _ := attachRevocation(tree, artUnverifiable, advUnverifiable, v)
 		ignored = append(ignored, ignoredWarning(ref, artUnverifiable.ManifestDesc.Digest))
-	}
+	} // The second variant's bundle is not one: it could not be read.
+	ignored[1] += unreadableBundle
+
 	pinLock("revocation-unverifiable", "26.13.3.1", artUnverifiable)
 	installed("revocation-unverifiable-installed", artUnverifiable, "26.13.3.1")
 	c = newCase("revocation-unverifiable-ignored", "revocation", "file", "http")
@@ -571,8 +573,8 @@ func buildRevocationCases(fs *FileSet) []Case {
 
 	// --- 7. The installed-build check (item 12), through the registry-open
 	// driver and an ensure that finds the build installed. It reads one
-	// listing, at most once per build per process, with its own budget: one
-	// attempt per base, no backoff (so no sleep), and one deadline.
+	// listing, with its own budget: one attempt per base, no backoff (so no
+	// sleep), and one deadline. What the process keeps of it is keptcases.go's.
 	artOpenRevoked := build("26.13.10.1", "20261013.000010")
 	advOpen := advisoryN(10, "over-accept", "20261019.000010")
 	_, openBundle := attachRevocation(tree, artOpenRevoked, advOpen, revocationVariant{})
@@ -626,26 +628,23 @@ func buildRevocationCases(fs *FileSet) []Case {
 	cases = append(cases, c)
 
 	// The listing answers 503 on the API and the fallback tag: one attempt
-	// each, no sleep, success with the one warning, and a second open in the
-	// same process neither requests nor warns again; in strict mode, the
+	// each, no sleep, success with the one warning; in strict mode, the
 	// transport's error.
 	artOpenDown := build("26.13.12.1", "20261013.000012")
 	installed("revocation-open-unreachable", artOpenDown, "26.13.12.1")
 	for _, o := range []struct {
 		id     string
-		n      int
 		strict bool
 	}{
-		{"open-warm-unreachable-warns", 1, false},
-		{"open-warm-warns-once", 2, false},
-		{"open-warm-strict-fails", 1, true},
+		{"open-warm-unreachable-warns", false},
+		{"open-warm-strict-fails", true},
 	} {
 		putScript(o.id, "revocation", unreachable(artOpenDown))
 		c = newCase(o.id, "revocation", "http")
 		c.HTTPScript = strp(o.id)
 		c.Request.Spelling = "26.13.12.1"
 		c.Request.RequireRevocationCheck = o.strict
-		opens(&c, o.n)
+		opens(&c, 1)
 		c.Setup.Cache = "revocation-open-unreachable"
 		c.Expect.Requests.Max = intp(2)
 		if o.strict {
@@ -701,11 +700,67 @@ func buildRevocationRepeatedKeyCases(fs *FileSet) []Case {
 	c.Expect.Warnings = []string{ignoredWarning(ref, art.ManifestDesc.Digest)}
 	c.Expect.WarningsMax = intp(1)
 
-	flushTrees(fs, tree)
+	// The reason says that the revocation could not be read.
+	c.Expect.Warnings = []string{ignoredWarning(ref, art.ManifestDesc.Digest) + unreadableBundle}
 	cases := []Case{c}
+
+	// The same with the values the other way round, and then a revocation
+	// whose bundle is good and verifies, over a statement that repeats a key:
+	// a trusted key has signed it, so it is not ignored but refused.
+	second := func(n int, id string, variant func(statement []byte) revocationVariant) (Case, PlatformArtifact, string) {
+		version := fmt.Sprintf("26.13.20.%d", n)
+		art := buildPlatformArtifact(tree, testKey, "linux-arm64", version, fmt.Sprintf("20261013.%06d", 20+n), "lts",
+			ArtifactOptions{LibraryContentSeed: tree.Name + "-" + version})
+		adv := advisoryN(20, "other", "20261019.000020")
+		statement := buildStatement(libraryNameFor(art.PlatformKey)+"-"+art.PlatformKey+".tar.zst",
+			digestHexPart(art.LayerDesc.Digest), C.PredicateTypes.Revocation, revocationPredicateFor(art, adv))
+		ref, _ := attachRevocation(tree, art, adv, variant(statement))
+		tree.PutManifest(version, ociIndexMediaType, artifactIndexBytes(tree, art))
+		c := newCase(id, tree.Name, "file", "http")
+		c.Request.Spelling = version
+		return c, art, ref
+	}
+	other, art, ref := second(2, "install-revocation-repeated-key-other-order-ignored", func(statement []byte) revocationVariant {
+		return revocationVariant{rawBundle: repeatAfter(signBundle(testKey.KeyID, testKey.Private, statement), "mediaType", "application/vnd.example.repeated+json")}
+	})
+	other.serves(art, signedBy(testKey))
+	other.Expect.Warnings = []string{ignoredWarning(ref, art.ManifestDesc.Digest) + unreadableBundle}
+	other.Expect.WarningsMax = intp(1)
+	signed, art, _ := second(3, "install-revocation-statement-repeated-key", func(statement []byte) revocationVariant {
+		return revocationVariant{payload: spliceBefore(statement, `"os":`, `"os":"repeated",`)}
+	})
+	signed.refuses("CHTYPES_ARTIFACT_CORRUPT", "")
+	signed.noLayer(art)
+	cases = append(cases, other, signed)
+
+	// The same statement in an installed build's stored revocation: the entry is
+	// refused with no request, offline too.
+	const storedVersion, storedCase = "26.13.20.4", "offline-stored-revocation-statement-repeated-key"
+	held := buildPlatformArtifact(tree, testKey, "linux-arm64", storedVersion, "20261013.000024", "lts",
+		ArtifactOptions{LibraryContentSeed: tree.Name + "-" + storedVersion})
+	heldStatement := buildStatement(libraryNameFor(held.PlatformKey)+"-"+held.PlatformKey+".tar.zst",
+		digestHexPart(held.LayerDesc.Digest), C.PredicateTypes.Revocation, revocationPredicateFor(held, adv))
+	_, heldBundle := attachRevocation(tree, held, adv, revocationVariant{payload: spliceBefore(heldStatement, `"os":`, `"os":"repeated",`)})
+	layout := NewLayout("revocation-repeated-key-stored")
+	layout.AddFile(unpackedPath(held, held.Predicate.Library), fakeLibraryContent(tree.Name+"-"+storedVersion))
+	layout.AddFile(unpackedPath(held, "verified.json"), canonicalJSON(canonicalRecordFor(tree, held)))
+	layout.AddFile(unpackedPath(held, C.Cache.RevocationRecord), mustGetBlob(tree, heldBundle))
+	layout.Flush(fs)
+	offline := newCase(storedCase, tree.Name, "file", "http")
+	offline.Request.Spelling = storedVersion
+	offline.offline()
+	offline.Setup.Cache = "revocation-repeated-key-stored"
+	offline.refuses("CHTYPES_ARTIFACT_CORRUPT", "")
+	cases = append(cases, offline)
+
+	flushTrees(fs, tree)
 	checkRevocationCases(cases)
 	return cases
 }
+
+// unreadableBundle is the reason an ignored revocation's warning gives when
+// its bundle cannot be read.
+const unreadableBundle = ": its bundle could not be read"
 
 // checkRevocationCases is this file's own cross-check: every case that drives
 // the registry-open path is an `open-` case and every `open-` case does, and a

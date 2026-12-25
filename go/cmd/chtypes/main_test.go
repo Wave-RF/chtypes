@@ -36,6 +36,9 @@ func TestUsageErrorsExitTwo(t *testing.T) {
 		{"fetch"},
 		{"fetch", "26.8", "--all"},
 		{"fetch", "26.8", "--platform", "plan9-mips"},
+		{"fetch", "26.8", "--platform", "../linux-arm64"},
+		{"fetch", "../26.8", "--offline"},
+		{"resolve", "26.8/../x"},
 		{"fetch", "v26.8", "--offline"},
 		{"verify", "extra"},
 		{"list", "extra"},
@@ -488,4 +491,68 @@ func copyTree(src, dst string) error {
 		}
 		return os.WriteFile(target, b, 0o644)
 	})
+}
+
+// Every command refuses a base with user information, whatever it would do
+// with it, and prints nothing of it on either stream.
+func TestNoCommandPrintsABasesUserInformation(t *testing.T) {
+	const word = "s3cr3t-w0rd"
+	for _, base := range []string{
+		"http://" + word + ":" + word + "@127.0.0.1:1/chtypes/v2",
+		"http://127.0.0.1:1/chtypes/v2,http://" + word + "@127.0.0.1:1/mirror/chtypes/v2",
+	} {
+		for _, args := range [][]string{
+			{"fetch", "26.8"}, {"fetch", "--all"}, {"fetch", "--offline", "26.8"}, {"fetch", "--all", "--offline"},
+			{"resolve", "26.8"}, {"resolve", "26.8", "--json"}, {"resolve", "26.8", "--offline", "--json"},
+			{"list"},
+		} {
+			env := map[string]string{"CHTYPES_ARTIFACTS_URL": base, "CHTYPES_CACHE": t.TempDir(), "CHTYPES_TARGET": "linux-arm64"}
+			code, out, errText := runOn(t, ocifetch.UseProdV2ForTests, env, args...)
+			if strings.Contains(out+errText, word) {
+				t.Errorf("%q prints the user information: stdout %q, stderr %q", args, out, errText)
+			}
+			if code != ocifetch.CodeSourceIncompatible.ExitCode() || out != "" || !strings.Contains(errText, "127.0.0.1:1/") {
+				t.Errorf("%q: exit %d, stdout %q, stderr %q; want a refusal that names the base", args, code, out, errText)
+			}
+		}
+	}
+}
+
+// A command that asks no base for anything prints nothing of the variable's.
+func TestACommandWithNoUseForABasePrintsNoneOfIt(t *testing.T) {
+	const word = "s3cr3t-w0rd"
+	for _, base := range []string{"http://" + word + ":" + word + "@127.0.0.1:1/chtypes/v2", word + ":" + word + "@reg.test/r?u=https://x.test"} {
+		for _, args := range [][]string{{"list", "--offline"}, {"verify"}, {"prune"}, {"where"}, {"where", "--all"}} {
+			env := map[string]string{"CHTYPES_ARTIFACTS_URL": base, "CHTYPES_CACHE": t.TempDir(), "CHTYPES_TARGET": "linux-arm64"}
+			if _, out, errText := runOn(t, ocifetch.UseProdV2ForTests, env, args...); strings.Contains(out+errText, word) {
+				t.Errorf("%q prints the variable: stdout %q, stderr %q", args, out, errText)
+			}
+		}
+	}
+}
+
+// A base that is no URL is refused by every command that may ask it for
+// something, without a part of its text: it may be a password, or a part of one
+// that has a comma.
+func TestNoCommandPrintsABaseThatIsNoURL(t *testing.T) {
+	const noURL = "chtypes: the base (not shown) is not a URL [CHTYPES_SOURCE_INCOMPATIBLE]\n"
+	const userInfo = "chtypes: the base (not shown) was given with user information, which is not accepted; set CHTYPES_DOWNLOAD_TOKEN instead [CHTYPES_SOURCE_INCOMPATIBLE]\n"
+	for base, want := range map[string]string{
+		"bob:pw@reg.test/r?next=https://x.test/y": userInfo,
+		"//bob:pw@reg.test/r":                     noURL,
+		"http:/bob:pw@reg.test/r":                 noURL,
+		"reg.test/r?sig=https://x.test":           noURL,
+		"https://bob:pw1,pw2,pw3@reg.test/r":      noURL,
+	} {
+		for _, args := range [][]string{
+			{"fetch", "26.8"}, {"fetch", "--all"}, {"fetch", "--offline", "26.8"}, {"fetch", "--all", "--offline"},
+			{"resolve", "26.8"}, {"resolve", "26.8", "--json"}, {"resolve", "26.8", "--offline", "--json"},
+			{"list"},
+		} {
+			env := map[string]string{"CHTYPES_ARTIFACTS_URL": base, "CHTYPES_CACHE": t.TempDir(), "CHTYPES_TARGET": "linux-arm64"}
+			if code, out, errText := runOn(t, ocifetch.UseProdV2ForTests, env, args...); code != ocifetch.CodeSourceIncompatible.ExitCode() || out != "" || errText != want {
+				t.Errorf("%q with %q: exit %d, stdout %q, stderr %q; want %q alone", args, base, code, out, errText, want)
+			}
+		}
+	}
 }

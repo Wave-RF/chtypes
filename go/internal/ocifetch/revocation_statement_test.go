@@ -107,26 +107,30 @@ func TestRevocationStatementTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sub := revocationSubject{manifest: build.Manifest, layer: build.Layer, predicate: build.Predicate, build: "20260101.000000", version: "26.8.15.10", platform: "linux-amd64"}
+	sub := revocationSubject{manifest: build.Manifest, layer: build.Layer, predicate: build.Predicate, platform: "linux-amd64"}
 	verified := 0
 	for _, c := range cases {
-		rev, reason := verifyRevocation(statementBundle(t, dir, c.Bundle), keys, sub)
+		got, reason, err := verifyRevocation(statementBundle(t, dir, c.Bundle), keys, sub)
+		if err != nil {
+			t.Errorf("%s: %v, want it to verify or to be ignored", c.Name, err)
+			continue
+		}
 		switch c.Expect {
 		case "verifies":
-			if rev == nil {
+			if got == nil {
 				t.Errorf("%s: does not verify (%s), want it to", c.Name, reason)
 				continue
 			}
 			verified++
-			if len(rev.Advisories) != 1 || advisoryOf(rev.Advisories[0]) != c.ExpectAdvisory {
-				t.Errorf("%s: advisory\n got %+v\nwant %+v", c.Name, rev.Advisories, c.ExpectAdvisory)
+			if len(got.rev.Advisories) != 1 || advisoryOf(got.rev.Advisories[0]) != c.ExpectAdvisory {
+				t.Errorf("%s: advisory\n got %+v\nwant %+v", c.Name, got.rev.Advisories, c.ExpectAdvisory)
 			}
-			text := revokedText(sub, rev)
+			text := revokedText(sub, got)
 			if hasFix := c.ExpectAdvisory.SupersededBy != ""; hasFix != strings.Contains(text, "; superseded by build ") {
 				t.Errorf("%s: message %q, superseded_by %q: the \"superseded by build\" part must appear exactly when there is a fix", c.Name, text, c.ExpectAdvisory.SupersededBy)
 			}
 		case "ignored":
-			if rev != nil {
+			if got != nil {
 				t.Errorf("%s: verifies, want it refused", c.Name)
 			} else if reason == "" {
 				t.Errorf("%s: refused with no reason", c.Name)
@@ -211,14 +215,10 @@ func TestRevocationListingTable(t *testing.T) {
 			defer ResetRevocationMemoForTests()
 			base, served := referrerRegistry(t, dir, build, l.Referrers)
 			cache := t.TempDir()
-			bdir := filepath.Join(cache, ProdV2CacheDir, UnpackedDirName(), build.Manifest.Hex())
-			if err := os.MkdirAll(bdir, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			res := &Resolved{
-				Platform: "linux-amd64", Request: "26.8", Version: "26.8.15.10", Build: "20260101.000000", Dir: bdir,
+			res := plantInstalled(t, cache, verifiedRecord{
+				Platform: "linux-amd64", Version: "26.8.15.10", Build: "20260101.000000",
 				Digests: Digests{Manifest: build.Manifest, Layer: build.Layer}, Predicate: build.Predicate, SignedBy: keyIDFor(pub),
-			}
+			})
 			w, err := CheckInstalled(context.Background(), res, &Options{Bases: []string{base}, CacheDir: cache, TrustedKeys: []string{keyHex}})
 
 			skip := map[string]bool{}

@@ -6,11 +6,14 @@
  */
 
 import { readFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { SourceUnreachableError } from '../../src/ocifetch/errors.js';
-import { parseRetryAfterSeconds, RETRY_AFTER_BUDGET_S, requestBuffered, USER_AGENT, withRetry } from '../../src/ocifetch/http.js';
+import { parseRetryAfterSeconds, RETRY_AFTER_BUDGET_S, requestBuffered, requestObject, USER_AGENT, withRetry } from '../../src/ocifetch/http.js';
 import type { Clock } from '../../src/ocifetch/types.js';
 
 function recordingClock(): Clock & { sleeps: number[] } {
@@ -153,6 +156,23 @@ describe('User-Agent', () => {
       expect(seen).toEqual([USER_AGENT, USER_AGENT]);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});
+
+describe('a file base', () => {
+  it('has each %XX of its path decoded once, a comma written as %2C included', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'file-base-'));
+    try {
+      const dir = path.join(tmp, 'a,b c%2Cé');
+      await mkdir(dir);
+      await writeFile(path.join(dir, 'x'), 'ok');
+      for (const name of ['a%2Cb%20c%252C%C3%A9', 'a,b c%252Cé']) {
+        const got = await requestObject(`file://${tmp}/${name}`, `file://${tmp}/${name}/x`, { clock: { now: () => 0, sleep: async () => {} }, maxBytes: 9 });
+        expect([got.status, got.body.toString()], name).toEqual([200, 'ok']);
+      }
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
     }
   });
 });

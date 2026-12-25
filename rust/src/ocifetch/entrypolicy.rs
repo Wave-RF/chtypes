@@ -11,8 +11,9 @@
 //! kept-newer rule, the install step and `prune` ask it, so none of them can
 //! answer differently from the others.
 
+use super::constants;
 use super::dsse::TrustedKey;
-use super::ensure::{Resolved, WARN_UNSIGNED_LOCKED, WARN_UNSIGNED_REFERRER};
+use super::ensure::Resolved;
 use super::error::{Error, Result};
 use super::layout::VerifiedRecord;
 
@@ -21,7 +22,7 @@ use super::layout::VerifiedRecord;
 pub struct EntryPolicy<'a> {
     /// The call's own resolved trust list.
     pub trust: &'a [TrustedKey],
-    /// The option or its variable, where the contract honors them.
+    /// The option, where the contract honors it.
     pub allow_unsigned: bool,
 }
 
@@ -37,39 +38,63 @@ impl EntryPolicy<'_> {
         self.allow_unsigned || self.trusts(signed_by)
     }
 
-    /// Whether an existing entry stays when this call is about to install the
-    /// same manifest: only if it is at least as trusted as what would replace
-    /// it.
-    pub fn keeps(self, existing: &VerifiedRecord, incoming_trusted: bool) -> bool {
-        !incoming_trusted || self.trusts(&existing.signed_by)
+    /// Refuses an entry signed by `signed_by` that this call may not use.
+    pub fn check(self, signed_by: &str, request: &str, platform: &str) -> Result<()> {
+        if self.serves(signed_by) {
+            return Ok(());
+        }
+        let mut passed = PassedOver::default();
+        passed.note(signed_by);
+        Err(passed.refusal(request, platform))
+    }
+
+    /// Whether an existing entry stays when this call is about to install
+    /// `manifest` in its place: only if its record is that manifest's, and it is
+    /// at least as trusted as what would replace it.
+    pub fn keeps(self, existing: &VerifiedRecord, manifest: &str, incoming_trusted: bool) -> bool {
+        existing.manifest_digest == manifest
+            && self.as_trusted(&existing.signed_by, incoming_trusted)
+    }
+
+    /// Whether an entry signed by `signed_by` is at least as trusted as another.
+    pub fn as_trusted(self, signed_by: &str, other_trusted: bool) -> bool {
+        !other_trusted || self.trusts(signed_by)
+    }
+
+    /// Whether this call may use `record` as the entry of `manifest`.
+    pub fn answers(self, record: &VerifiedRecord, manifest: &str) -> bool {
+        record.manifest_digest == manifest && self.serves(&record.signed_by)
     }
 
     /// `resolved`, read from an installed entry, as this call may return it. A
     /// trusted entry is returned unchanged. An untrusted one is refused, or
     /// with allow-unsigned returned as an unsigned build: no signer and no
-    /// bundle, whatever its record names, and [`WARN_UNSIGNED_REFERRER`] once.
-    /// A call that already says the locked bundle is unsigned
-    /// ([`WARN_UNSIGNED_LOCKED`]) does not say it twice.
+    /// bundle, whatever its record names, and
+    /// [`constants::TEXT_WARNING_UNSIGNED`] once.
     pub fn admit(self, mut resolved: Resolved) -> Result<Resolved> {
         if self.trusts(&resolved.signed_by) {
             return Ok(resolved);
         }
-        if !self.allow_unsigned {
-            let mut passed = PassedOver::default();
-            passed.note(&resolved.signed_by);
-            return Err(passed.refusal(&resolved.request, &resolved.platform));
-        }
+        self.check(&resolved.signed_by, &resolved.request, &resolved.platform)?;
         resolved.signed_by.clear();
         resolved.digests.bundle = None;
         resolved.digests.bundle_manifest = None;
-        if !resolved
-            .warnings
-            .iter()
-            .any(|w| w == WARN_UNSIGNED_REFERRER || w == WARN_UNSIGNED_LOCKED)
-        {
-            resolved.warnings.push(WARN_UNSIGNED_REFERRER.to_string());
+        let warning = constants::TEXT_WARNING_UNSIGNED;
+        if !resolved.warnings.iter().any(|w| w == warning) {
+            resolved.warnings.push(warning.to_string());
         }
         Ok(resolved)
+    }
+
+    /// The warning of a build used unsigned, when the entry `resolved` names is
+    /// not trusted now and `resolved` says nothing of it yet.
+    pub fn unsigned_warning(self, resolved: &Resolved, trusted_now: bool) -> Vec<String> {
+        let warning = constants::TEXT_WARNING_UNSIGNED;
+        let said = resolved.warnings.iter().any(|w| w.starts_with(warning));
+        if trusted_now || said {
+            return Vec::new();
+        }
+        vec![warning.to_string()]
     }
 }
 
@@ -100,18 +125,20 @@ impl PassedOver {
     }
 
     /// The refusal of a request only passed-over entries could have answered:
-    /// `CHTYPES_ARTIFACT_UNTRUSTED`, with the text all four bindings share.
+    /// `CHTYPES_ARTIFACT_UNTRUSTED`, with the text all four bindings share. The
+    /// request goes in last, so nothing in it is read as a slot.
     pub fn refusal(self, request: &str, platform: &str) -> Error {
-        let what = match (self.unsigned, self.untrusted) {
-            (true, true) => {
-                "an entry installed without a signature and an entry whose signer this call does not trust were not used"
-            }
-            (true, false) => "an entry installed without a signature was not used",
-            _ => "an entry whose signer this call does not trust was not used",
+        let entry = match (self.unsigned, self.untrusted) {
+            (true, true) => constants::TEXT_ENTRY_BOTH_SIGNERS,
+            (true, false) => constants::TEXT_ENTRY_NO_SIGNER,
+            _ => constants::TEXT_ENTRY_UNKNOWN_SIGNER,
         };
-        Error::ArtifactUntrusted(format!(
-            "{what}, and no other installed artifact satisfies {request} for {platform}"
-        ))
+        Error::ArtifactUntrusted(
+            constants::TEXT_ENTRY_NOT_USED
+                .replace("{entry}", entry)
+                .replace("{platform}", platform)
+                .replace("{request}", request),
+        )
     }
 }
 

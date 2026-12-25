@@ -50,7 +50,7 @@ export async function installUntilUsable(
       throw err;
     }
     try {
-      kept = await commitStaging(staging, finalDir, (there) => atLeastAsTrusted(there.signedBy, wrote.signedBy));
+      kept = await commitStaging(staging, finalDir, (there) => there.manifestDigest === wrote.manifestDigest && atLeastAsTrusted(there.signedBy, wrote.signedBy));
     } catch (err) {
       if (!isFilesystemError(err)) throw err;
       // The rename onto the entry failed each time, because one stood there each time.

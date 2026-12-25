@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "id": "goldens-layer-leaves-origin",
+  "tree": "redirect-kinds",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/blobs/sha256:9a170c0e0d691fe504bebfb1a8ac018d10a2e9466e5c6e1181bba2f039121d76",
+      "responses": [
+        {
+          "status": 302,
+          "headers": {
+            "Location": "{second-origin}/v2/s-goldens-layer-leaves-origin/chtypes/v1/blobs/sha256:9a170c0e0d691fe504bebfb1a8ac018d10a2e9466e5c6e1181bba2f039121d76"
+          }
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/blobs/sha256:9a170c0e0d691fe504bebfb1a8ac018d10a2e9466e5c6e1181bba2f039121d76",
+      "responses": [
+        {
+          "from_tree": true
+        }
+      ]
+    }
+  ]
+}

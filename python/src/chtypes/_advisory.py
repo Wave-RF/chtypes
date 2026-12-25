@@ -6,7 +6,7 @@ types without importing each other."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 __all__ = ["Advisory", "Revocation"]
 
@@ -36,3 +36,5 @@ class Revocation:
     signed: bool = False
     manifest: str = ""
     advisories: tuple[Advisory, ...] = ()
+    # The revoked build's version as the revocation signs it, for the message.
+    _version: str = field(default="", repr=False, compare=False)

@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "id": "listing-refused-twice-before-an-answer-allow-unsigned",
+  "tree": "installed-signer",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/referrers/sha256:170f124f88f96d4bde073c1fc2e362a2e56d856943ab2dd7e344c748f63e8466",
+      "responses": [
+        {
+          "status": 401
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/sha256-170f124f88f96d4bde073c1fc2e362a2e56d856943ab2dd7e344c748f63e8466",
+      "responses": [
+        {
+          "status": 403
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/sha256:170f124f88f96d4bde073c1fc2e362a2e56d856943ab2dd7e344c748f63e8466",
+      "responses": [
+        {
+          "from_tree": true
+        }
+      ]
+    }
+  ]
+}

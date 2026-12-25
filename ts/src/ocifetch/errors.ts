@@ -151,14 +151,14 @@ export class SourceUnreachableError extends FetchV1Error {
   }
 }
 
-/** A 401 from a configured base host. */
+/** A 401 from a source. */
 export class SourceUnauthorizedError extends FetchV1Error {
   constructor(message: string, options?: { cause?: unknown }) {
     super(CODE_SOURCE_UNAUTHORIZED, message, options);
   }
 }
 
-/** A 403 from a configured base host. */
+/** A 403 from a source. */
 export class SourceForbiddenError extends FetchV1Error {
   constructor(message: string, options?: { cause?: unknown }) {
     super(CODE_SOURCE_FORBIDDEN, message, options);

@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "id": "open-strict-check-403-then-503",
+  "tree": "base-order-check",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/referrers/sha256:f8078c0199ec4ad1264d2cbd8b7a431beb11ef446da22fa236d5050f46eb46d6",
+      "responses": [
+        {
+          "status": 403
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/sha256-f8078c0199ec4ad1264d2cbd8b7a431beb11ef446da22fa236d5050f46eb46d6",
+      "responses": [
+        {
+          "status": 403
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/referrers/sha256:f8078c0199ec4ad1264d2cbd8b7a431beb11ef446da22fa236d5050f46eb46d6",
+      "responses": [
+        {
+          "status": 503
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/sha256-f8078c0199ec4ad1264d2cbd8b7a431beb11ef446da22fa236d5050f46eb46d6",
+      "responses": [
+        {
+          "status": 503
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/sha256:f8078c0199ec4ad1264d2cbd8b7a431beb11ef446da22fa236d5050f46eb46d6",
+      "responses": [
+        {
+          "from_tree": true
+        }
+      ]
+    }
+  ]
+}

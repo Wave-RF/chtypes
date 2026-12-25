@@ -23,6 +23,7 @@
  */
 
 import path from 'node:path';
+import { asString, field } from '../json.js';
 import { MANIFEST_MAX_BYTES, MEDIA_TYPE_BUNDLE, PREDICATE_TYPE_ARTIFACT } from './constants.gen.js';
 import { visibleToChannel } from './channel.js';
 import { checkArtifactStatement, parseStatement, verifyBundleSignature } from './dsse.js';
@@ -34,12 +35,13 @@ import {
   listLocalBlobHexes,
   localBlobSize,
   readLocalBlob,
-  readVerifiedRecord,
+  readEntryRecord,
   unpackedDir,
   type VerifiedRecord,
   writeVerifiedRecord,
 } from './layout.js';
 import { type Descriptor, parseManifest, verifyDescriptor } from './oci.js';
+import { readJsonObject } from './strictjson.js';
 import type { ArtifactPredicate, PlatformKey, Statement, TrustedKey } from './types.js';
 import { digestOfHex, hexOfDigest, platformInfo } from './types.js';
 import { measureLibrary, verifyAndUnpackLayerBytes, verifyInstalledLibrary } from './unpack.js';
@@ -78,7 +80,7 @@ export async function verifyAndInstallFromLocalBlobs(
   const manifestHex = hexOfDigest(manifestDigest);
   const policy = new EntryPolicy(trustedKeys, false);
   const finalDir = unpackedDir(writeRoot, manifestHex);
-  const existing = await readVerifiedRecord(finalDir);
+  const existing = await readEntryRecord(finalDir);
   if (policy.trusts(existing?.signedBy)) return existing;
 
   try {
@@ -106,7 +108,7 @@ export async function verifyAndInstallFromLocalBlobs(
       const entries = await verifyAndUnpackLayerBytes(layerBytes, manifest.layer, staging);
       if (!entries.some((e) => e.name === predicate.library)) {
         throw new ArtifactCorruptError(
-          `chtypes: the local layer does not contain its own predicate's library ${JSON.stringify(predicate.library)}`,
+          `chtypes: the local layer does not contain its own predicate's library`,
         );
       }
       await verifyInstalledLibrary(path.join(staging, predicate.library), predicate.library_sha256, predicate.library_bytes);
@@ -231,16 +233,12 @@ async function findLocalSignature(
 
 /** A manifest's `artifactType` and `subject.digest`, or `undefined` when it is not a JSON object. */
 function readReferrerFields(manifestBytes: Buffer): { artifactType: string | undefined; subject: string | undefined } | undefined {
-  try {
-    const parsed: unknown = JSON.parse(manifestBytes.toString('utf8'));
-    if (parsed === null || typeof parsed !== 'object') return undefined;
-    const rec = parsed as Record<string, unknown>;
-    const artifactType = typeof rec['artifactType'] === 'string' ? rec['artifactType'] : undefined;
-    const subjectField = rec['subject'];
-    const subjectDigest =
-      subjectField !== null && typeof subjectField === 'object' ? (subjectField as Record<string, unknown>)['digest'] : undefined;
-    return { artifactType, subject: typeof subjectDigest === 'string' ? subjectDigest : undefined };
-  } catch {
-    return undefined;
-  }
+  const { value } = readJsonObject(manifestBytes);
+  if (value === undefined) return undefined;
+  const artifactType = field(value, 'artifactType');
+  const digest = field(field(value, 'subject'), 'digest');
+  return {
+    artifactType: artifactType === undefined ? undefined : asString(artifactType),
+    subject: digest?.kind === 'string' ? asString(digest) : undefined,
+  };
 }

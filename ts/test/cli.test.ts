@@ -15,7 +15,7 @@ import { ERROR_EXIT_CODES } from '../src/ocifetch/constants.gen.js';
 import { printed } from '../src/printed.js';
 import { TEST_KEYS } from './support/fixture-keys.gen.js';
 import { listTags } from '../src/ocifetch/index.js';
-import { useFetchV1ForTests } from './support/active.js';
+import { useFetchV1ForTests, useProdV2ForTests } from './support/active.js';
 
 // This file tests the v1 fetch contract that the ABI v2 dev channel narrows
 // (src/ocifetch/channel.ts): its fixtures name their own registry and key, and
@@ -329,6 +329,24 @@ describe('resolve and prune', () => {
     expect(listed.out).toContain('installed 26.7.15.5 ');
     expect(listed.out).toContain('installed 26.8.15.10 ');
     expect(await run('prune')).toMatchObject({ code: EXIT_OK, out: '' });
+  });
+});
+
+describe('a base with user information', () => {
+  it.each([[['resolve', '--json', '26.8']], [['resolve', '26.8']], [['fetch', '26.8']]])('is refused by %j with nothing on stdout, and is not shown', async (argv) => {
+    const restore = useProdV2ForTests();
+    try {
+      vi.stubEnv('CHTYPES_ARTIFACTS_URL', 'http://Zq7Marker:Zq7Marker@127.0.0.1:1/chtypes/v2');
+      const got = await run(...argv, '--cache', cache);
+      expect(got.code).toBe(ERROR_EXIT_CODES.CHTYPES_SOURCE_INCOMPATIBLE);
+      expect(got.out).toBe('');
+      expect(got.err).toContain('CHTYPES_SOURCE_INCOMPATIBLE');
+      expect(got.err).toContain('http://127.0.0.1:1/chtypes/v2');
+      expect(got.err).not.toContain('Zq7Marker');
+      expect(existsSync(cache)).toBe(false);
+    } finally {
+      restore();
+    }
   });
 });
 

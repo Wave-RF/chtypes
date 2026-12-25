@@ -16,7 +16,8 @@ use std::process::Command;
 use std::sync::Arc;
 
 use chtypes::{
-    CompileOptions, Error, FetchOptions, FilterOptions, Library, Registry, RegistryOptions, Schema,
+    CompileOptions, Error, EvalOptions, FetchOptions, Filter, FilterOptions, FilterResult, Format,
+    InsertOptions, Library, Registry, RegistryOptions, RowOptions, RowsOptions, Schema,
     SchemaDescription, Server, ServerProfile, SetupOptions, status,
 };
 use serde_json::Value;
@@ -233,6 +234,7 @@ fn run_case(stubs: &Path, probe: &str, case: &Value) {
     let mut current: Option<Arc<Library>> = None;
     let mut servers: BTreeMap<String, Server> = BTreeMap::new();
     let mut schemas: BTreeMap<String, Schema> = BTreeMap::new();
+    let mut filters: BTreeMap<String, Filter> = BTreeMap::new();
     let name = |step: &Value, key: &str| -> String {
         step[key]
             .as_str()
@@ -250,6 +252,17 @@ fn run_case(stubs: &Path, probe: &str, case: &Value) {
         let allow = step.get("allow").and_then(Value::as_bool).unwrap_or(true);
         let mut opened: Option<Arc<Library>> = None;
         let mut described: Option<SchemaDescription> = None;
+        // The count and the verdicts a result reported, for the steps that ask.
+        let mut rows_passed: Option<Value> = None;
+        let mut verdicts: Option<String> = None;
+        let body = || name(step, "body").into_bytes();
+        let filter = || {
+            step.get("filter")
+                .and_then(Value::as_str)
+                .map(|f| filters[f].clone())
+        };
+        let spell = |r: FilterResult| -> String { r.verdicts.iter().map(|v| v.as_str()).collect() };
+        let mut made_filter: Option<Filter> = None;
         let library = || current.clone().expect("a step that needs an open library");
         let got: Result<(), Error> = match (op, request) {
             ("setup", _) => chtypes::setup(SetupOptions {
@@ -305,7 +318,39 @@ fn run_case(stubs: &Path, probe: &str, case: &Value) {
                 .map(|d| described = Some(d)),
             ("filter_new", _) => schemas[&name(step, "schema")]
                 .compile_filter(name(step, "expression"), &FilterOptions::default())
-                .map(|_| ()),
+                .map(|f| {
+                    made_filter = Some(f);
+                }),
+            ("rows", _) => {
+                let options = RowsOptions {
+                    filter: filter(),
+                    ..Default::default()
+                };
+                schemas[&name(step, "schema")]
+                    .rows(Format::Csv, &body(), &options)
+                    .map(|r| rows_passed = Some(Value::from(r.rows_passed)))
+            }
+            ("insert", _) => {
+                let options = InsertOptions {
+                    filter: filter(),
+                    ..Default::default()
+                };
+                schemas[&name(step, "schema")]
+                    .insert(Format::Csv, &body(), Some(Format::Csv), &options)
+                    .map(|r| rows_passed = Some(Value::from(r.rows_passed)))
+            }
+            ("filter_rows", _) => filters[&name(step, "filter")]
+                .rows(Format::Csv, &body(), &EvalOptions::default())
+                .map(|r| verdicts = Some(spell(r))),
+            ("filter_eval", _) => {
+                let schema = &schemas[&name(step, "schema")];
+                match schema.parse_block(Format::Csv, &body(), &RowOptions::default()) {
+                    Ok(block) => filters[&name(step, "filter")]
+                        .eval(&block)
+                        .map(|r| verdicts = Some(spell(r))),
+                    Err(e) => Err(e),
+                }
+            }
             (other, _) => {
                 panic!("case {id} step {i}: an op this runner does not know: {other:?}")
             }
@@ -313,7 +358,24 @@ fn run_case(stubs: &Path, probe: &str, case: &Value) {
         if let Some(library) = &opened {
             current = Some(Arc::clone(library));
         }
+        if let Some(f) = made_filter {
+            if let Some(as_name) = step.get("as").and_then(Value::as_str) {
+                filters.insert(as_name.to_string(), f);
+            }
+        }
         let mut checked = outcome(&step["expect"], &got);
+        if let (Ok(()), Some(want)) = (&checked, step.get("rows_passed")) {
+            if rows_passed.as_ref() != Some(want) {
+                checked = Err(format!(
+                    "rows_passed {rows_passed:?}, want {want}: the stub says whether the filter reached the library"
+                ));
+            }
+        }
+        if let (Ok(()), Some(want)) = (&checked, step.get("verdicts")) {
+            if verdicts.as_deref() != want.as_str() {
+                checked = Err(format!("verdicts {verdicts:?}, want {want}"));
+            }
+        }
         let expect_ok = step["expect"].get("ok").and_then(Value::as_bool) == Some(true);
         if checked.is_ok() && op == "describe" && expect_ok {
             // The list as this binding decoded it from the document the stub

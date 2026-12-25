@@ -31,6 +31,9 @@ type Case struct {
 	Request    Request           `json:"request"`
 	Env        map[string]string `json:"env"`
 	Expect     Expect            `json:"expect"`
+	// ExpectIn holds the exceptions that were decided, by binding (checks.go,
+	// decidedExceptions); absent in every other case.
+	ExpectIn map[string]Exception `json:"expect_in,omitempty"`
 }
 
 type Setup struct {
@@ -72,6 +75,50 @@ type Request struct {
 	// process (revocationcases.go, the `open-` cases); nil for every other
 	// case.
 	Opens *int `json:"opens"`
+	// Calls, when set, makes an ensure case's call that many times in one
+	// process; nil leaves the member out, and the case makes one call.
+	Calls *int `json:"calls,omitempty"`
+	// Steps, when set, gives each of the opens its own request and its own
+	// expected outcome (keptcases.go); absent, every open makes the case's
+	// request and the last one alone is judged.
+	Steps []OpenStep `json:"steps,omitempty"`
+	// RevocationCheckS, when set, is the deadline the runner gives the
+	// installed-build revocation check for this case, in seconds, in place of
+	// timeouts.revocation_check_s.
+	RevocationCheckS *float64 `json:"revocation_check_s,omitempty"`
+	// RevocationRetryS, when set, is how long the runner has a check that ran into
+	// its deadline remembered for this case, in seconds, in place of
+	// timeouts.revocation_retry_s.
+	RevocationRetryS *float64 `json:"revocation_retry_s,omitempty"`
+}
+
+// OpenStep is one open of a case that opens several times in one process: its
+// request, in the case's own terms, and what it must do. Every member is always
+// written, so that a runner has no default to choose.
+type OpenStep struct {
+	Spelling               string     `json:"spelling"`
+	Cache                  string     `json:"cache"`
+	Bases                  []string   `json:"bases"`
+	Trust                  string     `json:"trust"`
+	AllowUnsigned          bool       `json:"allow_unsigned"`
+	AllowRevoked           bool       `json:"allow_revoked"`
+	RequireRevocationCheck bool       `json:"require_revocation_check"`
+	Token                  string     `json:"token,omitempty"`
+	WaitS                  float64    `json:"wait_s,omitempty"`
+	CacheAtCheck           *string    `json:"cache_at_check,omitempty"`
+	Expect                 StepExpect `json:"expect"`
+}
+
+// StepExpect is one open's outcome. Warnings and Requests are exact: as many
+// as are listed, in that order, and that number of requests.
+type StepExpect struct {
+	OK              bool     `json:"ok"`
+	Manifest        *string  `json:"manifest"`
+	Code            *string  `json:"code"`
+	MessageContains *string  `json:"message_contains"`
+	Warnings        []string `json:"warnings"`
+	Requests        int      `json:"requests"`
+	SecondsMax      *float64 `json:"seconds_max"`
 }
 
 // PruneRequest is what a `prune-` case prunes: one line or every line (nil),
@@ -83,7 +130,7 @@ type PruneRequest struct {
 }
 
 // RedirectTarget is one place a redirect must lead: the origin that serves
-// the next hop ("primary" or "second") and the path as that server logs it,
+// the next hop ("primary", "second" or "secure") and the path as that server logs it,
 // including its "/v2/s-<case id>/" prefix.
 type RedirectTarget struct {
 	Origin string `json:"origin"`
@@ -98,6 +145,19 @@ type ExpectRequests struct {
 	// lead; a runner fails the case when its server log shows no request for
 	// an entry. Empty for every case whose script answers no 3xx.
 	RedirectsFollowed []RedirectTarget `json:"redirects_followed"`
+	// Authorization names requests the case must make and the Authorization
+	// header each must carry (redirectcases.go). Absent in every case that
+	// does not say.
+	Authorization []AuthorizationExpect `json:"authorization,omitempty"`
+}
+
+// AuthorizationExpect is one place a case's requests go, as the fixture server
+// logs it, and the whole Authorization header every request there must carry:
+// nil is a request with no such header. At least one request must be there.
+type AuthorizationExpect struct {
+	Origin string  `json:"origin"`
+	Path   string  `json:"path"`
+	Value  *string `json:"value"`
 }
 
 type Expect struct {
@@ -145,10 +205,32 @@ type Expect struct {
 	// WarningsMax is the most warnings the case may produce in all; with
 	// Warnings, an exact count (revocationcases.go). nil for every other case.
 	WarningsMax *int `json:"warnings_max"`
+	// Notices is every line written to standard error during the case's calls,
+	// whole and in order (a setting the channel does not read). Empty leaves the
+	// member out: nothing is written.
+	Notices []string `json:"notices,omitempty"`
+	// Untouched asks that the cache, the system directories and the lock file
+	// be the same after the call as before it: names, contents and modes
+	// (checkednamescases.go). False leaves the member out.
+	Untouched bool `json:"untouched,omitempty"`
 	// StoredRevocations names installed builds whose cache entry must hold a
 	// stored revocation after the call, by the bundle's digest
 	// (revocationcases.go). Empty for every other case.
 	StoredRevocations []StoredRevocation `json:"stored_revocations"`
+	// ContentExcludes is text a server sent that must not come back: not in the
+	// failed call's message, not in any warning, and not in a dump of the error
+	// object (errortextcases.go). Absent in every case that plants none.
+	ContentExcludes []string `json:"content_excludes,omitempty"`
+	// Proxy is what came to the case's stand-in proxy: "unasked", "tls", "plain" or
+	// "untrusted" (checks.go, proxyProblem). Empty leaves the member out.
+	Proxy string `json:"proxy,omitempty"`
+}
+
+// Exception is what a case expects in one binding, in place of its Expect, and
+// why (checks.go, exceptionProblem).
+type Exception struct {
+	Reason string `json:"reason"`
+	Expect Expect `json:"expect"`
 }
 
 // StoredRevocation is one installed build's stored revocation record: the

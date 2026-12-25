@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "id": "retry-after-one-past-budget",
+  "tree": "retry-after",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/26.12",
+      "responses": [
+        {
+          "status": 503,
+          "headers": {
+            "Retry-After": "61"
+          }
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": []
+}

@@ -476,7 +476,7 @@ func (l *layout) listAllBlobDigests() []Digest {
 // and atLeastAsTrusted(that record's signer, rec's signer) holds, unpackDir is
 // discarded and the existing directory is left untouched. Any other entry
 // there, one WITHOUT an acceptable record (a foreign, torn or older-format
-// one) or one less trusted than what is being installed, is moved aside and
+// one, or another manifest's) or one less trusted than what is being installed, is moved aside and
 // replaced, its stored revocation carried over. unpackDir is consumed either
 // way: it is never left behind, even on an error.
 //
@@ -485,7 +485,9 @@ func (l *layout) listAllBlobDigests() []Digest {
 // the caller reports that one, never the one it was about to write.
 func (l *layout) writeVerifiedRecord(manifestDigest Digest, unpackDir string, rec verifiedRecord, atLeastAsTrusted func(existing, incoming string) bool) (onDisk *installedEntry, kept bool, err error) {
 	dest := l.unpackedDir(manifestDigest)
-	keep := func(existing *verifiedRecord) bool { return atLeastAsTrusted(existing.SignedBy, rec.SignedBy) }
+	keep := func(existing *verifiedRecord) bool {
+		return existing.Digests.Manifest == manifestDigest && atLeastAsTrusted(existing.SignedBy, rec.SignedBy)
+	}
 	if keptRecord(dest, keep) {
 		_ = os.RemoveAll(unpackDir)
 		onDisk, err = readBack(dest)
@@ -742,12 +744,19 @@ func listUnpacked(dir string) ([]installedEntry, error) {
 	return out, nil
 }
 
-// matching is the entries whose platform equals platform, whose version
-// satisfies versionWithin(request, version) and which ch can see.
+// holdsOwnBuild reports whether e's record names the manifest its directory is
+// named by. The record of another build says nothing of the library beside it.
+func (e installedEntry) holdsOwnBuild() bool {
+	return e.rec.Digests.Manifest.Hex() == filepath.Base(e.dir)
+}
+
+// matching is the entries that hold their own build, whose platform equals
+// platform, whose version satisfies versionWithin(request, version) and which ch
+// can see.
 func matching(entries []installedEntry, platform, request string, ch *channel) []installedEntry {
 	var out []installedEntry
 	for _, e := range entries {
-		if e.rec.Platform != platform {
+		if e.rec.Platform != platform || !e.holdsOwnBuild() {
 			continue
 		}
 		if !ch.visible(e.rec.Predicate) {
@@ -783,8 +792,8 @@ func newestMatching(entries []installedEntry, platform, request string, ch *chan
 // list (constants_gen.go), not alphabetically — the fixtures lane's own
 // expected-lock fixtures use this order (linux-amd64, linux-arm64,
 // darwin-arm64), and a lock file is for a reader to compare, not a sorted
-// index. A key not in Platforms (should not happen) sorts after every
-// known one, stably.
+// index. A key not in Platforms, a lock's for a platform this SDK does not know,
+// sorts after every known one, by its text.
 func sortPlatformKeys(keys []string) {
 	rank := func(key string) int {
 		for i, p := range Platforms {
@@ -794,7 +803,10 @@ func sortPlatformKeys(keys []string) {
 		}
 		return len(Platforms)
 	}
-	sort.SliceStable(keys, func(i, j int) bool { return rank(keys[i]) < rank(keys[j]) })
+	sort.SliceStable(keys, func(i, j int) bool {
+		a, b := rank(keys[i]), rank(keys[j])
+		return a < b || a == b && keys[i] < keys[j]
+	})
 }
 
 // versionLess compares two four-part version strings numerically, component

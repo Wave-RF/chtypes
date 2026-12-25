@@ -26,7 +26,8 @@ import path from 'node:path';
 import { activeChannel } from './channel.js';
 import { CACHE_REVOCATION_RECORD, CACHE_UNPACKED_DIR, CACHE_VERIFIED_RECORD, ENV_CACHE_NAME, PLATFORMS } from './constants.gen.js';
 import { ArtifactCorruptError } from './errors.js';
-import type { ArtifactPredicate } from './types.js';
+import { isDigest, printServerValue } from './printed.js';
+import { type ArtifactPredicate, digestOfHex } from './types.js';
 
 /** An entry under `unpacked/sha256/`: its manifest's digest, 64 lowercase hex. */
 const ENTRY_NAME = /^[0-9a-f]{64}$/;
@@ -210,7 +211,7 @@ export async function upsertIndexEntry(
   for (let attempt = 0; attempt < 8; attempt++) {
     const before = await readRawIndex(root);
     const current = parseIndex(before);
-    const withoutExisting = current.manifests.filter((m) => m.digest !== descriptor.digest);
+    const withoutExisting = current.manifests.filter((m) => m?.digest !== descriptor.digest);
     const merged: IndexJson = { schemaVersion: 2, manifests: [...withoutExisting, descriptor] };
     const tmp = await tempPathNear(indexPath);
     await writeFile(tmp, JSON.stringify(merged));
@@ -228,9 +229,9 @@ export async function upsertIndexEntry(
   throw new Error(`chtypes: index.json at ${indexPath} would not settle after 8 attempts (sustained concurrent writers)`);
 }
 
-/** Every descriptor `index.json` currently lists, `[]` if the file is absent or unreadable. */
+/** Every descriptor `index.json` currently lists, `[]` if the file is absent or unreadable. An entry whose digest is none is absent: no path is built of it. */
 export async function readIndexEntries(root: string): Promise<readonly IndexDescriptor[]> {
-  return parseIndex(await readRawIndex(root)).manifests;
+  return parseIndex(await readRawIndex(root)).manifests.filter((m) => typeof m?.digest === 'string' && isDigest(m.digest));
 }
 
 // ------------------------------------------------------------- verified.json
@@ -296,7 +297,6 @@ export function buildRecord(src: RecordSource): VerifiedRecord {
 }
 
 const HEX64 = /^[0-9a-f]{64}$/;
-const DIGEST = /^sha256:[0-9a-f]{64}$/;
 const VERSION4 = /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/;
 
 /** The canonical `verified.json` text: every member present, `null` where the schema allows it, and the active contract's schema (2 on the dev channel, rule r5). */
@@ -376,9 +376,9 @@ export function decodeRecord(raw: string): VerifiedRecord | undefined {
   const bundle = nullableString(digests['bundle']);
   const bundleManifest = nullableString(digests['bundle_manifest']);
   if (channel === undefined || signedBy === undefined || index === undefined || bundle === undefined || bundleManifest === undefined) return undefined;
-  if (typeof manifest !== 'string' || !DIGEST.test(manifest) || typeof layer !== 'string' || !DIGEST.test(layer)) return undefined;
+  if (typeof manifest !== 'string' || !isDigest(manifest) || typeof layer !== 'string' || !isDigest(layer)) return undefined;
   for (const d of [index, bundle, bundleManifest]) {
-    if (d !== null && !DIGEST.test(d)) return undefined;
+    if (d !== null && !isDigest(d)) return undefined;
   }
   return {
     platform,
@@ -410,7 +410,7 @@ export function decodeRecord(raw: string): VerifiedRecord | undefined {
 export async function writeVerifiedRecord(dir: string, record: VerifiedRecord): Promise<void> {
   const text = encodeRecord(record);
   if (decodeRecord(text) === undefined) {
-    throw new ArtifactCorruptError(`chtypes: refusing to write a verified.json that breaks its own schema (version ${JSON.stringify(record.version)}, build ${JSON.stringify(record.build)})`);
+    throw new ArtifactCorruptError(`chtypes: refusing to write a verified.json that breaks its own schema (version ${printServerValue(record.version)}, build ${printServerValue(record.build)})`);
   }
   const dest = path.join(dir, CACHE_VERIFIED_RECORD);
   const tmp = await tempPathNear(dest);
@@ -425,6 +425,21 @@ export async function readVerifiedRecord(dir: string): Promise<VerifiedRecord | 
   } catch {
     return undefined;
   }
+}
+
+/**
+ * The record of the build that belongs at `dir`, an entry's directory, which is
+ * named by its manifest. A record of another manifest says nothing of that
+ * build, so it is `undefined`, as one that cannot be read.
+ */
+export async function readEntryRecord(dir: string): Promise<VerifiedRecord | undefined> {
+  const record = await readVerifiedRecord(dir);
+  return record?.manifestDigest === digestOfHex(path.basename(dir)) ? record : undefined;
+}
+
+/** `listVerified` without the entries that hold another manifest's record (`readEntryRecord`): the ones a lookup may answer from. */
+export async function listAnswering(root: string): Promise<readonly { readonly dir: string; readonly record: VerifiedRecord }[]> {
+  return (await listVerified(root)).filter(({ dir, record }) => record.manifestDigest === digestOfHex(path.basename(dir)));
 }
 
 /** Every `unpacked/sha256/*` directory that carries a `verified.json` — `list_installed`'s and monotonicity's source. */
@@ -617,7 +632,7 @@ const READ_BACK_MS = 2000;
 export async function readBack(dir: string): Promise<VerifiedRecord | undefined> {
   const until = performance.now() + READ_BACK_MS;
   for (;;) {
-    const record = await readVerifiedRecord(dir);
+    const record = await readEntryRecord(dir);
     if (record !== undefined || performance.now() >= until) return record;
     await new Promise((resolve) => setTimeout(resolve, 20));
   }

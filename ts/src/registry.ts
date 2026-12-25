@@ -69,7 +69,9 @@ import {
   withNotes,
 } from './ocifetch/index.js';
 import { ENV_AUTOFETCH_NAME, SPELLING_REGEX } from './ocifetch/constants.gen.js';
+import { checkSettings, configuredBases } from './ocifetch/ensure.js';
 import { trustedKeysOfHex, withEnvironment } from './env.js';
+import { checkOptions, OPTIONS } from './options.js';
 import { printWarnings } from './printed.js';
 import { commitSetup, latchSetup, settleFailedOpen, setupGeneration } from './setup.js';
 
@@ -88,9 +90,9 @@ export interface FetchOptions {
   readonly systemDirs?: readonly string[] | undefined;
   /** Raw 32-byte ed25519 public keys, each as 64 hex characters (`CHTYPES_TRUSTED_KEYS`'s spelling); the key id is derived. A non-empty list REPLACES the default trust. */
   readonly trustedKeys?: readonly string[] | undefined;
-  /** Proceed, with a warning, when no signed statement verifies (`CHTYPES_ALLOW_UNSIGNED`). */
+  /** Proceed, with a warning, when no signed statement verifies. No environment variable sets it, and a build a lock pins is never taken unsigned. */
   readonly allowUnsigned?: boolean | undefined;
-  /** Sent as `Authorization: Bearer <token>` to configured base hosts only (`CHTYPES_DOWNLOAD_TOKEN`). */
+  /** Sent as `Authorization: Bearer <token>` to the configured bases' origins only (`CHTYPES_DOWNLOAD_TOKEN`). */
   readonly token?: string | undefined;
   /** The cache only, no request; on when this is true or `CHTYPES_OFFLINE` is `1` (public issue #528). */
   readonly offline?: boolean | undefined;
@@ -112,6 +114,7 @@ export interface FetchOptions {
 
 /** The public options as the fetch layer's own: each set field copied, and the trusted keys read from hex. */
 function fetchLayerOptions(options: FetchOptions = {}): FetchV1Options {
+  checkOptions(options, OPTIONS.fetch);
   const out: { -readonly [K in keyof FetchV1Options]: FetchV1Options[K] } = {};
   if (options.bases !== undefined) out.bases = options.bases;
   if (options.cacheDir !== undefined) out.cacheDir = options.cacheDir;
@@ -134,12 +137,19 @@ function fetchLayerOptions(options: FetchOptions = {}): FetchV1Options {
   return out;
 }
 
+/** Refuses a base or a download token of `options` that no call accepts (fetch-v1.md §2). The environment's are not read: no request is made. */
+function refuseSettings(options: FetchOptions): void {
+  checkSettings(fetchLayerOptions(options), options.bases === undefined ? [] : configuredBases({ bases: options.bases }));
+}
+
 /**
  * The cache root a fetch, list or `chtypes where` with `options` would use: `options.cacheDir`, else
  * `CHTYPES_CACHE` (each used through its `v2-dev` subroot, rule r5 of `spec/abi-v2/docs.md`), else `${XDG_CACHE_HOME:-~/.cache}/chtypes/v2-dev`. It is the
  * fetch layer's own resolution and the first entry of {@link searchDirs}; it creates nothing and reads no cache.
+ * Like every call that takes these options, it refuses a base or a download token in `options` that no call accepts.
  */
 export function cacheRoot(options: FetchOptions = {}): string {
+  refuseSettings(options);
   return fetchCacheRoot(options.cacheDir);
 }
 
@@ -147,8 +157,10 @@ export function cacheRoot(options: FetchOptions = {}): string {
  * Every directory a lookup reads for installed builds, in the order it reads them: the cache root first, then
  * each read-only system directory (`options.systemDirs`; undefined is the built-in list, `[]` none). The order is
  * the fetch layer's own, and on a tie the earlier directory wins. It creates nothing and touches no file.
+ * Like every call that takes these options, it refuses a base or a download token in `options` that no call accepts.
  */
 export function searchDirs(options: FetchOptions = {}): readonly string[] {
+  refuseSettings(options);
   return fetchSearchDirs(fetchLayerOptions(options));
 }
 
@@ -207,6 +219,7 @@ export class Registry {
 
   /** Construct a registry. It opens nothing, except each `preload` request, in list order. A pinning fetch option is refused here, as a `UsageError` (rule r6). */
   static async open(options: RegistryOptions = {}): Promise<Registry> {
+    checkOptions(options, OPTIONS.registry);
     try {
       refusePinning(fetchLayerOptions(options.fetch));
     } catch (err) {
@@ -351,13 +364,15 @@ export class Registry {
         throw err;
       }
       if (resolved === undefined) return undefined;
+      if (hold(resolved.dir) === 'vanished') continue;
       // The installed-build check (check_installed; fetch-v1.md, "Build-level
-      // revocation"), before anything reads the library: at most one revocation
-      // check per build per process. Its warnings, and the lookup's, are printed
-      // on stderr.
+      // revocation"), before anything reads the library. Its warnings, and the
+      // lookup's, are printed on stderr by every open. A build whose record is
+      // gone or another's by now is a missing build.
       const checked = await checkInstalled(resolved, this.#fetch);
       say([...resolved.warnings, ...checked.warnings]);
       if (checked.error !== undefined) throw checked.error;
+      // An entry installed over the one held, while the check ran, is held in its turn.
       if (hold(resolved.dir) !== 'vanished') return resolved;
     }
     return undefined;

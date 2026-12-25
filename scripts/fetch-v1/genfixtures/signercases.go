@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"strings"
 )
 
 // signercases.go: an installed build under the trust policy of the call that
@@ -36,17 +37,10 @@ import (
 // and its library (installedEntry): the runner's own pre-install verifies, and
 // would refuse it.
 
-// The refusals that say which kind of entry was not used, word for word the
-// same in every binding.
-const (
-	detailNoSigner      = "an entry installed without a signature was not used"
-	detailUnknownSigner = "an entry whose signer this call does not trust was not used"
-	detailBothSigners   = "an entry installed without a signature and an entry whose signer this call does not trust were not used"
-)
-
-// notUsedMessage is the whole refusal for a request nothing trusted answers.
-func notUsedMessage(detail, spelling string) string {
-	return fmt.Sprintf("%s, and no other installed artifact satisfies %s for linux-arm64", detail, spelling)
+// notUsedMessage is the whole refusal for a request nothing trusted answers;
+// entry is one of the three texts that say which kind of entry was not used.
+func notUsedMessage(entry, spelling string) string {
+	return strings.NewReplacer("{entry}", entry, "{request}", spelling, "{platform}", "linux-arm64").Replace(C.Texts.EntryNotUsed)
 }
 
 // newerBuildWarning names the warning a kept newer install carries. Each
@@ -163,8 +157,11 @@ func buildSignerCases(fs *FileSet) []Case {
 	s.unreadResolve()
 	s.untrustedLocks()
 	s.configSize()
+	s.variable()
+	s.pinnedNeverUnsigned()
 	if revocationCorpus() {
 		s.storedRevocations()
+		s.unsignedRevocations()
 	}
 	flushTrees(fs, s.tree)
 	for _, l := range s.layouts {
@@ -278,8 +275,8 @@ func (c *Case) intact(arts ...PlatformArtifact) {
 }
 
 // statusUnread adds to warnings what generation 2's revocation check says of
-// an installed build whose listing names no signature. The v1 contract has no
-// such check.
+// a build whose listing names no signature, whether it is installed already or
+// about to be. The v1 contract has no such check.
 func statusUnread(art PlatformArtifact, warnings ...string) []string {
 	if revocationCorpus() {
 		warnings = append(warnings, notCheckedWarning(art.ManifestDesc.Digest))
@@ -322,7 +319,8 @@ func (s *signerCases) signedOffer() {
 // unsignedOffer: an unsigned candidate, in a call that allows one (§9). A newer
 // install is kept over it: the newest trusted one if there is one, else the
 // newest of the rest. An older install is not. The lookup of a line that holds
-// both answers with the trusted one.
+// both answers with the trusted one. The offered build's revocation status is
+// asked before the newer install is kept, as a signed one's is.
 func (s *signerCases) unsignedOffer() {
 	offered := s.build(s.tree, "26.17.4.1", "offered", testKey, unsignedOnly)
 	s.tag("26.17", offered)
@@ -340,13 +338,13 @@ func (s *signerCases) unsignedOffer() {
 
 	signed(s.layout("newer-signed"), newer)
 	c := s.newCase("unsigned-offer-newer-signed", "newer-signed", "26.17", true)
-	c.serves(newer, signedBy(testKey), statusUnread(newer, newerBuildWarning)...)
+	c.serves(newer, signedBy(testKey), statusUnread(newer, statusUnread(offered, newerBuildWarning)...)...)
 	c.noLayer(offered)
 	s.add(c)
 
 	unsigned(s.layout("newer-unsigned"), newerUnsigned, "no-signer")
 	c = s.newCase("unsigned-offer-newer-no-signer", "newer-unsigned", "26.17", true)
-	c.serves(newerUnsigned, noSigner(), statusUnread(newerUnsigned, newerBuildWarning, warnUnsignedReferrer)...)
+	c.serves(newerUnsigned, noSigner(), statusUnread(newerUnsigned, statusUnread(offered, newerBuildWarning, C.Texts.WarningUnsigned)...)...)
 	c.noLayer(offered)
 	s.add(c)
 
@@ -354,13 +352,13 @@ func (s *signerCases) unsignedOffer() {
 	signed(l, newer)
 	unsigned(l, newestUnsigned, "no-signer")
 	c = s.newCase("unsigned-offer-newer-signed-newest-no-signer", "newer-signed-newest-unsigned", "26.17", true)
-	c.serves(newer, signedBy(testKey), statusUnread(newer, newerBuildWarning)...)
+	c.serves(newer, signedBy(testKey), statusUnread(newer, statusUnread(offered, newerBuildWarning)...)...)
 	c.noLayer(offered)
 	s.add(c)
 
 	signed(s.layout("older-signed"), older)
 	c = s.newCase("unsigned-offer-older-signed", "older-signed", "26.17", true)
-	c.serves(offered, noSigner(), warnUnsignedReferrer)
+	c.serves(offered, noSigner(), statusUnread(offered, C.Texts.WarningUnsigned)...)
 	c.intact(older)
 	s.add(c)
 
@@ -411,8 +409,8 @@ func (s *signerCases) untrustedEntries() {
 		online       []string // the warnings of the online call that serves it
 	}{
 		// The registry's listing of the unsigned build names no signature.
-		{"no-signer", detailNoSigner, none, nil, statusUnread(none, warnUnsignedReferrer)},
-		{"other-signer", detailUnknownSigner, other, signedBy(otherKey), []string{warnUnsignedReferrer}},
+		{"no-signer", C.Texts.EntryNoSigner, none, nil, statusUnread(none, C.Texts.WarningUnsigned)},
+		{"other-signer", C.Texts.EntryUnknownSigner, other, signedBy(otherKey), []string{C.Texts.WarningUnsigned}},
 	} {
 		spelling := e.art.Predicate.ClickHouseVersion
 		for _, allow := range []bool{false, true} {
@@ -425,7 +423,7 @@ func (s *signerCases) untrustedEntries() {
 				warnings, message := e.online, ""
 				if mode != "online" {
 					c.offline()
-					warnings, message = []string{warnUnsignedReferrer}, notUsedMessage(e.detail, spelling)
+					warnings, message = []string{C.Texts.WarningUnsigned}, notUsedMessage(e.detail, spelling)
 				}
 				if allow {
 					c.serves(e.art, noSigner(), warnings...)
@@ -446,7 +444,7 @@ func (s *signerCases) untrustedEntries() {
 	otherEntry(l)
 	c := s.newCase("entries-no-signer-and-other-signer-offline", "both", "26.18", false)
 	c.offline()
-	c.refuses("CHTYPES_ARTIFACT_UNTRUSTED", notUsedMessage(detailBothSigners, "26.18"))
+	c.refuses("CHTYPES_ARTIFACT_UNTRUSTED", notUsedMessage(C.Texts.EntryBothSigners, "26.18"))
 	c.intact(none, other)
 	s.add(c)
 
@@ -466,7 +464,7 @@ func (s *signerCases) untrustedEntries() {
 	installedEntry(s.layout("other-writer"), none, s.library(none, "no-signer"), otherWriterRecord(none, digestOf(artifactIndexBytes(s.tree, none))))
 	c = s.newCase("entry-other-writer-offline", "other-writer", "26.18.1.1", false)
 	c.offline()
-	c.refuses("CHTYPES_ARTIFACT_UNTRUSTED", notUsedMessage(detailNoSigner, "26.18.1.1"))
+	c.refuses("CHTYPES_ARTIFACT_UNTRUSTED", notUsedMessage(C.Texts.EntryNoSigner, "26.18.1.1"))
 	c.intact(none)
 	s.add(c)
 
@@ -476,9 +474,9 @@ func (s *signerCases) untrustedEntries() {
 		c.Setup.SystemDirs = []string{"signer-no-signer"}
 		c.offline()
 		if allow {
-			c.serves(none, noSigner(), warnUnsignedReferrer)
+			c.serves(none, noSigner(), C.Texts.WarningUnsigned)
 		} else {
-			c.refuses("CHTYPES_ARTIFACT_UNTRUSTED", notUsedMessage(detailNoSigner, "26.18.1.1"))
+			c.refuses("CHTYPES_ARTIFACT_UNTRUSTED", notUsedMessage(C.Texts.EntryNoSigner, "26.18.1.1"))
 		}
 		s.add(c)
 	}
@@ -490,9 +488,9 @@ func (s *signerCases) untrustedEntries() {
 			c.Request.Opens = intp(1)
 			c.offline()
 			if allow {
-				c.serves(none, noSigner(), warnUnsignedReferrer)
+				c.serves(none, noSigner(), C.Texts.WarningUnsigned)
 			} else {
-				c.refuses("CHTYPES_ARTIFACT_UNTRUSTED", notUsedMessage(detailNoSigner, "26.18.1.1"))
+				c.refuses("CHTYPES_ARTIFACT_UNTRUSTED", notUsedMessage(C.Texts.EntryNoSigner, "26.18.1.1"))
 			}
 			c.intact(none)
 			s.add(c)
@@ -506,7 +504,7 @@ func (s *signerCases) untrustedEntries() {
 	c.Request.Frozen = true
 	c.Setup.Lock = strp("signer-other-signer")
 	c.offline()
-	c.refuses("CHTYPES_ARTIFACT_UNTRUSTED", notUsedMessage(detailUnknownSigner, "26.18.2.1"))
+	c.refuses("CHTYPES_ARTIFACT_UNTRUSTED", notUsedMessage(C.Texts.EntryUnknownSigner, "26.18.2.1"))
 	c.intact(other)
 	s.add(c)
 }
@@ -560,7 +558,7 @@ func (s *signerCases) replacedEntries() {
 	// alone, is frozen-offline-lock-mismatch (lockcases.go).
 	s.lock("signer-signed-other-bundle", art, digestOf([]byte("installed-signer another bundle\n")))
 	for _, f := range []struct{ id, lock, system, code, message string }{
-		{"frozen-offline-entry-no-signer", "signer-signed", "", "CHTYPES_ARTIFACT_UNTRUSTED", notUsedMessage(detailNoSigner, "26.18.3.1")},
+		{"frozen-offline-entry-no-signer", "signer-signed", "", "CHTYPES_ARTIFACT_UNTRUSTED", notUsedMessage(C.Texts.EntryNoSigner, "26.18.3.1")},
 		{"frozen-offline-entry-no-signer-signed-in-system-dir", "signer-signed", "signer-signed", "", ""},
 		{"frozen-offline-entry-no-signer-mismatch-in-system-dir", "signer-signed-other-bundle", "signer-signed", "CHTYPES_ARTIFACT_PINNED", ""},
 	} {
@@ -642,6 +640,9 @@ func retries(n int) []float64 {
 	return waits
 }
 
+// listingRefused begins what is said of a base that refuses a listing.
+const listingRefused = "the signature listing at http://127.0.0.1:"
+
 // listingAPI and listingTag are the two steps of art's signature listing: the
 // referrers API, then the fallback tag.
 func listingAPI(art PlatformArtifact) string { return "referrers/" + art.ManifestDesc.Digest }
@@ -714,6 +715,14 @@ func (s *signerCases) unreadSources() {
 	const unreachable, forbidden, corrupt = "CHTYPES_SOURCE_UNREACHABLE", "CHTYPES_SOURCE_FORBIDDEN", "CHTYPES_ARTIFACT_CORRUPT"
 	wrongBytes := []httpRoute{answers(bundle, 200, respelledBundle(s.tree, s.signed.BundleDigest))}
 
+	// A server whose referrers API gave no listing may have a revocation it did
+	// not list, whichever listing names the signature, so generation 2's check
+	// was not made ("A server that was skipped").
+	notChecked := map[string]string{
+		"unread-listing-fallback-tag-signed": " (bases: {base}): ",
+		"unread-listing-second-base-signed":  skippedText("{base}", "{base2}"),
+	}
+
 	for _, u := range []struct {
 		id, cache       string
 		art             PlatformArtifact
@@ -770,7 +779,13 @@ func (s *signerCases) unreadSources() {
 				c.intact(u.art)
 			}
 		case *u.signer == nil:
-			c.serves(u.art, u.signer, warnUnsignedReferrer)
+			warnings := []string{C.Texts.WarningUnsigned}
+			if len(s.tree.referrersOf[u.art.ManifestDesc.Digest]) == 0 {
+				warnings = statusUnread(u.art, warnings...)
+			}
+			c.serves(u.art, u.signer, warnings...)
+		case notChecked[u.id] != "" && revocationCorpus():
+			c.serves(u.art, u.signer, notCheckedWarning(u.art.ManifestDesc.Digest)+notChecked[u.id])
 		default:
 			c.serves(u.art, u.signer)
 		}
@@ -829,6 +844,46 @@ func (s *signerCases) secondBase() {
 		c.noLayer(art)
 		s.add(c)
 	}
+
+	// A base that refuses the listing (401, 403) is named, whether the call fails
+	// for want of a signature or goes on unsigned because another base said that
+	// there is none: the first refused request, as its scheme, host and path.
+	refused := func(id string, a PlatformArtifact, allow bool, path string, code int, primary, second []httpRoute) {
+		c := s.scripted(id, "", a, allow, primary, second)
+		said := "/v2/s-" + c.ID + strings.TrimPrefix(repositoryRoute, "/v2") + path + " answered " + itoa(code)
+		c.Expect.Sleeps = retries(0)
+		if allow {
+			c.serves(a, noSigner(), statusUnread(a, C.Texts.WarningUnsigned)...)
+			c.Expect.Warnings = append(c.Expect.Warnings, listingRefused, said)
+		} else {
+			c.refuses("CHTYPES_ARTIFACT_UNTRUSTED", said)
+			c.noLayer(a)
+		}
+		s.add(c)
+	}
+	for _, code := range []int{401, 403} {
+		id := "listing-refused-" + itoa(code)
+		refused(id, art, false, listingAPI(art), code, []httpRoute{answers(listingAPI(art), code), answers(listingTag(art), code)}, nil)
+		refused(id+"-before-an-answer", s.unsigned, true, listingAPI(s.unsigned), code,
+			[]httpRoute{answers(listingAPI(s.unsigned), code), answers(listingTag(s.unsigned), code)}, []httpRoute{})
+	}
+	refused("listing-refused-fallback-tag", art, false, listingTag(art), 403,
+		[]httpRoute{namesNothing(listingAPI(art)), answers(listingTag(art), 403)}, nil)
+	// It is named once a call: the first refused request, not the next one of the
+	// same base, nor one of another base that refuses too.
+	once := func(id string, a PlatformArtifact, allow bool, primary, second []httpRoute) {
+		refused(id, a, allow, listingAPI(a), 401, primary, second)
+		s.cases[len(s.cases)-1].Expect.ContentExcludes = []string{" answered 403"}
+		if allow {
+			// The sentence ends the warning, which is the same in every binding.
+			c := &s.cases[len(s.cases)-1]
+			c.Expect.ContentExcludes = append(c.Expect.ContentExcludes, "answered 401 ", "answered 401.", "answered 401;", "answered 401:", "answered 401,")
+		}
+	}
+	once("listing-refused-by-both-bases", art, false,
+		[]httpRoute{answers(listingAPI(art), 401), answers(listingTag(art), 401)}, []httpRoute{answers(listingAPI(art), 403), answers(listingTag(art), 403)})
+	once("listing-refused-twice-before-an-answer", s.unsigned, true,
+		[]httpRoute{answers(listingAPI(s.unsigned), 401), answers(listingTag(s.unsigned), 403)}, []httpRoute{})
 
 	// chtypes resolve asks the same question.
 	c = s.scripted("resolve-build-second-base-signed-listing-empty", "", art, false, emptyListing(art), noTag)

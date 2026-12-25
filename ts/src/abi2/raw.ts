@@ -191,6 +191,11 @@ export const NULL_EXTERNAL: JsExternal = (() => {
   return p;
 })();
 
+/** Whether a pointer is NULL. The handle layer (`./handles.ts`) asks here, so only this file knows what a pointer is made of. */
+export function isNull(ptr: JsExternal): boolean {
+  return isNullPointer(ptr);
+}
+
 // --------------------------------------------------------------- buf reading
 
 function rawFn(raw: RawApi, chsName: string): RawFn {

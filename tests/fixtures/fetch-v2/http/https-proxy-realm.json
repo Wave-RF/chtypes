@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "id": "https-proxy-realm",
+  "tree": "http-redirect",
+  "routes": [],
+  "second_origin_routes": [],
+  "secure_origin_routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/26.12",
+      "responses": [
+        {
+          "status": 401,
+          "headers": {
+            "WWW-Authenticate": "Bearer realm=\"https://registry.invalid/v2/s-https-proxy-realm/chtypes/v1/token\""
+          }
+        },
+        {
+          "from_tree": true
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/token",
+      "responses": [
+        {
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          },
+          "body": "{\"token\":\"fixture-anonymous-token\"}"
+        }
+      ]
+    }
+  ]
+}

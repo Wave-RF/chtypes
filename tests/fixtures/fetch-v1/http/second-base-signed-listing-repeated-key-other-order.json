@@ -1,0 +1,49 @@
+{
+  "schema": 1,
+  "id": "second-base-signed-listing-repeated-key-other-order",
+  "tree": "repeated-key",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/referrers/sha256:fed32e75115a1090193f26dc12f561879ad311c9129df16802a588839f038992",
+      "responses": [
+        {
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/vnd.oci.image.index.v1+json"
+          },
+          "body": "{\n  \"schemaVersion\": 2,\n  \"mediaType\": \"application/vnd.oci.image.index.v1+json\",\n  \"manifests\": [\n    {\n      \"mediaType\": \"application/vnd.oci.image.manifest.v1+json\",\n      \"digest\": \"sha256:2f7acb94a2688aa6858fe721f4aad0ac0747bc8c514621c57ec3ce7819986c4d\",\n      \"size\": 746,\n      \"artifactType\": \"application/vnd.dev.sigstore.bundle.v0.3+json\"\n    }\n  ],\"manifests\":[]\n}\n"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/sha256-fed32e75115a1090193f26dc12f561879ad311c9129df16802a588839f038992",
+      "responses": [
+        {
+          "status": 404
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/referrers/sha256:fed32e75115a1090193f26dc12f561879ad311c9129df16802a588839f038992",
+      "responses": [
+        {
+          "from_tree": true
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/sha256-fed32e75115a1090193f26dc12f561879ad311c9129df16802a588839f038992",
+      "responses": [
+        {
+          "status": 404
+        }
+      ]
+    }
+  ]
+}

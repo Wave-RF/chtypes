@@ -10,7 +10,6 @@ import pytest
 
 from chtypes import __main__ as cli
 from chtypes._ocifetch import _constants as C
-from chtypes._ocifetch._ensure import WARN_UNSIGNED_REFERRER
 from ocifetch._entry_support import (
     NO_SIGNER_TEXT,
     PLATFORM,
@@ -57,7 +56,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("CHTYPES_TRUSTED_KEYS", made.tree.public_key.hex())
     for name in ("CHTYPES_ALLOW_UNSIGNED", "CHTYPES_OFFLINE", "CHTYPES_CACHE_STRICT"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(cli, "detect_host_platform", lambda: PLATFORM)
+    monkeypatch.setattr("chtypes._ocifetch._ensure.detect_host_platform", lambda: PLATFORM)
     monkeypatch.chdir(tmp_path)
     try:
         yield made
@@ -99,12 +98,12 @@ def test_fetch_all_offline_tries_the_lines_after_one_it_may_not_use(env, capsys)
     assert env.host.requests == []
 
 
-def test_fetch_all_offline_under_the_opt_in(env, capsys, monkeypatch) -> None:
-    monkeypatch.setenv("CHTYPES_ALLOW_UNSIGNED", "1")
+def test_fetch_all_offline_under_the_opt_in(env, capsys) -> None:
     entry = env.install("26.9.1.1", None)
-    code, out, err = run(capsys, "fetch", "--all", "--offline")
+    code, out, err = run(capsys, "fetch", "--all", "--offline", "--allow-unsigned")
     assert (code, out) == (0, [str(entry)])
-    assert sum(WARN_UNSIGNED_REFERRER in line for line in err) == 1, err
+    text = C.TEXT_WARNING_UNSIGNED.removeprefix("chtypes: WARNING: ")
+    assert err.count(f"chtypes: warning: {text}") == 1, err
 
 
 def test_fetch_all_offline_with_nothing_installed(env, capsys) -> None:

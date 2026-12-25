@@ -480,11 +480,112 @@ VALUE_FLAGS_DOCS = {
 
 
 # Rule r7, variant "filter-observable" (-DCHS_STUB_FILTER_OBSERVABLE):
-# chs_preview_batch answers one of these two batch documents, by whether its
-# filter reached it. rows_passed is the only difference.
+# chs_preview_batch and chs_preview_insert answer one of these two documents of
+# their kind, by whether the filter reached them. The counts are the only
+# difference: of a batch, rows_passed 1 or 0; of an insert_result, whose reader
+# tells an absent count from 0, present or absent.
 FILTER_OBSERVABLE_DOCS = {
-    "filter": '{"outcome":"accepted","code":0,"err":"","rows_read":1,"rows_passed":1,"rows_cut":0}',
-    "none": '{"outcome":"accepted","code":0,"err":"","rows_read":1,"rows_passed":0,"rows_cut":0}',
+    "batch": {
+        "filter": '{"outcome":"accepted","code":0,"err":"","rows_read":1,"rows_passed":1,"rows_cut":0}',
+        "none": '{"outcome":"accepted","code":0,"err":"","rows_read":1,"rows_passed":0,"rows_cut":0}',
+    },
+    "insert_result": {
+        "filter": '{"outcome":"accepted","code":0,"err":"","rows_read":1,"rows_skipped":0,"rows_passed":1,"rows_cut":0,"rows_undecided":0}',
+        "none": '{"outcome":"accepted","code":0,"err":"","rows_read":1,"rows_skipped":0}',
+    },
+}
+
+
+# An answer to a call with a filter is checked for a verdict on each row and for
+# its counts, variant "filter-answers" (-DCHS_STUB_FILTER_ANSWERS).
+# spec/abi-v2/docs.md: with a filter every row of a
+# batch carries its verdict and the document its counts, an insert_result its
+# counts, and a filter_result one verdict per row read. A call whose body is
+# exactly `prefix` + <id> answers documents[<kind>][<id>], whatever filter it was
+# given; chs_filter_eval_block, which takes no body, always answers the one
+# `calls` names. `complete` holds the ids whose document has all of them,
+# or hands no row out; every other document lacks it.
+def _answer_row(verdict: str | None, outcome: str = "accepted", code: int = 0, err: str = "") -> dict:
+    row = {"outcome": outcome, "code": code, "err": err, "input_span": {"off": 0, "len": 1}}
+    if outcome == "unsupported":
+        row["reason"] = "drawn-value"
+    if verdict is not None:
+        declined = verdict == "d"
+        row |= {"verdict": verdict, "verdict_code": -2 if declined else 0, "verdict_err": err if declined else ""}
+        if declined:
+            row["verdict_reason"] = "drawn-value"
+    return row
+
+
+def _answer_doc(rows: list[dict], counts: dict, rows_read: int | None = None, **members) -> dict:
+    return {
+        "outcome": "accepted",
+        "code": 0,
+        "err": "",
+        "rows_read": len(rows) if rows_read is None else rows_read,
+        "rows_skipped": 0,
+        "rows": rows,
+        "unsupported_settings": [],
+        "unconsumed": [],
+        "framing": {"bom_skipped": False, "container": "stream", "header": None},
+        **counts,
+        **members,
+    }
+
+
+def _answer_insert(rows_read: int, counts: dict, **members) -> dict:
+    doc = _answer_doc([], {}, rows_read, **members)
+    del doc["rows"], doc["unconsumed"]
+    return {**doc, **counts}
+
+
+def _answer_filter(rows_read: int, verdicts: str, **members) -> dict:
+    return {"outcome": "ok", "code": 0, "err": "", "rows_read": rows_read, "unsupported_settings": [], "verdicts": verdicts, "errors": [], **members}
+
+
+_ANSWER_REFUSED = {"outcome": "rejected", "code": 27, "err": "refused", "refused_at": "row"}
+_ANSWER_DECLINED = {"outcome": "unsupported", "code": -2, "err": "declined", "refused_at": "row", "reason": "drawn-value"}
+_ANSWER_ZERO = {"rows_passed": 0, "rows_cut": 0}
+
+FILTER_ANSWERS = {
+    "prefix": "!V:",
+    "calls": {
+        "chs_preview_batch": None,
+        "chs_preview_insert": None,
+        "chs_filter_eval_body": None,
+        "chs_filter_eval_block": "one_verdict_missing",
+    },
+    "complete": ("answered", "rejected", "unsupported", "empty", "skipped_row"),
+    "documents": {
+        "batch": {
+            "answered": _answer_doc([_answer_row("t"), _answer_row("f")], {"rows_passed": 1, "rows_cut": 1}),
+            "rejected": _answer_doc([_answer_row("d", "rejected", 27, "refused")], _ANSWER_ZERO, **_ANSWER_REFUSED, refused_row=0),
+            "unsupported": _answer_doc([_answer_row("d", "unsupported", -2, "declined")], _ANSWER_ZERO, **_ANSWER_DECLINED, refused_row=0),
+            "empty": _answer_doc([], _ANSWER_ZERO),
+            "skipped_row": _answer_doc([_answer_row("t"), _answer_row("d", "skipped", 27, "refused")], {"rows_passed": 1, "rows_cut": 0}, rows_skipped=1),
+            "no_verdicts": _answer_doc([_answer_row(None)], {}),
+            "one_verdict_missing": _answer_doc([_answer_row("t"), _answer_row(None)], {"rows_passed": 1, "rows_cut": 1}),
+            "skipped_row_without_verdict": _answer_doc([_answer_row("t"), _answer_row(None, "skipped", 27, "refused")], {"rows_passed": 1, "rows_cut": 0}, rows_skipped=1),
+            "no_rows_and_no_counts": _answer_doc([], {}, rows_read=1),
+        },
+        "insert_result": {
+            "answered": _answer_insert(2, {"rows_passed": 1, "rows_cut": 1, "rows_undecided": 0}),
+            "rejected": _answer_insert(1, {**_ANSWER_ZERO, "rows_undecided": 0}, **_ANSWER_REFUSED),
+            "unsupported": _answer_insert(1, {**_ANSWER_ZERO, "rows_undecided": 0}, **_ANSWER_DECLINED),
+            "empty": _answer_insert(0, {**_ANSWER_ZERO, "rows_undecided": 0}),
+            "no_counts": _answer_insert(1, {}),
+            "no_rows_cut": _answer_insert(1, {"rows_passed": 1}),
+            "no_rows_undecided": _answer_insert(1, {"rows_passed": 1, "rows_cut": 0}),
+        },
+        "filter_result": {
+            "answered": _answer_filter(2, "tf"),
+            "rejected": _answer_filter(1, "d", **_ANSWER_REFUSED),
+            "unsupported": _answer_filter(1, "d", **_ANSWER_DECLINED),
+            "empty": _answer_filter(0, ""),
+            "no_verdicts": _answer_filter(1, ""),
+            "one_verdict_missing": _answer_filter(2, "t"),
+        },
+    },
 }
 
 # The filter-declined settings, variant "declined-settings"
@@ -964,6 +1065,22 @@ CANCEL = {
 }
 
 
+# Counters of how often each handle is released, for the tests: a call to
+# `probe_fn` whose `probe_param` is exactly `probe` answers
+# `{"double_free":N,"freed_in_call":N}`:
+# how many frees reached a handle its caller had already freed, and how many
+# handles were freed while a call that was given them sat blocked in CANCEL's
+# directive. The stub never frees a handle's memory, so both are counted, never
+# undefined, and a live count shows neither. Also exported for the C self-test
+# as `chs_stub_double_free` and `chs_stub_freed_in_call`.
+FREES = {
+    "probe_fn": "chs_type_validate",
+    "probe_param": "type_expr",
+    "probe_out": "out",
+    "probe": "!D:",
+}
+
+
 def cancel_unknown_message(param: str, cancel_id: str) -> str:
     """The message the stub gives for an options `cancel` naming no token."""
     return CANCEL["unknown"].format(param=param, id=cancel_id)
@@ -1048,6 +1165,8 @@ def plan(model) -> list[Variant]:
             Variant("r3-unknown-capabilities", (("CHS_STUB_R3_CAPABILITIES", "1"),), "accepted"),
             # Rule r7: whether a batch's filter reached the library.
             Variant("filter-observable", (("CHS_STUB_FILTER_OBSERVABLE", "1"),), "accepted"),
+            # What an answer to a call with a filter shows: see FILTER_ANSWERS.
+            Variant("filter-answers", (("CHS_STUB_FILTER_ANSWERS", "1"),), "accepted"),
             # The null_input decode cells: see NULL_INPUT_DOCS above.
             Variant("null-input", (("CHS_STUB_NULL_INPUT", "1"),), "accepted"),
             # The poison and dup_dropped decode cells: see VALUE_FLAGS_DOCS.

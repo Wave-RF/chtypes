@@ -2,8 +2,9 @@ package ocifetch
 
 // revocation_test.go — the parts of build-level revocation the conformance
 // cases cannot reach (docs/guides/fetch-v1.md, "Build-level revocation"): the
-// 410 table every binding reads, the in-process memo, concurrent checks of one
-// build, the 5 s deadline (shortened here), and the v1 contract doing nothing.
+// 410 table every binding reads, a check that is not completed, concurrent checks
+// of one build, the 5 s deadline (shortened here), and the v1 contract doing
+// nothing. What a process keeps is in revocation_kept_test.go.
 
 import (
 	"context"
@@ -123,28 +124,47 @@ func listingServer(t *testing.T, hold func(*http.Request)) (*httptest.Server, *a
 	return srv, &n
 }
 
-// installedBuild is a Resolved for a build installed in a fresh cache: what
-// the installed-build check needs (its signer, digests, predicate and entry).
-func installedBuild(t *testing.T, cache, seed string) *Resolved {
+// plantInstalled installs a build by hand in cache, with the record rec, and is
+// the Resolved an installed lookup makes of it. The library is not written.
+func plantInstalled(t *testing.T, cache string, rec verifiedRecord) *Resolved {
 	t.Helper()
-	m := digestOf([]byte("manifest " + seed))
-	dir := filepath.Join(cache, ProdV2CacheDir, UnpackedDirName(), m.Hex())
+	rec.Channel, rec.LibraryPath = "lts", "libchtypes.so"
+	rec.LibrarySHA256 = digestOf([]byte("library")).Hex()
+	b, err := encodeRecord(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(cache, ProdV2CacheDir, UnpackedDirName(), rec.Digests.Manifest.Hex())
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	return &Resolved{
-		Platform: "linux-arm64", Request: "26.13", Version: "26.13.1.1", Build: "20261013.000001", Dir: dir, SignedBy: ReleaseKeys[0].KeyID,
-		Digests:   Digests{Manifest: m, Layer: digestOf([]byte("layer " + seed))},
-		Predicate: map[string]any{"abi": float64(2), "os": "linux", "arch": "arm64", "clickhouse_version": "26.13.1.1", "build": "20261013.000001"},
+	if err := os.WriteFile(filepath.Join(dir, CacheVerifiedRecord), b, 0o644); err != nil {
+		t.Fatal(err)
 	}
+	return recordToResolved(&rec, dir, rec.Platform, rec.Version, "", true, "cache", nil)
 }
 
-// TestInstalledCheckOncePerBuild: the first check of a build makes its one
-// listing (the API, then the fallback tag) and warns once; a second makes no
-// request and prints nothing; a strict call never takes the kept "not
-// checked", checks again and fails; a later call without strict mode is
-// answered from what was kept.
-func TestInstalledCheckOncePerBuild(t *testing.T) {
+// installedBuild is a Resolved for a build installed in a fresh cache, signed by
+// the release key.
+func installedBuild(t *testing.T, cache, seed string) *Resolved {
+	t.Helper()
+	return plantInstalled(t, cache, verifiedRecord{
+		Platform: "linux-arm64", Version: "26.13.1.1", Build: "20261013.000001", SignedBy: ReleaseKeys[0].KeyID,
+		Digests:   Digests{Manifest: digestOf([]byte("manifest " + seed)), Layer: digestOf([]byte("layer " + seed))},
+		Predicate: map[string]any{"abi": float64(2), "os": "linux", "arch": "arm64", "clickhouse_version": "26.13.1.1", "build": "20261013.000001"},
+	})
+}
+
+// notChecked reports whether w is the one warning that the revocation status of
+// res was not checked.
+func notChecked(w []string, res *Resolved) bool {
+	return len(w) == 1 && strings.Contains(w[0], "revocation status not checked for manifest "+string(res.Digests.Manifest))
+}
+
+// TestInstalledCheckThatIsNotCompletedIsNotKept: a registry that lists no
+// signature answers no check, so every open asks it, the API and then the
+// fallback tag, and every open warns; a strict one is refused.
+func TestInstalledCheckThatIsNotCompletedIsNotKept(t *testing.T) {
 	defer UseProdV2ForTests()()
 	ResetRevocationMemoForTests()
 	defer ResetRevocationMemoForTests()
@@ -152,59 +172,50 @@ func TestInstalledCheckOncePerBuild(t *testing.T) {
 	cache := t.TempDir()
 	res := installedBuild(t, cache, "once")
 	opts := &Options{Bases: []string{srv.URL + "/chtypes/v2"}, CacheDir: cache}
-
-	w, err := CheckInstalled(context.Background(), res, opts)
-	if err != nil || len(w) != 1 || !strings.Contains(w[0], "revocation status not checked for manifest "+string(res.Digests.Manifest)) {
-		t.Fatalf("first check: %q, %v; want one not-checked warning", w, err)
-	}
-	if got := n.Load(); got != 2 {
-		t.Fatalf("first check made %d requests, want 2 (the referrers API and the fallback tag)", got)
-	}
-	if w, err := CheckInstalled(context.Background(), res, opts); err != nil || len(w) != 0 || n.Load() != 2 {
-		t.Fatalf("second check: %q, %v, %d requests in all; want nothing new", w, err, n.Load())
-	}
-	strict := *opts
-	strict.RequireRevocationCheck = true
-	_, err = CheckInstalled(context.Background(), res, &strict)
-	var fe *FetchError
-	if !errors.As(err, &fe) || fe.Code != CodeSourceUnreachable || !strings.Contains(fe.Msg, "revocation status not checked") {
-		t.Fatalf("strict check: %v; want CHTYPES_SOURCE_UNREACHABLE naming the unchecked status", err)
-	}
-	if got := n.Load(); got != 4 {
-		t.Fatalf("the strict check made %d requests in all, want 4: it checks for itself", got)
-	}
-	if w, err := CheckInstalled(context.Background(), res, opts); err != nil || len(w) != 0 || n.Load() != 4 {
-		t.Fatalf("after the strict failure: %q, %v, %d requests; want the kept outcome", w, err, n.Load())
+	for i := int64(1); i <= 4; i++ {
+		if i == 3 {
+			strict := *opts
+			strict.RequireRevocationCheck = true
+			_, err := CheckInstalled(context.Background(), res, &strict)
+			var fe *FetchError
+			if !errors.As(err, &fe) || fe.Code != CodeSourceUnreachable || !strings.Contains(fe.Msg, "revocation status not checked") {
+				t.Fatalf("the strict check: %v; want CHTYPES_SOURCE_UNREACHABLE naming the unchecked status", err)
+			}
+		} else if w, err := CheckInstalled(context.Background(), res, opts); err != nil || !notChecked(w, res) || !strings.HasSuffix(w[0], ": the listing names no signature") {
+			t.Fatalf("check %d: %q, %v; want one not-checked warning", i, w, err)
+		}
+		if got := n.Load(); got != 2*i {
+			t.Fatalf("%d requests after check %d, want %d: each asks the referrers API and the fallback tag", got, i, 2*i)
+		}
 	}
 }
 
 // TestInstalledCheckConcurrentShareOne: concurrent checks of one build in one
-// process share one check, and only one of them warns.
+// process share one check, and when it could not be completed each of them warns.
 func TestInstalledCheckConcurrentShareOne(t *testing.T) {
 	defer UseProdV2ForTests()()
 	ResetRevocationMemoForTests()
 	defer ResetRevocationMemoForTests()
-	srv, n := listingServer(t, func(*http.Request) { time.Sleep(50 * time.Millisecond) })
+	const calls = 8
+	all := make(chan struct{})
+	srv, n := listingServer(t, func(*http.Request) { <-all })
 	cache := t.TempDir()
 	res := installedBuild(t, cache, "concurrent")
 	opts := &Options{Bases: []string{srv.URL + "/chtypes/v2"}, CacheDir: cache}
 
 	var wg sync.WaitGroup
-	var warned atomic.Int64
-	for range 8 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			w, err := CheckInstalled(context.Background(), res, opts)
-			if err != nil {
-				t.Errorf("concurrent check: %v", err)
+	for range calls {
+		wg.Go(func() {
+			if w, err := CheckInstalled(context.Background(), res, opts); err != nil || !notChecked(w, res) {
+				t.Errorf("a concurrent check: %q, %v; want one not-checked warning", w, err)
 			}
-			warned.Add(int64(len(w)))
-		}()
+		})
 	}
+	waitForWaiters(t, calls)
+	close(all)
 	wg.Wait()
-	if n.Load() != 2 || warned.Load() != 1 {
-		t.Fatalf("8 concurrent checks made %d requests and %d warnings, want 2 and 1", n.Load(), warned.Load())
+	if n.Load() != 2 {
+		t.Fatalf("%d concurrent checks made %d requests, want one check's 2", calls, n.Load())
 	}
 }
 
@@ -216,8 +227,8 @@ func TestInstalledCheckDeadline(t *testing.T) {
 	defer UseProdV2ForTests()()
 	ResetRevocationMemoForTests()
 	defer ResetRevocationMemoForTests()
-	if RevocationCheckSeconds != 5 {
-		t.Fatalf("RevocationCheckSeconds = %v, the record says 5", RevocationCheckSeconds)
+	if RevocationCheckSeconds != 5 || RevocationRetrySeconds != 30 {
+		t.Fatalf("RevocationCheckSeconds = %v and RevocationRetrySeconds = %v, the record says 5 and 30", RevocationCheckSeconds, RevocationRetrySeconds)
 	}
 	prev := revocationCheckDeadline
 	revocationCheckDeadline = 300 * time.Millisecond

@@ -1,0 +1,184 @@
+{
+  "schema": 1,
+  "id": "redirect-every-request-leaves-origin-anonymous-token",
+  "tree": "redirect-kinds",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/26.21.1.1",
+      "responses": [
+        {
+          "status": 401,
+          "headers": {
+            "WWW-Authenticate": "Bearer realm=\"{origin}/v2/s-redirect-every-request-leaves-origin-anonymous-token/chtypes/v1/token?service=Zq7Marker\""
+          }
+        },
+        {
+          "status": 302,
+          "headers": {
+            "Location": "{second-origin}/v2/s-redirect-every-request-leaves-origin-anonymous-token/chtypes/v1/manifests/26.21.1.1"
+          }
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/sha256:c02ea2a46913208366fcd82778eabe9407286c61197dbc34ad33f378c6484a83",
+      "responses": [
+        {
+          "status": 401,
+          "headers": {
+            "WWW-Authenticate": "Bearer realm=\"{origin}/v2/s-redirect-every-request-leaves-origin-anonymous-token/chtypes/v1/token?service=Zq7Marker\""
+          }
+        },
+        {
+          "status": 302,
+          "headers": {
+            "Location": "{second-origin}/v2/s-redirect-every-request-leaves-origin-anonymous-token/chtypes/v1/manifests/sha256:c02ea2a46913208366fcd82778eabe9407286c61197dbc34ad33f378c6484a83"
+          }
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/referrers/sha256:c02ea2a46913208366fcd82778eabe9407286c61197dbc34ad33f378c6484a83",
+      "responses": [
+        {
+          "status": 401,
+          "headers": {
+            "WWW-Authenticate": "Bearer realm=\"{origin}/v2/s-redirect-every-request-leaves-origin-anonymous-token/chtypes/v1/token?service=Zq7Marker\""
+          }
+        },
+        {
+          "status": 302,
+          "headers": {
+            "Location": "{second-origin}/v2/s-redirect-every-request-leaves-origin-anonymous-token/chtypes/v1/referrers/sha256:c02ea2a46913208366fcd82778eabe9407286c61197dbc34ad33f378c6484a83"
+          }
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/sha256:22610e32387ba953bb5e779e2ec077b97fa41d14a8255e9977dfb4d53dbd1fba",
+      "responses": [
+        {
+          "status": 401,
+          "headers": {
+            "WWW-Authenticate": "Bearer realm=\"{origin}/v2/s-redirect-every-request-leaves-origin-anonymous-token/chtypes/v1/token?service=Zq7Marker\""
+          }
+        },
+        {
+          "status": 302,
+          "headers": {
+            "Location": "{second-origin}/v2/s-redirect-every-request-leaves-origin-anonymous-token/chtypes/v1/manifests/sha256:22610e32387ba953bb5e779e2ec077b97fa41d14a8255e9977dfb4d53dbd1fba"
+          }
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/blobs/sha256:91562a2474de26411446c3bbdb46141e0985d87f4b795d1af0333d976a897ec5",
+      "responses": [
+        {
+          "status": 401,
+          "headers": {
+            "WWW-Authenticate": "Bearer realm=\"{origin}/v2/s-redirect-every-request-leaves-origin-anonymous-token/chtypes/v1/token?service=Zq7Marker\""
+          }
+        },
+        {
+          "status": 302,
+          "headers": {
+            "Location": "{second-origin}/v2/s-redirect-every-request-leaves-origin-anonymous-token/chtypes/v1/blobs/sha256:91562a2474de26411446c3bbdb46141e0985d87f4b795d1af0333d976a897ec5"
+          }
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/blobs/sha256:3a78fafb6975a44b4b67bfe5c62fcddd05f98d2085fce50258882baaf1c8e0a7",
+      "responses": [
+        {
+          "status": 401,
+          "headers": {
+            "WWW-Authenticate": "Bearer realm=\"{origin}/v2/s-redirect-every-request-leaves-origin-anonymous-token/chtypes/v1/token?service=Zq7Marker\""
+          }
+        },
+        {
+          "status": 302,
+          "headers": {
+            "Location": "{second-origin}/v2/s-redirect-every-request-leaves-origin-anonymous-token/chtypes/v1/blobs/sha256:3a78fafb6975a44b4b67bfe5c62fcddd05f98d2085fce50258882baaf1c8e0a7"
+          }
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/token",
+      "responses": [
+        {
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          },
+          "body": "{\"token\":\"fixture-anonymous-token\"}"
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/26.21.1.1",
+      "responses": [
+        {
+          "from_tree": true
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/sha256:c02ea2a46913208366fcd82778eabe9407286c61197dbc34ad33f378c6484a83",
+      "responses": [
+        {
+          "from_tree": true
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/referrers/sha256:c02ea2a46913208366fcd82778eabe9407286c61197dbc34ad33f378c6484a83",
+      "responses": [
+        {
+          "from_tree": true
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/sha256:22610e32387ba953bb5e779e2ec077b97fa41d14a8255e9977dfb4d53dbd1fba",
+      "responses": [
+        {
+          "from_tree": true
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/blobs/sha256:91562a2474de26411446c3bbdb46141e0985d87f4b795d1af0333d976a897ec5",
+      "responses": [
+        {
+          "from_tree": true
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/blobs/sha256:3a78fafb6975a44b4b67bfe5c62fcddd05f98d2085fce50258882baaf1c8e0a7",
+      "responses": [
+        {
+          "from_tree": true
+        }
+      ]
+    }
+  ]
+}

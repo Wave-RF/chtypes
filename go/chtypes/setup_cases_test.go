@@ -60,11 +60,13 @@ type setupCaseStep struct {
 	Statement string         `json:"statement"`
 	Live      map[string]int `json:"live"`
 	// The filter ops (rule r7): the named schema and filter, the expression,
-	// the body (CSV), and the rows_passed a batch result must report.
-	Filter     string `json:"filter"`
-	Expression string `json:"expression"`
-	Body       string `json:"body"`
-	RowsPassed *int   `json:"rows_passed"`
+	// the body (CSV), the rows_passed the result must report (null: no such
+	// count, "" here: not asked), and the verdicts of a filter result.
+	Filter     string          `json:"filter"`
+	Expression string          `json:"expression"`
+	Body       string          `json:"body"`
+	RowsPassed json.RawMessage `json:"rows_passed"`
+	Verdicts   *string         `json:"verdicts"`
 	// The describe op: the filter_declined_settings the named schema's
 	// description must decode to, in order, when the describe succeeds.
 	Declined []declinedExpect `json:"declined"`
@@ -229,7 +231,7 @@ func TestSetupCases(t *testing.T) {
 			servers := map[string]*Server{}
 			schemas := map[string]*Schema{}
 			filters := map[string]*Filter{}
-			var rowsPassed *uint64
+			rowsPassed, verdicts := "no result", "no result"
 			var described *SchemaDescription
 			for i, s := range c.Steps {
 				var err error
@@ -268,9 +270,43 @@ func TestSetupCases(t *testing.T) {
 					}
 					var res BatchResult
 					res, err = schemas[s.Schema].Rows(CSV, []byte(s.Body), opts...)
-					rowsPassed = nil
+					rowsPassed = "no result"
 					if err == nil {
-						rowsPassed = &res.RowsPassed
+						rowsPassed = fmt.Sprint(res.RowsPassed)
+					}
+				case s.Op == "insert":
+					var opts []InsertCallOption
+					if s.Filter != "" {
+						opts = append(opts, WithRowFilter(filters[s.Filter]))
+					}
+					var res InsertResult
+					res, err = schemas[s.Schema].Insert(CSV, []byte(s.Body), CSV, opts...)
+					rowsPassed = "no result"
+					switch {
+					case err != nil:
+						if res.Output != nil {
+							t.Fatalf("step %d: a failed insert handed out %d output bytes", i, len(res.Output))
+						}
+					case res.RowsPassed == nil:
+						rowsPassed = "null"
+					default:
+						rowsPassed = fmt.Sprint(*res.RowsPassed)
+					}
+				case s.Op == "filter_rows", s.Op == "filter_eval":
+					var res FilterResult
+					if s.Op == "filter_rows" {
+						res, err = filters[s.Filter].Rows(CSV, []byte(s.Body))
+					} else {
+						b, perr := schemas[s.Schema].ParseBlock(CSV, []byte(s.Body))
+						if perr != nil {
+							t.Fatalf("step %d: parsing the block: %v", i, perr)
+						}
+						res, err = filters[s.Filter].Eval(b)
+						_ = b.Close()
+					}
+					verdicts = ""
+					for _, v := range res.Verdicts {
+						verdicts += string(v)
 					}
 				case s.Op == "live":
 					// The stub's own live-handle counts, not a value the case
@@ -326,8 +362,11 @@ func TestSetupCases(t *testing.T) {
 					// describe the case expects to fail has no list.
 					diff = declinedOutcome(*described, s.Declined)
 				}
-				if diff == "" && s.RowsPassed != nil && (rowsPassed == nil || *rowsPassed != uint64(*s.RowsPassed)) {
-					diff = fmt.Sprintf("rows_passed differs from %d (or the call failed): the stub says whether the filter reached the library", *s.RowsPassed)
+				if diff == "" && s.RowsPassed != nil && rowsPassed != string(s.RowsPassed) {
+					diff = fmt.Sprintf("rows_passed %s, want %s: the stub says whether the filter reached the library", rowsPassed, s.RowsPassed)
+				}
+				if diff == "" && s.Verdicts != nil && verdicts != *s.Verdicts {
+					diff = fmt.Sprintf("verdicts %q, want %q", verdicts, *s.Verdicts)
 				}
 				if diff == "" && s.Expect.ImageZone != nil {
 					zone, perr := lib.ValidateType(doc.ImageZoneProbe)

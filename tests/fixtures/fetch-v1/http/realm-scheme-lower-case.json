@@ -1,0 +1,39 @@
+{
+  "schema": 1,
+  "id": "realm-scheme-lower-case",
+  "tree": "http-redirect",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/26.12",
+      "responses": [
+        {
+          "status": 401,
+          "headers": {
+            "WWW-Authenticate": "bearer realm=\"{origin}/v2/s-realm-scheme-lower-case/chtypes/v1/token\""
+          }
+        },
+        {
+          "status": 302,
+          "headers": {
+            "Location": "{origin}/v2/s-realm-scheme-lower-case/chtypes/v1/manifests/26.12.1"
+          }
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/token",
+      "responses": [
+        {
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          },
+          "body": "{\"token\":\"fixture-anonymous-token\"}"
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": []
+}

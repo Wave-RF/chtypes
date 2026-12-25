@@ -163,13 +163,25 @@ func TestUnsignedConfigTexts(t *testing.T) {
 	}{
 		{name: "missing", none: true, want: "chtypes: no trusted signature and no config blob to identify the library"},
 		{name: "not json", edit: func(map[string]any) []byte { return []byte("not json\n") },
-			want: "chtypes: config blob is not valid JSON: invalid character 'o' in literal null (expecting 'u')"},
+			want: "chtypes: config blob is not valid JSON: syntax error at byte 2"},
 		{name: "array", edit: func(cfg map[string]any) []byte { b, _ := json.Marshal([]any{cfg}); return b },
 			want: "chtypes: config blob is not a JSON object"},
 		{name: "duplicate key", edit: func(cfg map[string]any) []byte {
 			b, _ := json.Marshal(cfg)
 			return []byte(strings.Replace(string(b), `"build":`, `"build":"20260901.999999","build":`, 1))
-		}, want: `chtypes: config blob is not valid JSON: duplicate key "build"`},
+		}, want: "chtypes: config blob is not valid JSON: duplicate key at byte "},
+		{name: "duplicate key, two spellings", edit: func(cfg map[string]any) []byte {
+			b, _ := json.Marshal(cfg)
+			return []byte(strings.Replace(string(b), `"build":`, `"\u0062uild":"20260901.999999","build":`, 1))
+		}, want: "chtypes: config blob is not valid JSON: duplicate key at byte "},
+		{name: "a lone surrogate escape", edit: func(cfg map[string]any) []byte {
+			b, _ := json.Marshal(cfg)
+			return []byte(strings.Replace(string(b), `"build":`, `"unread":["\ud800"],"build":`, 1))
+		}, want: "chtypes: config blob is not valid JSON: a lone surrogate escape"},
+		{name: "not UTF-8", edit: func(cfg map[string]any) []byte {
+			b, _ := json.Marshal(cfg)
+			return []byte(strings.Replace(string(b), `"build":`, "\"unread\":\"\xff\",\"build\":", 1))
+		}, want: "chtypes: config blob is not valid JSON: not UTF-8"},
 		{name: "abi", edit: func(cfg map[string]any) []byte {
 			return marshalEdited(t, cfg, func(c map[string]any) { c["abi"] = 99 })
 		},
@@ -345,14 +357,25 @@ func TestPrintableValue(t *testing.T) {
 			t.Errorf("printableValue(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
-	if got := printableJSON(nil, false); got != "null" {
-		t.Errorf("absent = %q, want null", got)
-	}
-	if got := printableJSON(json.Number("2.0"), true); got != "2.0" {
-		t.Errorf("number = %q, want 2.0", got)
-	}
-	if got := printableJSON(true, true); got != "true" {
-		t.Errorf("bool = %q, want true", got)
+	for _, tc := range []struct{ raw, want string }{
+		{"", "null"},
+		{"null", "null"},
+		{"true", "true"},
+		{"2.0", "2.0"},
+		{"-0", "-0"},
+		{"1e400", "1e400"},
+		{`"26\u002e8"`, "26.8"},
+		{`"a b"`, "(3 bytes, sha256 " + sumOf("a b") + ")"},
+		{`[ 1 ]`, "(5 bytes, sha256 " + sumOf("[ 1 ]") + ")"},
+		{`{"b":1, "a":2}`, "(14 bytes, sha256 " + sumOf(`{"b":1, "a":2}`) + ")"},
+	} {
+		var raw json.RawMessage
+		if tc.raw != "" {
+			raw = json.RawMessage(tc.raw)
+		}
+		if got := printableJSON(raw); got != tc.want {
+			t.Errorf("printableJSON(%s) = %q, want %q", tc.raw, got, tc.want)
+		}
 	}
 }
 
@@ -535,7 +558,7 @@ func TestUnsignedTarballWithoutLibraryNamesTheConfigBlob(t *testing.T) {
 	}, false)
 	_, err := unsignedEnsure(t, reg)
 	code, msg := fetchErrorCode(err)
-	if code != CodeArtifactCorrupt || !strings.Contains(msg, `(the config blob's library path)`) {
+	if code != CodeArtifactCorrupt || !strings.Contains(msg, `tarball contains no file at the config blob's library path`) {
 		t.Fatalf("error = %v, want a corrupt tarball naming the config blob", err)
 	}
 }

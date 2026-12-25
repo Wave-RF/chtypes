@@ -20,32 +20,38 @@
  * `cd ts && pnpm exec vitest run test/ocifetch/conformance.test.ts`.
  */
 
-import { type ChildProcessByStdio, spawn } from 'node:child_process';
+import { type ChildProcessByStdio, spawn, spawnSync } from 'node:child_process';
+import { Console } from 'node:console';
 import { createHash } from 'node:crypto';
-import { existsSync } from 'node:fs';
-import { appendFile, chmod, cp, lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { existsSync, readFileSync, writeSync } from 'node:fs';
+import { appendFile, chmod, cp, lstat, mkdir, mkdtemp, readdir, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
 import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { Readable } from 'node:stream';
+import * as tls from 'node:tls';
+import { Worker } from 'node:worker_threads';
 import { pathToFileURL } from 'node:url';
-import { afterAll, describe, expect, it, vi } from 'vitest';
+import { inspect } from 'node:util';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { withEnvironment } from '../../src/env.js';
 import { checkInstalled, ensure, fetchSigned, listTags, resolveInstalled } from '../../src/ocifetch/ensure.js';
 import { onRequestForTests, readFileUrl, requestBuffered, USER_AGENT } from '../../src/ocifetch/http.js';
-import { CACHE_VERIFIED_RECORD, FIXTURES_REPO_SUFFIX, PREDICATE_TYPE_FIXTURES, PREDICATE_TYPE_GOLDENS, RELEASE_KEYS } from '../../src/ocifetch/constants.gen.js';
+import { CACHE_VERIFIED_RECORD, FIXTURES_REPO_SUFFIX, PREDICATE_TYPE_FIXTURES, PREDICATE_TYPE_GOLDENS, RELEASE_KEYS, REVOCATION_CHECK_S, REVOCATION_RETRY_S } from '../../src/ocifetch/constants.gen.js';
 import { TEST_KEYS } from '../support/fixture-keys.gen.js';
+import { piped } from '../support/piped.js';
 import { ArtifactMissingError, type FetchV1ErrorCode } from '../../src/ocifetch/errors.js';
 import { hold } from '../../src/ocifetch/hold.js';
 import { readIndexEntries } from '../../src/ocifetch/layout.js';
 import { verifyAndInstallFromLocalBlobs } from '../../src/ocifetch/localverify.js';
 import { readLock, type LockFile } from '../../src/ocifetch/lock.js';
+import { SpellingRefusedError } from '../../src/ocifetch/oci.js';
 import { prune, type Superseded } from '../../src/ocifetch/prune.js';
-import { resetRevocationMemoForTests, useFetchV1ForTests, useOwnFingerprintForTests, useProdV2ForTests } from '../support/active.js';
+import { captureIgnoredForTests, resetRevocationMemoForTests, setRevocationCheckDeadlineForTests, setRevocationCheckRetryForTests, useFetchV1ForTests, useOwnFingerprintForTests, useProdV2ForTests } from '../support/active.js';
 import { resolveBuilds } from '../../src/ocifetch/resolve.js';
 import { type Clock, isPlatformKey, type PlatformKey, type TrustedKey } from '../../src/ocifetch/types.js';
-import { activeChannel, channelName } from '../../src/ocifetch/channel.js';
+import { activeChannel, channelName, warnIgnored } from '../../src/ocifetch/channel.js';
 
 // This file tests the v1 fetch contract that the ABI v2 dev channel narrows
 // (src/ocifetch/channel.ts): its fixtures name their own registry and key, and
@@ -53,6 +59,31 @@ import { activeChannel, channelName } from '../../src/ocifetch/channel.js';
 // rules (spec/abi-v2/docs.md r5, r6) are test/ocifetch/devchannel.test.ts and
 // test/cli-devchannel.test.ts.
 useFetchV1ForTests();
+
+/** What a test does before each request of a revocation check (`acting`); nothing, unless a test sets it. */
+const checkRequest = vi.hoisted(() => ({ before: undefined as (() => Promise<void>) | undefined }));
+
+/** `f`, which makes one request of a revocation check, after what a test does before it. */
+const acting = vi.hoisted(
+  () =>
+    <A extends unknown[], R>(f: (...args: A) => Promise<R>) =>
+    async (...args: A): Promise<R> => {
+      if (checkRequest.before !== undefined) await checkRequest.before();
+      return f(...args);
+    },
+);
+vi.mock('../../src/ocifetch/referrers.js', async (original) => {
+  const real = await original<typeof import('../../src/ocifetch/referrers.js')>();
+  return { ...real, readListing: acting(real.readListing) };
+});
+vi.mock('../../src/ocifetch/oci.js', async (original) => {
+  const real = await original<typeof import('../../src/ocifetch/oci.js')>();
+  return { ...real, fetchReferrerManifestBytes: acting(real.fetchReferrerManifestBytes), fetchBundleByDigest: acting(real.fetchBundleByDigest) };
+});
+
+// Taken as this module loads, as a module of the fetch layer could take them.
+const KEPT_CONSOLE = console;
+const KEPT_WRITE = process.stderr.write.bind(process.stderr);
 
 
 /**
@@ -116,11 +147,51 @@ interface CaseFile {
 
 /** A place a case's redirects lead: the server origin and the path its log records there. */
 interface RedirectTarget {
-  readonly origin: 'primary' | 'second';
+  readonly origin: Origin;
   readonly path: string;
 }
 
-type Transport = 'file' | 'http' | 'registry';
+/** The fixture server's origins, as its log names them. */
+type Origin = 'primary' | 'second' | 'secure';
+
+/** A place a case's requests go, and the whole `Authorization` header every one of them carries: null is none. */
+interface AuthorizationExpect {
+  readonly origin: Origin;
+  readonly path: string;
+  readonly value: string | null;
+}
+
+type Transport = 'file' | 'http' | 'https' | 'registry';
+
+/** The trust list a call is handed (`request.trust`): the fixture test key, that and the fixtures' other key, or none. */
+type Trust = 'release' | 'test' | 'test-and-other';
+
+/** One of a case's opens (guide §10, "The registry-open driver"): its request, in the case's own terms, and what it must do. */
+interface OpenStep {
+  readonly spelling: string;
+  readonly cache: string;
+  readonly bases: readonly string[];
+  readonly trust: Trust;
+  readonly allow_unsigned: boolean;
+  readonly allow_revoked: boolean;
+  readonly require_revocation_check: boolean;
+  readonly token?: string;
+  readonly wait_s?: number;
+  readonly cache_at_check?: string;
+  readonly expect: StepExpect;
+}
+
+interface StepExpect {
+  readonly ok: boolean;
+  readonly manifest: string | null;
+  readonly code: FetchV1ErrorCode | null;
+  readonly message_contains: string | null;
+  /** Exactly: as many as are listed, and each contains its entry. */
+  readonly warnings: readonly string[];
+  /** Exactly. */
+  readonly requests: number;
+  readonly seconds_max: number | null;
+}
 
 interface ConformanceCase {
   readonly id: string;
@@ -143,7 +214,7 @@ interface ConformanceCase {
     readonly lock_write: boolean;
     readonly update: boolean;
     readonly allow_unsigned: boolean;
-    readonly trust: 'release' | 'test';
+    readonly trust: Trust;
     readonly bases: readonly string[];
     /** The dev channel's alias step under this fixture fingerprint (guide §3); null runs the v1 contract as it is. */
     readonly own_fingerprint: string | null;
@@ -153,6 +224,14 @@ interface ConformanceCase {
     readonly allow_revoked?: boolean;
     readonly require_revocation_check?: boolean;
     readonly opens?: number | null;
+    /** When set, an ensure case's call made that many times in one process: the last is judged, and every call's warnings are counted. */
+    readonly calls?: number;
+    /** When set, each open's own request and outcome, one for each of `opens`. */
+    readonly steps?: readonly OpenStep[];
+    /** When set, the installed-build revocation check's deadline for this case, in seconds. */
+    readonly revocation_check_s?: number;
+    /** When set, how long a check that ran into its deadline is remembered in this case, in seconds. */
+    readonly revocation_retry_s?: number;
   };
   readonly env: Readonly<Record<string, string>>;
   readonly expect: {
@@ -177,6 +256,8 @@ interface ConformanceCase {
       readonly auth_on_second_origin: boolean;
       /** On http, each must appear in the server log: the redirect was followed. */
       readonly redirects_followed: readonly RedirectTarget[];
+      /** On http and https, judged from the server log. */
+      readonly authorization?: readonly AuthorizationExpect[];
     };
     readonly lock_after: string | null;
     /** A `list-tags-` case's listing, in order. */
@@ -195,7 +276,23 @@ interface ConformanceCase {
     readonly warnings_max?: number | null;
     /** Entries that must hold a stored revocation afterwards: the manifest, and the bundle digest the record's bytes hash to. */
     readonly stored_revocations?: readonly { readonly manifest: string; readonly bundle: string }[];
+    /** What a server sent and nothing may repeat: not the error's message, not a warning, not a dump of the error object. */
+    readonly content_excludes?: readonly string[];
+    /** Every line written to standard error during the case's calls, whole and in order; absent, they write nothing. */
+    readonly notices?: readonly string[];
+    /** The call leaves every directory it was given, and the lock file, as it found them: names, contents and modes. */
+    readonly untouched?: boolean;
+    /** What came to the case's stand-in proxy (guide §10, "The stand-in proxy"). */
+    readonly proxy?: 'unasked' | 'tls' | 'plain' | 'untrusted';
   };
+  /** The exceptions that were decided, by binding (`DECIDED_EXCEPTIONS`). */
+  readonly expect_in?: Readonly<Record<string, Exception>>;
+}
+
+/** What a case expects in one binding, in place of its `expect`, and why. */
+interface Exception {
+  readonly reason: string;
+  readonly expect: ConformanceCase['expect'];
 }
 
 interface ResolutionExpect {
@@ -224,6 +321,41 @@ type KeysOf<T> = { readonly [K in keyof Required<T>]: KeySpec };
 
 type Expect = ConformanceCase['expect'];
 
+const EXPECT_KEYS = {
+  ok: 'value',
+  version: 'value',
+  build: 'value',
+  manifest: 'value',
+  library_sha256: 'value',
+  signed_by: 'value',
+  record_signed_by: 'value',
+  code: 'value',
+  sleeps: 'value',
+  warnings: 'value',
+  requests: {
+    object: {
+      max: 'value',
+      none_matching: 'value',
+      auth_on_second_origin: 'value',
+      redirects_followed: { list: { origin: 'value', path: 'value' } satisfies KeysOf<RedirectTarget> },
+      authorization: { list: { origin: 'value', path: 'value', value: 'value' } satisfies KeysOf<AuthorizationExpect> },
+    } satisfies KeysOf<Expect['requests']>,
+  },
+  lock_after: 'value',
+  tags: 'value',
+  records_intact: 'value',
+  message_contains: 'value',
+  message_excludes: 'value',
+  resolutions: { list: { platform: 'value', version: 'value', build: 'value', manifest: 'value' } satisfies KeysOf<ResolutionExpect> },
+  prune: { object: { removed: 'value', in_use: 'value', gone: 'value', index_after: 'value' } satisfies KeysOf<PruneExpect> },
+  warnings_max: 'value',
+  stored_revocations: { list: { manifest: 'value', bundle: 'value' } satisfies KeysOf<NonNullable<Expect['stored_revocations']>[number]> },
+  content_excludes: 'value',
+  notices: 'value',
+  untouched: 'value',
+  proxy: 'value',
+} satisfies KeysOf<Expect>;
+
 const CASE_KEYS = {
   id: 'value',
   tree: 'value',
@@ -248,40 +380,39 @@ const CASE_KEYS = {
       allow_revoked: 'value',
       require_revocation_check: 'value',
       opens: 'value',
+      calls: 'value',
+      steps: {
+        list: {
+          spelling: 'value',
+          cache: 'value',
+          bases: 'value',
+          trust: 'value',
+          allow_unsigned: 'value',
+          allow_revoked: 'value',
+          require_revocation_check: 'value',
+          token: 'value',
+          wait_s: 'value',
+          cache_at_check: 'value',
+          expect: {
+            object: {
+              ok: 'value',
+              manifest: 'value',
+              code: 'value',
+              message_contains: 'value',
+              warnings: 'value',
+              requests: 'value',
+              seconds_max: 'value',
+            } satisfies KeysOf<StepExpect>,
+          },
+        } satisfies KeysOf<OpenStep>,
+      },
+      revocation_check_s: 'value',
+      revocation_retry_s: 'value',
     } satisfies KeysOf<ConformanceCase['request']>,
   },
   env: 'map',
-  expect: {
-    object: {
-      ok: 'value',
-      version: 'value',
-      build: 'value',
-      manifest: 'value',
-      library_sha256: 'value',
-      signed_by: 'value',
-      record_signed_by: 'value',
-      code: 'value',
-      sleeps: 'value',
-      warnings: 'value',
-      requests: {
-        object: {
-          max: 'value',
-          none_matching: 'value',
-          auth_on_second_origin: 'value',
-          redirects_followed: { list: { origin: 'value', path: 'value' } satisfies KeysOf<RedirectTarget> },
-        } satisfies KeysOf<Expect['requests']>,
-      },
-      lock_after: 'value',
-      tags: 'value',
-      records_intact: 'value',
-      message_contains: 'value',
-      message_excludes: 'value',
-      resolutions: { list: { platform: 'value', version: 'value', build: 'value', manifest: 'value' } satisfies KeysOf<ResolutionExpect> },
-      prune: { object: { removed: 'value', in_use: 'value', gone: 'value', index_after: 'value' } satisfies KeysOf<PruneExpect> },
-      warnings_max: 'value',
-      stored_revocations: { list: { manifest: 'value', bundle: 'value' } satisfies KeysOf<NonNullable<Expect['stored_revocations']>[number]> },
-    } satisfies KeysOf<Expect>,
-  },
+  expect: { object: EXPECT_KEYS },
+  expect_in: { object: { python: { object: { reason: 'value', expect: { object: EXPECT_KEYS } } satisfies KeysOf<Exception> } } },
 } satisfies KeysOf<ConformanceCase>;
 
 const CASE_FILE_KEYS = {
@@ -323,7 +454,52 @@ function corpusKeyProblems(doc: unknown): string[] {
       for (const k of unknownKeys(c, CASE_KEYS, '')) out.push(`cases.json: case ${id}: unknown field ${k}`);
     }
   }
+  if (out.length === 0 && Array.isArray(cases)) out.push(...(cases as ConformanceCase[]).flatMap((c) => exceptionProblem(c) || []).map((p) => `cases.json: ${p}`));
   return out;
+}
+
+/**
+ * Every case in which one binding answers otherwise than the rest: the same list as the generator's
+ * (scripts/fetch-v1/genfixtures/checks.go), so that a corpus cannot let a difference pass by itself.
+ */
+const DECIDED_EXCEPTIONS: Readonly<Record<string, readonly string[]>> = {
+  'https-proxy': ['python'],
+  'https-proxy-certificate-expired': ['python'],
+  'https-proxy-certificate-next-base': ['python'],
+  'https-proxy-certificate-unknown-ca': ['python'],
+  'https-proxy-certificate-wrong-name': ['python'],
+  'https-proxy-http-base': ['python'],
+  'https-proxy-http-base-certificate-expired': ['python'],
+  'https-proxy-http-base-certificate-unknown-ca': ['python'],
+  'https-proxy-http-base-certificate-wrong-name': ['python'],
+  'https-proxy-http-variable-alone': ['python'],
+  'https-proxy-https-variable-alone': ['python'],
+  'https-proxy-password': ['python'],
+  'https-proxy-realm': ['python'],
+  'https-proxy-redirect-http-to-https': ['python'],
+  'https-proxy-redirect-past-no-proxy': ['python'],
+  'https-proxy-redirect-target': ['python'],
+};
+
+/** What is wrong with a case's `expect_in` against that list; '' for nothing. */
+function exceptionProblem(c: ConformanceCase): string {
+  const held = c.expect_in ?? {};
+  const decided = DECIDED_EXCEPTIONS[c.id] ?? [];
+  const extra = Object.keys(held).find((name) => !decided.includes(name));
+  if (extra !== undefined) return `case ${c.id}: expect_in has an entry for ${extra}, which is not on the list of decided exceptions`;
+  for (const name of decided) {
+    const e = held[name];
+    if (e === undefined) return `case ${c.id}: it is on the list of decided exceptions for ${name} and has no expect_in entry for it`;
+    if (typeof e.reason !== 'string' || e.reason.trim() === '') return `case ${c.id}: expect_in for ${name} gives no reason`;
+    if (deepEqual(e.expect, c.expect)) return `case ${c.id}: expect_in for ${name} is the same as expect`;
+  }
+  return '';
+}
+
+/** The case with what it expects in this binding. */
+function inThisBinding(c: ConformanceCase): ConformanceCase {
+  const own = c.expect_in?.['ts'];
+  return own === undefined ? c : { ...c, expect: own.expect };
 }
 
 interface ReportResult {
@@ -378,6 +554,12 @@ type FixtureServer = { readonly proc: ServerProcess; readonly port: number; read
  */
 const SERVER_SCRIPT = path.resolve(import.meta.dirname, '../../../scripts/fetch-v1/server.py');
 
+/** Where every fixture server of this worker keeps its https origin's CA: the binding reads the trusted CAs once, so the two corpora's servers must share one. */
+let serverTLS: string | undefined;
+afterAll(async () => {
+  if (serverTLS !== undefined) await rm(serverTLS, { recursive: true, force: true });
+});
+
 /**
  * Starts the fixture server script for the corpus at `conformanceDir`. A
  * script that is not found, or does not start, is a server that is down with
@@ -386,10 +568,12 @@ const SERVER_SCRIPT = path.resolve(import.meta.dirname, '../../../scripts/fetch-
  */
 async function startServer(conformanceDir: string, scriptPath: string = SERVER_SCRIPT): Promise<FixtureServer> {
   if (!existsSync(scriptPath)) return { down: `${scriptPath} is not a file` };
+  serverTLS ??= await mkdtemp(path.join(tmpdir(), 'ocifetch-v1-tls-'));
+  const tlsDir = serverTLS;
   return new Promise((resolve) => {
     let proc: ServerProcess;
     try {
-      proc = spawn('python3', [scriptPath, '--fixtures', conformanceDir, '--port', '0'], { stdio: ['ignore', 'pipe', 'pipe'] });
+      proc = spawn('python3', [scriptPath, '--fixtures', conformanceDir, '--port', '0', '--tls-dir', tlsDir], { stdio: ['ignore', 'pipe', 'pipe'] });
     } catch (err) {
       resolve({ down: `python3 ${scriptPath} could not be started: ${err instanceof Error ? err.message : String(err)}` });
       return;
@@ -420,6 +604,14 @@ async function startServer(conformanceDir: string, scriptPath: string = SERVER_S
 /** Where the fixture server serves one case's request log. */
 function serverLogUrl(port: number, caseId: string): string {
   return `http://127.0.0.1:${port}/_log/s-${caseId}`;
+}
+
+/** The fixture server's https origin and the CA that signs for it, as PEM (server.py: `GET /_secure`). */
+async function secureOrigin(port: number): Promise<{ readonly origin: string; readonly ca: string }> {
+  const res = await fetch(`http://127.0.0.1:${port}/_secure`);
+  const at = (await res.json()) as { origin?: unknown; ca?: unknown };
+  if (res.status !== 200 || typeof at.origin !== 'string' || typeof at.ca !== 'string') throw new Error(`GET /_secure answered ${res.status} ${JSON.stringify(at)}`);
+  return { origin: at.origin, ca: at.ca };
 }
 
 /** An error's message, with the cause a network error carries. */
@@ -472,6 +664,14 @@ async function readServerLog(url: string): Promise<{ readonly entries: readonly 
  * independent bases over the same case id, such as a mirror-failover case).
  */
 function expandBase(template: string, transport: Transport, env: PairEnv, caseId: string, tree: string): string {
+  // An https pair whose chain starts at the first http origin.
+  if (template.includes('{http-base}')) return template.replace('{http-base}', `http://127.0.0.1:${env.server?.port}/s-${caseId}/chtypes/v1`);
+  // The same, at this machine's address that is not loopback.
+  if (template.includes('{wildcard-base}')) return template.replace('{wildcard-base}', `http://0.0.0.0:${env.server?.port}/s-${caseId}/chtypes/v1`);
+  if (template.includes('{BASE}')) {
+    // `{base}` with its scheme in capitals.
+    return template.replace('{BASE}', expandBase('{base}', transport, env, caseId, tree).replace(/^[a-z]+:/, (scheme) => scheme.toUpperCase()));
+  }
   if (template.includes('{base2}')) {
     if (transport !== 'http') {
       throw new Error(`chtypes: {base2} is an http-transport-only template, got transport ${transport}`);
@@ -484,8 +684,10 @@ function expandBase(template: string, transport: Transport, env: PairEnv, caseId
       ? `file://${path.resolve(env.dir, 'trees', tree, 'v2', 'chtypes', 'v1')}`
       : transport === 'http'
         ? `http://127.0.0.1:${env.server?.port}/s-${caseId}/chtypes/v1`
-        : (env.registryBase ?? (() => { throw new Error(`chtypes: registry transport requested with no ${env.registryVar} set`); })());
-  return template.replace('{base}', base);
+        : transport === 'https'
+          ? `${env.server?.secure}/s-${caseId}/chtypes/v1`
+          : (env.registryBase ?? (() => { throw new Error(`chtypes: registry transport requested with no ${env.registryVar} set`); })());
+  return template.replaceAll('{base}', base);
 }
 
 // --------------------------------------------------------------- lock compare
@@ -512,14 +714,17 @@ function deepEqual(a: unknown, b: unknown): boolean {
 type NotRun = Readonly<Record<string, string>>;
 
 /**
- * `file` and `http` always run. `registry` is opt-in: it runs only where the
- * run's own variable (CHTYPES_V1_REGISTRY_BASE for fetch-v1,
+ * `file` and `http` always run, and `https` on Linux, in every binding alike.
+ * `registry` is opt-in: it runs only where the run's own variable (CHTYPES_V1_REGISTRY_BASE for fetch-v1,
  * CHTYPES_V2_REGISTRY_BASE for fetch-v2) names a live repository root (the
  * v1-network and staging jobs set them); everywhere else its pairs are left
  * out, by name.
  */
 function notRunFromEnv(run: Run): NotRun {
-  return run.registryBase === undefined ? { registry: `${run.registryVar} is unset` } : {};
+  return {
+    ...(process.platform === 'linux' ? {} : { https: 'the https pairs run on Linux only' }),
+    ...(run.registryBase === undefined ? { registry: `${run.registryVar} is unset` } : {}),
+  };
 }
 
 /** One (case id, transport) pair. */
@@ -583,11 +788,19 @@ interface Calls {
   readonly resolveInstalled: typeof resolveInstalled;
   readonly checkInstalled: typeof checkInstalled;
   /** Runs just before the call, while the client log records. */
-  readonly beforeCall: (pair: { readonly c: ConformanceCase; readonly transport: Transport; readonly bases: readonly string[]; readonly env: PairEnv }) => Promise<void>;
+  readonly beforeCall: (pair: {
+    readonly c: ConformanceCase;
+    readonly transport: Transport;
+    readonly bases: readonly string[];
+    readonly env: PairEnv;
+    readonly cacheDir: string;
+  }) => Promise<void>;
   /** Adds one request the binding made to the client log. */
   readonly recordRequest: (log: string[], method: string, url: string) => void;
   /** Where one case's server request log is read. */
   readonly serverLogUrl: (port: number, caseId: string) => string;
+  /** Makes a case's steps, in order. */
+  readonly openSteps: typeof openSteps;
 }
 
 const OWN_CALLS: Calls = {
@@ -599,13 +812,14 @@ const OWN_CALLS: Calls = {
     log.push(`${method} ${url}`);
   },
   serverLogUrl,
+  openSteps: (...args) => openSteps(...args),
 };
 
 /** What one pair runs against: its corpus, the contract's subroot, the fixture server, the registry, and the calls. */
 interface PairEnv {
   readonly dir: string;
   readonly subroot: string;
-  readonly server: { readonly port: number; readonly port2: number } | undefined;
+  readonly server: { readonly port: number; readonly port2: number; /** The https origin; set when an https pair runs. */ readonly secure?: string } | undefined;
   readonly registryVar: string;
   readonly registryBase: string | undefined;
   readonly calls: Calls;
@@ -641,6 +855,8 @@ async function closeRun(live: Live): Promise<void> {
   if (live.closed === true) return;
   live.closed = true;
   live.server?.kill();
+  // A pair that never ends would keep the streams, and every later line, with it.
+  releaseStreams?.();
   // A run closed from outside (its test timed out) may have a pair under way:
   // it settles, and its environment is put back, before the next test starts.
   await live.pair?.catch(() => undefined);
@@ -684,10 +900,10 @@ async function runCorpus(run: Run, notRun: NotRun, live: Live = {}, seams: Seams
     // runs: no row, and no report that could read as a judged run.
     const keyProblems = corpusKeyProblems(doc);
     if (keyProblems.length > 0) {
-      console.log(`${run.label} conformance verdict: FAIL (the corpus was refused: ${keyProblems.length} unknown field(s))`);
+      console.log(`${run.label} conformance verdict: FAIL (the corpus was refused: ${keyProblems.length} problem(s))`);
       throw new RunFailed(keyProblems.join('\n'));
     }
-    const caseFile = doc as CaseFile;
+    const caseFile: CaseFile = { ...(doc as CaseFile), cases: (doc as CaseFile).cases.map(inThisBinding) };
     caseCount = caseFile.cases.length;
 
     // Which pairs this run must produce a row for is settled before any runs:
@@ -703,10 +919,10 @@ async function runCorpus(run: Run, notRun: NotRun, live: Live = {}, seams: Seams
       console.log(`${run.label} conformance selection: ${transport} not run (${notRun[transport]}): ${leftOut.length} pair(s): ${leftOut.join(', ')}`);
     }
 
-    // The fixture server is needed exactly when an http pair is expected.
+    // The fixture server is needed exactly when an http or https pair is expected.
     let server: { readonly port: number; readonly port2: number } | undefined;
     let serverDown = '';
-    if (perTransport.has('http')) {
+    if (perTransport.has('http') || perTransport.has('https')) {
       const started = await startServer(dir, seams.serverScript);
       if ('down' in started) serverDown = started.down;
       else {
@@ -715,11 +931,18 @@ async function runCorpus(run: Run, notRun: NotRun, live: Live = {}, seams: Seams
       }
     }
 
+    let secure: string | undefined;
+    if (server !== undefined && expected.some((p) => p.transport === 'https')) {
+      // The test CA, beside the roots this process already trusts, for as long as the worker lives.
+      const at = await secureOrigin(server.port);
+      tls.setDefaultCACertificates([...tls.getCACertificates('default'), at.ca]);
+      secure = at.origin;
+    }
     const exec = seams.runOne ?? runOne;
     const pairEnv: PairEnv = {
       dir,
       subroot: run.subroot,
-      server: server === undefined ? undefined : { port: server.port, port2: server.port2 },
+      server: server === undefined ? undefined : { port: server.port, port2: server.port2, ...(secure === undefined ? {} : { secure }) },
       registryVar: run.registryVar,
       registryBase: run.registryBase,
       calls: { ...OWN_CALLS, ...seams.calls },
@@ -732,13 +955,12 @@ async function runCorpus(run: Run, notRun: NotRun, live: Live = {}, seams: Seams
       for (const transport of c.transports) {
         if (notRun[transport] !== undefined) continue; // named in the selection above, and not an expected pair
         if (closedEarly()) break;
-        live.pair = inCaseEnv(c.env, async () =>
-          transport === 'http' && server === undefined
-            ? `the fixture server is not running: ${serverDown}`
-            : exec(c, transport, pairEnv).catch(
-                (err: unknown) => `runner threw: ${err instanceof Error ? err.stack ?? err.message : String(err)}`,
-              ),
-        );
+        live.pair = (async () => {
+          if ((transport === 'http' || transport === 'https') && server === undefined) return `the fixture server is not running: ${serverDown}`;
+          // A process of its own puts itself in its case's environment.
+          if (namesProxy(c) && seams.runOne === undefined) return await runInOwnProcess(c, transport, pairEnv);
+          return await inCaseEnv(await expandEnv(c, pairEnv), () => exec(c, transport, pairEnv));
+        })().catch((err: unknown) => `runner threw: ${err instanceof Error ? err.stack ?? err.message : String(err)}`);
         const detail = await live.pair;
         const row: ReportResult = { id: c.id, transport, verdict: detail === '' ? 'pass' : 'fail', detail };
         if (seams.keepRow?.(row) ?? true) rows.push(row);
@@ -774,12 +996,14 @@ async function runCorpus(run: Run, notRun: NotRun, live: Live = {}, seams: Seams
 
 /** The namespace of every variable the fetch layer and its callers read. */
 const CASE_ENV_PREFIX = 'CHTYPES_';
+/** The variables that name a proxy. */
+const PROXY_VARIABLE = /_proxy$/i;
 
 /**
  * One pair's process environment: what its case names, and nothing else of the
- * CHTYPES_ namespace. Every such variable the process holds is unset, so a run
- * does not depend on the shell it was started from, and then the case's `env`
- * map is set. The function returned puts the environment back exactly as it
+ * CHTYPES_ namespace. Every such variable the process holds is unset, and every
+ * one that names a proxy, so a run does not depend on the shell it was started
+ * from, and then the case's `env` map is set. The function returned puts the environment back exactly as it
  * was. The runner translates no variable into an option: the binding reads
  * them (`withEnvironment`).
  *
@@ -789,7 +1013,7 @@ const CASE_ENV_PREFIX = 'CHTYPES_';
  * `closeRun` waits for that run's pair before the next test starts.
  */
 function applyCaseEnv(env: Readonly<Record<string, string>>): () => void {
-  const held = (): string[] => Object.keys(process.env).filter((name) => name.startsWith(CASE_ENV_PREFIX));
+  const held = (): string[] => Object.keys(process.env).filter((name) => name.startsWith(CASE_ENV_PREFIX) || PROXY_VARIABLE.test(name));
   const before = new Map<string, string | undefined>();
   for (const name of [...held(), ...Object.keys(env)]) before.set(name, process.env[name]);
   for (const name of before.keys()) delete process.env[name];
@@ -798,6 +1022,55 @@ function applyCaseEnv(env: Readonly<Record<string, string>>): () => void {
     for (const name of [...held(), ...before.keys()]) delete process.env[name];
     for (const [name, value] of before) if (value !== undefined) process.env[name] = value;
   };
+}
+
+/**
+ * A case's `env` with `{second-origin}` as in a script: the fixture server's second origin, for a case whose proxy is
+ * one that logs what it is asked. `{proxy}` is the host and port of the case's stand-in proxy, opened here.
+ */
+async function expandEnv(c: ConformanceCase, pair: PairEnv): Promise<Record<string, string>> {
+  let at = '';
+  if (Object.values(c.env).some((value) => value.includes('{proxy}'))) {
+    at = ((await askServer(pair, `/_proxy/open/s-${c.id}`)) as { at: string }).at;
+  }
+  return Object.fromEntries(
+    Object.entries(c.env).map(([name, value]) => [name, value.replaceAll('{second-origin}', `http://127.0.0.1:${pair.server?.port2}`).replaceAll('{proxy}', at)]),
+  );
+}
+
+/** A JSON answer of the fixture server's primary origin. */
+async function askServer(pair: PairEnv, target: string): Promise<unknown> {
+  const res = await fetch(`http://127.0.0.1:${pair.server?.port}${target}`);
+  if (res.status !== 200) throw new Error(`GET ${target} answered ${res.status}`);
+  return await res.json();
+}
+
+/** What a case's stand-in proxy saw (server.py: `GET /_proxy/s-<case-id>`). */
+interface ProxySeen {
+  readonly listening: boolean;
+  /** `sent` is the number of bytes inside TLS. */
+  readonly connections: readonly { readonly tls: boolean; readonly first: string; readonly sent: number }[];
+}
+
+/** Holds what the stand-in proxy saw to `expect.proxy`; '' is right. */
+function proxyDetail(want: string | undefined, excluded: readonly string[], seen: ProxySeen): string {
+  if (!seen.listening) return 'proxy: the stand-in proxy was not listening';
+  const told = excluded.find((text) => seen.connections.some((one) => one.first.includes(text)));
+  if (told !== undefined) return `proxy: the first bytes of a connection contain ${JSON.stringify(told)}`;
+  const n = seen.connections.length;
+  if (want === 'unasked') return n > 0 ? `proxy: ${n} connection(s), want none` : '';
+  if (want !== 'tls' && want !== 'plain' && want !== 'untrusted') return `proxy: expect.proxy is ${JSON.stringify(want ?? '')}, not unasked, tls, plain or untrusted`;
+  if (n === 0) return `proxy: no connection, want ${want}`;
+  if (want !== 'plain' && seen.connections.some((one) => !one.tls)) return 'proxy: a connection began in the clear, want a TLS handshake';
+  const sent = seen.connections.find((one) => one.sent > 0);
+  if (want === 'untrusted' && sent !== undefined) return `proxy: ${sent.sent} byte(s) sent to a proxy whose certificate does not verify`;
+  if (want === 'plain' && seen.connections.some((one) => one.tls)) return 'proxy: a connection began with a TLS handshake, want one in the clear';
+  return '';
+}
+
+/** Whether a case's `env` names a proxy. */
+function namesProxy(c: ConformanceCase): boolean {
+  return Object.keys(c.env).some((name) => PROXY_VARIABLE.test(name));
 }
 
 /** Runs one pair in its case's environment, which is put back when the pair settles, however it does. */
@@ -822,7 +1095,7 @@ for (const run of RUNS) {
 
     it(`every case in cases.json passes on every transport it lists (file, http, and registry when ${run.registryVar} is set)`, async () => {
       await runCorpus(run, notRunFromEnv(run), live);
-    }, 300_000);
+    }, 1_200_000);
   });
 }
 
@@ -991,7 +1264,130 @@ function judgeRequests(label: string, lines: readonly string[], max: number | nu
   return '';
 }
 
+/** Puts the streams of the pair under way back, once: when it settles, or when its run is closed under it. */
+let releaseStreams: (() => void) | undefined;
+
 async function runOne(c: ConformanceCase, transport: Transport, env: PairEnv): Promise<string> {
+  // Everything printed goes to the case, and no setting is warned about yet in
+  // this process, as a new process would start.
+  const printed: Printed = { stdout: '', stderr: '' };
+  const restoreStdio = captureStdio(printed);
+  // The channel's own printer still writes the line. The settings warned about
+  // are kept per destination, so a new one starts from none.
+  const print = activeChannel().warn;
+  const restoreWarned = captureIgnoredForTests((text) => print(text));
+  const release = (): void => {
+    if (releaseStreams !== release) return;
+    releaseStreams = undefined;
+    restoreWarned();
+    restoreStdio();
+  };
+  releaseStreams = release;
+  let detail: string;
+  try {
+    // A pair that threw still shows what it had printed.
+    detail = await runPairCalls(c, transport, env).catch((err: unknown) => `runner threw: ${err instanceof Error ? err.stack ?? err.message : String(err)}`);
+  } finally {
+    release();
+  }
+  // A pair that fails for another reason says what was wrongly printed too.
+  return [detail, noticesDetail(c, printed)].filter((part) => part !== '').join('; ');
+}
+
+/** What a pair printed on each stream. */
+interface Printed {
+  stdout: string;
+  stderr: string;
+}
+
+/**
+ * Sends to `printed` everything this process writes to its standard streams:
+ * `process.stdout` and `process.stderr`, `console` and `process.emitWarning`,
+ * which Node prints on standard error. A `write` or a `console` that a module
+ * took when it was loaded is seen too: the streams under them are replaced, not
+ * only the names. A worker's pairs run one at a time and the runner prints
+ * nothing during one, so what is written is the fetch layer's. A write to the
+ * file descriptors 1 and 2 themselves is not seen here, only in the cases run in
+ * a process of their own (`runPiped`). Returns the function that puts
+ * everything back.
+ */
+function captureStdio(printed: Printed): () => void {
+  const undo: (() => void)[] = [];
+  /** Sets one property for the while, and afterwards leaves it as it was, inherited or own. */
+  const put = (target: object, name: string, value: unknown): void => {
+    const own = Object.getOwnPropertyDescriptor(target, name);
+    Object.defineProperty(target, name, { value, writable: true, configurable: true, enumerable: own?.enumerable ?? true });
+    undo.push(() => {
+      if (own === undefined) delete (target as Record<string, unknown>)[name];
+      else Object.defineProperty(target, name, own);
+    });
+  };
+  const take = (stream: keyof Printed, chunk: unknown): void => {
+    printed[stream] += typeof chunk === 'string' ? chunk : Buffer.from(chunk as Uint8Array).toString('utf8');
+  };
+  const { _stdout, _stderr } = globalThis.console as unknown as { readonly _stdout?: object; readonly _stderr?: object };
+  for (const [stream, targets] of [['stdout', new Set([process.stdout, _stdout])], ['stderr', new Set([process.stderr, _stderr])]] as const) {
+    for (const target of targets) {
+      if (target === undefined) continue;
+      put(target, 'write', (chunk: unknown, encoding?: unknown, done?: unknown): boolean => {
+        take(stream, typeof chunk === 'string' && typeof encoding === 'string' ? Buffer.from(chunk, encoding as BufferEncoding) : chunk);
+        const callback = typeof encoding === 'function' ? encoding : done;
+        if (typeof callback === 'function') process.nextTick(callback as () => void);
+        return true;
+      });
+      // What a `write` taken earlier reaches.
+      put(target, '_writev', null);
+      put(target, '_write', (chunk: unknown, _encoding: unknown, done: () => void): void => {
+        take(stream, chunk);
+        done();
+      });
+    }
+  }
+  // vitest replaces methods of its console (a plant's `spyOn`), so the name is
+  // on a console of these streams for the while.
+  put(globalThis, 'console', new Console(process.stdout, process.stderr));
+  put(process, 'emitWarning', (warning: string | Error): void => {
+    printed.stderr += `process warning: ${String(warning)}\n`;
+  });
+  return () => {
+    for (const step of undo.reverse()) step();
+  };
+}
+
+/**
+ * What was printed as its lines, such that two texts give the same lines only
+ * if they are the same: a carriage return stays in its line, and a last line
+ * with no newline says so.
+ */
+function printedLines(text: string): string[] {
+  const lines = text.split('\n');
+  const last = lines.pop();
+  return last === undefined || last === '' ? lines : [...lines, `${last} (with no newline at its end)`];
+}
+
+/**
+ * What the case's calls printed against `expect.notices`: those lines on
+ * standard error, whole and in order, no others, and nothing on standard
+ * output, which is a program's own.
+ */
+function noticesDetail(c: ConformanceCase, printed: Printed): string {
+  const got = JSON.stringify(printedLines(printed.stderr));
+  const want = JSON.stringify(c.expect.notices ?? []);
+  if (got !== want) return `printed ${got}, want ${want}`;
+  return printed.stdout === '' ? '' : `printed on standard output ${JSON.stringify(printed.stdout)}, want nothing`;
+}
+
+/** The trust list `trust` names, or undefined for `release`: the call then resolves its own. */
+async function trustedKeysFor(trust: Trust, dir: string): Promise<readonly TrustedKey[] | undefined> {
+  if (trust === 'release') return undefined;
+  const test: TrustedKey = { keyid: TEST_KEYS[0]!.keyid, ed25519Hex: TEST_KEYS[0]!.ed25519Hex };
+  if (trust === 'test') return [test];
+  const other = (await readFile(path.join(dir, 'other-key', 'public.hex'), 'utf8')).trim();
+  return [test, { keyid: createHash('sha256').update(Buffer.from(other, 'hex')).digest('hex').slice(0, 16), ed25519Hex: other }];
+}
+
+async function runPairCalls(given: ConformanceCase, transport: Transport, env: PairEnv): Promise<string> {
+  const c = expandTexts(given, transport, env);
   // Every case starts as a new process would: no kept revocation outcome (the
   // cases reuse manifests across cache directories, which one process never
   // sees in use).
@@ -1000,14 +1396,21 @@ async function runOne(c: ConformanceCase, transport: Transport, env: PairEnv): P
   const kind = callKind(c);
   const misfit = expectFitsKind(c, kind);
   if (misfit !== '') return misfit;
+  if (c.request.calls !== undefined && (kind !== 'ensure' || c.request.calls < 1)) return `request.calls is ${c.request.calls} on a ${kind} call`;
+  const badSteps = stepsProblem(c, kind);
+  if (badSteps !== '') return badSteps;
   const patterns = parseRequestPatterns(c.expect.requests.none_matching);
   if (typeof patterns === 'string') return patterns;
-  if (transport === 'http' && env.server === undefined) return 'http transport with no fixture server';
+  if ((transport === 'http' || transport === 'https') && env.server === undefined) return `${transport} transport with no fixture server`;
   const work = await mkdtemp(path.join(tmpdir(), 'ocifetch-v1-case-'));
   // The system directories made read-only for the call: write comes back before they are removed.
   const readOnly: string[] = [];
   try {
-    const cacheDir = path.join(work, 'cache');
+    // Everything the call is given lies here. The cache is three folders down
+    // in the pair's own directory, so that a path that climbs out of it still
+    // ends where wroteOutside looks.
+    const given = path.join(work, 'a', 'b');
+    const cacheDir = path.join(given, 'cache');
     await mkdir(cacheDir, { recursive: true });
     // An explicit cache directory is used through the contract's subroot, so
     // that is where a seeded layout lives (none for the v1 contract).
@@ -1020,8 +1423,7 @@ async function runOne(c: ConformanceCase, transport: Transport, env: PairEnv): P
     // The call is handed the fixture key for `test`, and no key for `release`: it
     // then resolves its own trust list, from the case's environment or the
     // default. A pre-install is not a call, so there it is handed the default.
-    const trustedKeys: readonly TrustedKey[] | undefined =
-      c.request.trust === 'test' ? [{ keyid: TEST_KEYS[0]!.keyid, ed25519Hex: TEST_KEYS[0]!.ed25519Hex }] : undefined;
+    const trustedKeys = await trustedKeysFor(c.request.trust, env.dir);
     const preInstallKeys = trustedKeys ?? RELEASE_KEYS.map((k) => ({ keyid: k.keyid, ed25519Hex: k.ed25519Hex }));
 
     const cacheInstalled = await preInstall(layoutDir, 'the cache', c.request.platform, preInstallKeys);
@@ -1033,7 +1435,7 @@ async function runOne(c: ConformanceCase, transport: Transport, env: PairEnv): P
     // directories are never handed to the binding.
     const systemDirRoots: string[] = [];
     for (const name of c.setup.system_dirs) {
-      const sysDir = path.join(work, 'system', name);
+      const sysDir = path.join(given, 'system', name);
       await mkdir(sysDir, { recursive: true });
       await cp(path.join(env.dir, 'layouts', name), sysDir, { recursive: true });
       const installed = await preInstall(sysDir, `system dir ${name}`, c.request.platform, preInstallKeys);
@@ -1043,7 +1445,7 @@ async function runOne(c: ConformanceCase, transport: Transport, env: PairEnv): P
       systemDirRoots.push(sysDir);
     }
 
-    const lockPath = path.join(work, 'chtypes.lock');
+    const lockPath = path.join(given, 'chtypes.lock');
     if (c.setup.lock !== null) {
       await cp(path.join(env.dir, 'locks', 'inputs', `${c.setup.lock}.json`), lockPath);
     }
@@ -1052,13 +1454,21 @@ async function runOne(c: ConformanceCase, transport: Transport, env: PairEnv): P
 
     const sleeps: number[] = [];
     const bases = c.request.bases.map((b) => expandBase(b, transport, env, c.id, c.tree));
+    // A variable that holds an address is written as one of request.bases is.
+    // inCaseEnv puts the environment back.
+    for (const [name, value] of Object.entries(c.env)) {
+      if (value.includes('{base')) process.env[name] = expandBase(value, transport, env, c.id, c.tree);
+    }
 
     // The case's env map is in the process environment for this pair
     // (applyCaseEnv), and withEnvironment is the layer that reads it: it is
     // given what the case's request names, and fills the rest from the
     // variables. The fixture trust, the clock and the hook are the harness's own.
-    const baseOptions = withEnvironment({
-      bases,
+    let baseOptions: EnsureOptions | undefined;
+    let refusedOptions: unknown;
+    const givenOptions: Parameters<typeof withEnvironment>[0] = {
+      // A case that names no base has them in its environment's variable.
+      ...(bases.length > 0 ? { bases } : {}),
       platform: c.request.platform,
       offline: c.request.offline,
       frozen: c.request.frozen,
@@ -1071,7 +1481,13 @@ async function runOne(c: ConformanceCase, transport: Transport, env: PairEnv): P
       ...(c.request.allow_revoked === true ? { allowRevoked: true } : {}),
       ...(c.request.require_revocation_check === true ? { requireRevocationCheck: true } : {}),
       ...(beforeIndexRename !== undefined ? { beforeIndexRename } : {}),
-    });
+    };
+    try {
+      baseOptions = withEnvironment(givenOptions);
+    } catch (err) {
+      // Options the binding refuses are the call's own failure, judged below.
+      refusedOptions = err;
+    }
 
     // records_intact: each named install's directory, as the pre-install left
     // it, compared after the call.
@@ -1100,17 +1516,35 @@ async function runOne(c: ConformanceCase, transport: Transport, env: PairEnv): P
     // under, so it sees this call's requests and no other test's.
     const clientLog: string[] = [];
     const observerErrors: unknown[] = [];
+    if (c.request.revocation_check_s !== undefined) setRevocationCheckDeadlineForTests(c.request.revocation_check_s);
+    if (c.request.revocation_retry_s !== undefined) setRevocationCheckRetryForTests(c.request.revocation_retry_s);
     const channel = activeChannel();
     onRequestForTests(channel, {
       request: (method, url) => env.calls.recordRequest(clientLog, method, url),
       error: (err) => observerErrors.push(err),
     });
+    // untouched: everything the call was given, compared after it.
+    const watched = c.expect.untouched === true ? [cacheDir, ...systemDirRoots, lockPath] : [];
+    const treesBefore = await Promise.all(watched.map(snapshotTree));
     let resultDetail: string;
     try {
-      await env.calls.beforeCall({ c, transport, bases, env });
-      switch (kind) {
+      await env.calls.beforeCall({ c, transport, bases, env, cacheDir });
+      if (baseOptions === undefined) resultDetail = failureDetail(c, refusedOptions, []);
+      else switch (kind) {
         case 'open':
-          resultDetail = await runOpens(c, baseOptions, env.calls);
+          resultDetail = await runOpens(c, baseOptions, {
+            transport,
+            env,
+            given,
+            // What the server logged, over http; the client log may hold a
+            // request that was never sent, its deadline having passed.
+            served: async () => {
+              if ((transport !== 'http' && transport !== 'https') || env.server === undefined) return clientLog.length;
+              const read = await readServerLog(env.calls.serverLogUrl(env.server.port, c.id));
+              if ('error' in read) throw new Error(`reading the request log: ${read.error}`);
+              return read.entries.length;
+            },
+          });
           break;
         case 'resolve-build':
           resultDetail = await runResolveBuilds(c, baseOptions);
@@ -1131,6 +1565,8 @@ async function runOne(c: ConformanceCase, transport: Transport, env: PairEnv): P
     } finally {
       onRequestForTests(channel, undefined);
       restoreAlias?.();
+      if (c.request.revocation_check_s !== undefined) setRevocationCheckDeadlineForTests(undefined);
+      if (c.request.revocation_retry_s !== undefined) setRevocationCheckRetryForTests(undefined);
     }
     // An observer's error is handed over on a microtask of its own: every one
     // the call queued has arrived once the queue has drained.
@@ -1143,6 +1579,12 @@ async function runOne(c: ConformanceCase, transport: Transport, env: PairEnv): P
       const got = bytes === undefined ? '' : `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
       if (got !== stored.bundle) return `stored_revocations: ${file} holds ${got === '' ? 'nothing' : got}, want ${stored.bundle}`;
     }
+    for (const [i, dir] of watched.entries()) {
+      const changed = treeDifference(treesBefore[i]!, await snapshotTree(dir));
+      if (changed !== '') return `untouched: the call changed ${path.basename(dir)}: ${changed}`;
+    }
+    const outside = await wroteOutside(work, [cacheDir, ...(c.request.steps ?? []).map((_, i) => stepCache(given, i)), ...systemDirRoots, lockPath]);
+    if (outside !== '') return `wrote outside the cache: ${outside}`;
     for (const [d, before] of intactBefore) {
       if ((await snapshotInstall(layoutDir, d)) !== before) return `records_intact: the install of ${d} changed`;
     }
@@ -1157,7 +1599,11 @@ async function runOne(c: ConformanceCase, transport: Transport, env: PairEnv): P
     // http, again from the server's.
     const clientDetail = judgeRequests('client log', clientLog, c.expect.requests.max, patterns);
     if (clientDetail !== '') return clientDetail;
-    if (transport === 'http' && env.server !== undefined) {
+    if ((transport === 'http' || transport === 'https') && env.server !== undefined) {
+      if (c.expect.proxy !== undefined) {
+        const proxied = proxyDetail(c.expect.proxy, c.expect.content_excludes ?? [], (await askServer(env, `/_proxy/s-${c.id}`)) as ProxySeen);
+        if (proxied !== '') return proxied;
+      }
       const logDetail = await checkServerLog(env.calls.serverLogUrl(env.server.port, c.id), c, patterns);
       if (logDetail !== '') return logDetail;
     }
@@ -1174,9 +1620,13 @@ async function runOne(c: ConformanceCase, transport: Transport, env: PairEnv): P
  * call in the case that returned, on every outcome: a call that threw returned
  * none.
  */
-function warningsDetail(c: ConformanceCase, warnings: readonly string[]): string {
+function warningsDetail(c: ConformanceCase, warnings: readonly string[], judged: readonly string[] = warnings): string {
+  for (const bad of c.expect.content_excludes ?? []) {
+    const hit = warnings.find((w) => w.includes(bad));
+    if (hit !== undefined) return `content_excludes: a warning contains ${JSON.stringify(bad)}: ${JSON.stringify(hit.slice(0, 300))}`;
+  }
   for (const w of c.expect.warnings) {
-    if (!warnings.some((have) => have.includes(w))) return `expected a warning containing ${JSON.stringify(w)}, got [${warnings.join(' | ')}]`;
+    if (!judged.some((have) => have.includes(w))) return `expected a warning containing ${JSON.stringify(w)}, got [${judged.join(' | ')}]`;
   }
   if (c.expect.warnings_max !== null && c.expect.warnings_max !== undefined && warnings.length > c.expect.warnings_max) {
     return `${warnings.length} warnings, want at most ${c.expect.warnings_max}: [${warnings.join(' | ')}]`;
@@ -1231,19 +1681,35 @@ async function signerDetail(c: ConformanceCase, resolved: Pick<Awaited<ReturnTyp
   return onDisk === wantOnDisk ? '' : `the record's signed_by = ${signerText(onDisk)}, want ${signerText(wantOnDisk)} (${file})`;
 }
 
-/** A failed call against an expected failure: its code, its message, and the warnings of the calls that returned. */
-function failureDetail(c: ConformanceCase, err: unknown, warnings: readonly string[]): string {
-  if (c.expect.ok) return `unexpected throw: ${err instanceof Error ? err.message : String(err)}`;
+/** Whether `err` refuses what the caller asked for, which is what `code: null` asks of a failed call: a SpellingRefusedError. */
+const isUsageError = (err: unknown): boolean => err instanceof SpellingRefusedError;
+
+/** `expect.code` against a failed call's error: that code, or, where it is null, a usage error and no other failure. */
+function codeDetail(c: ConformanceCase, err: unknown): string {
+  const text = err instanceof Error ? err.message : String(err);
+  if (c.expect.code === null) return isUsageError(err) ? '' : `expected a usage error, got ${err instanceof Error ? err.name : typeof err}: ${text}`;
   const code = (err as { code?: string }).code;
-  if (c.expect.code !== null && code !== c.expect.code) {
-    return `code ${code} != expected ${c.expect.code} (${err instanceof Error ? err.message : String(err)})`;
-  }
-  return messageDetail(c, err) || warningsDetail(c, warnings);
+  return code === c.expect.code ? '' : `code ${code} != expected ${c.expect.code} (${text})`;
+}
+
+/** A failed call against an expected failure: its code, its message, and the warnings of the calls that returned. */
+function failureDetail(c: ConformanceCase, err: unknown, warnings: readonly string[], judged: readonly string[] = warnings): string {
+  const repeated = contentDetail(c.expect.content_excludes ?? [], err);
+  if (repeated !== '') return repeated;
+  if (c.expect.ok) return `unexpected throw: ${err instanceof Error ? err.message : String(err)}`;
+  return codeDetail(c, err) || messageDetail(c, err) || warningsDetail(c, warnings, judged);
 }
 
 type EnsureOptions = Parameters<typeof ensure>[1];
 
 async function runEnsure(c: ConformanceCase, baseOptions: EnsureOptions, lockPath: string, conformanceDir: string, calls: Calls): Promise<string> {
+  const ensureOptions: EnsureOptions = { ...baseOptions, lockWrite: c.request.lock_write, update: c.request.update };
+  // Every call but the last: only its warnings are kept, and a call that threw returned none.
+  const earlier: string[] = [];
+  for (let i = 1; i < (c.request.calls ?? 1); i++) {
+    const before = await calls.ensure(c.request.spelling, ensureOptions).catch(() => undefined);
+    earlier.push(...(before?.warnings ?? []));
+  }
   try {
     let resolved: Awaited<ReturnType<typeof ensure>>;
     if (c.id.startsWith('resolve-installed-')) {
@@ -1253,11 +1719,7 @@ async function runEnsure(c: ConformanceCase, baseOptions: EnsureOptions, lockPat
       if (found === undefined) throw new ArtifactMissingError(`chtypes: no installed artifact satisfies ${c.request.spelling}`);
       resolved = found;
     } else {
-      resolved = await calls.ensure(c.request.spelling, {
-        ...baseOptions,
-        lockWrite: c.request.lock_write,
-        update: c.request.update,
-      });
+      resolved = await calls.ensure(c.request.spelling, ensureOptions);
     }
     if (!c.expect.ok) return `expected failure (code ${c.expect.code}), got ok with version ${resolved.version}`;
     if (c.expect.version !== null && resolved.version !== c.expect.version) {
@@ -1271,7 +1733,8 @@ async function runEnsure(c: ConformanceCase, baseOptions: EnsureOptions, lockPat
     }
     const library = (await librarySha256Detail(c, resolved.libraryPath)) || (await signerDetail(c, resolved));
     if (library !== '') return library;
-    const warned = warningsDetail(c, resolved.warnings);
+    // Of a repeated call, the last one's own warnings are what it is judged by.
+    const warned = warningsDetail(c, [...earlier, ...resolved.warnings], resolved.warnings);
     if (warned !== '') return warned;
     if (c.expect.lock_after !== null) {
       const expectedRaw = await readFile(path.join(conformanceDir, 'locks', 'expected', `${c.expect.lock_after}.json`), 'utf8');
@@ -1285,53 +1748,194 @@ async function runEnsure(c: ConformanceCase, baseOptions: EnsureOptions, lockPat
     return '';
   } catch (err) {
     // A call that threw returned no warnings.
-    return failureDetail(c, err, []);
+    return failureDetail(c, err, earlier, []);
   }
 }
 
+/** What one open did. A miss, and a call that threw, is that open's failure. */
+interface Opened {
+  readonly found?: Awaited<ReturnType<typeof resolveInstalled>>;
+  readonly failure?: unknown;
+  readonly warnings: readonly string[];
+  readonly requests: number;
+  readonly seconds: number;
+}
+
+/** What the open driver needs beside the case and its options. */
+interface OpenContext {
+  readonly transport: Transport;
+  readonly env: PairEnv;
+  /** The pair's own directory. */
+  readonly given: string;
+  /** How many requests the case has made so far. */
+  readonly served: () => Promise<number>;
+}
+
 /**
- * A case with `request.opens` (guide §10, "The registry-open driver"): the two
- * calls a registry makes before it loads a build, `resolveInstalled` then
- * `checkInstalled`, that many times in one process, nothing loaded. The last open
- * is judged; the warnings of every call that returned are counted, and a
- * `checkInstalled` that refused the build returned none (a binding that cannot
- * return warnings beside its error cannot be judged on them). A miss is
- * `CHTYPES_ARTIFACT_MISSING`, and a `resolveInstalled` that throws is that
- * open's failure.
+ * One open: the two calls a registry makes before it loads a build,
+ * `resolveInstalled` then `checkInstalled`, nothing loaded. A `checkInstalled`
+ * that refused the build returned no warnings (a binding that cannot return
+ * warnings beside its error cannot be judged on them); its open's
+ * `resolveInstalled`'s still count. `between` runs between the two calls.
  */
-async function runOpens(c: ConformanceCase, baseOptions: EnsureOptions, calls: Calls): Promise<string> {
-  const warnings: string[] = [];
-  let last: Awaited<ReturnType<typeof resolveInstalled>>;
-  let failure: unknown;
-  for (let i = 0; i < (c.request.opens ?? 0); i++) {
-    last = undefined;
-    failure = undefined;
-    let found: Awaited<ReturnType<typeof resolveInstalled>>;
-    try {
-      found = await calls.resolveInstalled(c.request.spelling, c.request.platform as PlatformKey, baseOptions);
-    } catch (err) {
-      failure = err;
-      continue;
-    }
-    if (found === undefined) {
-      failure = new ArtifactMissingError(`chtypes: no installed artifact satisfies ${c.request.spelling}`);
-      continue;
-    }
-    warnings.push(...found.warnings);
-    const checked = await calls.checkInstalled(found, baseOptions);
-    if (checked.error !== undefined) failure = checked.error;
-    else {
-      warnings.push(...checked.warnings);
-      last = found;
-    }
+async function openOnce(spelling: string, platform: PlatformKey, options: EnsureOptions, calls: Calls, between?: () => Promise<void>): Promise<Pick<Opened, 'found' | 'failure' | 'warnings'>> {
+  let found: Awaited<ReturnType<typeof resolveInstalled>>;
+  try {
+    found = await calls.resolveInstalled(spelling, platform, options);
+  } catch (err) {
+    return { failure: err, warnings: [] };
   }
+  if (found === undefined) return { failure: new ArtifactMissingError(`chtypes: no installed artifact satisfies ${spelling}`), warnings: [] };
+  await between?.();
+  const checked = await calls.checkInstalled(found, options);
+  if (checked.error !== undefined) return { failure: checked.error, warnings: found.warnings };
+  return { found, warnings: [...found.warnings, ...checked.warnings] };
+}
+
+/** What is wrong with a case's steps, or its deadline, before any call: the driver makes one open for each step, so their number is the case's opens. */
+function stepsProblem(c: ConformanceCase, kind: string): string {
+  const { steps, opens, revocation_check_s: deadline, revocation_retry_s: retry } = c.request;
+  if (steps !== undefined && (kind !== 'open' || steps.length !== opens)) {
+    return `request.steps has ${steps.length} entries, and request.opens does not say so (${kind})`;
+  }
+  if (retry !== undefined) {
+    if (kind !== 'open' || retry <= 0) return `request.revocation_retry_s is ${retry} on a ${kind} call`;
+    const { revocationRetrySeconds: was } = activeChannel() as { readonly revocationRetrySeconds?: number };
+    if (was === undefined) return 'request.revocation_retry_s: this binding has no timeouts.revocation_retry_s to shorten';
+    if (was !== REVOCATION_RETRY_S) return `a check that ran into its deadline is remembered for ${was}s before the case, want ${REVOCATION_RETRY_S}s`;
+  }
+  if (deadline === undefined) return '';
+  if (kind !== 'open' || deadline <= 0) return `request.revocation_check_s is ${deadline} on a ${kind} call`;
+  const was = activeChannel().revocationCheckSeconds;
+  return was === REVOCATION_CHECK_S ? '' : `the revocation check's deadline is ${was}s before the case, want ${REVOCATION_CHECK_S}s`;
+}
+
+/** The cache of a case's step `i`, beside the case's own. */
+const stepCache = (given: string, i: number): string => path.join(given, `cache-of-open-${i + 1}`);
+
+/**
+ * A case's steps, opened in order. Each has a fresh copy of its cache in a
+ * directory of its own, so that what an earlier open wrote on disk answers no
+ * later one: only this process's memory is shared.
+ */
+async function openSteps(c: ConformanceCase, steps: readonly OpenStep[], baseOptions: EnsureOptions, ctx: OpenContext): Promise<Opened[]> {
+  const made: Opened[] = [];
+  for (const [i, step] of steps.entries()) {
+    const cacheDir = stepCache(ctx.given, i);
+    const options = await stepOptions(c, step, baseOptions, ctx, cacheDir);
+    const { cache_at_check: atCheck } = step;
+    const between = atCheck === undefined ? undefined : () => replaceCache(ctx.env, cacheDir, atCheck);
+    if (step.wait_s !== undefined) await new Promise((resolve) => setTimeout(resolve, step.wait_s! * 1000));
+    const before = await ctx.served();
+    const start = performance.now();
+    const opened = await openOnce(step.spelling, c.request.platform, options, ctx.env.calls, between);
+    const seconds = (performance.now() - start) / 1000;
+    made.push({ ...opened, seconds, requests: (await ctx.served()) - before });
+  }
+  return made;
+}
+
+/** Makes the cache directory a copy of the named layout. */
+async function replaceCache(env: PairEnv, cacheDir: string, name: string): Promise<void> {
+  const layout = path.join(cacheDir, env.subroot);
+  await rm(layout, { recursive: true, force: true });
+  if (name !== 'empty') await cp(path.join(env.dir, 'layouts', name), layout, { recursive: true });
+}
+
+/** `c`, with the addresses that `{base}` and `{base2}` stand for in the texts it expects: a message or a warning of the case or of one of its steps. */
+function expandTexts(c: ConformanceCase, transport: Transport, env: PairEnv): ConformanceCase {
+  const one = (text: string) => text.replaceAll(/\{base2?\}/g, (template) => expandBase(template, transport, env, c.id, c.tree));
+  const texts = <T extends { readonly message_contains: string | null; readonly warnings: readonly string[] }>(want: T): T => ({
+    ...want,
+    message_contains: want.message_contains === null ? null : one(want.message_contains),
+    warnings: want.warnings.map(one),
+  });
+  const { steps } = c.request;
+  const request = steps === undefined ? c.request : { ...c.request, steps: steps.map((s) => ({ ...s, expect: texts(s.expect) })) };
+  return { ...c, request, expect: texts(c.expect) };
+}
+
+/** One step's options, over a fresh copy of its cache in `cacheDir`. */
+async function stepOptions(c: ConformanceCase, step: OpenStep, baseOptions: EnsureOptions, ctx: Pick<OpenContext, 'transport' | 'env'>, cacheDir: string): Promise<EnsureOptions> {
+  await replaceCache(ctx.env, cacheDir, step.cache);
+  const trustedKeys = await trustedKeysFor(step.trust, ctx.env.dir);
+  return {
+    ...baseOptions,
+    bases: step.bases.map((b) => expandBase(b, ctx.transport, ctx.env, c.id, c.tree)),
+    cacheDir,
+    ...(trustedKeys !== undefined ? { trustedKeys } : {}),
+    allowUnsigned: step.allow_unsigned,
+    allowRevoked: step.allow_revoked,
+    requireRevocationCheck: step.require_revocation_check,
+    ...(step.token !== undefined ? { token: step.token } : {}),
+  };
+}
+
+/** Every open against its step, each that differs by its number: an open that was not made is one. */
+function judgeSteps(steps: readonly OpenStep[], made: readonly Opened[]): string {
+  return steps
+    .flatMap((step, i) => {
+      const got = made[i];
+      return got === undefined ? [`open ${i + 1} was not made`] : [...judgeStep(step.expect, got), ...saysItsToken(step, got)].map((wrong) => `open ${i + 1}: ${wrong}`);
+    })
+    .join('; ');
+}
+
+/**
+ * Each text an open gives, a warning or its error, as printed and as a debugger
+ * prints it, that holds the token it was called with or that token's SHA-256.
+ */
+function saysItsToken(step: OpenStep, got: Pick<Opened, 'failure' | 'warnings'>): string[] {
+  const { token } = step;
+  if (token === undefined) return [];
+  const texts = got.failure === undefined ? got.warnings : [...got.warnings, String(got.failure), inspect(got.failure, { depth: null })];
+  const secrets = [token, createHash('sha256').update(token).digest('hex')];
+  return texts.filter((text) => secrets.some((secret) => text.includes(secret))).map((text) => `says its token: ${JSON.stringify(text)}`);
+}
+
+function judgeStep(want: StepExpect, got: Opened): string[] {
+  const wrong: string[] = [];
+  const text = got.failure instanceof Error ? got.failure.message : String(got.failure);
+  const manifest = got.found?.digests.manifest;
+  if (want.ok) {
+    if (got.failure !== undefined) wrong.push(`failed with ${text}, want the build`);
+    else if (manifest !== want.manifest) wrong.push(`returned ${manifest}, want ${want.manifest}`);
+  } else if (got.failure === undefined) wrong.push(`returned ${manifest}, want ${want.code}`);
+  else if ((got.failure as { code?: string }).code !== want.code) wrong.push(`failed with ${text}, want ${want.code}`);
+  else if (want.message_contains === null || !text.includes(want.message_contains)) {
+    wrong.push(`failed with ${JSON.stringify(text)}, want a message that contains ${JSON.stringify(want.message_contains)}`);
+  }
+  if (got.warnings.length !== want.warnings.length || !want.warnings.every((w, i) => got.warnings[i]!.includes(w))) {
+    wrong.push(`warned ${JSON.stringify(got.warnings)}, want ${JSON.stringify(want.warnings)}`);
+  }
+  if (got.requests !== want.requests) wrong.push(`made ${got.requests} requests, want ${want.requests}`);
+  if (want.seconds_max !== null && got.seconds > want.seconds_max) wrong.push(`took ${got.seconds.toFixed(2)} s, want at most ${want.seconds_max} s`);
+  return wrong;
+}
+
+/**
+ * A case with `request.opens` (guide §10, "The registry-open driver"): that many
+ * opens in one process. The last is judged, or each one where the case has
+ * steps, and the warnings of every call that returned are counted.
+ */
+async function runOpens(c: ConformanceCase, baseOptions: EnsureOptions, ctx: OpenContext): Promise<string> {
+  const { steps } = c.request;
+  const made: Pick<Opened, 'found' | 'failure' | 'warnings'>[] = [];
+  if (steps !== undefined) {
+    const opened = await ctx.env.calls.openSteps(c, steps, baseOptions, ctx);
+    const wrong = judgeSteps(steps, opened);
+    if (wrong !== '') return wrong;
+    made.push(...opened);
+  } else {
+    for (let i = 0; i < (c.request.opens ?? 0); i++) made.push(await openOnce(c.request.spelling, c.request.platform, baseOptions, ctx.env.calls));
+  }
+  const warnings = made.flatMap((o) => o.warnings);
+  const { found: last, failure } = made.at(-1) ?? {};
   if (failure !== undefined) {
+    const repeated = contentDetail(c.expect.content_excludes ?? [], failure);
+    if (repeated !== '') return repeated;
     if (c.expect.ok) return `unexpected throw: ${failure instanceof Error ? failure.message : String(failure)}`;
-    const code = (failure as { code?: string }).code;
-    if (c.expect.code !== null && code !== c.expect.code) {
-      return `code ${code} != expected ${c.expect.code} (${failure instanceof Error ? failure.message : String(failure)})`;
-    }
-    const detail = messageDetail(c, failure);
+    const detail = codeDetail(c, failure) || messageDetail(c, failure);
     if (detail !== '') return detail;
   } else {
     if (!c.expect.ok) return `expected failure (code ${c.expect.code}), got ok`;
@@ -1474,6 +2078,38 @@ async function runGenericFetch(c: ConformanceCase, bases: readonly string[], bas
   }
 }
 
+/** Where `text` is held in `value`, as a path of properties, or ''. Every own property is read, enumerable or not (a message, a stack, a cause), and bytes as text. */
+function findHeld(value: unknown, text: string, at: string, seen: Set<object>): string {
+  if (typeof value === 'string') return value.includes(text) ? at : '';
+  if (value === null || (typeof value !== 'object' && typeof value !== 'function') || seen.has(value)) return '';
+  seen.add(value);
+  if (value instanceof ArrayBuffer) return Buffer.from(value).includes(text) ? at : '';
+  if (ArrayBuffer.isView(value)) return Buffer.from(value.buffer, value.byteOffset, value.byteLength).includes(text) ? at : '';
+  if (value instanceof Map || value instanceof Set) {
+    const found = findHeld([...value], text, `${at}[...]`, seen);
+    if (found !== '') return found;
+  }
+  for (const name of Reflect.ownKeys(value)) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, name);
+    // A stack is an accessor in some engines' errors, and a value in others.
+    const held = descriptor !== undefined && 'value' in descriptor ? descriptor.value : name === 'stack' ? (value as { stack?: unknown }).stack : undefined;
+    const found = findHeld(held, text, `${at}.${String(name)}`, seen);
+    if (found !== '') return found;
+  }
+  return '';
+}
+
+/** `expect.content_excludes` against a failed call: none of it is in the error's message or anywhere in the error object. */
+function contentDetail(excluded: readonly string[], err: unknown): string {
+  for (const bad of excluded) {
+    const text = err instanceof Error ? err.message : String(err);
+    if (text.includes(bad)) return `content_excludes: the error message contains ${JSON.stringify(bad)}: ${JSON.stringify(text.slice(0, 300))}`;
+    const at = findHeld(err, bad, 'error', new Set());
+    if (at !== '') return `content_excludes: the error object contains ${JSON.stringify(bad)} at ${at}`;
+  }
+  return '';
+}
+
 /** `expect.message_contains`/`message_excludes` against a failed call's error text (a retired repository's sanitized message, guide §2). */
 function messageDetail(c: ConformanceCase, err: unknown): string {
   const text = err instanceof Error ? err.message : String(err);
@@ -1505,6 +2141,50 @@ async function snapshotInstall(cacheDir: string, manifestDigest: string): Promis
   return JSON.stringify(files);
 }
 
+// --------------------------------------------------------------- untouched
+
+type Tree = ReadonlyMap<string, string>;
+
+/** Everything under `root` by relative path, itself included: its mode, and a file's sha256 or a link's target. What `expect.untouched` compares before and after a call. */
+async function snapshotTree(root: string): Promise<Tree> {
+  const tree = new Map<string, string>();
+  if (!existsSync(root)) return tree;
+  const names = (await lstat(root)).isDirectory() ? await readdir(root, { recursive: true }) : [];
+  for (const name of ['', ...names]) {
+    const file = path.join(root, name);
+    const stat = await lstat(file);
+    let entry = stat.mode.toString(8);
+    if (stat.isSymbolicLink()) entry += ` ${await readlink(file)}`;
+    else if (stat.isFile()) entry += ` ${createHash('sha256').update(await readFile(file)).digest('hex')}`;
+    tree.set(name, entry);
+  }
+  return tree;
+}
+
+/** The first thing in a pair's directory that is none of what the call was given and lies in none of it, or `''`. */
+async function wroteOutside(pairDir: string, given: readonly string[], folder = pairDir): Promise<string> {
+  for (const name of (await readdir(folder)).sort()) {
+    const file = path.join(folder, name);
+    if (given.includes(file)) continue;
+    // On the way to what the call was given, or outside it.
+    const found = given.some((g) => g.startsWith(file + path.sep)) ? await wroteOutside(pairDir, given, file) : path.relative(pairDir, file);
+    if (found !== '') return found;
+  }
+  return '';
+}
+
+/** The first entry, by name, that two snapshots of one directory do not share, or `''`. */
+function treeDifference(before: Tree, after: Tree): string {
+  for (const name of [...new Set([...before.keys(), ...after.keys()])].sort()) {
+    const was = before.get(name);
+    const is = after.get(name);
+    if (was === undefined) return `${JSON.stringify(name)} is new`;
+    if (is === undefined) return `${JSON.stringify(name)} is gone`;
+    if (was !== is) return `${JSON.stringify(name)} was ${was} and is ${is}`;
+  }
+  return '';
+}
+
 // --------------------------------------------------------------- the request log
 
 /** A logged path without its query: a redirect target is judged by origin and path alone. */
@@ -1534,6 +2214,14 @@ async function checkServerLog(logUrl: string, c: ConformanceCase, patterns: read
   for (const want of c.expect.requests.redirects_followed) {
     if (!log.some((e) => e.origin === want.origin && withoutQuery(e.path) === withoutQuery(want.path))) {
       return `redirect not followed: no request logged on the ${want.origin} origin for ${want.path}`;
+    }
+  }
+  for (const want of c.expect.requests.authorization ?? []) {
+    const there = log.filter((e) => e.origin === want.origin && withoutQuery(e.path) === want.path);
+    if (there.length === 0) return `authorization: no request logged on the ${want.origin} origin for ${want.path}`;
+    for (const e of there) {
+      const got = Object.entries(e.headers).find(([name]) => name.toLowerCase() === 'authorization')?.[1] ?? null;
+      if (got !== want.value) return `authorization: a request to the ${want.origin} origin for ${want.path} carried ${JSON.stringify(got)}, want ${JSON.stringify(want.value)}`;
     }
   }
   const secondOriginAuthed = log.some((e) => e.origin === 'second' && Object.keys(e.headers).some((name) => name.toLowerCase() === 'authorization'));
@@ -1704,7 +2392,7 @@ describe.skipIf(!corpusPresent)('the conformance runner, planted', () => {
           return runOne(...args);
         },
       },
-      { http: NOT_SELECTED, registry: NOT_SELECTED },
+      { http: NOT_SELECTED, https: NOT_SELECTED, registry: NOT_SELECTED },
     );
 
     expect(thrown, `the plant did not happen: ${calls} pair(s) ran, never a second`).toBe(true);
@@ -1742,7 +2430,7 @@ describe.skipIf(!corpusPresent)('the conformance runner, planted', () => {
           return true;
         },
       },
-      { http: NOT_SELECTED, registry: NOT_SELECTED },
+      { http: NOT_SELECTED, https: NOT_SELECTED, registry: NOT_SELECTED },
     );
 
     expect(dropped.length, 'the plant did not happen: no row was dropped').toBe(1);
@@ -1762,7 +2450,7 @@ describe.skipIf(!corpusPresent)('the conformance runner, planted', () => {
   it('a fixture server that cannot be found fails every http pair by name, and leaves none out', async () => {
     let down = false;
     const missing = path.join(tmpdir(), 'ocifetch-conformance-no-server', 'server.py');
-    const run = await plantedRun({ serverScript: missing }, { registry: NOT_SELECTED }, async (dir) => {
+    const run = await plantedRun({ serverScript: missing }, { https: NOT_SELECTED, registry: NOT_SELECTED }, async (dir) => {
       const server = await startServer(dir, missing);
       if ('down' in server) down = true;
       else server.proc.kill();
@@ -1786,7 +2474,7 @@ describe.skipIf(!corpusPresent)('the conformance runner, planted', () => {
   it("a pair runs in its case's environment and in nothing else of that namespace", async () => {
     const stray: Readonly<Record<string, string>> = { CHTYPES_ALLOW_UNSIGNED: '1', CHTYPES_TRUSTED_KEYS: '0'.repeat(64) };
     const ownName = 'CHTYPES_DOWNLOAD_TOKEN';
-    const ownValue = 'set for one pair';
+    const ownValue = 'set-for-one-pair';
     const names = [...Object.keys(stray), ownName];
     const outer = new Map(names.map((name) => [name, process.env[name]] as const));
     const saw: { id: string; transport: string; strays: string[]; own: string | undefined }[] = [];
@@ -1804,7 +2492,7 @@ describe.skipIf(!corpusPresent)('the conformance runner, planted', () => {
             return runOne(...args);
           },
         },
-        { http: NOT_SELECTED, registry: NOT_SELECTED },
+        { http: NOT_SELECTED, https: NOT_SELECTED, registry: NOT_SELECTED },
         async (dir) => {
           // The corpus's second case is given a variable of its own.
           const file = path.join(dir, 'cases.json');
@@ -1899,7 +2587,7 @@ async function runPair(p: PairPlant, planted: boolean): Promise<PairRun> {
     }
     await writeFile(path.join(dir, 'cases.json'), JSON.stringify({ ...doc, cases: [one] }));
     const notRun: NotRun = Object.fromEntries(
-      (['file', 'http', 'registry'] as const).filter((t) => t !== p.transport).map((t) => [t, NOT_SELECTED]),
+      (['file', 'http', 'https', 'registry'] as const).filter((t) => t !== p.transport).map((t) => [t, NOT_SELECTED]),
     );
     const report = path.join(work, 'report.json');
     let failure: RunFailed | undefined;
@@ -2184,6 +2872,72 @@ describe.skipIf(!corpusPresent)('the conformance runner, planted, one pair at a 
     120_000,
   );
 
+  // P9: request.steps. Every open is made, and judged against its own step.
+  const kept = { corpus: 'fetch-v2', id: 'open-kept-same-call', transport: 'file' } as const;
+  const keptRevoked = { ...kept, id: 'open-kept-same-call-revoked' } as const;
+  it.each<[string, Parameters<typeof expectCaught>[1], string, 'run'?]>([
+    ['another number of requests', { ...kept, edit: (c) => { c.request.steps[1].expect.requests = 1; } }, 'open 2: made 0 requests, want 1'],
+    ['a refused build returned', { ...keptRevoked, edit: (c) => { c.request.steps[2].expect = c.request.steps[1].expect; } }, 'want CHTYPES_ARTIFACT_REVOKED'],
+    ['another code', { ...keptRevoked, edit: (c) => { c.request.steps[1].expect.code = 'CHTYPES_SOURCE_UNREACHABLE'; } }, 'want CHTYPES_SOURCE_UNREACHABLE'],
+    ['another message', { ...keptRevoked, edit: (c) => { c.request.steps[1].expect.message_contains = 'planted text'; } }, 'want a message that contains "planted text"'],
+    ['no warning', { ...kept, edit: (c) => { c.request.steps[1].expect.warnings = ['planted']; } }, 'open 2: warned [], want ["planted"]'],
+    [
+      'a warning',
+      { ...kept, calls: { checkInstalled: async (...args) => { const real = await checkInstalled(...args); return { ...real, warnings: [...real.warnings, 'planted'] }; } } },
+      'open 2: warned ["planted"], want []',
+    ],
+    [
+      'an open that takes too long',
+      {
+        ...kept,
+        edit: (c) => { c.request.steps[1].expect.seconds_max = 0.01; },
+        calls: { checkInstalled: async (...args) => { await new Promise((resolve) => setTimeout(resolve, 30)); return checkInstalled(...args); } },
+      },
+      's, want at most 0.01 s',
+    ],
+    [
+      'an open that says its token',
+      {
+        ...kept,
+        id: 'open-unread-token-refused',
+        transport: 'http',
+        calls: { checkInstalled: async (res, options) => { const real = await checkInstalled(res, options); return { ...real, warnings: real.warnings.map((w) => `${w} ${options?.token}`) }; } },
+      },
+      'open 1: says its token: ',
+    ],
+    ['an open not made', { ...kept, calls: { openSteps: async (...args) => (await openSteps(...args)).slice(0, -1) } }, 'open 3 was not made'],
+    ['fewer opens than steps', { ...kept, edit: (c) => { c.request.opens = 2; } }, 'request.steps has 3 entries, and request.opens does not say so (open)'],
+    ['an unknown key', { ...kept, edit: (c) => { c.request.steps[1].expect.planted_unknown = true; } }, 'unknown field request.steps[1].expect.planted_unknown', 'run'],
+    [
+      'a request the binding does not report',
+      { ...kept, transport: 'http', calls: { checkInstalled: async (res, options) => { await fetch(`${options!.bases![0]!.replace('/s-', '/v2/s-')}/planted`); return checkInstalled(res, options); } } },
+      'open 2: made 1 requests, want 0',
+    ],
+    [
+      "the case's deadline reaches the check",
+      {
+        ...kept,
+        edit: (c) => { c.request.revocation_check_s = 1; },
+        calls: { checkInstalled: async () => ({ warnings: [`planted: the deadline is ${activeChannel().revocationCheckSeconds}s`], error: undefined }) },
+      },
+      'planted: the deadline is 1s',
+    ],
+  ])('P9: %s fails the pair', async (name, plant, want, where) => {
+    await expectCaught(`P9 ${name}`, plant, want, where);
+  }, 120_000);
+
+  it("P9: a deadline that is not the contract's before the case fails the pair", async () => {
+    try {
+      await expectCaught(
+        'P9 deadline',
+        { ...kept, edit: (c) => { c.request.revocation_check_s = 1; setRevocationCheckDeadlineForTests(7); } },
+        "the revocation check's deadline is 7s before the case, want 5s",
+      );
+    } finally {
+      setRevocationCheckDeadlineForTests(undefined);
+    }
+  }, 120_000);
+
   it("P8b: a check_installed that refuses the build returns no warnings that count, while that open's resolve_installed's still do", async () => {
     let refused = 0;
     await expectCaught(
@@ -2260,6 +3014,150 @@ describe.skipIf(!corpusPresent)('the conformance runner, planted, one pair at a 
     expect(thrown, 'the plant did not happen: resolve_installed was never called').toBeGreaterThan(0);
     expect(judged.aborted).toBeUndefined();
     expect(judged.rows.map((r) => `${r.verdict} ${r.detail}`)).toEqual(['pass ']);
+  }, 120_000);
+
+  it('P8f: a line a case expects and its call never prints fails the row', async () => {
+    await expectCaught(
+      'P8f',
+      { corpus: 'fetch-v1', id: 'line-ok', transport: 'file', edit: (c) => { c.expect.notices = ['planted notice']; } },
+      'printed [], want ["planted notice"]',
+    );
+  }, 120_000);
+
+  it('P8g: a line the fetch layer prints and the case does not expect fails the row, on a success and on a refusal', async () => {
+    for (const id of ['line-ok', 'no-bundle']) {
+      await expectCaught(
+        'P8g',
+        { corpus: 'fetch-v1', id, transport: 'file', calls: { beforeCall: async () => warnIgnored('a planted setting') } },
+        'printed ["chtypes: WARNING: a planted setting is set and IGNORED',
+      );
+    }
+  }, 120_000);
+
+  it('P8j: a line printed any other way than the fetch layer\'s own printer fails the row too', async () => {
+    const strays: readonly (readonly [() => void, string])[] = [
+      [() => process.stderr.write('a stray line\n'), 'printed ["a stray line"], want []'],
+      [() => console.error('a stray line'), 'printed ["a stray line"], want []'],
+      [() => console.warn('a stray line'), 'printed ["a stray line"], want []'],
+      [() => process.stderr.write('a stray line'), 'printed ["a stray line (with no newline at its end)"], want []'],
+      [() => process.stderr.write('a stray line\r\n'), 'printed ["a stray line\\r"], want []'],
+      [() => process.stderr.write('6869', 'hex'), 'printed ["hi (with no newline at its end)"], want []'],
+      [() => KEPT_CONSOLE.error('a stray line'), 'printed ["a stray line"], want []'],
+      [() => KEPT_WRITE('a stray line\n'), 'printed ["a stray line"], want []'],
+      [() => process.emitWarning('a stray line'), 'printed ["process warning: a stray line"], want []'],
+      [() => console.log('a stray line'), 'printed on standard output "a stray line\\n", want nothing'],
+      [() => process.stdout.write('a stray line\n'), 'printed on standard output "a stray line\\n", want nothing'],
+    ];
+    for (const [stray, want] of strays) {
+      await expectCaught('P8j', { corpus: 'fetch-v1', id: 'line-ok', transport: 'file', calls: { beforeCall: async () => stray() } }, want);
+    }
+  }, 120_000);
+
+  it('P8h: request.calls makes the call that many times and counts every call\'s warnings', async () => {
+    await expectCaught(
+      'P8h',
+      {
+        corpus: 'fetch-v1',
+        id: 'no-bundle-allow-unsigned',
+        transport: 'file',
+        edit: (c) => {
+          c.request.calls = 2;
+          c.expect.warnings_max = 1;
+        },
+      },
+      '2 warnings, want at most 1',
+    );
+  }, 120_000);
+
+  it('P8k: a warning the first call returns and the last does not fails the row', async () => {
+    let warned = false;
+    await expectCaught(
+      'P8k',
+      {
+        corpus: 'fetch-v1',
+        id: 'no-bundle-allow-unsigned',
+        transport: 'file',
+        edit: (c) => {
+          c.request.calls = 2;
+          c.expect.warnings_max = 2;
+        },
+        calls: {
+          ensure: async (request, options) => {
+            const resolved = await ensure(request, options);
+            const once = warned ? { ...resolved, warnings: [] } : resolved;
+            warned = true;
+            return once;
+          },
+        },
+      },
+      '", got []',
+    );
+  }, 120_000);
+
+  it('P8i: request.calls on a call the runner does not repeat is a corpus error', async () => {
+    await expectCaught(
+      'P8i',
+      { corpus: 'fetch-v1', id: 'list-tags-empty-repository', transport: 'file', edit: (c) => { c.request.calls = 2; } },
+      'request.calls is 2 on a list-tags call',
+    );
+  }, 120_000);
+
+  it('P11a: a call that writes fails a case that asks it to leave everything as it was', async () => {
+    await expectCaught(
+      'P11a',
+      { corpus: 'fetch-v1', id: 'line-ok', transport: 'file', edit: (c) => { c.expect.untouched = true; } },
+      'untouched: the call changed cache: ',
+    );
+  }, 120_000);
+
+  it('P11b: a name, a content, a mode, a link and an entry that goes are each seen', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'ocifetch-v1-tree-'));
+    try {
+      const file = path.join(dir, 'file');
+      const link = path.join(dir, 'link');
+      await writeFile(file, 'a');
+      await symlink('file', link);
+      let before = await snapshotTree(dir);
+      expect(treeDifference(before, await snapshotTree(dir))).toBe('');
+      const steps: Record<string, () => Promise<unknown>> = {
+        content: () => writeFile(file, 'b'),
+        mode: () => chmod(file, 0o400),
+        'new entry': () => mkdir(path.join(dir, 'new')),
+        link: () => rm(link).then(() => symlink('new', link)),
+        'entry gone': () => rm(link),
+      };
+      for (const [name, step] of Object.entries(steps)) {
+        await step();
+        const after = await snapshotTree(dir);
+        expect(treeDifference(before, after), `NOT CAUGHT: ${name}`).not.toBe('');
+        before = after;
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('P11d: a call that makes a directory two folders above its cache fails a case that asks nothing about it', async () => {
+    await expectCaught(
+      'P11d',
+      {
+        corpus: 'fetch-v1',
+        id: 'line-ok',
+        transport: 'file',
+        calls: { beforeCall: async ({ cacheDir }) => void (await mkdir(path.join(cacheDir, '..', '..', 'checked-names-outside'))) },
+      },
+      `wrote outside the cache: ${path.join('a', 'checked-names-outside')}`,
+    );
+  }, 120_000);
+
+  it('P11c: a failure with a code, and an error of no kind, are not the usage error `code: null` asks for', async () => {
+    const edit = (c: any): void => { c.expect.code = null; };
+    await expectCaught('P11c', { corpus: 'fetch-v1', id: 'tampered-layer', transport: 'file', edit }, 'expected a usage error, got ArtifactCorruptError');
+    await expectCaught(
+      'P11c',
+      { corpus: 'fetch-v1', id: 'tampered-layer', transport: 'file', edit, calls: { ensure: () => Promise.reject(new TypeError('planted')) } },
+      'expected a usage error, got TypeError: planted',
+    );
   }, 120_000);
 
   it('P8c: expect.version on a listing is a corpus error', async () => {
@@ -2385,6 +3283,199 @@ describe.skipIf(!corpusPresent)('the conformance runner, planted, one pair at a 
     // its outcome before the client log passed, exactly as unplanted.
     expect(detail).toBe(`client log: the request observer threw: ${Array(thrown).fill('planted observer failure').join('; ')}`);
   }, 120_000);
+});
+
+// --------------------------------------------------------------- two opens at once
+
+/**
+ * Opens at the same time of an installed build (docs/guides/fetch-v1.md, "What a
+ * process keeps of a check"). The opens are steps of a corpus case, and the
+ * fixture server's gate holds the first one's request while the others begin. What
+ * each open must answer is what the case says of its step.
+ *
+ * No test here ends an open before its check, because nothing can: an open takes no
+ * signal and no deadline of its caller's, and a promise cannot be canceled. A caller
+ * can only stop waiting for one, which the check does not see.
+ */
+describe.skipIf(!existsSync(path.join(REPO_CORPORA['fetch-v2'], 'cases.json')))('two opens at once', () => {
+  const dir = REPO_CORPORA['fetch-v2'];
+  const cases = existsSync(path.join(dir, 'cases.json')) ? (JSON.parse(readFileSync(path.join(dir, 'cases.json'), 'utf8')) as { cases: ConformanceCase[] }).cases : [];
+  const startingWith = (prefix: string) => {
+    const found = cases.filter((c) => c.id.startsWith(prefix) && c.request.steps !== undefined);
+    if (cases.length > 0 && found.length === 0) throw new Error(`no case with steps starts ${prefix}`);
+    return found.map((c) => [c.id, c] as const);
+  };
+  /** The check's own deadline is far off: what ends a check here is the registry's answer. */
+  const BOUND_S = 30;
+  let env: PairEnv;
+  let work: string;
+  let stop: () => void = () => {};
+  let restore: () => void = () => {};
+
+  beforeAll(async () => {
+    const server = await startServer(dir);
+    if ('down' in server) throw new Error(server.down);
+    stop = () => server.proc.kill();
+    env = { dir, subroot: 'v2', server, registryVar: '', registryBase: undefined, calls: OWN_CALLS };
+  }, 90_000);
+  afterAll(() => stop());
+  beforeEach(async () => {
+    work = await mkdtemp(path.join(tmpdir(), 'ocifetch-together-'));
+    restore = useProdV2ForTests();
+    resetRevocationMemoForTests();
+    setRevocationCheckDeadlineForTests(2 * BOUND_S);
+  });
+  afterEach(async () => {
+    setRevocationCheckDeadlineForTests(undefined);
+    resetRevocationMemoForTests();
+    restore();
+    await rm(work, { recursive: true, force: true });
+  });
+
+  /** One of the gate's endpoints for a case. Its count comes with a 504 when the wait for it passed. */
+  async function gate(c: ConformanceCase, endpoint: 'close' | 'open' | 'parked', query = ''): Promise<{ readonly parked?: number }> {
+    const res = await fetch(`http://127.0.0.1:${env.server?.port}/_gate/${endpoint}/s-${c.id}${query}`);
+    return (await res.json()) as { readonly parked?: number };
+  }
+
+  /** Waits until `n` of the case's requests are held at the registry, for at most `seconds`, and answers how many are. */
+  const held = async (c: ConformanceCase, n: number, seconds: number) => (await gate(c, 'parked', `?n=${n}&wait=${seconds}`)).parked;
+
+  async function requests(c: ConformanceCase): Promise<number> {
+    const read = await readServerLog(serverLogUrl(env.server!.port, c.id));
+    if ('error' in read) throw new Error(read.error);
+    return read.entries.length;
+  }
+
+  let caches = 0;
+  /** Starts one step's open. */
+  async function open(c: ConformanceCase, step: OpenStep): Promise<{ readonly opened: Promise<Pick<Opened, 'found' | 'failure' | 'warnings'>> }> {
+    const options = await stepOptions(c, step, { bases: [], platform: c.request.platform, systemDirs: [] }, { transport: 'http', env }, path.join(work, `cache-${++caches}`));
+    return { opened: openOnce(step.spelling, c.request.platform, options, OWN_CALLS) };
+  }
+
+  /** An open against its step, whose requests are counted apart. */
+  const judge = (n: number, step: OpenStep, got: Pick<Opened, 'found' | 'failure' | 'warnings'>) =>
+    [...judgeStep({ ...step.expect, seconds_max: null }, { ...got, requests: step.expect.requests, seconds: 0 }), ...saysItsToken(step, got)].map((wrong) => `open ${n} at once: ${wrong}`);
+
+  /** Opens two steps at once and judges both. `shares` is whether the second waits for the first one's check, or makes its own. */
+  async function both(c: ConformanceCase, steps: readonly [OpenStep, OpenStep], shares: boolean): Promise<string[]> {
+    await gate(c, 'close');
+    const first = await open(c, steps[0]);
+    expect(await held(c, 1, BOUND_S), "the first open's request is not at the registry").toBe(1);
+    const second = await open(c, steps[1]);
+    const count = await held(c, 2, shares ? 0.5 : BOUND_S / 6);
+    await gate(c, 'open');
+    const wrong = [...judge(1, steps[0], await first.opened), ...judge(2, steps[1], await second.opened)];
+    if (count !== (shares ? 1 : 2)) wrong.push(`${count} requests were at the registry, want ${shares ? "the first open's alone" : 'one of each open'}`);
+    return wrong;
+  }
+
+  const firstTwo = (c: ConformanceCase): [OpenStep, OpenStep] => [c.request.steps![0]!, c.request.steps![1]!];
+
+  it.each(startingWith('open-kept-same-call'))('with one key share one check, and each has its answer: %s', async (_, c) => {
+    const steps = firstTwo(c);
+    expect(await both(c, steps, true)).toEqual([]);
+    expect(await requests(c)).toBe(steps[0].expect.requests);
+  }, 60_000);
+
+  it.each(startingWith('open-kept-by-'))('whose keys differ in one part each make their own check: %s', async (_, c) => {
+    const steps = firstTwo(c);
+    expect(await both(c, steps, false)).toEqual([]);
+    expect(await requests(c)).toBe(steps[0].expect.requests + steps[1].expect.requests);
+  }, 60_000);
+
+  it('share a check that could not be made: each warns, a strict one is refused whichever began it, and the next open checks again', async () => {
+    const [, c] = startingWith('open-unread-server-error-check-required')[0]!;
+    const [lax, strict] = firstTwo(c);
+    expect(await both(c, [lax, strict], true)).toEqual([]);
+    expect(await requests(c)).toBe(lax.expect.requests);
+    expect(await both(c, [strict, lax], true)).toEqual([]);
+    expect(await requests(c)).toBe(2 * lax.expect.requests);
+  }, 60_000);
+
+  it('share a check whose first caller has stopped waiting for it: the other has its answer', async () => {
+    const [, c] = startingWith('open-kept-same-call-revoked')[0]!;
+    const steps = firstTwo(c);
+    const before = await requests(c);
+    await gate(c, 'close');
+    const first = await open(c, steps[0]);
+    expect(await held(c, 1, BOUND_S)).toBe(1);
+    const second = await open(c, steps[1]);
+    await held(c, 2, 0.5);
+    await expect(Promise.race([first.opened, Promise.reject(new Error('stopped waiting'))])).rejects.toThrow('stopped waiting');
+    await gate(c, 'open');
+    expect(judge(2, steps[1], await second.opened)).toEqual([]);
+    expect((await requests(c)) - before).toBe(steps[0].expect.requests);
+  }, 60_000);
+
+  /** The request of a check after which it has its answer, over a build whose listing names one revocation: the listing, the revocation's manifest, its bundle. */
+  const LAST_REQUEST = 3;
+
+  it.each(
+    Array.from({ length: LAST_REQUEST }, (_, i) => i + 1).flatMap((request) => [
+      [request, 'warns'],
+      [request, 'is refused'],
+    ]) as [number, 'warns' | 'is refused'][],
+  )('share a check that crashes at request %i as one that could not be made, where the first of them %s, and nothing is kept', async (request, firstOne) => {
+    const [, c] = startingWith('open-kept-same-call-revoked')[0]!;
+    const [lax, strict] = firstTwo(startingWith('open-unread-server-error-check-required')[0]![1]);
+    const steps = [firstOne === 'warns' ? lax : strict, lax, strict, lax];
+    const before = await requests(c);
+    let made = 0;
+    let crash = () => {};
+    const released = new Promise<void>((resolve) => (crash = resolve));
+    const reached = new Promise<void>((resolve) => {
+      checkRequest.before = async () => {
+        if (++made !== request) return;
+        resolve();
+        await released;
+        throw new Error('planted: the check crashes');
+      };
+    });
+    try {
+      const first = await open(c, steps[0]!);
+      await reached;
+      const others = await Promise.all(steps.slice(1).map((step) => open(c, step)));
+      await new Promise((resolve) => setTimeout(resolve, 300)); // they wait for the check by now
+      crash();
+      const wrong: string[] = [];
+      for (const [i, one] of [first, ...others].entries()) {
+        const late = new Promise<string>((resolve) => setTimeout(() => resolve(`no answer after ${BOUND_S}s`), BOUND_S * 1000).unref());
+        const got = await Promise.race([one.opened.catch((err: unknown) => `threw ${String(err)}`), late]);
+        wrong.push(...(typeof got === 'string' ? [`open ${i + 1} at once: ${got}`] : judge(i + 1, steps[i]!, got)));
+      }
+      expect(wrong).toEqual([]);
+      expect((await requests(c)) - before, 'the ones before the crash').toBe(request - 1);
+      const next = c.request.steps![0]!;
+      expect(judge(steps.length + 1, next, await (await open(c, next)).opened)).toEqual([]);
+      expect((await requests(c)) - before).toBe(request - 1 + next.expect.requests);
+    } finally {
+      checkRequest.before = undefined;
+    }
+  }, 60_000);
+
+  it('share a check that runs into its deadline: each warns, a strict one is refused, and it is remembered once, until a strict open asks', async () => {
+    const [, c] = startingWith('open-unread-timeout')[0]!;
+    expect(c.id).toBe('open-unread-timeout');
+    setRevocationCheckDeadlineForTests(3); // time for the others to begin
+    const [lax, , strictReads, laxReads] = c.request.steps!;
+    const strict = startingWith('open-unread-timeout-check-required')[0]![1].request.steps![0]!;
+    const steps = [lax!, strict, lax!];
+    const before = await requests(c);
+    const opens = [await open(c, lax!)];
+    for (const limit = Date.now() + BOUND_S * 1000; (await requests(c)) === before && Date.now() < limit; ) await new Promise((resolve) => setTimeout(resolve, 20));
+    for (const step of steps.slice(1)) opens.push(await open(c, step));
+    const wrong: string[] = [];
+    for (const [i, one] of opens.entries()) wrong.push(...judge(i + 1, steps[i]!, await one.opened));
+    expect(wrong).toEqual([]);
+    expect((await requests(c)) - before, "one check's").toBe(1);
+    expect(judge(steps.length + 1, lax!, await (await open(c, lax!)).opened)).toEqual([]);
+    expect((await requests(c)) - before, 'the next open asks nothing').toBe(1);
+    // An open that starts while a strict one asks has its answer too.
+    expect(await both(c, [strictReads!, laxReads!], true)).toEqual([]);
+    expect((await requests(c)) - before, 'and a strict one asks').toBe(1 + strictReads!.expect.requests);
+  }, 60_000);
 });
 
 // --------------------------------------------------------------- the observer
@@ -2549,6 +3640,101 @@ describe('the request patterns', () => {
   });
 });
 
+describe.skipIf(!corpusPresent)('the decided exceptions, planted', () => {
+  const listed = 'https-proxy';
+  it.each([
+    ['unplanted', listed, () => {}, []],
+    [
+      'not on the list',
+      'line-ok',
+      (c: any): void => { c.expect_in = { python: { reason: 'planted', expect: c.expect } }; },
+      ['cases.json: case line-ok: expect_in has an entry for python, which is not on the list of decided exceptions'],
+    ],
+    [
+      'missing',
+      listed,
+      (c: any): void => void delete c.expect_in,
+      ['cases.json: case https-proxy: it is on the list of decided exceptions for python and has no expect_in entry for it'],
+    ],
+    ['no reason', listed, (c: any): void => { c.expect_in.python.reason = ' '; }, ['cases.json: case https-proxy: expect_in for python gives no reason']],
+    ['no difference', listed, (c: any): void => { c.expect_in.python.expect = c.expect; }, ['cases.json: case https-proxy: expect_in for python is the same as expect']],
+  ] as const)('%s', (_name, id, edit, want) => {
+    const doc = JSON.parse(readFileSync(path.join(REPO_CORPUS, 'cases.json'), 'utf8')) as { cases: { id: string }[] };
+    const one = doc.cases.find((c) => c.id === id);
+    expect(one).toBeDefined();
+    edit(one);
+    expect(corpusKeyProblems({ ...doc, cases: [one] })).toEqual(want);
+  });
+});
+
+describe.skipIf(!corpusPresent)('the stand-in proxy, planted', () => {
+  const over = { tls: true, first: '\x16\x03\x01', sent: 0 };
+  const clear = { tls: false, first: 'CONNECT registry.invalid:443 HTTP/1.1\r\n\r\n', sent: 0 };
+  const told = { tls: false, first: 'Proxy-Authorization: Basic planted', sent: 0 };
+  it.each([
+    ['unasked', true, [], ''],
+    ['tls', true, [over, over], ''],
+    ['plain', true, [clear], ''],
+    ['unasked', false, [], 'proxy: the stand-in proxy was not listening'],
+    ['unasked', true, [{ tls: false, first: '', sent: 0 }], 'proxy: 1 connection(s), want none'],
+    ['tls', true, [], 'proxy: no connection, want tls'],
+    ['tls', true, [over, clear], 'proxy: a connection began in the clear, want a TLS handshake'],
+    ['plain', true, [over], 'proxy: a connection began with a TLS handshake, want one in the clear'],
+    ['plain', true, [told], 'proxy: the first bytes of a connection contain "planted"'],
+    ['untrusted', true, [over], ''],
+    ['untrusted', true, [clear], 'proxy: a connection began in the clear, want a TLS handshake'],
+    ['untrusted', true, [{ ...over, sent: 9 }], 'proxy: 9 byte(s) sent to a proxy whose certificate does not verify'],
+    ['', true, [], 'proxy: expect.proxy is "", not unasked, tls, plain or untrusted'],
+  ] as const)('%s, listening %s, %j', (want, listening, connections, found) => {
+    expect(proxyDetail(want, ['planted'], { listening, connections })).toBe(found);
+  });
+
+  it.runIf(process.platform === 'linux').each([
+    ['in the clear', (c: any): void => { c.expect.proxy = 'tls'; }, 'proxy: a connection began in the clear, want a TLS handshake'],
+    ['a password in the clear', (c: any): void => { c.env.HTTPS_PROXY = 'http://proxyuser:Zq7Marker@{proxy}'; }, 'proxy: the first bytes of a connection contain'],
+    ['asked at all', (c: any): void => { c.expect.proxy = 'unasked'; }, 'connection(s), want none'],
+  ] as const)('caught: %s', async (name, edit, want) => {
+    await expectCaught(`proxy ${name}`, { corpus: 'fetch-v1', id: 'https-proxy-other-variable', transport: 'https', edit }, want);
+  }, 120_000);
+});
+
+describe.skipIf(!corpusPresent)('the authorization and content checks, planted', () => {
+  const authorizationAt = (ref: string) => (c: any) => {
+    c.expect.requests.authorization = [{ origin: 'primary', path: `/v2/s-download-token-sent/chtypes/v1/manifests/${ref}`, value: null }];
+  };
+
+  it('a request that carries another Authorization header than the case names fails', async () => {
+    await expectCaught('authorization', { corpus: 'fetch-v1', id: 'download-token-sent', transport: 'http', edit: authorizationAt('26.12') }, 'carried "Bearer test-static-token", want null');
+  }, 120_000);
+
+  it('a place nothing was requested from fails', async () => {
+    await expectCaught('authorization never requested', { corpus: 'fetch-v1', id: 'download-token-sent', transport: 'http', edit: authorizationAt('never') }, 'authorization: no request logged on the primary origin for');
+  }, 120_000);
+
+  it('excluded text in the error message fails', async () => {
+    const edit = (c: any) => {
+      c.expect.content_excludes = ['26.7.1.1'];
+    };
+    await expectCaught('content in the message', { corpus: 'fetch-v1', id: 'unsigned-config-wrong-version', transport: 'file', edit }, 'content_excludes: the error message contains "26.7.1.1"');
+  }, 120_000);
+
+  it('excluded text in a warning fails', async () => {
+    const edit = (c: any) => {
+      c.expect.content_excludes = ['unsigned'];
+    };
+    await expectCaught('content in a warning', { corpus: 'fetch-v1', id: 'config-unknown-member-allow-unsigned', transport: 'file', edit }, 'content_excludes: a warning contains "unsigned"');
+  }, 120_000);
+
+  it('excluded text only the error object holds fails', () => {
+    const clean = Object.assign(new Error('corrupt', { cause: new Error('the cause') }), { body: Buffer.from('nothing') });
+    expect(contentDetail(['planted'], clean)).toBe('');
+    const at = (where: string) => `content_excludes: the error object contains "planted" at ${where}`;
+    expect(contentDetail(['planted'], Object.assign(new Error('corrupt'), { body: Buffer.from('a planted body') }))).toBe(at('error.body'));
+    expect(contentDetail(['planted'], new Error('corrupt', { cause: Object.assign(new Error('the cause'), { input: { url: 'planted' } }) }))).toBe(at('error.cause.input.url'));
+    expect(contentDetail(['planted'], new AggregateError([new Error('a planted cause')], 'corrupt'))).toMatch(/at error\.errors\.0\.(message|stack)$/);
+  });
+});
+
 describe('the conformance row check', () => {
   const expected: Pair[] = [
     { id: 'a', transport: 'file' },
@@ -2568,4 +3754,150 @@ describe('the conformance row check', () => {
     const twice = [{ id: 'a', transports: ['file', 'file'] }] as unknown as readonly ConformanceCase[];
     expect(() => expectedPairs(twice, {})).toThrow('more than once');
   });
+});
+
+// ------------------------------------------------- cases in a process of their own
+//
+// A few cases whose calls run with nothing between them and the process's
+// standard output and standard error: no vitest, both streams on pipes, compared
+// byte for byte (docs/guides/fetch-v1.md §10, item 13). Every binding's runner
+// has the same cases and the same plants. The capture above judges every case;
+// this judges that the shipped printer writes where a user reads it, and what a
+// capture inside a process misses. The process loads this file as vitest does
+// (test/support/piped-child.mjs) and calls `runPipedCase`.
+
+/** What such a process is asked to do. */
+interface PipedSpec {
+  readonly corpus: CorpusName;
+  readonly id: string;
+  /** A key of `PIPED_PLANTS`, or empty. */
+  readonly plant: string;
+  /** Where its verdict goes: never a stream. */
+  readonly verdict: string;
+  /** What the pair runs against, for one that is not a file pair of the repository's own corpus. */
+  readonly on?: { readonly dir: string; readonly transport: Transport; readonly server: PairEnv['server'] };
+}
+
+const PLANTED_SETTING = 'a planted setting';
+
+/** What a planted process does just before its call. */
+const PIPED_PLANTS: Readonly<Record<string, () => void | Promise<void>>> = {
+  printer: () => warnIgnored(PLANTED_SETTING),
+  'printer-silent': () => {
+    captureIgnoredForTests(() => {});
+    warnIgnored(PLANTED_SETTING);
+  },
+  'printer-stdout': () => {
+    captureIgnoredForTests((text) => process.stdout.write(text));
+    warnIgnored(PLANTED_SETTING);
+  },
+  line: () => console.error('a stray line'),
+  'stdout-line': () => console.log('a stray line'),
+  'kept-console': () => KEPT_CONSOLE.error('a stray line'),
+  'kept-write': () => void KEPT_WRITE('a stray line\n'),
+  thread: () =>
+    new Promise((resolve, reject) => {
+      new Worker("console.error('a stray line')", { eval: true }).on('error', reject).on('exit', () => resolve());
+    }),
+  child: () => void spawnSync('sh', ['-c', 'echo a stray line >&2'], { stdio: 'inherit' }),
+  descriptor: () => void writeSync(2, 'a stray line\n'),
+};
+
+/** In the process of its own: one case, its verdict written to a file. */
+async function runPipedCase(spec: PipedSpec): Promise<void> {
+  let detail = 'no such case';
+  try {
+    const v1 = spec.corpus === 'fetch-v1';
+    (v1 ? useFetchV1ForTests : useProdV2ForTests)();
+    const { dir, transport, server } = spec.on ?? { dir: REPO_CORPORA[spec.corpus], transport: 'file' as const, server: undefined };
+    if (transport === 'https' && server !== undefined) tls.setDefaultCACertificates([...tls.getCACertificates('default'), (await secureOrigin(server.port)).ca]);
+    const c = (JSON.parse(await readFile(path.join(dir, 'cases.json'), 'utf8')) as CaseFile).cases.map(inThisBinding).find((one) => one.id === spec.id);
+    const plant = PIPED_PLANTS[spec.plant];
+    const calls: Calls = { ...OWN_CALLS, ...(plant === undefined ? {} : { beforeCall: async () => plant() }) };
+    const env: PairEnv = { dir, subroot: v1 ? '' : 'v2', server, registryVar: '', registryBase: undefined, calls };
+    if (c !== undefined) detail = await inCaseEnv(await expandEnv(c, env), () => runPairCalls(c, transport, env));
+  } catch (err) {
+    detail = `runner threw: ${String(err)}`;
+  }
+  await writeFile(spec.verdict, JSON.stringify(detail));
+}
+piped.runCase = (spec) => runPipedCase(JSON.parse(spec) as PipedSpec);
+
+/** Runs one case in a process of its own: what is wrong with its verdict and with both its streams, byte for byte, or empty. */
+async function runPiped(corpus: CorpusName, id: string, plant: string, wantStderr: string, on?: PipedSpec['on']): Promise<string> {
+  const work = await mkdtemp(path.join(tmpdir(), 'ocifetch-piped-'));
+  try {
+    const spec: PipedSpec = { corpus, id, plant, verdict: path.join(work, 'verdict.json'), ...(on === undefined ? {} : { on }) };
+    // What vitest sets for its workers, NODE_OPTIONS above all, is not a user's.
+    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(NODE_|VITEST|VITE_|TEST$|FORCE_COLOR$)/.test(name)));
+    const ran = spawnSync(process.execPath, [path.resolve(import.meta.dirname, '../support/piped-child.mjs'), JSON.stringify(spec)], { env, timeout: 60_000 });
+    const problems: string[] = [];
+    if (ran.status !== 0) problems.push(`the process ended with status ${ran.status} (${ran.error ?? ran.signal ?? 'no signal'})`);
+    const verdict = await readFile(spec.verdict, 'utf8').catch(() => undefined);
+    if (verdict === undefined) problems.push('the process wrote no verdict');
+    else if (JSON.parse(verdict) !== '') problems.push(`verdict fail: ${String(JSON.parse(verdict))}`);
+    if (!ran.stderr.equals(Buffer.from(wantStderr))) problems.push(`standard error ${JSON.stringify(ran.stderr.toString())}, want ${JSON.stringify(wantStderr)}`);
+    if (ran.stdout.length > 0) problems.push(`standard output ${JSON.stringify(ran.stdout.toString())}, want ""`);
+    return problems.join('; ');
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
+}
+
+/**
+ * One pair in a process of its own, for a case with a proxy: an agent of Node's
+ * reads the proxy variables when it is made, and the binding keeps its agents for
+ * the life of the process, so in this one they hold what the first case had.
+ */
+async function runInOwnProcess(c: ConformanceCase, transport: Transport, env: PairEnv): Promise<string> {
+  const notices = (c.expect.notices ?? []).map((line) => `${line}\n`).join('');
+  return runPiped(env.subroot === '' ? 'fetch-v1' : 'fetch-v2', c.id, '', notices, { dir: env.dir, transport, server: env.server });
+}
+
+describe.skipIf(!corpusPresent)('the conformance runner, a case in a process of its own', () => {
+  it.each([
+    ['fetch-v1', 'line-ok'],
+    ['fetch-v1', 'spelling-refused'],
+    ['fetch-v1', 'variable-1-signed-two-calls'],
+    ['fetch-v2', 'line-ok'],
+    ['fetch-v2', 'open-revoked-record'],
+    ['fetch-v2', 'variable-1-signed-two-calls'],
+  ] as const)('piped: %s %s', async (corpus, id) => {
+    const doc = JSON.parse(readFileSync(path.join(REPO_CORPORA[corpus], 'cases.json'), 'utf8')) as CaseFile;
+    const notices = doc.cases.find((c) => c.id === id)?.expect.notices ?? [];
+    expect(await runPiped(corpus, id, '', notices.map((line) => `${line}\n`).join(''))).toBe('');
+  }, 120_000);
+
+  const plants: readonly (readonly [string, boolean, string])[] = [
+    ['printer-silent', true, 'standard error "", want "chtypes: WARNING'],
+    ['printer-stdout', true, 'standard output "chtypes: WARNING'],
+    ['line', false, 'standard error "a stray line\\n", want ""'],
+    ['stdout-line', false, 'standard output "a stray line\\n", want ""'],
+    ['kept-console', false, 'standard error "a stray line\\n", want ""'],
+    ['kept-write', false, 'standard error "a stray line\\n", want ""'],
+    ['thread', false, 'standard error "a stray line\\n", want ""'],
+    ['child', false, 'standard error "a stray line\\n", want ""'],
+    ['descriptor', false, 'standard error "a stray line\\n", want ""'],
+  ];
+
+  /** The line the fetch layer's printer is handed for the planted setting. */
+  function plantedNotice(): string {
+    let notice = '';
+    const restore = captureIgnoredForTests((text) => {
+      notice += text;
+    });
+    warnIgnored(PLANTED_SETTING);
+    restore();
+    return notice;
+  }
+
+  it('P10a: the shipped printer writes its line on standard error, whole and alone', async () => {
+    expect(await runPiped('fetch-v1', 'line-ok', 'printer', plantedNotice())).toBe('');
+  }, 120_000);
+
+  it.each(plants)('P10b: caught in a process of its own: %s', async (plant, notice, want) => {
+    const problem = await runPiped('fetch-v1', 'line-ok', plant, notice ? plantedNotice() : '');
+    expect(problem, `NOT CAUGHT: ${plant}`).toContain(want);
+    process.stderr.write(`plant P10b ${plant}: ${problem}\n`);
+  }, 120_000);
 });

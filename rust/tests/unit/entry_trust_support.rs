@@ -9,8 +9,11 @@
 
 use std::collections::BTreeMap;
 use std::io::{Read as _, Write as _};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use base64::Engine as _;
 use ed25519_dalek::{Signer as _, SigningKey};
@@ -283,27 +286,68 @@ struct Routes {
     before: BTreeMap<String, Box<dyn FnOnce() + Send>>,
 }
 
-/// A loopback registry. Its thread ends with the test process.
+/// A server on loopback that lasts as long as this value. Dropped, it stops
+/// listening, its thread ends, and what its closure holds is dropped: the tests of
+/// one process share its limit of open files, which is 256 on macOS.
+pub(crate) struct Loopback {
+    pub(crate) address: SocketAddr,
+    stopped: Arc<AtomicBool>,
+}
+
+impl Loopback {
+    /// Hands each connection to `each`, one after another.
+    pub(crate) fn start(each: impl FnMut(TcpStream) + Send + 'static) -> Loopback {
+        Loopback::on(TcpListener::bind("127.0.0.1:0").unwrap(), each)
+    }
+
+    /// The same on `listener`, for a server that has to know its own address.
+    pub(crate) fn on(
+        listener: TcpListener,
+        mut each: impl FnMut(TcpStream) + Send + 'static,
+    ) -> Loopback {
+        let address = listener.local_addr().unwrap();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let stop = stopped.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                if let Ok(stream) = stream {
+                    each(stream);
+                }
+            }
+        });
+        Loopback { address, stopped }
+    }
+}
+
+impl Drop for Loopback {
+    fn drop(&mut self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        // A connection is what wakes the thread out of its wait for one.
+        let _ = TcpStream::connect_timeout(&self.address, Duration::from_secs(1));
+    }
+}
+
+/// A loopback registry, which lasts as long as this value.
 pub(crate) struct Site {
     pub(crate) base: String,
+    _server: Loopback,
     routes: Arc<Mutex<Routes>>,
 }
 
 impl Site {
     pub(crate) fn start() -> Site {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
         let routes = Arc::new(Mutex::new(Routes::default()));
         let shared = routes.clone();
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(stream) = stream else { continue };
-                let shared = shared.clone();
-                std::thread::spawn(move || answer(stream, &shared));
-            }
+        let server = Loopback::start(move |stream| {
+            let shared = shared.clone();
+            std::thread::spawn(move || answer(stream, &shared));
         });
         Site {
-            base: format!("http://{addr}{REPOSITORY}"),
+            base: format!("http://{}{REPOSITORY}", server.address),
+            _server: server,
             routes,
         }
     }
@@ -463,7 +507,7 @@ impl Site {
 /// The repository every [`Site`] serves, as a base names it.
 const REPOSITORY: &str = "/chtypes/v2";
 
-fn answer(mut stream: std::net::TcpStream, routes: &Mutex<Routes>) {
+fn answer(mut stream: TcpStream, routes: &Mutex<Routes>) {
     let mut head = Vec::new();
     let mut chunk = [0u8; 1024];
     while !head.windows(4).any(|w| w == b"\r\n\r\n") {

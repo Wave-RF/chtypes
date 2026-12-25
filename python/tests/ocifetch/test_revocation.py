@@ -32,6 +32,8 @@ from chtypes._ocifetch._http import RetiredHttpError, RevokedHttpError, gone_err
 from chtypes._ocifetch._layout import resolve_cache_root
 from chtypes.errors import ArtifactRevokedError as PublicArtifactRevokedError
 
+from ._entry_support import write_record
+
 ROOT = Path(__file__).resolve().parents[3]
 TABLE = ROOT / "tests" / "fixtures" / "revoked-410" / "cases.json"
 FETCH_V2 = ROOT / "tests" / "fixtures" / "fetch-v2"
@@ -153,12 +155,12 @@ def stub_factory():
 
 def _installed_build(cache: Path, seed: str) -> Resolved:
     """A Resolved for a build installed in a fresh cache: what the installed-build
-    check needs (its digests, predicate and entry)."""
+    check needs (its digests, predicate and entry, with the record in it)."""
     manifest = "sha256:" + hashlib.sha256(f"manifest {seed}".encode()).hexdigest()
     layer = "sha256:" + hashlib.sha256(f"layer {seed}".encode()).hexdigest()
     entry = resolve_cache_root(cache) / "unpacked" / "sha256" / manifest.split(":")[1]
     entry.mkdir(parents=True)
-    return Resolved(
+    res = Resolved(
         abi_generation=2,
         platform="linux-arm64",
         request="26.13",
@@ -179,22 +181,20 @@ def _installed_build(cache: Path, seed: str) -> Resolved:
         source="cache",
         already_installed=True,
     )
+    write_record(res)
+    return res
 
 
-def test_installed_check_once_per_build(prod_v2: None, stub_factory, tmp_path: Path) -> None:
-    """The first check of a build makes its one listing (the API, then the fallback
-    tag) and warns once; a second makes no request and prints nothing; a strict
-    call never takes the kept "not checked", checks again and fails; a later call
-    without strict mode is answered from what was kept."""
+def test_a_check_that_was_not_made_is_not_kept(prod_v2: None, stub_factory, tmp_path: Path) -> None:
+    """A check that found no listing with a signature (the API, then the fallback
+    tag) warns, and the next one asks again and warns again. A strict call fails."""
     stub = stub_factory()
     res = _installed_build(tmp_path, "once")
     opts = Options(bases=(stub.base,), cache_dir=tmp_path, system_dirs=())
-
-    warnings = check_installed(res, opts)
-    assert len(warnings) == 1
-    assert "revocation status not checked for manifest " + res.digests["manifest"] in warnings[0]
-    assert stub.requests == 2, "the referrers API and the fallback tag"
-    assert check_installed(res, opts) == [] and stub.requests == 2
+    for asked in (2, 4):
+        (warning,) = check_installed(res, opts)
+        assert "revocation status not checked for manifest " + res.digests["manifest"] in warning
+        assert stub.requests == asked, "the referrers API and the fallback tag"
 
     strict = Options(
         bases=(stub.base,), cache_dir=tmp_path, system_dirs=(), require_revocation_check=True
@@ -202,12 +202,13 @@ def test_installed_check_once_per_build(prod_v2: None, stub_factory, tmp_path: P
     with pytest.raises(SourceUnreachableError) as caught:
         check_installed(res, strict)
     assert "revocation status not checked" in str(caught.value)
-    assert stub.requests == 4, "the strict check checks for itself"
-    assert check_installed(res, opts) == [] and stub.requests == 4, "the kept outcome"
+    assert stub.requests == 6, "the strict check checks for itself"
 
 
 def test_concurrent_checks_share_one(prod_v2: None, stub_factory, tmp_path: Path) -> None:
-    stub = stub_factory(hold=lambda: time.sleep(0.05))
+    """Checks at once make one, whose answer, a warning here, is each one's."""
+    release = threading.Event()
+    stub = stub_factory(hold=lambda: release.wait(10))
     res = _installed_build(tmp_path, "concurrent")
     opts = Options(bases=(stub.base,), cache_dir=tmp_path, system_dirs=())
     counts: list[int] = []
@@ -222,10 +223,12 @@ def test_concurrent_checks_share_one(prod_v2: None, stub_factory, tmp_path: Path
     threads = [threading.Thread(target=check) for _ in range(8)]
     for t in threads:
         t.start()
+    time.sleep(0.3)  # each waits for the check by now
+    release.set()
     for t in threads:
         t.join()
     assert not errors
-    assert stub.requests == 2 and sum(counts) == 1, (stub.requests, counts)
+    assert stub.requests == 2 and counts == [1] * 8, (stub.requests, counts)
 
 
 def test_the_deadline_bounds_a_stalled_registry(
@@ -297,7 +300,7 @@ def test_reset_is_test_only() -> None:
             assert not hasattr(module, name), f"{module.__name__}.{name} ships"
     assert reset_revocation_memo_for_tests.__module__ == "_fetch_seams"
     with _revocation._memo_lock:
-        _revocation._memo["sha256:" + "0" * 64] = _revocation._MemoEntry()
+        _revocation._memo["sha256:" + "0" * 64, True] = _revocation._MemoEntry()
     reset_revocation_memo_for_tests()
     with _revocation._memo_lock:
         assert _revocation._memo == {}

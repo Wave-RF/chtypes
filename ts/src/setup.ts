@@ -27,6 +27,7 @@
  */
 
 import { usageError } from './abi2/index.js';
+import { checkOptions, OPTIONS } from './options.js';
 import { hasLoneSurrogate, type Settings, validateDefaults, type WireValue } from './settings.js';
 
 /** What `setup` takes: the image zone (an IANA name) and the default settings every call starts from. */
@@ -65,6 +66,7 @@ function same(a: ProcessSetup, b: ProcessSetup): boolean {
 
 /** Record the process setup, once. Call it before the first open; see this module's header for the rule. */
 export function setup(options: SetupOptions = {}): void {
+  checkOptions(options, OPTIONS.setup);
   const timezone = options.timezone ?? '';
   if (typeof timezone !== 'string') throw new TypeError(`chtypes: setup timezone must be a string, got ${typeof timezone}`);
   if (hasLoneSurrogate(timezone)) throw usageError('the setup timezone holds a lone surrogate, which has no UTF-8 bytes');

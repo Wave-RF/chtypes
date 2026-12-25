@@ -65,6 +65,10 @@ ml-dsa = { version = "=0.1.2", default-features = false, features = ["alloc"] }
 # 3.6 is the floor: from 3.6.0 its rustls uses AWS-LC, which gives the
 # client hybrid post-quantum key exchange (X25519MLKEM768) by default.
 ureq = { version = "3.6", default-features = false, features = ["rustls", "platform-verifier"] }
+# rustls is ureq's own TLS stack, named here only for its error type: an
+# untrusted certificate is told from another failed handshake by it. ureq
+# chooses its features.
+rustls = { version = "0.23", default-features = false }
 base64 = "0.23"
 # tar unpacks the artifact layer; xattr support is not wanted.
 tar = { version = "0.4", default-features = false }

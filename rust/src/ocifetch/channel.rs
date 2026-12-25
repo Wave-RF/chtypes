@@ -49,6 +49,7 @@ use super::constants;
 use super::ensure::Options;
 use super::error::Error;
 use super::oci::VersionRequest;
+use super::printed;
 
 /// The only base a 2.0.0-dev SDK fetches from (rule r6).
 pub const DEV_CHANNEL_BASE: &str = "https://registry-staging.wavehouse.dev/chtypes/v2-dev";
@@ -238,13 +239,17 @@ fn cached_own_suffix(build: &str) -> String {
 /// predicate that names no fingerprint.
 fn ahead_message(own: &str, predicate: &serde_json::Value) -> String {
     let named = predicate["abi_fingerprint"].as_str().unwrap_or("");
-    let theirs = named.strip_prefix("sha256:").unwrap_or(named);
-    let theirs = if theirs.is_empty() { "unnamed" } else { theirs };
+    let theirs = printed::signed_text("abi_fingerprint", named);
+    let theirs = if named.is_empty() {
+        "unnamed"
+    } else {
+        theirs.strip_prefix("sha256:").unwrap_or(&theirs)
+    };
     let message = format!(
         "no published build for this SDK's fingerprint {own}; newest published on this channel is {theirs}"
     );
     match predicate["build"].as_str().filter(|b| !b.is_empty()) {
-        Some(build) => format!("{message} (build {build})"),
+        Some(build) => format!("{message} (build {})", printed::signed_text("build", build)),
         None => message,
     }
 }
@@ -263,37 +268,57 @@ pub fn warning_text(setting: &str) -> String {
 
 /// Warn, once per process per setting, that a dev SDK ignores `setting`.
 pub fn warn_ignored(setting: &str) {
-    if captured(setting) {
+    warn_once(setting, &warning_text(setting));
+}
+
+/// Warn, once per process, that the active contract, which honors overrides,
+/// does not read the environment variable `name`.
+fn warn_not_read(name: &str) {
+    let text = constants::TEXT_WARNING_VARIABLE_NOT_READ.replace("{name}", name);
+    warn_once(name, &text);
+}
+
+/// Print `text` on standard error, once per process for `setting`.
+fn warn_once(setting: &str, text: &str) {
+    if captured(setting, text) {
         return;
     }
     let mut warned = WARNED.lock().unwrap_or_else(|e| e.into_inner());
     if warned.insert(setting.to_string()) {
-        eprintln!("{}", warning_text(setting));
+        eprintln!("{text}");
     }
 }
 
 #[cfg(test)]
-fn captured(setting: &str) -> bool {
-    test_support::capture(setting)
+fn captured(setting: &str, text: &str) -> bool {
+    test_support::capture(setting, text)
 }
 
 #[cfg(not(test))]
-fn captured(_setting: &str) -> bool {
+fn captured(_setting: &str, _text: &str) -> bool {
     false
 }
 
 /// Under a contract with no override, name once each override `options` or the
 /// environment sets; it is then ignored by [`bases`], [`trusted_key_hexes`] and
-/// [`allow_unsigned`]. Nothing to do under a contract that honors them.
+/// [`allow_unsigned`]. Under a contract that honors them, name only
+/// `CHTYPES_ALLOW_UNSIGNED`, which no contract reads: an unsigned artifact is
+/// allowed by a call's own option. Any value but the empty one counts for that
+/// variable, a space included.
 pub fn warn_overrides(options: &Options) {
+    let unsigned_set =
+        std::env::var_os(constants::ENV_ALLOW_UNSIGNED_NAME).is_some_and(|v| !v.is_empty());
     if active().overridable {
+        if unsigned_set {
+            warn_not_read(constants::ENV_ALLOW_UNSIGNED_NAME);
+        }
         return;
     }
     let env_set = |name: &str| std::env::var(name).is_ok_and(|v| !v.trim().is_empty());
     if options.bases.as_ref().is_some_and(|b| !b.is_empty()) {
         warn_ignored("the bases option");
     }
-    if env_set(constants::ENV_BASES_NAME) {
+    if !bases_from_env().is_empty() {
         warn_ignored(constants::ENV_BASES_NAME);
     }
     if options.trusted_keys.as_ref().is_some_and(|k| !k.is_empty()) {
@@ -305,33 +330,47 @@ pub fn warn_overrides(options: &Options) {
     if options.allow_unsigned {
         warn_ignored("the allow_unsigned option");
     }
-    if env_set(constants::ENV_ALLOW_UNSIGNED_NAME) {
+    if unsigned_set {
         warn_ignored(constants::ENV_ALLOW_UNSIGNED_NAME);
     }
 }
 
+/// The bases a value of `$CHTYPES_ARTIFACTS_URL` names: its parts between the
+/// commas, each without the spaces, tabs, carriage returns and line feeds at its
+/// ends. A part with nothing left is no base, and a value without a base counts as
+/// not set.
+fn bases_of(setting: &str) -> Vec<String> {
+    setting
+        .split(constants::BASE_SEPARATOR)
+        .map(|part| part.trim_matches([' ', '\t', '\r', '\n']))
+        .filter(|part| !part.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// [`bases_of`] the variable. A byte that is no UTF-8 stands in its base as a
+/// character no address has, so that base is not left out unsaid.
+fn bases_from_env() -> Vec<String> {
+    std::env::var_os(constants::ENV_BASES_NAME)
+        .map(|value| bases_of(&value.to_string_lossy()))
+        .unwrap_or_default()
+}
+
 /// The ordered base list one call uses: under a contract that honors the
-/// override, the options' own, else `$CHTYPES_ARTIFACTS_URL`
-/// (comma-separated), else the contract's default; under the dev channel, its
-/// one base, always.
+/// override, the options' own when it has any, else those of `$CHTYPES_ARTIFACTS_URL`
+/// ([`bases_of`]), else the contract's default; under the dev channel, its one
+/// base, always.
 pub fn bases(explicit: Option<&[String]>) -> Vec<String> {
     let c = active();
     let default = || c.bases.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     if !c.overridable {
         return default();
     }
-    if let Some(list) = explicit {
+    if let Some(list) = explicit.filter(|l| !l.is_empty()) {
         return list.to_vec();
     }
-    std::env::var(constants::ENV_BASES_NAME)
-        .ok()
-        .filter(|s| !s.is_empty())
-        .map(|s| {
-            s.split(constants::BASE_SEPARATOR)
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_else(default)
+    let named = bases_from_env();
+    if named.is_empty() { default() } else { named }
 }
 
 /// The trust list one call uses, as raw ed25519 keys in hex, with the key id
@@ -370,11 +409,22 @@ pub fn trusted_key_hexes(explicit: Option<&[String]>) -> Vec<(Option<&'static st
     }
 }
 
-/// Whether one call proceeds unsigned: the option or `CHTYPES_ALLOW_UNSIGNED=1`
-/// under a contract that honors the override; never under the dev channel.
+/// Whether one call may take an unsigned artifact: its option, under a contract
+/// that honors the override; never under the dev channel. The environment allows
+/// nothing under any contract ([`warn_overrides`]).
 pub fn allow_unsigned(option: bool) -> bool {
-    active().overridable
-        && (option || std::env::var(constants::ENV_ALLOW_UNSIGNED_NAME).is_ok_and(|v| v == "1"))
+    active().overridable && option
+}
+
+/// What the refusal of a build none of whose signatures verifies adds, for a
+/// call with `options`: how to take the build unsigned, in parentheses. Empty
+/// where that would not help: under a contract that ignores the option, and on a
+/// call that writes or updates a lock, which never pins an unsigned build.
+pub fn unsigned_hint(options: &Options) -> String {
+    if !active().overridable || options.lock_write || options.update {
+        return String::new();
+    }
+    format!(" ({})", constants::TEXT_HINT_ALLOW_UNSIGNED)
 }
 
 /// The environment twin of the `offline` option (public issue #528):

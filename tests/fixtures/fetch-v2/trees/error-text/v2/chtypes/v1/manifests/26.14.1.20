@@ -1,0 +1,1 @@
+{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"sha256:787a646d98d7f7d37746a0f6620224aeded141f23d25601c0fbacf317073d1e4","size":552,"platform":{"os":"plan9","architecture":"arm64"}}]}

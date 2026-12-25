@@ -11,7 +11,7 @@
 
 use std::collections::BTreeSet;
 
-use super::{Channel, DEV_CHANNEL, active, constants, warning_text};
+use super::{Channel, DEV_CHANNEL, active, constants};
 
 /// The v1 contract the fetch-v1 conformance cases specify, from the generated
 /// constants. Only [`use_fetch_v1_for_tests`] selects it.
@@ -145,6 +145,17 @@ pub fn capture_warnings_for_tests() {
     TEST_WARNINGS.with(|w| *w.borrow_mut() = Some((BTreeSet::new(), String::new())));
 }
 
+/// Forget every setting this PROCESS has warned about, and collect nothing on
+/// this thread: the next warnings are printed, each once, as a new process would
+/// print them. For a process that runs one test (the conformance runner).
+pub fn forget_warnings_for_tests() {
+    TEST_WARNINGS.with(|w| *w.borrow_mut() = None);
+    super::WARNED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+}
+
 /// The settings warned about on this TEST thread since
 /// [`capture_warnings_for_tests`], sorted.
 pub fn warned_for_tests() -> Vec<String> {
@@ -169,11 +180,11 @@ pub fn warning_text_for_tests() -> String {
 
 /// Under [`capture_warnings_for_tests`], record the warning on this TEST
 /// thread instead of printing it, and say so.
-pub(super) fn capture(setting: &str) -> bool {
+pub(super) fn capture(setting: &str, warning: &str) -> bool {
     TEST_WARNINGS.with(|w| match w.borrow_mut().as_mut() {
         Some((set, text)) => {
             if set.insert(setting.to_string()) {
-                text.push_str(&warning_text(setting));
+                text.push_str(warning);
                 text.push('\n');
             }
             true

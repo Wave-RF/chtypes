@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "id": "error-text-status-line",
+  "tree": "http-redirect",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/26.12",
+      "responses": [
+        {
+          "raw_head": "Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker\r\n\r\n"
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": []
+}

@@ -26,7 +26,7 @@
         "required": ["id", "transport", "verdict", "detail"],
         "properties": {
           "id": {"type": "string"},
-          "transport": {"type": "string", "enum": ["file", "http", "registry"]},
+          "transport": {"type": "string", "enum": ["file", "http", "https", "registry"]},
           "verdict": {"type": "string", "enum": ["pass", "fail"]},
           "detail": {"type": "string", "description": "Empty on pass; the assertion that failed, on fail."}
         }

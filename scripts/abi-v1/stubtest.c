@@ -814,7 +814,40 @@ static void test_cancel(lib_t *l) {
     fire(NULL);
     CHECK(fired(NULL) == 0, "chs_cancel_fired(NULL)");
     CHECK(live_count(l, "chs_cancel") == cancel_before, "live chs_cancel returns to its baseline");
+
+    /* the counters of how often each handle is released (_stubshared.py FREES) */
+    fn_stub_counter double_free, freed_in_call;
+    *(void **) &double_free = dlsym(l->handle, "chs_stub_double_free");
+    *(void **) &freed_in_call = dlsym(l->handle, "chs_stub_freed_in_call");
+    CHECK(double_free && freed_in_call, "chs_stub_double_free and chs_stub_freed_in_call resolve");
+    if (!(double_free && freed_in_call)) return;
+    long long df_before = double_free(), fic_before = freed_in_call();
+    CHECK(fic_before == 0, "no handle was freed inside a call so far");
+    {
+        chs_cancel *ft = NULL;
+        chs_buf *fid = NULL;
+        chs_error *ferr = NULL;
+        CHECK(create(&ft, &fid, &ferr) == CHS_OK && ft != NULL && fid != NULL, "a token for the freed-in-call check");
+        char fopts[64];
+        snprintf(fopts, sizeof fopts, "{\"cancel\":\"%.*s\"}", (int) l->buf_len(fid), (const char *) l->buf_data(fid));
+        l->buf_free(fid);
+        long long before = inflight();
+        cancel_call_t e = {l, fopts, schema, 0, NULL, NULL};
+        pthread_t th;
+        CHECK(pthread_create(&th, NULL, cancel_blocked_worker, &e) == 0, "pthread_create (freed in call)");
+        struct timespec ms = {0, 1000000};
+        for (int i = 0; i < 5000 && inflight() <= before; i++) nanosleep(&ms, NULL);
+        l->schema_free(schema); /* under the running call */
+        fire(ft);
+        pthread_join(th, NULL);
+        CHECK(freed_in_call() == fic_before + 1, "a handle freed while its call ran is counted (chs_stub_freed_in_call)");
+        if (e.out) l->buf_free(e.out);
+        if (e.err) l->error_free(e.err);
+        cfree(ft);
+    }
+    CHECK(double_free() == df_before, "a first free is not a second one");
     l->schema_free(schema);
+    CHECK(double_free() == df_before + 1, "a second free is counted (chs_stub_double_free)");
 }
 #endif
 

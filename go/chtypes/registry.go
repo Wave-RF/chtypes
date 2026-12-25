@@ -8,6 +8,7 @@ package chtypes
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -27,13 +28,19 @@ type Resolved = ocifetch.Resolved
 // FetchOptions carries everything docs/guides/fetch-v1.md configures. A zero
 // field falls back to its environment variable, then to the documented default.
 // It converts to the fetch layer's options without that layer's test hooks.
+//
+// Printed by fmt, encoding/json or log/slog, it says of a Token only that it is
+// set, and shows each base without its user information, query and fragment
+// (docs/guides/fetch-v1.md §8). It is read from JSON as any struct is. A type
+// that embeds it prints and marshals as the FetchOptions alone, unless it has
+// methods of its own: hold it in a named field instead.
 type FetchOptions struct {
 	Bases         []string // CHTYPES_ARTIFACTS_URL
 	CacheDir      string   // CHTYPES_CACHE
 	SystemDirs    []string
 	TrustedKeys   []string // raw hex ed25519 public keys; CHTYPES_TRUSTED_KEYS
 	Token         string   // CHTYPES_DOWNLOAD_TOKEN
-	AllowUnsigned bool     // also set by CHTYPES_ALLOW_UNSIGNED=1
+	AllowUnsigned bool     // per call, never an environment variable; never for a lock's pin
 	Offline       bool     // also set by CHTYPES_OFFLINE=1 (public issue #528); the cache only, no request
 	Frozen        bool
 	LockPath      string
@@ -50,9 +57,32 @@ type FetchOptions struct {
 	// variable, and it never lets a lock or an update pin a revoked build.
 	AllowRevoked bool
 	// RequireRevocationCheck makes a revocation status that cannot be read
-	// the transport's error rather than one warning.
+	// the transport's error rather than one warning. The check asks
+	// the first server that lists a signature for this build. A mirror that lags
+	// behind can miss a newer revocation; list the registry first if that matters
+	// to you.
 	RequireRevocationCheck bool
 }
+
+// shownOptions is a FetchOptions without its methods.
+type shownOptions FetchOptions
+
+// shown is o as every print shows it.
+func (o FetchOptions) shown() shownOptions {
+	if o.Token != "" {
+		o.Token = "(set)" // no token has a parenthesis, so this one is never sent
+	}
+	o.Bases = ocifetch.ShownBases(o.Bases)
+	return shownOptions(o)
+}
+
+// Format prints o for every verb and flag of fmt.
+func (o FetchOptions) Format(f fmt.State, verb rune) {
+	_, _ = fmt.Fprintf(f, fmt.FormatString(f, verb), o.shown())
+}
+
+// MarshalJSON is o as a log or a report may hold it, not as it was given.
+func (o FetchOptions) MarshalJSON() ([]byte, error) { return json.Marshal(o.shown()) }
 
 func (o FetchOptions) internal() *ocifetch.Options {
 	return &ocifetch.Options{
@@ -125,19 +155,19 @@ func WithPreload(requests ...string) RegistryOption {
 // Opens of different requests never wait for each other's fetch: the registry
 // holds no lock across network I/O, and an open of a request a build in the
 // cache answers needs no fetch (public issue #491): under generation 2 it makes
-// only the build's revocation check, at most once per build per process and
-// within its own 5 s deadline (docs/guides/fetch-v1.md, "Build-level
-// revocation"). Concurrent opens
-// of one request share one attempt, and one fetch: each gets that attempt's
-// Library or its error, and a failed attempt is never remembered, so the next
-// open of the request starts a new one. A Fetch of the request shares that
-// same fetch (public issue #492).
+// only the build's revocation check, within that check's own 5 s deadline. The
+// process keeps the answer of a check that completed, and an open whose check
+// could not be completed prints a warning, every time (docs/guides/fetch-v1.md,
+// "Build-level revocation"). Concurrent opens of one request share one attempt,
+// and one fetch: each gets that attempt's Library or its error, and a failed
+// attempt is never remembered, so the next open of the request starts a new
+// one. A Fetch of the request shares that same fetch (public issue #492).
 //
 // Every build the registry opens or fetches is held by this process until it
 // exits (ocifetch.Hold), so `chtypes prune` never removes it meanwhile
 // (public issue #494).
 type Registry struct {
-	fetch     FetchOptions
+	fetch     func() FetchOptions // a function: no verb of fmt prints what it returns
 	autofetch bool
 
 	mu      sync.Mutex
@@ -149,6 +179,9 @@ type Registry struct {
 	// on an attempt, its own or another open's, so a test can hold an
 	// attempt until every open it starts is waiting on it.
 	onWait func(request string)
+	// onCheck, nil outside tests, is called between the lookup that found an
+	// installed build and its check.
+	onCheck func(res *Resolved)
 	// onFetchWait, nil outside tests, is called each time an open or a
 	// Fetch starts waiting on a fetch, its own or another's.
 	onFetchWait func(request string)
@@ -164,11 +197,12 @@ type flight struct {
 	lib       *Library
 	err       error
 	abandoned bool // the attempt panicked: every open waiting on it starts over
+	panicked  any  // what it panicked with, on a goroutine of its own
 
 	// Under Registry.mu.
 	gen     uint64             // the setup generation when the attempt began
 	waiters int                // the opens waiting on it
-	cancel  context.CancelFunc // ends its fetch; nil until it fetches
+	cancel  context.CancelFunc // ends its check or its fetch; nil until it has one
 }
 
 // fetchFlight is one fetch of one request (ocifetch.Ensure): every open that
@@ -195,7 +229,7 @@ func NewRegistry(opts ...RegistryOption) (*Registry, error) {
 			o(&c)
 		}
 	}
-	r := &Registry{fetch: c.fetch, memo: map[string]*Library{}, flights: map[string]*flight{}, fetches: map[string]*fetchFlight{}}
+	r := &Registry{fetch: func() FetchOptions { return c.fetch }, memo: map[string]*Library{}, flights: map[string]*flight{}, fetches: map[string]*fetchFlight{}}
 	if c.autofetch != nil {
 		r.autofetch = *c.autofetch
 	} else {
@@ -209,6 +243,21 @@ func NewRegistry(opts ...RegistryOption) (*Registry, error) {
 	return r, nil
 }
 
+// made refuses a Registry NewRegistry did not make (nil, or a zero value), and a
+// nil context, with a *UsageError.
+func (r *Registry) made(ctx context.Context) error {
+	if r == nil {
+		return usageError("the registry is nil")
+	}
+	if r.memo == nil {
+		return usageError("the registry was not made by NewRegistry")
+	}
+	if ctx == nil {
+		return usageError("the context is nil")
+	}
+	return nil
+}
+
 // For opens the library a request names: two, three or four parts, no "v"
 // prefix, no channel suffix. A request opened before returns the same Library
 // for the registry's life, so a line request never moves mid-process; a newer
@@ -217,11 +266,15 @@ func (r *Registry) For(request string) (*Library, error) {
 	return r.ForContext(context.Background(), request)
 }
 
-// ForContext is For with a context for the fetch, when autofetch is on. When
-// ctx is done before the open has an answer, ForContext returns ctx.Err(); a
-// fetch other opens of the same request still wait on goes on for them, and
-// one no open waits on any more is canceled.
+// ForContext is For with a context for the revocation check, and for the fetch
+// when autofetch is on. When ctx is done before the open has an answer,
+// ForContext returns ctx.Err(); a check or a fetch other opens of the same
+// request still wait on goes on for them, and one no open waits on any more is
+// canceled.
 func (r *Registry) ForContext(ctx context.Context, request string) (*Library, error) {
+	if err := r.made(ctx); err != nil {
+		return nil, err
+	}
 	return r.open(ctx, request, r.autofetch)
 }
 
@@ -230,20 +283,10 @@ func (r *Registry) ForContext(ctx context.Context, request string) (*Library, er
 // only: it is never held across the installed lookup, a fetch or a load.
 func (r *Registry) open(ctx context.Context, request string, mayFetch bool) (*Library, error) {
 	for {
-		r.mu.Lock()
-		if l := r.memo[request]; l != nil {
-			r.mu.Unlock()
+		l, f, lead, onWait := r.join(request)
+		if l != nil {
 			return l, nil
 		}
-		f := r.flights[request]
-		lead := f == nil
-		if lead {
-			f = &flight{done: make(chan struct{}), gen: setupGeneration()}
-			r.flights[request] = f
-		}
-		f.waiters++
-		onWait := r.onWait
-		r.mu.Unlock()
 		if onWait != nil {
 			onWait(request)
 		}
@@ -263,13 +306,35 @@ func (r *Registry) open(ctx context.Context, request string, mayFetch bool) (*Li
 		if !f.abandoned {
 			return f.lib, f.err
 		}
+		if lead && f.panicked != nil {
+			panic(f.panicked) // it unwinds the open that began the attempt, alone
+		}
 	}
 }
 
-// lead runs an attempt. The installed lookup, and the load of a build the cache
-// answers, run inline: neither touches the network. A fetch runs on its own
-// goroutine, under a context of its own that keeps ctx's values, so the
-// leading open waits for it like every other open, each on its own context.
+// join is one open's turn under the lock: the library already opened for the
+// request, or the attempt to wait on, and whether this open leads it.
+func (r *Registry) join(request string) (l *Library, f *flight, lead bool, onWait func(string)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if l := r.memo[request]; l != nil {
+		return l, nil, false, nil
+	}
+	f = r.flights[request]
+	lead = f == nil
+	if lead {
+		f = &flight{done: make(chan struct{}), gen: setupGeneration()}
+		r.flights[request] = f
+	}
+	f.waiters++
+	return nil, f, lead, r.onWait
+}
+
+// lead runs an attempt. The installed lookup runs inline: it does not touch the
+// network. The check and the load of a build the cache answers, and a fetch and
+// the load after it, run on a goroutine of their own, under a context of its own
+// that keeps ctx's values, so the leading open waits for them like every other
+// open, each on its own context.
 func (r *Registry) lead(ctx context.Context, f *flight, request string, mayFetch bool) {
 	landed := false
 	defer func() {
@@ -277,7 +342,7 @@ func (r *Registry) lead(ctx context.Context, f *flight, request string, mayFetch
 			r.abandon(f, request) // a panic: release the waiters, then let it unwind
 		}
 	}()
-	opts := r.fetch.internal()
+	opts := r.fetch().internal()
 	req := ocifetch.Request{Spelling: request}
 	res, err := lookupHeld(req, opts)
 	if mayFetch && errors.Is(err, ocifetch.ErrArtifactUntrusted) {
@@ -296,22 +361,35 @@ func (r *Registry) lead(ctx context.Context, f *flight, request string, mayFetch
 		// The installed-build check, trust and then revocation, before
 		// anything reads the library (check_installed; docs/guides/fetch-v1.md,
 		// "Build-level revocation").
-		warnings, err := ocifetch.CheckInstalled(ctx, res, opts)
-		printWarnings(res.Warnings)
-		printWarnings(warnings)
-		if err != nil {
-			r.land(f, request, nil, fetchError(err), true)
-			break
-		}
-		l, err := r.load(request, res)
-		r.land(f, request, l, err, true)
+		checkCtx, cancel := r.flightContext(ctx, f)
+		go func() {
+			landed := false
+			defer func() {
+				cancel()
+				if !landed {
+					f.panicked = recover()
+					r.abandon(f, request)
+				}
+			}()
+			if r.onCheck != nil {
+				r.onCheck(res)
+			}
+			warnings, err := ocifetch.CheckInstalled(checkCtx, res, opts)
+			printWarnings(res.Warnings)
+			printWarnings(warnings)
+			var l *Library
+			if err != nil {
+				err = fetchError(err)
+			} else {
+				l, err = r.load(request, res)
+			}
+			landed = true
+			r.land(f, request, l, err, true)
+		}()
 	case !mayFetch:
 		r.land(f, request, nil, missingError(request, ocifetch.MissingNotes(opts)), true)
 	default:
-		fetchCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-		r.mu.Lock()
-		f.cancel = cancel
-		r.mu.Unlock()
+		fetchCtx, cancel := r.flightContext(ctx, f)
 		go func() {
 			defer cancel()
 			res, err := r.ensureHeld(fetchCtx, request)
@@ -327,9 +405,19 @@ func (r *Registry) lead(ctx context.Context, f *flight, request string, mayFetch
 	landed = true
 }
 
-// printWarnings prints what a load has to say, once: an open the memo answers
-// loads nothing and prints nothing. A warning can name a path or quote a
-// registry, so it prints as printed.Text gives it.
+// flightContext is the context an attempt checks or fetches under: it keeps
+// ctx's values, and the last open to leave the attempt cancels it.
+func (r *Registry) flightContext(ctx context.Context, f *flight) (context.Context, context.CancelFunc) {
+	own, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	r.mu.Lock()
+	f.cancel = cancel
+	r.mu.Unlock()
+	return own, cancel
+}
+
+// printWarnings prints what a load has to say, once for each attempt: an open the
+// memo answers loads nothing and prints nothing. A warning can name a path or
+// quote a registry, so it prints as printed.Text gives it.
 func printWarnings(warnings []string) {
 	for _, w := range warnings {
 		fmt.Fprintln(openWarnings, printed.Text(w))
@@ -380,28 +468,7 @@ func (r *Registry) ensure(ctx context.Context, request string) (*Resolved, error
 	if err := ctx.Err(); err != nil {
 		return nil, err // a caller that has already given up starts no fetch
 	}
-	r.mu.Lock()
-	ff := r.fetches[request]
-	if ff == nil {
-		fetchCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-		ff = &fetchFlight{done: make(chan struct{}), cancel: cancel}
-		r.fetches[request] = ff
-		opts := r.fetch.internal()
-		go func() {
-			defer cancel()
-			res, err := ocifetch.Ensure(fetchCtx, ocifetch.Request{Spelling: request}, opts)
-			r.mu.Lock()
-			if r.fetches[request] == ff {
-				delete(r.fetches, request)
-			}
-			ff.res, ff.err = res, err
-			r.mu.Unlock()
-			close(ff.done)
-		}()
-	}
-	ff.waiters++
-	onFetchWait := r.onFetchWait
-	r.mu.Unlock()
+	ff, onFetchWait := r.joinFetch(ctx, request)
 	if onFetchWait != nil {
 		onFetchWait(request)
 	}
@@ -428,6 +495,33 @@ func (r *Registry) ensure(ctx context.Context, request string) (*Resolved, error
 	}
 }
 
+// joinFetch is one caller's turn under the lock: the request's fetch in
+// progress, started when there is none.
+func (r *Registry) joinFetch(ctx context.Context, request string) (*fetchFlight, func(string)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	ff := r.fetches[request]
+	if ff == nil {
+		fetchCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		ff = &fetchFlight{done: make(chan struct{}), cancel: cancel}
+		r.fetches[request] = ff
+		opts := r.fetch().internal()
+		go func() {
+			defer cancel()
+			res, err := ocifetch.Ensure(fetchCtx, ocifetch.Request{Spelling: request}, opts)
+			r.mu.Lock()
+			if r.fetches[request] == ff {
+				delete(r.fetches, request)
+			}
+			ff.res, ff.err = res, err
+			r.mu.Unlock()
+			close(ff.done)
+		}()
+	}
+	ff.waiters++
+	return ff, r.onFetchWait
+}
+
 // Fetch resolves, fetches, verifies and installs the build request names
 // into the cache, as `chtypes fetch` does, and opens nothing: no library is
 // loaded and the process setup is untouched, so it needs no Setup (public
@@ -440,6 +534,9 @@ func (r *Registry) ensure(ctx context.Context, request string) (*Resolved, error
 // Fetch returns ctx.Err(), and the fetch goes on for any other caller waiting
 // on it. Errors are the fetch codes, as an *ArtifactError.
 func (r *Registry) Fetch(ctx context.Context, request string) (Resolved, error) {
+	if err := r.made(ctx); err != nil {
+		return Resolved{}, err
+	}
 	res, err := r.ensureHeld(ctx, request)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(err, ctxErr) {
@@ -489,9 +586,10 @@ func (r *Registry) land(f *flight, request string, l *Library, err error, settle
 }
 
 // leave is an open giving up on its own context. The attempt goes on for the
-// other opens waiting on it. When the last one leaves, its fetch is canceled
-// and the attempt abandoned: it is no longer the request's, so the next open
-// starts a new one, and as a failed attempt it unlocks the setup record now.
+// other opens waiting on it. When the last one leaves, its check or fetch
+// is canceled and the attempt abandoned: it is no longer the request's, so the
+// next open starts a new one, and as a failed attempt it unlocks the setup
+// record now.
 func (r *Registry) leave(f *flight, request string) {
 	r.mu.Lock()
 	f.waiters--
@@ -573,7 +671,10 @@ func missingError(request string, notes []string) error {
 
 // Installed lists what the fetch layer holds: never the network.
 func (r *Registry) Installed() ([]Resolved, error) {
-	out, err := ocifetch.ListInstalled(r.fetch.internal())
+	if err := r.made(context.Background()); err != nil {
+		return nil, err
+	}
+	out, err := ocifetch.ListInstalled(r.fetch().internal())
 	if err != nil {
 		return nil, fetchError(err)
 	}
@@ -581,7 +682,12 @@ func (r *Registry) Installed() ([]Resolved, error) {
 }
 
 // Libraries lists the libraries this registry has opened, in opening order.
+// An empty answer comes from a registry that has opened none, a nil or
+// zero-value Registry included.
 func (r *Registry) Libraries() []*Library {
+	if r == nil {
+		return nil
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return append([]*Library(nil), r.libs...)

@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "id": "retry-after-date-time-99",
+  "tree": "retry-after",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/26.12",
+      "responses": [
+        {
+          "status": 503,
+          "headers": {
+            "Retry-After": "Thu, 01 Jan 2037 99:99:99 GMT"
+          }
+        },
+        {
+          "from_tree": true
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": []
+}

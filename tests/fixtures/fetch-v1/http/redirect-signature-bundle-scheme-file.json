@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "id": "redirect-signature-bundle-scheme-file",
+  "tree": "redirect-kinds",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/blobs/sha256:91562a2474de26411446c3bbdb46141e0985d87f4b795d1af0333d976a897ec5",
+      "responses": [
+        {
+          "status": 302,
+          "headers": {
+            "Location": "{origin}/v2/s-redirect-signature-bundle-scheme-file/chtypes/v1/blobs/hop1"
+          }
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/blobs/hop1",
+      "responses": [
+        {
+          "status": 302,
+          "headers": {
+            "Location": "file:///etc/hosts"
+          }
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/sha256-c02ea2a46913208366fcd82778eabe9407286c61197dbc34ad33f378c6484a83",
+      "responses": [
+        {
+          "status": 404
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": []
+}

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -550,6 +551,40 @@ func TestAFetchReportsTheEntryOnDisk(t *testing.T) {
 	}
 }
 
+// A pinned call answers with a trusted entry even when another process puts one
+// that is not in its place during the install, and even when the call allows
+// unsigned artifacts: the option is no part of a pinned call. Without a pin, the
+// same call may answer with that entry.
+func TestAPinnedInstallNeverAnswersWithAnotherUntrustedEntry(t *testing.T) {
+	for _, theirs := range []string{"no signer", "an unknown signer"} {
+		for _, step := range []string{"rename", "renamed"} {
+			r := newEntryRig(t)
+			signer := map[string]string{"no signer": "", "an unknown signer": r.strangerID}[theirs]
+			p := r.publish("26.8", olderBuild.signedBy(r))
+			other := r.anotherInstall(p, signer)
+			reached := onInstallStep(t, step, func(dest string) { swap(t, other, dest) })
+			res, err := r.ensure("26.8", allowUnsigned, frozen(r.lock("26.8", p)))
+			if err != nil || res.SignedBy != r.trustedID || res.Digests.Bundle != p.bundle || len(res.Warnings) != 0 {
+				t.Fatalf("%s at %q: %+v, %v; want the pinned build signed by %s and no warning", theirs, step, res, err, r.trustedID)
+			}
+			r.wantLibrary(res, p.lib)
+			if got := r.requests(p.layerKey()); got != 1 || *reached == 0 {
+				t.Errorf("%s at %q: %d layer requests and the step reached %d times, want one and at least one", theirs, step, got, *reached)
+			}
+		}
+	}
+	// The control: the entry does get there, and an unpinned call uses it.
+	r := newEntryRig(t)
+	p := r.publish("26.8", olderBuild.signedBy(r))
+	other := r.anotherInstall(p, "")
+	onInstallStep(t, "renamed", func(dest string) { swap(t, other, dest) })
+	res, err := r.ensure("26.8", allowUnsigned)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.wantServedUntrusted(res, r.entryDir(r.cache, p))
+}
+
 // AlreadyInstalled is true when the call downloaded no layer, because the build
 // was installed or pre-seeded, and false when it downloaded one, whichever
 // entry its install ends on.
@@ -682,8 +717,13 @@ func TestAnInstallThatEndsOnAnotherEntryChecksItForARevocation(t *testing.T) {
 			if res.Dir != r.entryDir(r.cache, p) || res.SignedBy != r.trustedID {
 				t.Errorf("%s with the override: %+v, want the other install", name, res)
 			}
-			if len(res.Warnings) != 1 || !strings.HasPrefix(res.Warnings[0], "chtypes: allowing a revoked build: ") {
-				t.Errorf("%s with the override: warnings %q, want the one override warning", name, res.Warnings)
+			want := []string{"chtypes: allowing a revoked build: "}
+			if kind == "an unsigned build" {
+				// Its own listing names no signature: that much was said of it first.
+				want = []string{"chtypes: revocation status not checked for manifest ", want[0]}
+			}
+			if !slices.EqualFunc(res.Warnings, want, strings.HasPrefix) {
+				t.Errorf("%s with the override: warnings %q, want %q", name, res.Warnings, want)
 			}
 		}
 	}

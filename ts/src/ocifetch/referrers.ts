@@ -18,12 +18,14 @@
  * `oci.ts`'s `retryOn404`).
  */
 
-import { asString, field, items, type Json, parseJsonValue } from '../json.js';
+import { asString, field, items, type Json } from '../json.js';
 import { MANIFEST_MAX_BYTES, MAX_REFERRERS, MEDIA_TYPE_BUNDLE, REVOCATION_ARTIFACT_TYPE } from './constants.gen.js';
-import { ArtifactCorruptError, SourceForbiddenError, SourceUnauthorizedError, SourceUnreachableError } from './errors.js';
-import { acrossBases, type RequestOptions, readFileUrl, requestBuffered } from './http.js';
-import { isGone } from './retired.js';
-import { endpointUrl, MANIFEST_ACCEPT_HEADER } from './types.js';
+import { FetchV1Error, SourceForbiddenError, SourceUnauthorizedError, SourceUnreachableError } from './errors.js';
+import { type BufferedResult, endedBySignal, endsCall, failureOf, isTemporary, overBases, type RequestOptions, requestObject } from './http.js';
+import { isDigest } from './printed.js';
+import { printableUrl } from './redirect.js';
+import { readJson } from './strictjson.js';
+import { endpointUrl, hexOfDigest, MANIFEST_ACCEPT_HEADER } from './types.js';
 
 export interface ReferrerDescriptor {
   readonly digest: string;
@@ -34,30 +36,7 @@ export interface ReferrerDescriptor {
 
 /** The fallback tag schema name for a digest, e.g. `sha256:ab12..` -> `sha256-ab12..`. */
 export function fallbackTagFor(digest: string): string {
-  const [algo, hex] = digest.split(':', 2);
-  if (algo !== 'sha256' || hex === undefined) {
-    throw new ArtifactCorruptError(`chtypes: cannot derive a fallback tag from digest ${JSON.stringify(digest)}`);
-  }
-  return `sha256-${hex}`;
-}
-
-async function getJson(
-  url: string,
-  maxBytes: number,
-  options: RequestOptions,
-  extraHeaders?: Readonly<Record<string, string>>,
-): Promise<{ status: number; json: Json | null }> {
-  const res = url.startsWith('file:')
-    ? await readFileUrl(url, maxBytes)
-    : await requestBuffered(url, {
-        ...options,
-        maxBytes,
-        headers: { ...options.headers, ...extraHeaders },
-      });
-  if (res.status !== 200) return { status: res.status, json: null };
-  const json = parseJsonValue(res.body);
-  if (json === null) throw new ArtifactCorruptError(`chtypes: ${url} did not return valid JSON`);
-  return { status: res.status, json };
+  return `sha256-${hexOfDigest(digest)}`;
 }
 
 function descriptorsFromIndex(json: Json, cap = true): ReferrerDescriptor[] {
@@ -89,57 +68,11 @@ function numberField(json: Json, key: string): number {
   return Number.isFinite(n) ? n : 0;
 }
 
-/**
- * Every referrer of `artifactType` for `digest` within `repositoryRoot`,
- * from the referrers API alone. `[]` whenever the API's own answer has no
- * bundle of this `artifactType` — an empty list, a list of only other
- * artifactTypes, a 404 (treated as "unsupported here", not retried — see
- * this module's header), or any other error — and in every one of those
- * cases `discoverSignatureCandidates` then also tries the fallback tag.
- */
-export async function discoverReferrers(
-  repositoryRoot: string,
-  digest: string,
-  artifactType: string,
-  options: RequestOptions,
-): Promise<ReferrerDescriptor[]> {
-  const url = `${endpointUrl(repositoryRoot, `/referrers/${digest}`)}?artifactType=${encodeURIComponent(artifactType)}`;
-  const fromApi: ReferrerDescriptor[] = [];
-  try {
-    const { status, json } = await getJson(url, MANIFEST_MAX_BYTES, options);
-    if (status === 200 && json !== null) {
-      for (const d of descriptorsFromIndex(json)) {
-        if (d.artifactType === artifactType) fromApi.push(d);
-      }
-    }
-  } catch (err) {
-    // A retired repository (a 410, guide §2) is permanent: never read as "no
-    // candidates here", and never a reason to try the fallback tag.
-    if (isGone(err)) throw err;
-    // The referrers API is not guaranteed on every host (mirrors) — read as
-    // "no candidates here", exactly as an empty or goldens-only answer would.
-  }
-  return fromApi;
-}
-
-/**
- * The fallback tag's own referrer list for `digest` (the tag-schema index,
- * `GET manifests/<tag>` — always with the manifest `Accept` header), filtered
- * the same way as the referrers API. Only ever called by
- * `discoverSignatureCandidates` when the referrers API found nothing of the
- * trusted artifactType.
- */
-export async function discoverFallbackTag(
-  repositoryRoot: string,
-  digest: string,
-  artifactType: string,
-  options: RequestOptions,
-): Promise<ReferrerDescriptor[]> {
-  const tag = fallbackTagFor(digest);
-  const url = endpointUrl(repositoryRoot, `/manifests/${tag}`);
-  const { status, json } = await getJson(url, MANIFEST_MAX_BYTES, options, { accept: MANIFEST_ACCEPT_HEADER });
-  if (status !== 200 || json === null) return [];
-  return descriptorsFromIndex(json).filter((d) => d.artifactType === artifactType);
+/** One source's listing for a goldens lookup: `[]` for every answer that names no referrer of `artifactType`, one that is no listing included. */
+async function listed(base: string, url: string, artifactType: string, options: RequestOptions): Promise<ReferrerDescriptor[]> {
+  const res = await requestObject(base, url, { ...options, maxBytes: MANIFEST_MAX_BYTES });
+  const json = res.status === 200 ? readJson(res.body).value : undefined;
+  return json === undefined || !isListing(json) ? [] : descriptorsFromIndex(json).filter((d) => d.artifactType === artifactType);
 }
 
 /**
@@ -156,9 +89,32 @@ export async function discoverSignatureCandidates(
   artifactType: string,
   options: RequestOptions,
 ): Promise<ReferrerDescriptor[]> {
-  const fromApi = await discoverReferrers(repositoryRoot, digest, artifactType, options);
-  if (fromApi.length > 0) return fromApi;
-  return discoverFallbackTag(repositoryRoot, digest, artifactType, options);
+  const api = `${endpointUrl(repositoryRoot, `/referrers/${digest}`)}?artifactType=${encodeURIComponent(artifactType)}`;
+  const { value: found } = await overBases([api], options, async (url) => {
+    try {
+      return { value: await listed(repositoryRoot, url, artifactType, options) };
+    } catch (err) {
+      // What ends the call is never read as "no candidates here", and never a
+      // reason to try the fallback tag.
+      if (!(err instanceof FetchV1Error) || endsCall(err, options.signal)) throw err;
+      // The referrers API is not guaranteed on every host (mirrors) — read as
+      // "no candidates here", exactly as an empty or goldens-only answer would.
+      return { failure: err };
+    }
+  });
+  if (found !== undefined && found.length > 0) return found;
+  const tag = endpointUrl(repositoryRoot, `/manifests/${fallbackTagFor(digest)}`);
+  const fallback = await overBases([tag], options, async (url) => {
+    try {
+      return { value: await listed(repositoryRoot, url, artifactType, { ...options, accept: MANIFEST_ACCEPT_HEADER }) };
+    } catch (err) {
+      if (err instanceof SourceUnauthorizedError || err instanceof SourceForbiddenError) return { value: [] };
+      if (!(err instanceof SourceUnreachableError) || endsCall(err, options.signal)) throw err;
+      return { failure: err };
+    }
+  });
+  if (fallback.value !== undefined) return fallback.value;
+  throw failureOf(fallback.failures)!;
 }
 
 // ------------------------------------------------------------------ the listing
@@ -167,12 +123,17 @@ export async function discoverSignatureCandidates(
  * One platform manifest's referrers listing (guide, "Build-level revocation",
  * "The listing"): the first answer that names a signature referrer (the
  * referrers API on every base in order, then the fallback tag on every base),
- * its signature and revocation referrers, and, when no answer named a signature,
- * the last failure that kept a base from answering (`undefined` when every base
- * answered 404 or a listing without one).
+ * and its signature and revocation referrers. A listing names a signature when an
+ * entry of it can be read as one: the signature's artifactType and a sha256 digest.
+ *
+ * `skipped` is every base asked before that answer, or at all when there is none,
+ * that gave no listing, in the order they were asked: nobody knows what such a
+ * base lists. `decided` is the base that gave the answer, which is among the
+ * skipped when only its fallback tag answered. `failure` is the first failure of
+ * them that is not temporary (a 401, a 403), else the first.
  *
  * `unread` is the first of the two lookups made (the referrers API, then the
- * fallback tag) that no base answered, as its failure (`acrossBases`). A 404 and
+ * fallback tag) that no base answered, as its failure (`failureOf`). A 404 and
  * a readable listing, one that names no signature included, are answers; a 200
  * that is not a listing is not.
  */
@@ -180,8 +141,14 @@ export interface ReferrerListing {
   readonly found: boolean;
   readonly signatures: readonly ReferrerDescriptor[];
   readonly revocations: readonly ReferrerDescriptor[];
+  readonly skipped: readonly string[];
+  readonly decided: string | undefined;
   readonly failure: Error | undefined;
   readonly unread: Error | undefined;
+  /** The failure of the request that the call's own signal ended (`endedBySignal`). */
+  readonly ended: Error | undefined;
+  /** What a message about signatures ends with when a base answered 401 or 403 to a request for the listing: the first such URL and status. `''` when none did. */
+  readonly refused: string;
 }
 
 /** Whether a 200's JSON is a listing at all: an object whose `manifests`, when it has one, is an array or null. */
@@ -195,87 +162,82 @@ function capReferrers(d: readonly ReferrerDescriptor[]): readonly ReferrerDescri
   return d.length > MAX_REFERRERS ? d.slice(0, MAX_REFERRERS) : d;
 }
 
+/** The failure that says why bases were skipped: the first that another try would not change, else the first. */
+function whySkipped(failed: readonly Error[]): Error | undefined {
+  return failed.find((err) => !isTemporary(err)) ?? failed[0];
+}
+
 /**
  * `subject`'s listing exactly as the signature lookup reads it (guide §4): the
  * referrers API, unfiltered (the artifactType filter is this function's own), on
  * `bases` in order, and, when no answer of it names a signature referrer, the
  * `sha256-<hex>` fallback tag on `bases` in order. The first listing that names
- * a signature referrer is the one read, whatever its signatures turn out to be.
+ * a signature referrer is the one read, whatever its signatures turn out to be,
+ * and what the bases before it failed with is kept beside it (`skipped`).
  * Every other answer, a listing that names none included, goes on to the next
  * base: a mirror that holds the build but not its signature never hides one.
  * `options.single` makes one attempt per request with no backoff: the
- * installed-build check's budget. Its only error is a 410's.
+ * installed-build check's budget. Its only errors are a 410's and a file's outside its base's folder.
  */
 export async function readListing(bases: readonly string[], subject: string, options: RequestOptions): Promise<ReferrerListing> {
-  let failure: Error | undefined;
+  const skipped: string[] = [];
+  const failed: Error[] = [];
   let unread: Error | undefined;
+  let ended: Error | undefined;
+  let refused = '';
   const steps: readonly { readonly suffix: string; readonly accept: string | undefined }[] = [
     // The referrers API is not a manifests/<ref> GET, so it sends no Accept.
     { suffix: `/referrers/${subject}`, accept: undefined },
     { suffix: `/manifests/${fallbackTagFor(subject)}`, accept: MANIFEST_ACCEPT_HEADER },
   ];
   for (const step of steps) {
+    const request = { ...options, maxBytes: MANIFEST_MAX_BYTES, ...(step.accept !== undefined ? { accept: step.accept } : {}) };
     let answered = false;
-    let unanswered: Error | undefined;
-    const failed = (err: Error): void => {
-      failure = err;
-      unanswered = acrossBases(unanswered, err);
-    };
-    for (const base of bases) {
-      let url: string;
+    const { value, at, failures } = await overBases(bases, options, async (base) => {
+      const url = endpointUrl(base, step.suffix);
+      let res: BufferedResult;
       try {
-        url = endpointUrl(base, step.suffix);
-      } catch {
-        continue;
-      }
-      let res: Awaited<ReturnType<typeof requestBuffered>>;
-      try {
-        res = url.startsWith('file:')
-          ? await readFileUrl(url, MANIFEST_MAX_BYTES)
-          : await requestBuffered(url, {
-              ...options,
-              maxBytes: MANIFEST_MAX_BYTES,
-              headers: { ...options.headers, ...(step.accept !== undefined ? { accept: step.accept } : {}) },
-            });
+        res = await requestObject(base, url, request);
       } catch (err) {
-        if (isGone(err)) throw err;
-        failed(err instanceof Error ? err : new SourceUnreachableError(`chtypes: ${url}: ${String(err)}`));
-        continue;
+        const status = err instanceof SourceUnauthorizedError ? 401 : err instanceof SourceForbiddenError ? 403 : undefined;
+        if (!(err instanceof FetchV1Error) || endsCall(err, undefined)) throw err;
+        if (endedBySignal(err, options.signal)) ended ??= err;
+        if (status !== undefined && refused === '') refused = `; the signature listing at ${printableUrl(url)} answered ${status}`;
+        return { failure: err };
       }
-      if (res.status === 404) {
-        answered = true;
-        continue;
+      if (res.status !== 404) {
+        if (res.status !== 200) return { failure: new SourceUnreachableError(`chtypes: ${res.url} returned unexpected status ${res.status}`) };
+        const read = readJson(res.body);
+        if (read.value === undefined || !isListing(read.value)) {
+          return { failure: new SourceUnreachableError(`chtypes: ${res.url} is not a referrers listing${read.failure === undefined ? '' : `: ${read.failure}`}`) };
+        }
+        const all = descriptorsFromIndex(read.value, false);
+        const signatures = all.filter((d) => d.artifactType === MEDIA_TYPE_BUNDLE && isDigest(d.digest));
+        if (signatures.length > 0) return { value: { signatures, revocations: all.filter((d) => d.artifactType === REVOCATION_ARTIFACT_TYPE) } };
       }
-      if (res.status === 401) {
-        failed(new SourceUnauthorizedError(`chtypes: ${url} returned 401`));
-        continue;
-      }
-      if (res.status === 403) {
-        failed(new SourceForbiddenError(`chtypes: ${url} returned 403`));
-        continue;
-      }
-      if (res.status !== 200) {
-        failed(new SourceUnreachableError(`chtypes: ${url} returned unexpected status ${res.status}`));
-        continue;
-      }
-      const json = parseJsonValue(res.body);
-      if (json === null || !isListing(json)) {
-        failed(new SourceUnreachableError(`chtypes: ${url} is not a referrers listing`));
-        continue;
-      }
-      answered = true;
-      const all = descriptorsFromIndex(json, false);
-      const signatures = all.filter((d) => d.artifactType === MEDIA_TYPE_BUNDLE);
-      if (signatures.length === 0) continue; // an answer that names no signature: the next base may
-      return {
-        found: true,
-        signatures: capReferrers(signatures),
-        revocations: capReferrers(all.filter((d) => d.artifactType === REVOCATION_ARTIFACT_TYPE)),
-        failure: undefined,
-        unread,
-      };
+      answered = true; // with a 404 or an answer that names no signature: the next base may
+      return {};
+    });
+    for (const [i, err] of failures.slice(0, at).entries()) {
+      if (err === undefined) continue;
+      failed.push(err);
+      if (!skipped.includes(bases[i]!)) skipped.push(bases[i]!);
     }
-    if (!answered) unread ??= unanswered;
+    if (value !== undefined) {
+      return { found: true, signatures: capReferrers(value.signatures), revocations: capReferrers(value.revocations), skipped, decided: bases[at!], failure: whySkipped(failed), unread, ended, refused };
+    }
+    if (!answered) unread ??= failureOf(failures, true);
   }
-  return { found: false, signatures: [], revocations: [], failure, unread };
+  return { found: false, signatures: [], revocations: [], skipped, decided: undefined, failure: whySkipped(failed), unread, ended, refused };
+}
+
+/**
+ * `readListing` for a call that needs the answer to say whether a build is
+ * signed: a cancel or a deadline of the call that ends one of the requests is
+ * the call's error, because a listing nobody read says nothing about signatures.
+ */
+export async function readTrustListing(bases: readonly string[], subject: string, options: RequestOptions): Promise<ReferrerListing> {
+  const listing = await readListing(bases, subject, options);
+  if (listing.ended !== undefined) throw listing.ended;
+  return listing;
 }

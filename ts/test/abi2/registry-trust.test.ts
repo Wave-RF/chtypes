@@ -15,7 +15,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import type { Predicate } from '../../src/abi2/loader.js';
 import { type Library, Registry } from '../../src/index.js';
 import { hostPlatformKey } from '../../src/ocifetch/index.js';
-import { WARN_UNSIGNED_REFERRER } from '../../src/ocifetch/ensure.js';
+import { TEXT_WARNING_UNSIGNED } from '../../src/ocifetch/constants.gen.js';
 import type { PlatformKey } from '../../src/ocifetch/types.js';
 import { resetSetupForTests } from '../../src/setup.js';
 import { resetRevocationMemoForTests, useProdV2ForTests } from '../support/active.js';
@@ -24,7 +24,7 @@ import { ADVISORY, entryAt, entryDir, FakeRegistry, install, newBuild, newSigner
 const STUBS_DIR = process.env.CHTYPES_ABI2_STUBS;
 const stubsAvailable = typeof STUBS_DIR === 'string' && STUBS_DIR.length > 0;
 
-const A = WARN_UNSIGNED_REFERRER;
+const A = TEXT_WARNING_UNSIGNED;
 const trusted = newSigner();
 const unknown = newSigner();
 const NOT_A_LIBRARY = Buffer.from('these bytes are not a loadable library\n');
@@ -156,9 +156,11 @@ describe.skipIf(!stubsAvailable)('an open over installed entries its trust list 
     registry.publish('26.8', BUILD);
     const opened = await open({ autofetch: true, allowUnsigned: true });
     const library = await opened.for('26.8');
-    expect(printed).toEqual([`${A}\n`]);
+    // The second line is the revocation check's: no listing names a signature for the build.
+    const lines = [`${A}\n`, expect.stringMatching(/^chtypes: revocation status not checked for manifest sha256:[0-9a-f]{64} .*the listing names no signature\n$/)];
+    expect(printed).toEqual(lines);
     expect(await opened.for('26.8')).toBe(library);
-    expect(printed).toEqual([`${A}\n`]);
+    expect(printed).toEqual(lines);
   });
 
   it('prints what the lookup says of a directory it cannot read, once', async () => {

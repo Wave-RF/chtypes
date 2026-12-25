@@ -355,6 +355,507 @@
       "variant": "filter-observable"
     },
     {
+      "id": "filter.a_closed_filter_is_never_passed_as_null_to_insert",
+      "not_expressible": {
+        "rust": "a freed handle is unreachable: a Filter is an owned value that frees only on Drop"
+      },
+      "rule": "r7",
+      "steps": [
+        {
+          "expect": {
+            "ok": true
+          },
+          "op": "open"
+        },
+        {
+          "as": "schema",
+          "expect": {
+            "ok": true
+          },
+          "op": "compile",
+          "statement": "CREATE TABLE t (k UInt8) ENGINE = Memory"
+        },
+        {
+          "as": "open_filter",
+          "expect": {
+            "ok": true
+          },
+          "expression": "k > 1",
+          "op": "filter_new",
+          "schema": "schema"
+        },
+        {
+          "body": "1\n",
+          "expect": {
+            "ok": true
+          },
+          "filter": "open_filter",
+          "format": "CSV",
+          "op": "insert",
+          "rows_passed": 1,
+          "schema": "schema"
+        },
+        {
+          "body": "1\n",
+          "expect": {
+            "ok": true
+          },
+          "format": "CSV",
+          "op": "insert",
+          "rows_passed": null,
+          "schema": "schema"
+        },
+        {
+          "filter": "open_filter",
+          "op": "filter_close"
+        },
+        {
+          "body": "1\n",
+          "expect": {
+            "class": "usage"
+          },
+          "filter": "open_filter",
+          "format": "CSV",
+          "op": "insert",
+          "schema": "schema"
+        },
+        {
+          "body": "1\n",
+          "expect": {
+            "ok": true
+          },
+          "format": "CSV",
+          "op": "insert",
+          "rows_passed": null,
+          "schema": "schema"
+        },
+        {
+          "op": "schema_close",
+          "schema": "schema"
+        },
+        {
+          "live": {
+            "chs_filter": 0,
+            "chs_schema": 0
+          },
+          "op": "live"
+        }
+      ],
+      "variant": "filter-observable"
+    },
+    {
+      "id": "handle.one_of_another_library_is_refused",
+      "steps": [
+        {
+          "expect": {
+            "ok": true
+          },
+          "op": "open",
+          "variant": "ok"
+        },
+        {
+          "as": "first",
+          "expect": {
+            "ok": true
+          },
+          "op": "compile",
+          "statement": "CREATE TABLE t (k UInt8) ENGINE = Memory"
+        },
+        {
+          "as": "first_filter",
+          "expect": {
+            "ok": true
+          },
+          "expression": "k > 1",
+          "op": "filter_new",
+          "schema": "first"
+        },
+        {
+          "as": "first_server",
+          "expect": {
+            "ok": true
+          },
+          "op": "server_new"
+        },
+        {
+          "expect": {
+            "ok": true
+          },
+          "op": "open"
+        },
+        {
+          "as": "second",
+          "expect": {
+            "ok": true
+          },
+          "op": "compile",
+          "statement": "CREATE TABLE t (k UInt8) ENGINE = Memory"
+        },
+        {
+          "body": "1\n",
+          "expect": {
+            "class": "usage",
+            "message": "filter: a cross-image handle",
+            "status": "CHS_INVALID_ARGUMENT"
+          },
+          "filter": "first_filter",
+          "format": "CSV",
+          "op": "rows",
+          "schema": "second"
+        },
+        {
+          "body": "1\n",
+          "expect": {
+            "class": "usage",
+            "message": "filter: a cross-image handle",
+            "status": "CHS_INVALID_ARGUMENT"
+          },
+          "filter": "first_filter",
+          "format": "CSV",
+          "op": "insert",
+          "schema": "second"
+        },
+        {
+          "expect": {
+            "class": "usage",
+            "message": "server: a cross-image handle",
+            "status": "CHS_INVALID_ARGUMENT"
+          },
+          "op": "compile",
+          "server": "first_server",
+          "statement": "CREATE TABLE t (k UInt8) ENGINE = Memory"
+        },
+        {
+          "as": "second_filter",
+          "expect": {
+            "ok": true
+          },
+          "expression": "k > 1",
+          "op": "filter_new",
+          "schema": "second"
+        },
+        {
+          "body": "1\n",
+          "expect": {
+            "ok": true
+          },
+          "filter": "second_filter",
+          "format": "CSV",
+          "op": "rows",
+          "rows_passed": 1,
+          "schema": "second"
+        },
+        {
+          "body": "1\n",
+          "expect": {
+            "ok": true
+          },
+          "filter": "second_filter",
+          "format": "CSV",
+          "op": "insert",
+          "rows_passed": 1,
+          "schema": "second"
+        }
+      ],
+      "variant": "filter-observable"
+    },
+    {
+      "id": "filter.an_answer_without_its_verdicts_is_an_error",
+      "steps": [
+        {
+          "expect": {
+            "ok": true
+          },
+          "op": "open"
+        },
+        {
+          "as": "schema",
+          "expect": {
+            "ok": true
+          },
+          "op": "compile",
+          "statement": "CREATE TABLE t (k UInt8) ENGINE = Memory"
+        },
+        {
+          "as": "filter",
+          "expect": {
+            "ok": true
+          },
+          "expression": "k > 1",
+          "op": "filter_new",
+          "schema": "schema"
+        },
+        {
+          "body": "!V:answered",
+          "expect": {
+            "ok": true
+          },
+          "filter": "filter",
+          "format": "CSV",
+          "op": "rows",
+          "rows_passed": 1,
+          "schema": "schema"
+        },
+        {
+          "body": "!V:rejected",
+          "expect": {
+            "ok": true
+          },
+          "filter": "filter",
+          "format": "CSV",
+          "op": "rows",
+          "rows_passed": 0,
+          "schema": "schema"
+        },
+        {
+          "body": "!V:unsupported",
+          "expect": {
+            "ok": true
+          },
+          "filter": "filter",
+          "format": "CSV",
+          "op": "rows",
+          "rows_passed": 0,
+          "schema": "schema"
+        },
+        {
+          "body": "!V:empty",
+          "expect": {
+            "ok": true
+          },
+          "filter": "filter",
+          "format": "CSV",
+          "op": "rows",
+          "rows_passed": 0,
+          "schema": "schema"
+        },
+        {
+          "body": "!V:skipped_row",
+          "expect": {
+            "ok": true
+          },
+          "filter": "filter",
+          "format": "CSV",
+          "op": "rows",
+          "rows_passed": 1,
+          "schema": "schema"
+        },
+        {
+          "body": "!V:no_verdicts",
+          "expect": {
+            "class": "internal"
+          },
+          "filter": "filter",
+          "format": "CSV",
+          "op": "rows",
+          "schema": "schema"
+        },
+        {
+          "body": "!V:no_verdicts",
+          "expect": {
+            "ok": true
+          },
+          "format": "CSV",
+          "op": "rows",
+          "rows_passed": 0,
+          "schema": "schema"
+        },
+        {
+          "body": "!V:one_verdict_missing",
+          "expect": {
+            "class": "internal"
+          },
+          "filter": "filter",
+          "format": "CSV",
+          "op": "rows",
+          "schema": "schema"
+        },
+        {
+          "body": "!V:skipped_row_without_verdict",
+          "expect": {
+            "class": "internal"
+          },
+          "filter": "filter",
+          "format": "CSV",
+          "op": "rows",
+          "schema": "schema"
+        },
+        {
+          "body": "!V:no_rows_and_no_counts",
+          "expect": {
+            "class": "internal"
+          },
+          "filter": "filter",
+          "format": "CSV",
+          "op": "rows",
+          "schema": "schema"
+        },
+        {
+          "body": "!V:no_rows_and_no_counts",
+          "expect": {
+            "ok": true
+          },
+          "format": "CSV",
+          "op": "rows",
+          "rows_passed": 0,
+          "schema": "schema"
+        },
+        {
+          "body": "!V:answered",
+          "expect": {
+            "ok": true
+          },
+          "filter": "filter",
+          "format": "CSV",
+          "op": "insert",
+          "rows_passed": 1,
+          "schema": "schema"
+        },
+        {
+          "body": "!V:rejected",
+          "expect": {
+            "ok": true
+          },
+          "filter": "filter",
+          "format": "CSV",
+          "op": "insert",
+          "rows_passed": 0,
+          "schema": "schema"
+        },
+        {
+          "body": "!V:unsupported",
+          "expect": {
+            "ok": true
+          },
+          "filter": "filter",
+          "format": "CSV",
+          "op": "insert",
+          "rows_passed": 0,
+          "schema": "schema"
+        },
+        {
+          "body": "!V:empty",
+          "expect": {
+            "ok": true
+          },
+          "filter": "filter",
+          "format": "CSV",
+          "op": "insert",
+          "rows_passed": 0,
+          "schema": "schema"
+        },
+        {
+          "body": "!V:no_counts",
+          "expect": {
+            "class": "internal"
+          },
+          "filter": "filter",
+          "format": "CSV",
+          "op": "insert",
+          "schema": "schema"
+        },
+        {
+          "body": "!V:no_counts",
+          "expect": {
+            "ok": true
+          },
+          "format": "CSV",
+          "op": "insert",
+          "rows_passed": null,
+          "schema": "schema"
+        },
+        {
+          "body": "!V:no_rows_cut",
+          "expect": {
+            "class": "internal"
+          },
+          "filter": "filter",
+          "format": "CSV",
+          "op": "insert",
+          "schema": "schema"
+        },
+        {
+          "body": "!V:no_rows_undecided",
+          "expect": {
+            "class": "internal"
+          },
+          "filter": "filter",
+          "format": "CSV",
+          "op": "insert",
+          "schema": "schema"
+        },
+        {
+          "body": "!V:answered",
+          "expect": {
+            "ok": true
+          },
+          "filter": "filter",
+          "format": "CSV",
+          "op": "filter_rows",
+          "verdicts": "tf"
+        },
+        {
+          "body": "!V:rejected",
+          "expect": {
+            "ok": true
+          },
+          "filter": "filter",
+          "format": "CSV",
+          "op": "filter_rows",
+          "verdicts": "d"
+        },
+        {
+          "body": "!V:unsupported",
+          "expect": {
+            "ok": true
+          },
+          "filter": "filter",
+          "format": "CSV",
+          "op": "filter_rows",
+          "verdicts": "d"
+        },
+        {
+          "body": "!V:empty",
+          "expect": {
+            "ok": true
+          },
+          "filter": "filter",
+          "format": "CSV",
+          "op": "filter_rows",
+          "verdicts": ""
+        },
+        {
+          "body": "!V:no_verdicts",
+          "expect": {
+            "class": "internal"
+          },
+          "filter": "filter",
+          "format": "CSV",
+          "op": "filter_rows"
+        },
+        {
+          "body": "!V:one_verdict_missing",
+          "expect": {
+            "class": "internal"
+          },
+          "filter": "filter",
+          "format": "CSV",
+          "op": "filter_rows"
+        },
+        {
+          "body": "1\n",
+          "expect": {
+            "class": "internal"
+          },
+          "filter": "filter",
+          "format": "CSV",
+          "op": "filter_eval",
+          "schema": "schema"
+        }
+      ],
+      "variant": "filter-answers"
+    },
+    {
       "id": "schema.filter_declined_settings_empty",
       "steps": [
         {

@@ -1,0 +1,42 @@
+{
+  "schema": 3,
+  "abi": 2,
+  "platforms": [
+    "linux-arm64",
+    "linux-riscv64",
+    "linux-arm64-musl",
+    "linux-x86_64-v3-musl"
+  ],
+  "requests": {
+    "26.30.1.1": {
+      "linux-arm64": {
+        "version": "26.30.1.1",
+        "build": "20263001.000001",
+        "manifest": "sha256:59661c8c4cf0856b71c47ecb78a93b448cc9bc93bb0ff0ee706b3e659220d68d",
+        "layer": "sha256:ddfe646bc82ce354b0b44b836c0100cf135998880f9bbf6597fe4fba38f2a2e4",
+        "bundle": "sha256:614aefc25752a01efcc06fa92d10c69f95290ada164d3c30232cc64ec2c780e1"
+      },
+      "linux-arm64-musl": {
+        "version": "26.30.1.1",
+        "build": "20263001.000001",
+        "manifest": "sha256:a09a347bcad9177c50e2560ffff6bf67605f7ee4464e222ae7ffa57cba7b52aa",
+        "layer": "sha256:ddfe646bc82ce354b0b44b836c0100cf135998880f9bbf6597fe4fba38f2a2e4",
+        "bundle": "sha256:614aefc25752a01efcc06fa92d10c69f95290ada164d3c30232cc64ec2c780e1"
+      },
+      "linux-riscv64": {
+        "version": "26.30.1.1",
+        "build": "20263001.000001",
+        "manifest": "sha256:7694e4b3941edfd5b57b162bbc26bba10c0e3031a45adef0a9442755eb6de2c0",
+        "layer": "sha256:ddfe646bc82ce354b0b44b836c0100cf135998880f9bbf6597fe4fba38f2a2e4",
+        "bundle": "sha256:614aefc25752a01efcc06fa92d10c69f95290ada164d3c30232cc64ec2c780e1"
+      },
+      "linux-x86_64-v3-musl": {
+        "version": "26.30.1.1",
+        "build": "20263001.000001",
+        "manifest": "sha256:0114bc116ccbb6077e537322acd3be07f5064c99b4b562ab1453cb431ab3bd2f",
+        "layer": "sha256:ddfe646bc82ce354b0b44b836c0100cf135998880f9bbf6597fe4fba38f2a2e4",
+        "bundle": "sha256:614aefc25752a01efcc06fa92d10c69f95290ada164d3c30232cc64ec2c780e1"
+      }
+    }
+  }
+}

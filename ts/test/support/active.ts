@@ -28,12 +28,13 @@ export const SEAMS = true;
 // channel.ts while the modules load, only when a function is called.
 let current: Channel | undefined;
 let deadlineSeconds: number | undefined;
+let retrySeconds: number | undefined;
 let memoKey: object | undefined;
 let sink: ((text: string) => void) | undefined;
 let fetchV1: Channel | undefined;
 /** The channel `activeChannel` last composed, and what it was composed from. */
 let composed:
-  | { readonly base: Channel; readonly deadlineSeconds: number | undefined; readonly memoKey: object | undefined; readonly sink: ((text: string) => void) | undefined; readonly channel: Channel }
+  | { readonly base: Channel; readonly deadlineSeconds: number | undefined; readonly retrySeconds: number | undefined; readonly memoKey: object | undefined; readonly sink: ((text: string) => void) | undefined; readonly channel: Channel }
   | undefined;
 
 /**
@@ -43,16 +44,17 @@ let composed:
  */
 export function activeChannel(): Channel {
   const base = current ?? DEV_CHANNEL;
-  if (deadlineSeconds === undefined && memoKey === undefined && sink === undefined) return base;
+  if (deadlineSeconds === undefined && retrySeconds === undefined && memoKey === undefined && sink === undefined) return base;
   const c = composed;
-  if (c !== undefined && c.base === base && c.deadlineSeconds === deadlineSeconds && c.memoKey === memoKey && c.sink === sink) return c.channel;
+  if (c !== undefined && c.base === base && c.deadlineSeconds === deadlineSeconds && c.retrySeconds === retrySeconds && c.memoKey === memoKey && c.sink === sink) return c.channel;
   const channel: Channel = {
     ...base,
     revocationCheckSeconds: deadlineSeconds ?? base.revocationCheckSeconds,
+    ...(retrySeconds === undefined ? {} : { revocationRetrySeconds: retrySeconds }),
     revocationMemoKey: memoKey ?? base.revocationMemoKey,
     warn: sink ?? base.warn,
   };
-  composed = { base, deadlineSeconds, memoKey, sink, channel };
+  composed = { base, deadlineSeconds, retrySeconds, memoKey, sink, channel };
   return channel;
 }
 
@@ -180,4 +182,10 @@ export function resetRevocationMemoForTests(): void {
 export function setRevocationCheckDeadlineForTests(seconds: number | undefined): void {
   inEffect('setRevocationCheckDeadlineForTests');
   deadlineSeconds = seconds;
+}
+
+/** Sets how long a check that ran into its deadline is remembered (`revocationRetrySeconds`), or with `undefined` restores the channel's own. */
+export function setRevocationCheckRetryForTests(seconds: number | undefined): void {
+  inEffect('setRevocationCheckRetryForTests');
+  retrySeconds = seconds;
 }

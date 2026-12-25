@@ -35,9 +35,11 @@ import * as zlib from 'node:zlib';
 import { extractTarStream, type ExtractedEntry } from '../tar.js';
 import { MAX_UNPACKED_BYTES, ZSTD_WINDOW_LOG_MAX } from './constants.gen.js';
 import { ArtifactCorruptError } from './errors.js';
-import type { RequestOptions } from './http.js';
-import { type ByteSink, type Descriptor, fetchBlobToSink, verifyDigestAndSize } from './oci.js';
-import { printServerValue } from './unsignedconfig.js';
+import { cacheError, REASON_UNWRITABLE } from './faults.js';
+import type { BodySink, RequestOptions } from './http.js';
+import { isFilesystemError } from './layout.js';
+import { type Descriptor, fetchBlobToSink, verifyDigestAndSize } from './oci.js';
+import { printOf, WHAT_SIGNED } from './printed.js';
 
 /**
  * Streams into a file on disk while hashing, synchronously: `requestToSink`
@@ -49,7 +51,7 @@ import { printServerValue } from './unsignedconfig.js';
  * decompressor needs the whole compressed buffer anyway (see this module's
  * header), so a second disk read would buy nothing.
  */
-class HashingFileSink implements ByteSink {
+class HashingFileSink implements BodySink {
   private fd: number;
   private hash = createHash('sha256');
   private bytesWritten = 0;
@@ -91,6 +93,9 @@ class HashingFileSink implements ByteSink {
   }
 }
 
+/** What an archive that cannot be read is, without its decoder's own words. */
+const NOT_A_LAYER = 'the layer is not a readable zstd-compressed tar stream';
+
 /**
  * Decodes every zstd frame in `compressed`, one `createZstdDecompress`
  * instance per frame (see this module's header for why), each capped at
@@ -116,8 +121,8 @@ async function* decompressAllZstdFrames(compressed: Buffer, windowLogMax: number
         decoder.on('error', reject);
         decoder.end(remaining);
       });
-    } catch (err) {
-      throw new ArtifactCorruptError(`chtypes: zstd decode failed: ${errorText(err)}`, { cause: err });
+    } catch {
+      throw new ArtifactCorruptError(`chtypes: ${NOT_A_LAYER}`);
     }
     if (consumed <= 0) {
       throw new ArtifactCorruptError('chtypes: zstd stream made no forward progress (a malformed or empty frame)');
@@ -126,6 +131,9 @@ async function* decompressAllZstdFrames(compressed: Buffer, windowLogMax: number
     offset += consumed;
   }
 }
+
+/** What writing into a fresh directory fails with when the archive has a file where it needs a directory, or the reverse. */
+const SHAPE_CODES: ReadonlySet<string> = new Set(['EEXIST', 'ENOTDIR', 'EISDIR', 'ENOTEMPTY']);
 
 /**
  * Verifies already-in-memory layer bytes against their own descriptor, then
@@ -148,7 +156,10 @@ export async function verifyAndUnpackLayerBytes(layerBytes: Buffer, layer: Descr
     });
   } catch (err) {
     if (err instanceof ArtifactCorruptError) throw err;
-    throw new ArtifactCorruptError(`chtypes: layer ${layer.digest} failed to decode or unpack: ${errorText(err)}`, { cause: err });
+    // Node's own error names the entry's path, so nothing but its code is kept, and
+    // a disk's failure names the directory unpacked into.
+    if (isFilesystemError(err) && !SHAPE_CODES.has(err.code ?? '')) throw await cacheError(destDir, REASON_UNWRITABLE, err.code ?? '');
+    throw new ArtifactCorruptError(`chtypes: layer ${layer.digest} could not be unpacked`);
   }
 }
 
@@ -193,7 +204,7 @@ export async function verifyInstalledLibrary(
   libraryPath: string,
   expectedSha256Hex: string,
   expectedBytes: number,
-  what = 'signed predicate',
+  what = WHAT_SIGNED,
 ): Promise<void> {
   const hash = createHash('sha256');
   let size = 0;
@@ -208,13 +219,9 @@ export async function verifyInstalledLibrary(
   });
   const actual = hash.digest('hex');
   if (actual !== expectedSha256Hex) {
-    throw new ArtifactCorruptError(`library sha256 ${actual} disagreed with the ${what}'s ${printServerValue(expectedSha256Hex)}`);
+    throw new ArtifactCorruptError(`library sha256 ${actual} disagreed with the ${what}'s ${printOf(what, 'library_sha256', expectedSha256Hex)}`);
   }
   if (size !== expectedBytes) {
     throw new ArtifactCorruptError(`library size ${size} disagreed with the ${what}'s ${expectedBytes}`);
   }
-}
-
-function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
 }

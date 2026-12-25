@@ -15,6 +15,7 @@ package ocifetch
 // its overrides honored. None of them is an override a user can reach.
 
 import (
+	"io"
 	"regexp"
 	"strconv"
 	"sync/atomic"
@@ -121,13 +122,33 @@ func UseDevChannelForTests() (restore func()) {
 	return use(&c)
 }
 
-// ResetRevocationMemoForTests forgets every kept outcome, as a new process
-// would. A conformance runner calls it before every case, because the cases
-// reuse manifests across cache directories, which one process never sees in
-// use. It panics outside a test binary.
+// CaptureIgnoredForTests sends what this channel prints about settings it
+// ignores or does not read to w, as from the start of a process: nothing has
+// been printed yet. It returns the function that puts back what was there, and
+// panics outside a test binary.
+func CaptureIgnoredForTests(w io.Writer) (restore func()) {
+	testOnly("CaptureIgnoredForTests")
+	swap := func(out io.Writer, warned map[string]bool) (io.Writer, map[string]bool) {
+		ignoredMu.Lock()
+		defer ignoredMu.Unlock()
+		prevOut, prevWarned := ignoredOut, ignoredWarned
+		ignoredOut, ignoredWarned = out, warned
+		return prevOut, prevWarned
+	}
+	prevOut, prevWarned := swap(w, map[string]bool{})
+	return func() { swap(prevOut, prevWarned) }
+}
+
+// ResetRevocationMemoForTests forgets all that the process keeps of a check, as a
+// new process would: the answers, and the servers that let one run into its
+// deadline. A check that still runs keeps nothing. A conformance runner calls it
+// before every case, because the cases reuse manifests across cache directories,
+// which one process never sees in use. It panics outside a test binary.
 func ResetRevocationMemoForTests() {
 	testOnly("ResetRevocationMemoForTests")
 	revocationMemo.Lock()
-	revocationMemo.m = map[Digest]*memoEntry{}
+	clear(revocationMemo.answers)
+	clear(revocationMemo.running)
+	clear(revocationMemo.late)
 	revocationMemo.Unlock()
 }

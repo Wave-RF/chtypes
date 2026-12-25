@@ -11,8 +11,9 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MEDIA_TYPE_BUNDLE, PREDICATE_TYPE_GOLDENS } from '../../src/ocifetch/constants.gen.js';
-import { checkInstalled, ensure, fetchSigned, listInstalled, resolveInstalled, verifyInstalled, WARN_UNSIGNED_REFERRER, WARN_UNSIGNED_SIGNED } from '../../src/ocifetch/ensure.js';
+import { MEDIA_TYPE_BUNDLE, PREDICATE_TYPE_FIXTURES, PREDICATE_TYPE_GOLDENS, TEXT_HINT_ALLOW_UNSIGNED, TEXT_PINNED_BUNDLE_NOT_VERIFIED, TEXT_WARNING_UNSIGNED } from '../../src/ocifetch/constants.gen.js';
+import { checkInstalled, ensure, fetchSigned, listInstalled, resolveInstalled, verifyInstalled } from '../../src/ocifetch/ensure.js';
+import { unsignedHint } from '../../src/ocifetch/channel.js';
 import { FetchV1Error } from '../../src/ocifetch/errors.js';
 import { isNotFound } from '../../src/ocifetch/http.js';
 import { emptyLock, readLock, withPin, writeLock } from '../../src/ocifetch/lock.js';
@@ -21,9 +22,9 @@ import { prune } from '../../src/ocifetch/prune.js';
 import { resolveBuilds } from '../../src/ocifetch/resolve.js';
 import type { FetchV1Options } from '../../src/ocifetch/types.js';
 import { captureIgnoredForTests, resetRevocationMemoForTests, useDevChannelForTests, useOwnFingerprintForTests, useProdV2ForTests } from '../support/active.js';
-import { ADVISORY, entryAt, entryDir, FakeRegistry, install, newBuild, newSigner, noWait, PLATFORM, preseed, recordOf, revocationOf, signatureOf, type TestBuild, type TestSigner } from '../support/trust-fixtures.js';
+import { ADVISORY, entryAt, entryDir, FakeRegistry, install, newBuild, newObject, newSigner, noWait, PLATFORM, preseed, recordOf, revocationOf, signatureOf, type TestBuild, type TestSigner, writeEntry } from '../support/trust-fixtures.js';
 
-const A = WARN_UNSIGNED_REFERRER;
+const A = TEXT_WARNING_UNSIGNED;
 const trusted = newSigner();
 const unknown = newSigner();
 
@@ -89,6 +90,9 @@ const libraryOf = async (res: { libraryPath: string } | undefined): Promise<stri
 const countOfA = (warnings: readonly string[]): number => warnings.filter((w) => w === A).length;
 const keptNewer = (offered: TestBuild, kept: TestBuild): string =>
   `chtypes: the registry offered ${offered.version} build ${offered.build}, older than ${kept.version} build ${kept.build} already installed within 26.8 (monotonic warning); keeping the newer install`;
+
+/** The warning for a build whose listing names no signature, so nothing says whether it is revoked. */
+const unchecked = (b: TestBuild): unknown => expect.stringContaining(`revocation status not checked for manifest ${b.manifest.digest}`);
 
 const OLD = newBuild('26.8.1.1', '20260801.000001');
 const MID = newBuild('26.8.2.1', '20260802.000001');
@@ -158,17 +162,88 @@ describe('an installed entry offline', () => {
   });
 });
 
+describe("an entry that holds another build's record", () => {
+  // OLD is the build asked for. Its entry holds what an install of `other` writes.
+  const SAME_LINE = newBuild('26.8.9.9', '20260901.000001');
+  const OTHER_LINE = newBuild('26.9.1.1', '20260901.000002');
+  let lockPath: string;
+  let dir: string;
+  beforeEach(async () => {
+    lockPath = path.join(tmp, 'chtypes.lock');
+    const pin = { version: OLD.version, build: OLD.build, manifest: OLD.manifest.digest, layer: OLD.layer.digest, bundle: signatureOf(OLD, trusted).bundle.digest };
+    await writeLock(lockPath, withPin(withPin(emptyLock(), '26.8', PLATFORM, pin), OLD.version, PLATFORM, pin));
+    dir = entryDir(cache, OLD);
+    registry.publish('26.8', OLD);
+    registry.publish(OLD.version, OLD);
+    registry.sign(OLD, trusted);
+  });
+
+  for (const other of [SAME_LINE, OTHER_LINE]) {
+    for (const besideIt of [false, true]) {
+      describe(`(of ${other.version}, ${besideIt ? 'which is installed too' : 'which is not installed itself'})`, () => {
+        beforeEach(async () => {
+          await writeEntry(dir, other, { signedBy: trusted });
+          // A build of this line that is really there answers for the line, so only the other line's is put beside it.
+          if (besideIt) await install(cache, other === SAME_LINE ? OTHER_LINE : other, { signedBy: trusted });
+        });
+
+        for (const request of ['26.8', OLD.version]) {
+          for (const frozen of [false, true]) {
+            it(`does not answer a fetch of ${request}${frozen ? ' under --frozen' : ''}: the build is installed in its place`, async () => {
+              const got = await ensure(request, options(frozen ? { frozen, lockPath } : {}));
+              expect(got).toMatchObject({ version: OLD.version, dir, alreadyInstalled: false, warnings: [] });
+              expect(got.digests.manifest).toBe(OLD.manifest.digest);
+              expect(await entryAt(dir)).toEqual({ library: text(OLD), signedBy: trusted.key.keyid });
+              expect((await checkInstalled(got, options())).error).toBeUndefined();
+            });
+
+            it(`is not installed for an offline fetch of ${request}${frozen ? ' under --frozen' : ''}`, async () => {
+              expect(await code(ensure(request, options({ offline: true, ...(frozen ? { frozen, lockPath } : {}) })))).toBe('CHTYPES_ARTIFACT_MISSING');
+              expect(registry.requests).toEqual([]);
+            });
+          }
+
+          it(`is not found by an open of ${request}`, async () => {
+            expect(await resolveInstalled(request, PLATFORM, options())).toBeUndefined();
+          });
+        }
+
+        it('is not used by an open that found the build before', async () => {
+          await writeEntry(dir, OLD, { signedBy: trusted });
+          const found = await resolveInstalled('26.8', PLATFORM, options());
+          expect(found?.version).toBe(OLD.version);
+          await writeEntry(dir, other, { signedBy: trusted });
+          expect((await checkInstalled(found!, options())).error?.code).toBe('CHTYPES_ARTIFACT_MISSING');
+        });
+      });
+    }
+  }
+
+  it('does not answer for the build its record names either, nor is it kept as a newer install', async () => {
+    await writeEntry(dir, SAME_LINE, { signedBy: trusted });
+    expect(await resolveInstalled(SAME_LINE.version, PLATFORM, options())).toBeUndefined();
+    const mid = newBuild('26.8.5.5', '20260815.000001');
+    registry.publish('26.8', mid);
+    registry.sign(mid, trusted);
+    expect(await ensure('26.8', options())).toMatchObject({ version: mid.version, dir: entryDir(cache, mid), warnings: [] });
+  });
+});
+
 describe('checkInstalled', () => {
   for (const { kind, signedBy, text: why } of UNTRUSTED) {
-    it(`refuses a build with ${kind}, with no request, and lets a call that allows unsigned artifacts use it with no second warning`, async () => {
+    it(`refuses a build with ${kind}, with no request, and lets a call that allows unsigned artifacts use it, warned of once`, async () => {
       await install(cache, OLD, { signedBy });
       const listed = (await listInstalled(options()))[0]!;
       const refused = await checkInstalled({ ...listed, request: '26.8' }, options());
       expect(refused.error?.message).toBe(refusal(why).message);
       expect(refused.error?.code).toBe('CHTYPES_ARTIFACT_UNTRUSTED');
       expect(registry.requests).toEqual([]);
-      const allowed = await checkInstalled(listed, options({ allowUnsigned: true, offline: true }));
-      expect(allowed).toEqual({ warnings: [], error: undefined });
+      const unsigned = options({ allowUnsigned: true, offline: true });
+      // By the lookup, whose warning the check does not repeat, or, for an entry found without one, by the check.
+      const found = (await resolveInstalled('26.8', PLATFORM, unsigned))!;
+      expect(found.warnings).toEqual([A]);
+      expect(await checkInstalled(found, unsigned)).toEqual({ warnings: [], error: undefined });
+      expect(await checkInstalled(listed, unsigned)).toEqual({ warnings: [A], error: undefined });
     });
   }
 });
@@ -307,7 +382,7 @@ describe('a fetch of a build installed untrusted', () => {
   it('an unsigned first install warns once, and so does every later call that uses it', async () => {
     registry.publish('26.8', OLD);
     const first = await ensure('26.8', options({ allowUnsigned: true }));
-    expect(first.warnings).toEqual([A]);
+    expect(first.warnings).toEqual([A, unchecked(OLD)]);
     expect(first.signedBy).toBe('');
     expect(countOfA((await ensure('26.8', options({ allowUnsigned: true }))).warnings)).toBe(1);
     expect((await ensure('26.8', options({ allowUnsigned: true, offline: true }))).warnings).toEqual([A]);
@@ -401,7 +476,7 @@ describe('a signature source that cannot be read', () => {
   it('is not a base that gives no listing: an unreachable base before it leaves the answer unsigned', async () => {
     registry.publish('26.8', OLD);
     const dead = 'http://127.0.0.1:9/chtypes/v2';
-    expect((await ensure('26.8', options({ allowUnsigned: true, bases: [dead, registry.base] }))).warnings).toEqual([A]);
+    expect((await ensure('26.8', options({ allowUnsigned: true, bases: [dead, registry.base] }))).warnings).toEqual([A, unchecked(OLD)]);
   });
 
   it('fails a lock written for another platform the same way', async () => {
@@ -459,17 +534,17 @@ describe('a newer install beside the build the registry offers', () => {
     expect(await ensure('26.8', options())).toMatchObject({ dir: newer, warnings: [keptNewer(OLD, NEW)] });
   });
 
-  it('is kept over an unsigned one: signed, with the newer-build warning alone; unsigned, with both', async () => {
+  it('is kept over an unsigned one, whose revocation is looked for first: signed, with no unsigned warning; unsigned, with it', async () => {
     registry.publish('26.8', OLD);
     registry.sign(NEW, trusted);
     const newer = await install(cache, NEW, { signedBy: trusted });
-    expect(await ensure('26.8', options({ allowUnsigned: true }))).toMatchObject({ dir: newer, warnings: [keptNewer(OLD, NEW)], signedBy: trusted.key.keyid });
+    expect(await ensure('26.8', options({ allowUnsigned: true }))).toMatchObject({ dir: newer, warnings: [unchecked(OLD), keptNewer(OLD, NEW)], signedBy: trusted.key.keyid });
 
     resetRevocationMemoForTests();
     await install(cache, NEW, { signedBy: unknown });
     const got = await ensure('26.8', options({ allowUnsigned: true }));
     expect(got).toMatchObject({ dir: newer, signedBy: '' });
-    expect(got.warnings).toEqual([A, keptNewer(OLD, NEW)]);
+    expect(got.warnings).toEqual([A, unchecked(OLD), keptNewer(OLD, NEW)]);
     expect(registry.count(`blobs/${OLD.layer.digest}`)).toBe(0);
   });
 
@@ -477,7 +552,7 @@ describe('a newer install beside the build the registry offers', () => {
     registry.publish('26.8', NEW);
     const signed = await install(cache, OLD, { signedBy: trusted });
     const got = await ensure('26.8', options({ allowUnsigned: true }));
-    expect({ version: got.version, warnings: got.warnings }).toEqual({ version: NEW.version, warnings: [A] });
+    expect({ version: got.version, warnings: got.warnings }).toEqual({ version: NEW.version, warnings: [A, unchecked(NEW)] });
     const looked = await resolveInstalled('26.8', PLATFORM, options({ allowUnsigned: true }));
     expect({ dir: looked?.dir, warnings: looked?.warnings }).toEqual({ dir: signed, warnings: [] });
   });
@@ -488,7 +563,7 @@ describe('a newer install beside the build the registry offers', () => {
     const signed = await install(cache, MID, { signedBy: trusted });
     await install(cache, NEW);
     const got = await ensure('26.8', options({ allowUnsigned: true }));
-    expect({ dir: got.dir, warnings: got.warnings }).toEqual({ dir: signed, warnings: [keptNewer(OLD, MID)] });
+    expect({ dir: got.dir, warnings: got.warnings }).toEqual({ dir: signed, warnings: [unchecked(OLD), keptNewer(OLD, MID)] });
   });
 
   it('is not kept over a trusted install of the offered build, even when the registry names no signature any more', async () => {
@@ -627,14 +702,34 @@ describe('a build a lock pins', () => {
   for (const { kind, signedBy, text: why } of UNTRUSTED) {
     it(`installed with ${kind} is not used offline, and online the signed bytes replace it`, async () => {
       const dir = await install(cache, OLD, { signedBy, library: Buffer.from('other bytes') });
-      expect(await failure(ensure('26.8', pinned({ offline: true })))).toEqual(refusal(why));
+      for (const allowUnsigned of [false, true]) {
+        expect(await failure(ensure('26.8', pinned({ offline: true, allowUnsigned })))).toEqual(refusal(why));
+      }
       registry.publish('26.8', OLD);
       registry.sign(OLD, trusted);
-      const got = await ensure('26.8', pinned());
+      const got = await ensure('26.8', pinned({ allowUnsigned: true }));
       expect({ dir: got.dir, signedBy: got.signedBy, warnings: got.warnings }).toEqual({ dir, signedBy: trusted.key.keyid, warnings: [] });
       expect(await entryAt(dir)).toEqual({ library: text(OLD), signedBy: trusted.key.keyid });
     });
   }
+
+  it('is refused when its bundle does not verify, unsigned artifacts allowed or not, an entry of it installed or not, and its layer is never requested', async () => {
+    const other = signatureOf(OLD, unknown).bundle.digest;
+    await writeLock(lockPath, withPin(emptyLock(), '26.8', PLATFORM, { version: OLD.version, build: OLD.build, manifest: OLD.manifest.digest, layer: OLD.layer.digest, bundle: other }));
+    registry.publish('26.8', OLD);
+    registry.sign(OLD, unknown);
+    for (const installed of [undefined, { signedBy: unknown }, {}]) {
+      if (installed !== undefined) await install(cache, OLD, installed);
+      for (const allowUnsigned of [false, true]) {
+        expect(await failure(ensure('26.8', pinned({ allowUnsigned })))).toEqual({
+          code: 'CHTYPES_ARTIFACT_UNTRUSTED',
+          message: `chtypes: ${TEXT_PINNED_BUNDLE_NOT_VERIFIED}`,
+        });
+      }
+    }
+    expect(registry.count(`blobs/${OLD.layer.digest}`)).toBe(0);
+    expect(registry.count(`blobs/${OLD.config.digest}`)).toBe(0);
+  });
 
   it('installed under another key but with the pinned bundle\'s digest is not used either', async () => {
     const bundleDigest = signatureOf(OLD, trusted).bundle.digest;
@@ -694,6 +789,57 @@ describe('writing a lock', () => {
   });
 });
 
+describe('the way round a refusal', () => {
+  const HINT = ` (${TEXT_HINT_ALLOW_UNSIGNED})`;
+  const nothingVerifies = `chtypes: no referrer of ${OLD.manifest.digest} verified under a trusted key`;
+
+  it('ends the refusal of a build no signature covers, on a fetch and a resolve, before the count of signatures it could not read', async () => {
+    registry.publish('26.8', OLD);
+    for (const call of [() => ensure('26.8', options()), () => resolveBuilds('26.8', options())]) {
+      expect((await failure(call())).message).toBe(nothingVerifies + HINT);
+    }
+    const { bundle } = registry.sign(OLD, unknown);
+    registry.answer(`blobs/${bundle.digest}`, 503);
+    for (const call of [() => ensure('26.8', options()), () => resolveBuilds('26.8', options())]) {
+      expect((await failure(call())).message).toBe(`${nothingVerifies}${HINT}; unreadable referrers skipped: 1`);
+    }
+  });
+
+  it('is not named to a call that writes or updates a lock, which never pins an unsigned build', async () => {
+    registry.publish('26.8', OLD);
+    const lockPath = path.join(tmp, 'chtypes.lock');
+    const pin = { version: OLD.version, build: OLD.build, manifest: OLD.manifest.digest, layer: OLD.layer.digest, bundle: `sha256:${'9'.repeat(64)}` };
+    await writeLock(lockPath, withPin(emptyLock(), '26.8', PLATFORM, pin));
+    for (const lock of [{ lockWrite: true }, { update: true }]) {
+      expect(await failure(ensure('26.8', options({ ...lock, lockPath })))).toEqual({ code: 'CHTYPES_ARTIFACT_UNTRUSTED', message: nothingVerifies });
+    }
+  });
+
+  it('is not named to a fetch of fixtures or goldens, which no flag reaches', async () => {
+    const object = newObject('a signed object');
+    registry.serve(object);
+    registry.goldens(OLD, '{"doc":"unsigned"}', [{ signer: unknown }]);
+    for (const [ref, type] of [
+      [object.manifest.digest, PREDICATE_TYPE_FIXTURES],
+      [OLD.manifest.digest, PREDICATE_TYPE_GOLDENS],
+    ] as const) {
+      const got = await failure(fetchSigned(registry.base, ref, type, options()));
+      expect(got.code).toBe('CHTYPES_ARTIFACT_UNTRUSTED');
+      expect(got.message).not.toContain('allow-unsigned');
+    }
+  });
+
+  it('is not named on the dev channel, which allows nothing unsigned', () => {
+    expect(unsignedHint({})).toBe(HINT);
+    const back = useDevChannelForTests();
+    try {
+      expect(unsignedHint({})).toBe('');
+    } finally {
+      back();
+    }
+  });
+});
+
 describe('an offline resolve', () => {
   const arm = newBuild('26.8.1.1', '20260801.000001', { platform: 'linux-arm64' });
 
@@ -710,6 +856,16 @@ describe('an offline resolve', () => {
     await install(cache, OLD);
     await install(cache, arm, { signedBy: unknown });
     const got = await resolveBuilds('26.8', options({ offline: true, allowUnsigned: true }));
+    expect(got.resolutions.map((r) => r.platform)).toEqual(['linux-amd64', 'linux-arm64']);
+    expect(got.warnings).toEqual([A, A]);
+  });
+});
+
+describe('an online resolve', () => {
+  it('warns once for each platform it answers with no verified signature', async () => {
+    const arm = newBuild('26.8.1.1', '20260801.000001', { platform: 'linux-arm64' });
+    registry.publish('26.8', OLD, arm);
+    const got = await resolveBuilds('26.8', options({ allowUnsigned: true }));
     expect(got.resolutions.map((r) => r.platform)).toEqual(['linux-amd64', 'linux-arm64']);
     expect(got.warnings).toEqual([A, A]);
   });
@@ -744,7 +900,7 @@ describe('a goldens document', () => {
 
   it('with no signature that verifies is still chosen when unsigned artifacts are allowed', async () => {
     const only = registry.goldens(OLD, '{"doc":"unsigned"}', [{ signer: unknown }]);
-    expect(await goldens(true)).toMatchObject({ digests: { layer: only.digest }, warnings: [WARN_UNSIGNED_SIGNED] });
+    expect(await goldens(true)).toMatchObject({ digests: { layer: only.digest }, warnings: [TEXT_WARNING_UNSIGNED] });
     expect(await code(goldens(false))).toBe('CHTYPES_ARTIFACT_UNTRUSTED');
   });
 });

@@ -7,7 +7,6 @@ package chtypes
 // the zone, every setting and every macro are the library's to judge.
 
 import (
-	"runtime"
 	"unicode/utf8"
 
 	"github.com/wave-rf/chtypes/go/v2/internal/abi2"
@@ -77,8 +76,15 @@ func serverProfileJSON(p ServerProfile) ([]byte, error) {
 // holds its own counted reference inside the library, so a server and its
 // schemas close in any order. A finalizer frees what the caller abandons.
 type Server struct {
-	g guard
-	h *abi2.Server
+	_ noCopy
+	*live[*abi2.Server]
+}
+
+func (s *Server) object() (string, bool, *live[*abi2.Server]) {
+	if s == nil {
+		return "the server", true, nil
+	}
+	return "the server", false, s.live
 }
 
 // NewServer describes one ClickHouse server from a profile
@@ -90,6 +96,9 @@ type Server struct {
 // *UnsupportedError. The binding checks none of it first. No server option is
 // defined yet, so the options document is empty.
 func (l *Library) NewServer(p ServerProfile) (*Server, error) {
+	if err := l.opened(); err != nil {
+		return nil, err
+	}
 	profile, err := serverProfileJSON(p)
 	if err != nil {
 		return nil, err
@@ -98,26 +107,12 @@ func (l *Library) NewServer(p ServerProfile) (*Server, error) {
 	if cerr != nil {
 		return nil, callError(cerr)
 	}
-	s := &Server{h: h}
-	runtime.SetFinalizer(s, func(s *Server) { _ = s.Close() })
-	return s, nil
+	return &Server{live: &live[*abi2.Server]{h: h}}, nil
 }
 
 // Close releases the caller's reference to the server, after the compiles
 // already using it have returned. It is idempotent, and any close order is
 // safe: every schema compiled on the server keeps it alive inside the
-// library. A later OnServer compile is a *UsageError.
-func (s *Server) Close() error {
-	if s == nil {
-		return nil
-	}
-	s.g.shut(func() {
-		runtime.SetFinalizer(s, nil)
-		_ = s.h.Close()
-	})
-	return nil
-}
-
-func (s *Server) enter() error {
-	return s.g.enter("the server")
-}
+// library. A later OnServer compile is a *UsageError, and so is closing a value
+// this package did not make.
+func (s *Server) Close() error { return shut(s) }

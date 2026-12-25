@@ -32,3 +32,11 @@ usage-prune-positional | exit=2 | stderr=nonempty | stdout=
 usage-prune-keep-zero | exit=2 | stderr=nonempty | stdout=
 usage-prune-line | exit=2 | stderr=nonempty | stdout=
 usage-prune-offline | exit=2 | stderr=nonempty | stdout=
+usage-prune-line-parent | exit=2 | stderr=nonempty | stdout=
+usage-fetch-version-parent | exit=2 | stderr=nonempty | stdout=
+usage-fetch-version-query | exit=2 | stderr=nonempty | stdout=
+usage-fetch-version-fragment | exit=2 | stderr=nonempty | stdout=
+usage-fetch-version-dash-first | exit=2 | stderr=nonempty | stdout=
+usage-fetch-second-version-parent | exit=2 | stderr=nonempty | stdout=
+usage-fetch-platform-parent | exit=2 | stderr=nonempty | stdout=
+usage-resolve-version-parent | exit=2 | stderr=nonempty | stdout=

@@ -12,8 +12,8 @@
 
 import type { JsExternal } from 'ffi-rs';
 import { HANDLE_INFO } from './decls.gen.js';
-import { usageError } from './errors.js';
-import { freeHandle, type RawApi } from './raw.js';
+import { internalError, usageError } from './errors.js';
+import { freeHandle, isNull, type RawApi } from './raw.js';
 
 /**
  * A live handle over one opened image. `close()` is safe to call more than once and safe to never call explicitly (the registry calls it if this object is abandoned).
@@ -132,14 +132,27 @@ function makeHandleClass(kind: string): new (raw: RawApi, ptr: JsExternal) => Ab
   return Handle;
 }
 
+/**
+ * The pointer of a handle that a call was given: a receiver, an argument, or an optional one that is there. Only a
+ * handle this package made has one, and it is never NULL, which has a meaning of its own where a handle is optional.
+ * Anything else, a closed handle too, is a `UsageError` before any C call.
+ */
+export function givenPointer(handle: Abi2Handle): JsExternal {
+  if (!(handle instanceof Abi2Handle)) throw usageError('a handle that this package did not make');
+  const ptr = handle.ptr;
+  if (isNull(ptr)) throw usageError(`this ${HANDLE_INFO[handle.kind]?.className ?? handle.kind} has no handle`);
+  return ptr;
+}
+
 /** Every described handle kind's wrapper class, keyed by its chs_* name (`HANDLE_INFO`'s own keys — never a literal spelled here). */
 export const HANDLE_CLASSES: Readonly<Record<string, new (raw: RawApi, ptr: JsExternal) => Abi2Handle>> = Object.fromEntries(
   Object.keys(HANDLE_INFO).map((kind) => [kind, makeHandleClass(kind)]),
 );
 
-/** Wrap a freshly minted handle (`RawCallResult`'s `HandleRef`) in its class. */
+/** Wrap a freshly minted handle (`RawCallResult`'s `HandleRef`) in its class. A NULL one is an `InternalError`: a call that answers `CHS_OK` made its handle, and NULL has a meaning of its own where a handle is optional. */
 export function wrapHandle(raw: RawApi, ref: { readonly kind: string; readonly ptr: JsExternal }): Abi2Handle {
   const Class = HANDLE_CLASSES[ref.kind];
   if (Class === undefined) throw new Error(`chtypes abi2: no handle class for kind ${ref.kind}`);
+  if (isNull(ref.ptr)) throw internalError(`the library answered CHS_OK with no ${HANDLE_INFO[ref.kind]?.className ?? ref.kind}`);
   return new Class(raw, ref.ptr);
 }

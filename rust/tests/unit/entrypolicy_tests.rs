@@ -10,8 +10,7 @@ use super::super::ensure::{Options, installed_lines, resolve_installed};
 use super::super::{channel, dsse, layout};
 use super::*;
 
-const A: &str = "chtypes: no referrer signature verified under a trusted key; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned";
-const LOCKED: &str = "chtypes: the locked bundle is unsigned or untrusted; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned";
+const A: &str = "chtypes: WARNING: no signature verified under a trusted key; this artifact is used unsigned because the call allows unsigned artifacts";
 
 /// Trusted is exactly "the record names a key of this call's list": no signer
 /// and an unknown signer are one case, whatever the list holds.
@@ -57,8 +56,13 @@ fn an_existing_entry_stays_only_if_it_is_as_trusted() {
             .unwrap()
     };
     let (signed, unsigned) = (record(&mine.id), record(""));
-    assert!(policy.keeps(&signed, true) && policy.keeps(&signed, false));
-    assert!(!policy.keeps(&unsigned, true) && policy.keeps(&unsigned, false));
+    let own = &build.manifest;
+    assert!(policy.keeps(&signed, own, true) && policy.keeps(&signed, own, false));
+    assert!(!policy.keeps(&unsigned, own, true) && policy.keeps(&unsigned, own, false));
+    // A record of another manifest is no entry of this one.
+    let another = &build.layer;
+    assert!(!policy.keeps(&signed, another, true) && !policy.keeps(&unsigned, another, false));
+    assert!(policy.answers(&signed, own) && !policy.answers(&signed, another));
 }
 
 /// The three refusals, whole, as all four bindings print them.
@@ -92,8 +96,7 @@ fn the_refusal_texts_are_the_shared_ones_exactly() {
     }
 }
 
-/// `admit` adds warning A once, and not beside the warning that already says the
-/// locked bundle is unsigned.
+/// `admit` adds warning A once, whatever warnings the build already carries.
 #[test]
 fn an_admitted_entry_is_warned_about_once() {
     let _v2 = channel::use_prod_v2_for_tests();
@@ -112,7 +115,6 @@ fn an_admitted_entry_is_warned_about_once() {
     for (before, after) in [
         (vec![], vec![A]),
         (vec![A], vec![A]),
-        (vec![LOCKED], vec![LOCKED]),
         (vec!["another"], vec!["another", A]),
     ] {
         let mut given = resolved.clone();

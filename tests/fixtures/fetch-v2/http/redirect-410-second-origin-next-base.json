@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "id": "redirect-410-second-origin-next-base",
+  "tree": "http-redirect",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/26.12",
+      "responses": [
+        {
+          "status": 302,
+          "headers": {
+            "Location": "{second-origin}/v2/s-redirect-410-second-origin-next-base/chtypes/v1/manifests/26.12-hop1"
+          }
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/26.12-hop1",
+      "responses": [
+        {
+          "status": 410,
+          "headers": {
+            "Cache-Control": "no-store",
+            "Content-Type": "application/json"
+          },
+          "body": "{\"errors\":[{\"code\":\"DENIED\",\"message\":\"Zq7Marker\"}]}"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/26.12",
+      "responses": [
+        {
+          "from_tree": true
+        }
+      ]
+    }
+  ]
+}

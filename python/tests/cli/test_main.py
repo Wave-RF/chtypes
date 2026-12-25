@@ -36,7 +36,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("CHTYPES_CACHE", str(tmp_path / "cache"))
     monkeypatch.setenv("CHTYPES_TRUSTED_KEYS", tree.public_key.hex())
     monkeypatch.delenv("CHTYPES_ALLOW_UNSIGNED", raising=False)
-    monkeypatch.setattr(cli, "detect_host_platform", lambda: "linux-arm64")
+    monkeypatch.setattr("chtypes._ocifetch._ensure.detect_host_platform", lambda: "linux-arm64")
     monkeypatch.chdir(tmp_path)
     return tree
 
@@ -298,7 +298,7 @@ def test_a_retired_repository_exits_10_with_the_registry_message(tmp_path, monke
         host, port = httpd.server_address[:2]
         monkeypatch.setenv("CHTYPES_ARTIFACTS_URL", f"http://{host}:{port}/chtypes/v1")
         monkeypatch.setenv("CHTYPES_CACHE", str(tmp_path / "cache"))
-        monkeypatch.setattr(cli, "detect_host_platform", lambda: "linux-arm64")
+        monkeypatch.setattr("chtypes._ocifetch._ensure.detect_host_platform", lambda: "linux-arm64")
         for argv in (("fetch", "26.9"), ("list",)):
             requests.clear()
             code, out, err = run(capsys, *argv)

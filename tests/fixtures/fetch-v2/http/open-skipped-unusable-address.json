@@ -1,0 +1,7 @@
+{
+  "schema": 1,
+  "id": "open-skipped-unusable-address",
+  "tree": "revocation-kept",
+  "routes": [],
+  "second_origin_routes": []
+}

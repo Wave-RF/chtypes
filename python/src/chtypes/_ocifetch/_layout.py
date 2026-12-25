@@ -24,11 +24,14 @@ from pathlib import Path
 
 from chtypes._ocifetch import _channel
 from chtypes._ocifetch import _constants as C
+from chtypes._ocifetch._checked import is_digest
 
 __all__ = [
     "VerifiedRecord",
     "cache_root",
+    "list_entry_records",
     "list_verified_records",
+    "read_entry_record",
     "read_verified_record",
     "resolve_cache_root",
     "search_roots",
@@ -38,7 +41,7 @@ __all__ = [
     "zero_x_shape",
 ]
 
-_HEX64 = re.compile(r"^[0-9a-f]{64}$")
+_HEX64 = re.compile(r"[0-9a-f]{64}")
 
 
 def _expand_template(template: str) -> str:
@@ -94,13 +97,12 @@ def search_roots(
 
 
 def unpacked_dir_for(root: Path, manifest_digest_hex: str) -> Path:
-    if not _HEX64.match(manifest_digest_hex):
+    if not _HEX64.fullmatch(manifest_digest_hex):
         raise ValueError(f"not a 64-hex manifest digest: {manifest_digest_hex!r}")
     return root / C.CACHE_UNPACKED_DIR / manifest_digest_hex
 
 
-_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
-_VERSION = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$")
+_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+")
 _REQUIRED = (
     "schema",
     "platform",
@@ -197,7 +199,7 @@ class VerifiedRecord:
         if not any(p["key"] == platform for p in C.PLATFORMS):
             raise ValueError(f"verified.json: platform {platform!r} is not one of v1's")
         version = text("version")
-        if not _VERSION.match(version or ""):
+        if not _VERSION.fullmatch(version or ""):
             raise ValueError("verified.json: version is not four-part")
         build = text("build")
         if not build:
@@ -212,7 +214,7 @@ class VerifiedRecord:
         ):
             raise ValueError("verified.json: library is not a plain relative file name")
         sha = text("library_sha256")
-        if not _HEX64.match(sha or ""):
+        if not _HEX64.fullmatch(sha or ""):
             raise ValueError("verified.json: library_sha256 is not 64 lowercase hex")
         size = doc["library_bytes"]
         if type(size) is not int or size < 0:
@@ -224,7 +226,7 @@ class VerifiedRecord:
             v = digests[name]
             if v is None and nullable:
                 return None
-            if not isinstance(v, str) or not _DIGEST.match(v):
+            if not isinstance(v, str) or not is_digest(v):
                 raise ValueError(f"verified.json: digests.{name} is not sha256:<hex>")
             return v
 
@@ -309,14 +311,18 @@ def write_verified_install(
     (`_install_dir`). A destination that already carries an acceptable
     record is left alone when `keep` says so, which it does for one at least as
     trusted as this build (docs/guides/fetch-v1.md §1). Any other (foreign, torn,
-    older-format, or less trusted than this build) is moved aside and replaced
-    by what the caller just verified.
+    older-format, of another manifest, or less trusted than this build) is moved
+    aside and replaced by what the caller just verified.
 
     The directory returned holds whichever build ended up installed, so a caller
     reports the record it reads back from it, never `record`."""
     hex_digest = manifest_digest.split(":", 1)[1]
     dest = unpacked_dir_for(root, hex_digest)
-    if _holds_kept(dest, keep):
+
+    def keep_own(existing: VerifiedRecord) -> bool:
+        return existing.manifest == manifest_digest and keep(existing)
+
+    if _holds_kept(dest, keep_own):
         if unpacked_tmp_dir is not None:
             shutil.rmtree(str(unpacked_tmp_dir), ignore_errors=True)
         return dest
@@ -329,7 +335,7 @@ def write_verified_install(
             tmp / C.CACHE_VERIFIED_RECORD,
             json.dumps(record.to_json(), sort_keys=True).encode("utf-8"),
         )
-        _install_dir(tmp, dest, keep)
+        _install_dir(tmp, dest, keep_own)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     return dest
@@ -433,9 +439,9 @@ def _carry_revocation(source: Path, target: Path) -> None:
     """Move the stored revocation of the entry at `source`, its bytes untouched and
     unread, into the entry at `target`. One `target` already holds is its own, and
     stays. Both are entries of one manifest, and readers verify the record
-    themselves."""
+    themselves. A `source` that is a link is another entry, which keeps its own."""
     record = target / C.CACHE_REVOCATION_RECORD
-    if os.path.lexists(record):
+    if os.path.lexists(record) or source.is_symlink():
         return
     # Nothing stored there, or `source` is no directory at all.
     with contextlib.suppress(FileNotFoundError, NotADirectoryError):
@@ -454,6 +460,16 @@ def read_verified_record(dest_dir: Path) -> VerifiedRecord | None:
         return None
 
 
+def read_entry_record(entry: Path) -> VerifiedRecord | None:
+    """The record of the build that `entry`, a directory named by a manifest digest,
+    is for: `read_verified_record`, and `None` too for the record of another manifest,
+    whose build is not the one installed there."""
+    record = read_verified_record(entry)
+    if record is None or record.manifest != f"sha256:{entry.name}":
+        return None
+    return record
+
+
 def _no_duplicates(pairs: list[tuple[str, object]]) -> dict:
     out: dict = {}
     for k, v in pairs:
@@ -467,7 +483,7 @@ def list_verified_records(
     roots: Sequence[Path],
 ) -> list[tuple[Path, VerifiedRecord]]:
     """Every `verified.json` under `unpacked/sha256/*/` across every search
-    root, each paired with the directory it lives in (`Resolved.dir`)."""
+    root, each paired with its directory (`Resolved.dir`)."""
     out: list[tuple[Path, VerifiedRecord]] = []
     for root in roots:
         unpacked_root = root / C.CACHE_UNPACKED_DIR
@@ -481,13 +497,19 @@ def list_verified_records(
         except OSError:
             continue
         for name in names:
-            if not _HEX64.match(name):
+            if not _HEX64.fullmatch(name):
                 continue
             entry = unpacked_root / name
             record = read_verified_record(entry)
             if record is not None:
                 out.append((entry, record))
     return out
+
+
+def list_entry_records(roots: Sequence[Path]) -> list[tuple[Path, VerifiedRecord]]:
+    """The records of `list_verified_records` that a lookup may answer with: those that
+    name the manifest their directory does (`read_entry_record`)."""
+    return [(d, r) for d, r in list_verified_records(roots) if r.manifest == f"sha256:{d.name}"]
 
 
 def _is_dir_entry(entry: os.DirEntry[str]) -> bool:
@@ -497,7 +519,7 @@ def _is_dir_entry(entry: os.DirEntry[str]) -> bool:
         return False
 
 
-_ZERO_X_MINOR = re.compile(r"^[0-9]+\.[0-9]+$")
+_ZERO_X_MINOR = re.compile(r"[0-9]+\.[0-9]+")
 
 
 def zero_x_shape(root: Path) -> str | None:
@@ -520,7 +542,7 @@ def zero_x_shape(root: Path) -> str | None:
     except OSError:
         return None
     for name in names:
-        if not _ZERO_X_MINOR.match(name):
+        if not _ZERO_X_MINOR.fullmatch(name):
             continue
         try:
             if not os.path.isdir(root / name) or os.path.islink(root / name):

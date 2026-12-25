@@ -1,0 +1,17 @@
+{
+  "abi": 2,
+  "abi_fingerprint": "sha256:c4415089873be7cea12b2626f8393db654ce1213803b6ecd6c88c4db52402551",
+  "clickhouse_version": "26.14.1.13",
+  "channel": "lts",
+  "clickhouse_minor": "26.14",
+  "clickhouse_commit": "357535c17ead6bea4d027997fcd24c30cb095218",
+  "os": "linux",
+  "arch": "arm64",
+  "build": "20261401.000013",
+  "core_commit": "0ee83859de4e62b816b1c5b7e18120248c36d025",
+  "inputs_sha256": "d9159b47b3f44418e39a05742232d0ba3491c4d2fe065d5c195c15c7aa383fa8",
+  "library": "libchtypes.so",
+  "library_sha256": "bfeef9c58be82bc1cb0069e9b7e6b54b7e68d93de28a54b96b178a0b7c8b922d",
+  "library_bytes": 92,
+  "glibc_floor": "2.17"
+}

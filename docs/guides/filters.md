@@ -290,6 +290,10 @@ batch, err := schema.Rows(chtypes.JSONEachRow, body, chtypes.WithExport(chtypes.
 
 In 1.0 this is one `rows` call with two options, `WithExport` and `WithRowFilter` in Go, `export=` and `row_filter=` in Python, `exportFormat` and `rowFilter` in TypeScript, `export` and `filter` in Rust ([`reference/bindings-v1.md` §2, The call options](../reference/bindings-v1.md#the-call-options)). 0.x's `RowsExportWith` and its spellings are deleted ([§7](../reference/bindings-v1.md#7-what-v0-api-is-deleted-and-why)). The concept is identical across all four: one call, one parse, a verdict per row, bytes for the `t` rows.
 
+A filter that can't be used is an error; leave the option out for no filter. In Go a nil filter is a `*UsageError`, because a `CompileFilter` that failed returns nil. In Python `None`, and in TypeScript `undefined`, is the option left out, because a compile that fails there raises ([`reference/bindings-v1.md` §2, The call options](../reference/bindings-v1.md#the-call-options)).
+
+When you pass a filter, check that every row has a verdict, and treat a missing one as "no": show a row only when its verdict is `t`.
+
 ## A filter answers in the zone it was created in
 
 A filter's zone is its own, fixed when it is compiled: its `WHERE` runs in the zone of the settings (`session_timezone`) the filter was compiled with, the way a server's `SELECT ... WHERE` runs in its own session. The zone in an evaluation's settings decides only how the body is parsed. The filter's own evaluation answers a filter in one zone over a body parsed in another the way a server answers it. `rows` and `insert` with such a filter attached decline the call instead, as `unsupported` with reason `preview-batch-zone-mismatch` ([`limitations.md`](../limitations.md#a-batch-preview-with-a-filter-in-a-different-zone-than-the-batch-is-declined)). One parsed block can serve many filters compiled under different zones. The rule and the per-binding spellings are [`reference/bindings-v1.md` §2, The call options](../reference/bindings-v1.md#the-call-options).

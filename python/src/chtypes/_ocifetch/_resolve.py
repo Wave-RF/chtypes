@@ -16,18 +16,19 @@ from pathlib import Path
 
 from chtypes._ocifetch import _channel
 from chtypes._ocifetch import _constants as C
+from chtypes._ocifetch._checked import Address
 from chtypes._ocifetch._dsse import SkippedReferrers, skipped_detail
 from chtypes._ocifetch._ensure import (
-    WARN_UNSIGNED_REFERRER,
     Options,
     Request,
     _cached_own_build,
     _check_predicate_matches_request,
-    _find_verified_signature,
+    _find_verified_signature_listing,
     _read_config_blob,
     _translate_transport_error,
     missing_notes,
     resolve_installed,
+    typed_failures,
     with_notes,
 )
 from chtypes._ocifetch._entrypolicy import EntryNotUsedError
@@ -48,6 +49,7 @@ from chtypes._ocifetch._oci import (
     parse_digest,
     resolve_platform_manifest,
 )
+from chtypes._ocifetch._printed import signed_value
 
 __all__ = ["PlatformOutcome", "Resolution", "resolve", "resolve_each"]
 
@@ -90,14 +92,13 @@ def resolve(request: Request, options: Options) -> tuple[list[Resolution], list[
     `resolve_installed`. A platform whose only installs this call may not use is
     left out too; when no platform answers it is the refusal of the first of
     those, or `ArtifactMissingError` when no platform has an installed build."""
-    _channel.enforce(options)
+    options = options.begin_call()
     roots = search_roots(options.cache_dir, options.system_dirs)
     try:
         if options.resolved_offline():
             return _resolve_offline(request, options)
-        return _resolve_online(request, options, roots)
-    except TransportError as exc:
-        raise _translate_transport_error(exc) from exc
+        out, warnings = typed_failures(lambda: _resolve_online(request, options, roots))
+        return out, warnings + [w for w in options.call.warnings if w not in warnings]
     except OSError as exc:
         typed = unwritable(exc, roots)
         if typed is None:
@@ -116,8 +117,7 @@ def _resolve_offline(request: Request, options: Options) -> tuple[list[Resolutio
             not_used = not_used or exc
             continue
         if resolved is not None:
-            if WARN_UNSIGNED_REFERRER in resolved.warnings:
-                warnings.append(WARN_UNSIGNED_REFERRER)
+            warnings += [w for w in resolved.warnings if w.startswith(C.TEXT_WARNING_UNSIGNED)]
             out.append(
                 Resolution(
                     platform=p["key"],
@@ -163,12 +163,12 @@ def resolve_each(request: Request, options: Options) -> list[PlatformOutcome]:
     in `resolve`; nothing is requested beyond what `resolve` requests, and a
     platform's failure never stops the next from being verified. Verification
     is `resolve`'s own, line for line."""
-    _channel.enforce(options)
+    options = options.begin_call()
     roots = search_roots(options.cache_dir, options.system_dirs)
     try:
-        return list(_online_outcomes(request, options, roots, [], raise_on_error=False))
-    except TransportError as exc:
-        raise _translate_transport_error(exc) from exc
+        return typed_failures(
+            lambda: _online_outcomes(request, options, roots, [], raise_on_error=False)
+        )
     except OSError as exc:
         typed = unwritable(exc, roots)
         if typed is None:
@@ -184,8 +184,8 @@ def _online_outcomes(
     *,
     raise_on_error: bool,
 ) -> list[PlatformOutcome]:
-    bases = options.resolved_bases()
-    policy = FetchPolicy(token=options.token, clock=options.clock)
+    bases = options.addresses()
+    policy = options.fetch_policy()
     retry = options.retry
     index_doc, _index_bytes, _index_digest, alias_absent = fetch_manifest_by_tag(
         bases,
@@ -251,7 +251,7 @@ def _resolve_platform(
     options: Options,
     roots: list[Path] | tuple[Path, ...],
     warnings: list[str],
-    bases: tuple[str, ...],
+    bases: tuple[Address, ...],
     policy: FetchPolicy,
     retry,  # noqa: ANN001
     index_doc,  # noqa: ANN001
@@ -265,7 +265,7 @@ def _resolve_platform(
     )
     layer_desc = manifest_layer_descriptor(manifest_doc)
     skipped = SkippedReferrers()
-    found = _find_verified_signature(
+    found, listing = _find_verified_signature_listing(
         bases,
         desc.digest,
         policy=policy,
@@ -278,18 +278,19 @@ def _resolve_platform(
         if not options.resolved_allow_unsigned():
             raise ArtifactUntrustedError(
                 f"chtypes: no trusted signature for {request.spelling} ({platform_key})"
-                f"{skipped_detail(skipped.unreadable)}"
+                f"{options.unsigned_hint()}{skipped_detail(skipped.unreadable)}{listing.refused}"
             )
         if skipped.unread is not None:
             raise skipped.unread
-        warnings.append(WARN_UNSIGNED_REFERRER)
+        warnings.append(C.TEXT_WARNING_UNSIGNED + listing.refused)
         predicate = _read_config_blob(bases, manifest_doc, policy=policy, retry=retry)
     else:
         verified, _bundle_digest, _bundle_manifest_digest = found
         statement = verified.statement
         if statement.predicate_type != C.PREDICATE_TYPE_ARTIFACT:
             raise ArtifactCorruptError(
-                f"signed predicateType was {statement.predicate_type!r}, want "
+                f"signed predicateType was "
+                f"{signed_value('predicateType', statement.predicate_type)}, want "
                 f"{C.PREDICATE_TYPE_ARTIFACT!r}"
             )
         if parse_digest(layer_desc.digest) not in statement.subject_sha256:

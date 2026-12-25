@@ -6,20 +6,19 @@
  *
  *   CHTYPES_DOWNLOAD_TOKEN   `token`
  *   CHTYPES_TRUSTED_KEYS     `trustedKeys`: comma-separated raw ed25519 keys, 64 hex characters each; REPLACES the default list
- *   CHTYPES_ALLOW_UNSIGNED   `allowUnsigned`: exactly `1` (as in every binding)
+ *   CHTYPES_ALLOW_UNSIGNED   not read, on any channel: only the `allowUnsigned` option and `--allow-unsigned` allow an unsigned artifact
  *   CHTYPES_TARGET           `platform`: one of the three platform keys
  *   CHTYPES_REGISTRY         retired: one warning, otherwise ignored
  *
  * This is a 2.0.0-dev SDK: its fetch contract (`./ocifetch/channel.ts`, rule
- * r6) honors no trust or unsigned override, so `CHTYPES_TRUSTED_KEYS` and
- * `CHTYPES_ALLOW_UNSIGNED` are not read into options here; the fetch layer
- * names each one it ignores, once and loudly. A test that selected the v1
- * contract reads them as v1 does.
+ * r6) honors no trust override, so `CHTYPES_TRUSTED_KEYS` is not read into
+ * options here either; a contract that honors one reads it. The fetch layer
+ * names each variable it ignores, `CHTYPES_ALLOW_UNSIGNED` on every channel,
+ * once and loudly.
  */
 
 import { usageError } from './abi2/index.js';
 import {
-  ENV_ALLOW_UNSIGNED_NAME,
   ENV_BASES_NAME,
   ENV_CACHE_NAME,
   ENV_RETIRED,
@@ -32,11 +31,6 @@ import { activeChannel, type FetchV1Options, isPlatformKey, isSmallOrderKey, key
 
 const RAW_KEY = /^[0-9a-fA-F]{64}$/;
 let warnedRetired = false;
-
-function flag(name: string): boolean {
-  const v = process.env[name];
-  return v === '1';
-}
 
 /**
  * Raw 32-byte ed25519 public keys, each as 64 hex characters (the
@@ -71,11 +65,9 @@ export function withEnvironment<T extends FetchV1Options>(options: T): T {
   }
   const token = process.env[ENV_TOKEN_NAME];
   if (out.token === undefined && token !== undefined && token !== '') out.token = token;
-  // The trust and unsigned overrides: read only where the fetch contract honors them.
-  const overridable = activeChannel().overridable;
-  if (overridable && out.allowUnsigned === undefined && flag(ENV_ALLOW_UNSIGNED_NAME)) out.allowUnsigned = true;
+  // The trust override: read only where the fetch contract honors it.
   const keys = process.env[ENV_TRUSTED_KEYS_NAME];
-  if (overridable && out.trustedKeys === undefined && keys !== undefined && keys.trim() !== '') {
+  if (activeChannel().overridable && out.trustedKeys === undefined && keys !== undefined && keys.trim() !== '') {
     out.trustedKeys = trustedKeysOfHex(
       keys.split(',').map((x) => x.trim()).filter((x) => x !== ''),
       ENV_TRUSTED_KEYS_NAME,

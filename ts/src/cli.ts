@@ -9,17 +9,18 @@
  * usage status before anything else, and keeps its cache under `v2-dev`:
  *
  *   chtypes fetch <version>... | --all  [--frozen] [--offline] [--lock <file>] [--update] [--strict]
- *                                       [--allow-revoked] [--require-revocation-check]
+ *                                       [--allow-revoked] [--require-revocation-check] [--allow-unsigned]
  *   chtypes verify                      re-hash every installed library against its verified record
  *   chtypes list                        what is installed, and the lines the registry publishes
  *   chtypes where [--all]               the v1 cache root; --all: every directory searched
- *   chtypes resolve <version> [--json]  the build and manifest each platform resolves to, verified; installs nothing
+ *   chtypes resolve <version> [--json] [--allow-unsigned]
+ *                                       the build and manifest each platform resolves to, verified; installs nothing
  *   chtypes prune [--line <line>] [--keep <n>] [--dry-run]
  *                                       remove the builds of each line newer ones supersede, keeping the newest n
  *
  * Options per cli-common: `fetch` takes `--platform`, `--cache`, `--lock`, `--frozen`,
- * `--offline`, `--update`, `--allow-revoked`, `--require-revocation-check`; `verify`, `list` and `where` take `--cache` (`list` also
- * `--offline`); `resolve` takes `--cache`, `--offline` and `--json`; `prune` takes
+ * `--offline`, `--update`, `--allow-revoked`, `--require-revocation-check`, `--allow-unsigned`; `verify`, `list` and `where` take `--cache` (`list` also
+ * `--offline`); `resolve` takes `--cache`, `--offline`, `--json` and `--allow-unsigned`; `prune` takes
  * `--cache`, `--line`, `--keep` and `--dry-run`; every command takes `--strict`;
  * `-h/--help` anywhere, `--version` at top level. The registry base comes only from
  * `CHTYPES_ARTIFACTS_URL`.
@@ -79,6 +80,7 @@ import {
   verifyInstalled,
   withNotes,
 } from './ocifetch/index.js';
+import { checkSpelling } from './ocifetch/checked.js';
 import { oneLine, printed } from './printed.js';
 
 /** The exit status of a usage error: the one status the error table does not own. */
@@ -98,11 +100,11 @@ export interface CliIo {
 const USAGE = `usage: chtypes <command> [options]
 
   chtypes fetch <version>... | --all  [--frozen] [--offline] [--lock <file>] [--update] [--strict]
-                                      [--allow-revoked] [--require-revocation-check]
+                                      [--allow-revoked] [--require-revocation-check] [--allow-unsigned]
   chtypes verify [--strict]
   chtypes list [--strict]
   chtypes where [--strict] [--all]
-  chtypes resolve <version> [--json] [--offline] [--strict]
+  chtypes resolve <version> [--json] [--offline] [--strict] [--allow-unsigned]
                                       the build and manifest each platform resolves to, verified; installs nothing
   chtypes prune [--line <line>] [--keep <n>] [--dry-run] [--strict]
                                       remove the builds of each line newer ones supersede, keeping the newest n (default 1)
@@ -122,6 +124,7 @@ const USAGE = `usage: chtypes <command> [options]
   --strict    a cache that cannot be read is CHTYPES_CACHE_UNUSABLE, never not-installed (default: CHTYPES_CACHE_STRICT=1)
   --allow-revoked             use a revoked build anyway, with a warning (this call only; never a lock or an update)
   --require-revocation-check  a revocation status that cannot be read is an error, not a warning
+  --allow-unsigned            with 'fetch' and 'resolve': use a build no trusted signature covers, with a warning (this call only; never one a lock pins)
   -h, --help  this text;  --version  "chtypes <version>"
 
 this is a 2.0.0-dev CLI (UNSTABLE, staging only, not for production): it fetches only from
@@ -131,7 +134,7 @@ and --frozen, --lock and --update are refused (a dev build is replaceable, so no
 
 exit status: 0 ok, 2 usage; a fetch error exits with its code's status in spec/fetch-v1/constants.json
 environment: CHTYPES_ARTIFACTS_URL, CHTYPES_CACHE, CHTYPES_DOWNLOAD_TOKEN, CHTYPES_TRUSTED_KEYS,
-             CHTYPES_ALLOW_UNSIGNED, CHTYPES_TARGET, CHTYPES_CACHE_STRICT
+             CHTYPES_TARGET, CHTYPES_CACHE_STRICT
 `;
 
 /** What the commands write to: both outputs through `printed`, and `directory` for a directory alone on its line, for a script to read. */
@@ -163,6 +166,7 @@ const CONFIG = {
     strict: { type: 'boolean' },
     'allow-revoked': { type: 'boolean' },
     'require-revocation-check': { type: 'boolean' },
+    'allow-unsigned': { type: 'boolean' },
     json: { type: 'boolean' },
     line: { type: 'string' },
     keep: { type: 'string' },
@@ -177,6 +181,9 @@ const RESOLVE_AND_PRUNE_OPTIONS = ['json', 'line', 'keep', 'dry-run'] as const;
 
 /** The options only `fetch` takes (build-level revocation): every other command refuses them. */
 const FETCH_ONLY_REVOCATION_OPTIONS = ['allow-revoked', 'require-revocation-check'] as const;
+
+/** The option only `fetch` and `resolve` take, the commands that may answer with an unsigned build: every other command refuses it. */
+const FETCH_AND_RESOLVE_OPTIONS = ['allow-unsigned'] as const;
 
 type Parsed = ReturnType<typeof parseArgs<typeof CONFIG>>;
 type Values = Parsed['values'];
@@ -232,13 +239,13 @@ export async function runCli(argv: readonly string[], given: CliIo = defaultIo):
         refuseOptions(command, values, RESOLVE_AND_PRUNE_OPTIONS);
         return await cmdFetch(rest, values, io);
       case 'verify':
-        refuseOptions(command, values, [...RESOLVE_AND_PRUNE_OPTIONS, ...FETCH_ONLY_REVOCATION_OPTIONS]);
+        refuseOptions(command, values, [...RESOLVE_AND_PRUNE_OPTIONS, ...FETCH_ONLY_REVOCATION_OPTIONS, ...FETCH_AND_RESOLVE_OPTIONS]);
         return await cmdVerify(rest, values, io);
       case 'list':
-        refuseOptions(command, values, [...RESOLVE_AND_PRUNE_OPTIONS, ...FETCH_ONLY_REVOCATION_OPTIONS]);
+        refuseOptions(command, values, [...RESOLVE_AND_PRUNE_OPTIONS, ...FETCH_ONLY_REVOCATION_OPTIONS, ...FETCH_AND_RESOLVE_OPTIONS]);
         return await cmdList(rest, values, io);
       case 'where':
-        refuseOptions(command, values, [...RESOLVE_AND_PRUNE_OPTIONS, ...FETCH_ONLY_REVOCATION_OPTIONS]);
+        refuseOptions(command, values, [...RESOLVE_AND_PRUNE_OPTIONS, ...FETCH_ONLY_REVOCATION_OPTIONS, ...FETCH_AND_RESOLVE_OPTIONS]);
         return await cmdWhere(rest, values, io);
       case 'resolve':
         return await cmdResolve(rest, values, io);
@@ -275,6 +282,7 @@ function fetchOptions(values: Values, forFetch: boolean): FetchV1Options {
     ...(values.platform !== undefined ? { platform: values.platform as PlatformKey } : {}),
     ...(lockPath !== undefined ? { lockPath } : {}),
     ...(values.strict === true ? { strictCache: true } : {}),
+    ...(values['allow-unsigned'] === true ? { allowUnsigned: true } : {}),
     ...(forFetch
       ? {
           ...(values.offline === true ? { offline: true } : {}),
@@ -307,6 +315,7 @@ async function cmdFetch(requests: readonly string[], values: Values, io: PrintIo
   } else if (requests.length === 0) {
     throw new CliUsageError('a version is required (or --all)');
   }
+  for (const request of requests) checkSpelling(request); // every one before the first is fetched
   let installed = 0;
   let skipped = 0;
   /** The exit status of the lines that had only entries this call does not trust. */
@@ -316,7 +325,7 @@ async function cmdFetch(requests: readonly string[], values: Values, io: PrintIo
       say(io, values, request);
       const r = await ensure(request, options);
       io.directory(r.dir);
-      for (const w of r.warnings) io.stderr(`chtypes: warning: ${w}\n`);
+      printWarnings(io, r.warnings);
       installed += 1;
     } catch (err) {
       // `--all` walks every line; a line this platform has no build for is a note, not a failure.
@@ -416,6 +425,11 @@ async function cmdWhere(rest: readonly string[], values: Values, io: PrintIo): P
   return EXIT_OK;
 }
 
+/** The warnings a library call returned, a line each under one prefix: the text's own `chtypes: ` and `WARNING: ` are left out. */
+function printWarnings(io: CliIo, warnings: readonly string[]): void {
+  for (const w of warnings) io.stderr(`chtypes: warning: ${w.replace(/^chtypes: /, '').replace(/^WARNING: /, '')}\n`);
+}
+
 /** `chtypes resolve` (public issue #493): what one spelling resolves to on every platform, verified, and nothing installed. */
 async function cmdResolve(rest: readonly string[], values: Values, io: PrintIo): Promise<number> {
   refuseOptions('resolve', values, ['all', 'frozen', 'update', 'lock', 'platform', 'line', 'keep', 'dry-run', ...FETCH_ONLY_REVOCATION_OPTIONS]);
@@ -423,7 +437,7 @@ async function cmdResolve(rest: readonly string[], values: Values, io: PrintIo):
   if (spelling === undefined || rest.length !== 1) throw new CliUsageError(`resolve takes exactly one version spelling (got ${rest.length})`);
   const options: FetchV1Options = { ...fetchOptions(values, false), ...(values.offline === true ? { offline: true } : {}) };
   const { resolutions, warnings } = await resolveBuilds(spelling, options);
-  for (const w of warnings) io.stderr(`chtypes: warning: ${w}\n`);
+  printWarnings(io, warnings);
   if (values.json === true) {
     // One line, the members in this order, as every binding's CLI prints them.
     const doc = resolutions.map((r) => ({ platform: r.platform, version: r.version, build: r.build, manifest: r.manifest }));
@@ -436,7 +450,7 @@ async function cmdResolve(rest: readonly string[], values: Values, io: PrintIo):
 
 /** `chtypes prune` (public issue #494): remove the builds of each line newer installed builds supersede, keeping the newest n per platform, never one in use. */
 async function cmdPrune(rest: readonly string[], values: Values, io: PrintIo): Promise<number> {
-  refuseOptions('prune', values, ['all', 'frozen', 'update', 'lock', 'platform', 'offline', 'json', ...FETCH_ONLY_REVOCATION_OPTIONS]);
+  refuseOptions('prune', values, ['all', 'frozen', 'update', 'lock', 'platform', 'offline', 'json', ...FETCH_ONLY_REVOCATION_OPTIONS, ...FETCH_AND_RESOLVE_OPTIONS]);
   if (rest.length > 0) throw new CliUsageError(`prune takes no positional arguments (${rest.join(' ')}); a line is --line <line>`);
   const keepText = values.keep ?? '1';
   if (!/^[+-]?[0-9]+$/.test(keepText)) throw new CliUsageError(`--keep takes a number of builds, at least 1, not ${JSON.stringify(keepText)}`);

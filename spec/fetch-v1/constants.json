@@ -115,12 +115,19 @@
     "retry_after_over_budget": "refuse",
     "digest_404": "next_base_then_retry_on_last",
     "tag_404": "next_base_then_unpublished",
-    "retired_statuses": [410]
+    "retired_statuses": [410],
+    "transport_classes": {
+      "retried": ["dns", "connect-timeout", "read-timeout", "reset", "proxy", "other"],
+      "not_retried": ["refused", "tls", "certificate", "protocol"]
+    },
+    "dns_wait_s": 1,
+    "dns_total_s": 5
   },
   "timeouts": {
     "connect_s": 30,
     "idle_read_s": 60,
-    "revocation_check_s": 5
+    "revocation_check_s": 5,
+    "revocation_retry_s": 30
   },
   "limits": {
     "manifest_bytes": 4194304,
@@ -132,7 +139,11 @@
     "max_unpacked_bytes": 4294967296,
     "zstd_window_log_max": 27,
     "retired_body_bytes": 65536,
-    "retired_message_code_points": 256
+    "retired_message_code_points": 256,
+    "gone_field_bytes": 200,
+    "gone_advisories": 4,
+    "anonymous_token_bytes": 16384,
+    "goldens_bytes": 67108864
   },
   "cache": {
     "root_template": "${XDG_CACHE_HOME:-$HOME/.cache}/chtypes/v1",
@@ -156,6 +167,16 @@
   },
   "autofetch": {
     "unpublished_memo_s": 300
+  },
+  "texts": {
+    "warning_unsigned": "chtypes: WARNING: no signature verified under a trusted key; this artifact is used unsigned because the call allows unsigned artifacts",
+    "warning_variable_not_read": "chtypes: WARNING: {name} is set, and this channel does not read it; it is ignored",
+    "hint_allow_unsigned": "to use it unsigned anyway, pass --allow-unsigned or set the allow-unsigned option of the call",
+    "pinned_bundle_not_verified": "the bundle the lock pins does not verify under a trusted key; re-lock with fetch --lock",
+    "entry_no_signer": "an entry installed without a signature was not used",
+    "entry_unknown_signer": "an entry whose signer this call does not trust was not used",
+    "entry_both_signers": "an entry installed without a signature and an entry whose signer this call does not trust were not used",
+    "entry_not_used": "{entry}, and no other installed artifact satisfies {request} for {platform}"
   },
   "errors": {
     "CHTYPES_ARTIFACT_MISSING": 1,

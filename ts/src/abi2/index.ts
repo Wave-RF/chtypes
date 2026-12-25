@@ -26,7 +26,7 @@ export {
   UsageError,
   usageError,
 } from './errors.js';
-export { Abi2Handle, HANDLE_CLASSES, wrapHandle } from './handles.js';
+export { Abi2Handle, givenPointer, HANDLE_CLASSES, wrapHandle } from './handles.js';
 export {
   checkUnverifiedAllowed,
   type ImageSetup,

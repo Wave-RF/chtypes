@@ -40,6 +40,7 @@ use crate::options::{
 };
 use crate::raw::RawText;
 use crate::result::{BatchResult, FilterResult, InsertResult, RowResult, SchemaDescription};
+use crate::verdicts;
 
 /// The settings key a call's zone travels under.
 const SESSION_TIMEZONE: &str = "session_timezone";
@@ -532,7 +533,11 @@ impl Schema {
                     )
                 })
             })?;
-        decode::batch(&doc, payload)
+        if filter.is_none() {
+            return decode::batch(&doc, payload);
+        }
+        let (result, counted) = decode::read_batch(&doc, payload)?;
+        verdicts::batch(result, counted)
     }
 
     /// Model one synchronous INSERT of a whole body (`chs_preview_insert`) and
@@ -555,7 +560,11 @@ impl Schema {
         options: &InsertOptions,
     ) -> Result<InsertResult> {
         let (doc, output) = self.insert_raw(format, body, out_format, options)?;
-        decode::insert_result(&doc, output)
+        let result = decode::insert_result(&doc, output)?;
+        match options.filter {
+            Some(_) => verdicts::insert(result),
+            None => Ok(result),
+        }
     }
 
     /// The one ABI call behind [`Schema::insert`]: the document and the output
@@ -658,7 +667,7 @@ impl Filter {
                     )
                 })
             })?;
-        decode::filter_result(&doc)
+        verdicts::evaluation(decode::filter_result(&doc)?)
     }
 
     /// Evaluate over a parsed block (`chs_filter_eval_block`). It takes no
@@ -670,7 +679,7 @@ impl Filter {
         let doc = self
             .library
             .call(|api| api.filter_eval_block(&self.handle, &block.handle))?;
-        decode::filter_result(&doc)
+        verdicts::evaluation(decode::filter_result(&doc)?)
     }
 }
 

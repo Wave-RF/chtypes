@@ -20,6 +20,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+from chtypes._ocifetch import _constants as C
 from chtypes._ocifetch._dsse import TrustedKey
 from chtypes._ocifetch._errors import ArtifactUntrustedError
 
@@ -78,17 +79,12 @@ class PassedOver:
 
     def detail(self) -> str:
         if self.unsigned and self.unknown_signer:
-            return (
-                "an entry installed without a signature and an entry whose signer this call "
-                "does not trust were not used"
-            )
+            return C.TEXT_ENTRY_BOTH_SIGNERS
         if self.unknown_signer:
-            return "an entry whose signer this call does not trust was not used"
-        return "an entry installed without a signature was not used"
+            return C.TEXT_ENTRY_UNKNOWN_SIGNER
+        return C.TEXT_ENTRY_NO_SIGNER
 
     def error(self, request: str, platform: str) -> EntryNotUsedError:
         """The refusal of a request only these entries would have answered."""
-        return EntryNotUsedError(
-            f"chtypes: {self.detail()}, and no other installed artifact satisfies "
-            f"{request} for {platform}"
-        )
+        text = C.TEXT_ENTRY_NOT_USED.format(entry=self.detail(), request=request, platform=platform)
+        return EntryNotUsedError(f"chtypes: {text}")

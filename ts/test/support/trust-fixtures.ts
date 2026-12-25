@@ -203,8 +203,8 @@ export function signatureOf(b: TestBuild, signer: TestSigner, size = 0): { reado
 
 export const ADVISORY = 'test-advisory-1';
 
-/** A signed revocation of `b`. */
-export function revocationOf(b: TestBuild, signer: TestSigner): Buffer {
+/** A signed revocation of `b`, with `members` laid over its predicate. */
+export function revocationOf(b: TestBuild, signer: TestSigner, members: Readonly<Record<string, unknown>> = {}): Buffer {
   const p = b.predicate as unknown as Record<string, unknown>;
   return bundleOf(signer, PREDICATE_TYPE_REVOCATION, b.layer.digest, {
     manifest: b.manifest.digest,
@@ -219,6 +219,7 @@ export function revocationOf(b: TestBuild, signer: TestSigner): Buffer {
     summary: 'a test revocation',
     superseded_by: '',
     revoked_at: '2026-01-01T00:00:00Z',
+    ...members,
   });
 }
 
@@ -418,9 +419,9 @@ export class FakeRegistry {
     return signed;
   }
 
-  /** Lists `signer`'s revocation of `b`, and returns its bundle and referrer manifest. */
-  revoke(b: TestBuild, signer: TestSigner): { readonly bundle: Content; readonly referrer: Content } {
-    const bundle = content(MEDIA_TYPE_BUNDLE, revocationOf(b, signer));
+  /** Lists `signer`'s revocation of `b`, with `members` laid over its predicate, and returns its bundle and referrer manifest. */
+  revoke(b: TestBuild, signer: TestSigner, members: Readonly<Record<string, unknown>> = {}): { readonly bundle: Content; readonly referrer: Content } {
+    const bundle = content(MEDIA_TYPE_BUNDLE, revocationOf(b, signer, members));
     return { bundle, referrer: this.#refer(b.manifest, REVOCATION_ARTIFACT_TYPE, bundle) };
   }
 

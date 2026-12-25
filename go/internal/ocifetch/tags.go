@@ -18,7 +18,7 @@ var lineTag = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
 
 // ListTags returns the floating two-part tags (the published lines) the
 // first base that answers lists, sorted by version. A base that answers with
-// something that is not a tag list is CHTYPES_SOURCE_INCOMPATIBLE.
+// something that is not a tag list is CHTYPES_ARTIFACT_CORRUPT.
 func ListTags(ctx context.Context, opts *Options) ([]string, error) {
 	ro, err := resolveOptions(opts)
 	if err != nil {
@@ -34,7 +34,7 @@ func ListTags(ctx context.Context, opts *Options) ([]string, error) {
 		Tags []string `json:"tags"`
 	}
 	if uerr := strictUnmarshal(result.body, &doc); uerr != nil {
-		return nil, newError(CodeSourceIncompatible, "", "", result.url, uerr, "%s is not a tag list: %v", result.url, uerr)
+		return nil, newError(CodeArtifactCorrupt, "", "", result.url, uerr, "%s is not a tag list: %v", result.url, uerr)
 	}
 	var lines []string
 	for _, t := range doc.Tags {
@@ -87,5 +87,6 @@ func SearchDirs(opts *Options) ([]string, error) {
 }
 
 // ReadLock reads and validates a lock file (§6): schema 3 at this ABI
-// generation, or CHTYPES_ARTIFACT_PINNED naming re-lock.
+// generation, or CHTYPES_ARTIFACT_PINNED naming re-lock (CHTYPES_ARTIFACT_CORRUPT
+// for a repeated key).
 func ReadLock(path string) (*Lock, error) { return readLock(path) }

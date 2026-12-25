@@ -10,8 +10,11 @@ package ocifetch
 
 import (
 	"encoding/json"
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 )
 
 // LockPin is one declared platform's resolved pin for one requested
@@ -34,7 +37,8 @@ type Lock struct {
 }
 
 // readLock reads and validates a lock file, refusing anything that is not
-// exactly schema 3 at this package's ABI generation.
+// exactly schema 3 at this package's ABI generation. One that repeats a key is
+// CHTYPES_ARTIFACT_CORRUPT, every other refusal CHTYPES_ARTIFACT_PINNED.
 func readLock(path string) (*Lock, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -43,26 +47,88 @@ func readLock(path string) (*Lock, error) {
 	var probe struct {
 		Schema int `json:"schema"`
 	}
-	if perr := strictUnmarshal(b, &probe); perr != nil {
+	perr := strictUnmarshal(b, &probe)
+	if repeatsKey(perr) {
+		return nil, newError(CodeArtifactCorrupt, "", "", path, perr,
+			"lock file %s is not valid JSON: %v; "+relock, path, perr)
+	}
+	if perr != nil {
 		return nil, newError(CodeArtifactPinned, "", "", path, perr,
-			"lock file %s is not valid JSON; re-lock with `fetch --lock`", path)
+			"lock file %s is not valid JSON; "+relock, path)
 	}
 	if probe.Schema != LockSchema {
 		return nil, newError(CodeArtifactPinned, "", "", path, nil,
-			"lock file %s is schema %d; v1 requires schema %d and never reinterprets an older one — re-lock with `fetch --lock`",
+			"lock file %s is schema %d; v1 requires schema %d and never reinterprets an older one; "+relock,
 			path, probe.Schema, LockSchema)
 	}
 	var lock Lock
 	if uerr := strictUnmarshal(b, &lock); uerr != nil {
 		return nil, newError(CodeArtifactPinned, "", "", path, uerr,
-			"lock file %s fails schema %d validation: %v; re-lock with `fetch --lock`", path, LockSchema, uerr)
+			"lock file %s fails schema %d validation: %v; "+relock, path, LockSchema, uerr)
 	}
 	if lock.ABI != active().abi {
 		return nil, newError(CodeArtifactPinned, "", "", path, nil,
-			"lock file %s names abi %d, this fetcher speaks abi %d; re-lock with `fetch --lock`", path, lock.ABI, active().abi)
+			"lock file %s names abi %d, this fetcher speaks abi %d; "+relock, path, lock.ABI, active().abi)
+	}
+	if err := checkLock(path, b, &lock); err != nil {
+		return nil, err
 	}
 	return &lock, nil
 }
+
+// checkLock refuses a lock that declares no platform, or that holds a malformed
+// name anywhere, in the entry this call asks for or in another: a request, a
+// platform, or a pin's digest (docs/guides/fetch-v1.md §3, "Checked names"). The
+// message names the entry. A well-formed platform that this SDK does not know is no
+// fault, and its pins are held to the same forms. b is the file, which alone tells
+// an index of "" from none.
+func checkLock(path string, b []byte, lock *Lock) error {
+	malformed := func(what, text, where string) error {
+		return newError(CodeArtifactPinned, "", "", path, nil,
+			"lock file %s holds the malformed %s %.200q%s; "+relock, path, what, text, where)
+	}
+	if len(lock.Platforms) == 0 {
+		return newError(CodeArtifactPinned, "", "", path, nil, "lock file %s declares no platform; "+relock, path)
+	}
+	for _, p := range lock.Platforms {
+		if !isPlatform(p) {
+			return malformed("platform", p, "")
+		}
+	}
+	var written struct {
+		Requests map[string]map[string]map[string]json.RawMessage `json:"requests"`
+	}
+	if err := strictUnmarshal(b, &written); err != nil {
+		return newError(CodeArtifactPinned, "", "", path, err, "lock file %s fails schema %d validation: %v; "+relock, path, LockSchema, err)
+	}
+	for _, request := range slices.Sorted(maps.Keys(lock.Requests)) {
+		if !isTag(request) {
+			return malformed("request", request, "")
+		}
+		pins := lock.Requests[request]
+		for _, platform := range slices.Sorted(maps.Keys(pins)) {
+			where := fmt.Sprintf(" in the entry of %s for %.200q", request, platform)
+			if !isPlatform(platform) {
+				return malformed("platform", platform, " in the entry of "+request)
+			}
+			pin := pins[platform]
+			digests := []Digest{pin.Manifest, pin.Layer, pin.Bundle}
+			if _, has := written.Requests[request][platform]["index"]; has {
+				digests = append(digests, pin.Index)
+			}
+			for i, d := range digests {
+				if !d.Valid() {
+					return malformed([]string{"manifest", "layer", "bundle", "index"}[i]+" digest", string(d), where)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// relock is what every refusal of a lock says to do about it: `fetch --lock` reads
+// the lock that is there, so it does not write over one it cannot read.
+const relock = "remove the file and re-lock with `fetch --lock`"
 
 // Pin looks up one (spelling, platform) pair. ok is false when the lock
 // names no entry at all for it — the frozen-unpinned case, which the caller

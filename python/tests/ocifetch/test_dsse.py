@@ -241,7 +241,7 @@ def test_check_bundle_bytes_repeated_key_is_unreadable(before: str, member: str)
     assert isinstance(check_bundle_bytes(text.encode(), _trusted(pub)), VerifiedBundle)
     checked = check_bundle_bytes(repeated.encode(), _trusted(pub))
     assert isinstance(checked, UnreadableBundle), checked
-    assert "duplicate JSON key" in checked.reason
+    assert checked.reason == "a signature bundle: duplicate key"
 
 
 def test_check_bundle_bytes_reads_a_bundle() -> None:

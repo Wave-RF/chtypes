@@ -11,8 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EXIT_OK, runCli } from '../src/cli.js';
-import { ERROR_EXIT_CODES } from '../src/ocifetch/constants.gen.js';
-import { WARN_UNSIGNED_REFERRER } from '../src/ocifetch/ensure.js';
+import { ERROR_EXIT_CODES, TEXT_WARNING_UNSIGNED } from '../src/ocifetch/constants.gen.js';
 import { resetRevocationMemoForTests, useProdV2ForTests } from './support/active.js';
 import { FakeRegistry, install, newBuild, newSigner, PLATFORM, revocationOf, type TestBuild } from './support/trust-fixtures.js';
 
@@ -92,10 +91,9 @@ describe('fetch --all --offline', () => {
 
   it('answers an untrusted line, with the warning, when unsigned artifacts are allowed', async () => {
     const dir = await install(cache, build('26.3.1.1'));
-    vi.stubEnv('CHTYPES_ALLOW_UNSIGNED', '1');
-    const got = await all();
+    const got = await all('--allow-unsigned');
     expect({ code: got.code, out: got.out }).toEqual({ code: EXIT_OK, out: [dir] });
-    expect(got.err.filter((l) => l.includes(WARN_UNSIGNED_REFERRER))).toHaveLength(1);
+    expect(got.err.filter((l) => l === `chtypes: warning: ${TEXT_WARNING_UNSIGNED.replace('chtypes: WARNING: ', '')}`)).toHaveLength(1);
   });
 
   it('with nothing installed for the platform is MISSING, with no request', async () => {
@@ -141,9 +139,8 @@ describe('fetch and resolve offline', () => {
 describe('fetch --lock', () => {
   it('writes no lock for a build no trusted signature covers, and leaves one that is there as it was', async () => {
     registry.publish('26.8', build('26.8.1.1'));
-    vi.stubEnv('CHTYPES_ALLOW_UNSIGNED', '1');
     const lock = path.join(tmp, 'chtypes.lock');
-    const argv = ['fetch', '26.8', '--lock', lock, '--platform', PLATFORM, '--cache', tmp];
+    const argv = ['fetch', '26.8', '--allow-unsigned', '--lock', lock, '--platform', PLATFORM, '--cache', tmp];
     const text = `chtypes: --lock: no trusted signature covers the build for ${PLATFORM}, and a lock never pins an unsigned build [CHTYPES_ARTIFACT_UNTRUSTED]`;
     const first = await run(...argv);
     expect({ code: first.code, out: first.out, last: first.err.at(-1) }).toEqual({ code: ERROR_EXIT_CODES.CHTYPES_ARTIFACT_UNTRUSTED, out: [], last: text });
@@ -153,7 +150,7 @@ describe('fetch --lock', () => {
     expect((await run(...argv)).code).toBe(EXIT_OK);
     const written = await readFile(lock);
     registry.publish('26.9', build('26.9.1.1'));
-    const second = await run('fetch', '26.9', '--lock', lock, '--platform', PLATFORM, '--cache', tmp);
+    const second = await run('fetch', '26.9', '--allow-unsigned', '--lock', lock, '--platform', PLATFORM, '--cache', tmp);
     expect(second.err.at(-1)).toBe(text);
     expect((await readFile(lock)).equals(written)).toBe(true);
   });

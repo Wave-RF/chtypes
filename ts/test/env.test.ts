@@ -11,7 +11,7 @@ import { UsageError } from '../src/abi2/errors.js';
 import { withEnvironment } from '../src/env.js';
 import { RELEASE_KEYS } from '../src/ocifetch/constants.gen.js';
 import type { FetchV1Options } from '../src/ocifetch/index.js';
-import { useDevChannelForTests, useFetchV1ForTests } from './support/active.js';
+import { useDevChannelForTests, useFetchV1ForTests, useProdV2ForTests } from './support/active.js';
 
 // This file tests the v1 fetch contract that the ABI v2 dev channel narrows
 // (src/ocifetch/channel.ts): its fixtures name their own registry and key, and
@@ -32,28 +32,33 @@ describe('withEnvironment', () => {
     expect(withEnvironment({})).toEqual({});
   });
 
-  it('reads CHTYPES_ALLOW_UNSIGNED as exactly "1": "true", "yes" and "on" leave it off', () => {
-    for (const v of ['true', 'yes', 'on', 'TRUE', ' 1', '1 ', '0', '']) {
-      vi.stubEnv('CHTYPES_ALLOW_UNSIGNED', v);
-      expect(withEnvironment<FetchV1Options>({}).allowUnsigned, `CHTYPES_ALLOW_UNSIGNED=${JSON.stringify(v)}`).toBeUndefined();
+  it('never reads CHTYPES_ALLOW_UNSIGNED, whatever it holds, on any channel; an option passes through', () => {
+    for (const use of [useFetchV1ForTests, useProdV2ForTests, useDevChannelForTests]) {
+      const restore = use();
+      try {
+        for (const v of ['1', 'true', 'yes', 'on', ' 1', '0', '']) {
+          vi.stubEnv('CHTYPES_ALLOW_UNSIGNED', v);
+          expect(withEnvironment<FetchV1Options>({}).allowUnsigned, `CHTYPES_ALLOW_UNSIGNED=${JSON.stringify(v)}`).toBeUndefined();
+          expect(withEnvironment({ allowUnsigned: true }).allowUnsigned).toBe(true);
+          expect(withEnvironment({ allowUnsigned: false }).allowUnsigned).toBe(false);
+        }
+      } finally {
+        restore();
+      }
     }
-    vi.stubEnv('CHTYPES_ALLOW_UNSIGNED', '1');
-    expect(withEnvironment<FetchV1Options>({}).allowUnsigned).toBe(true);
   });
 
-  it('reads the token, the allow-unsigned flag and the target platform', () => {
+  it('reads the token and the target platform', () => {
     vi.stubEnv('CHTYPES_DOWNLOAD_TOKEN', 'tok');
-    vi.stubEnv('CHTYPES_ALLOW_UNSIGNED', '1');
     vi.stubEnv('CHTYPES_TARGET', 'linux-arm64');
-    expect(withEnvironment({})).toMatchObject({ token: 'tok', allowUnsigned: true, platform: 'linux-arm64' });
+    expect(withEnvironment({})).toMatchObject({ token: 'tok', platform: 'linux-arm64' });
   });
 
   it('an explicit option wins over its variable', () => {
     vi.stubEnv('CHTYPES_DOWNLOAD_TOKEN', 'from-env');
-    vi.stubEnv('CHTYPES_ALLOW_UNSIGNED', '1');
     vi.stubEnv('CHTYPES_TARGET', 'linux-arm64');
-    const out = withEnvironment({ token: 'explicit', allowUnsigned: false, platform: 'darwin-arm64' });
-    expect(out).toMatchObject({ token: 'explicit', allowUnsigned: false, platform: 'darwin-arm64' });
+    const out = withEnvironment({ token: 'explicit', platform: 'darwin-arm64' });
+    expect(out).toMatchObject({ token: 'explicit', platform: 'darwin-arm64' });
   });
 
   it('CHTYPES_TRUSTED_KEYS replaces the list, and each key id is sha256-first16hex of the raw key', () => {

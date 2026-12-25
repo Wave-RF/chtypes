@@ -155,6 +155,9 @@ export async function probeRoots(roots: readonly string[], strict: boolean): Pro
   return warnings;
 }
 
+/** A path inside a directory that a build is unpacked into (`freshStagingDir`). */
+const STAGED = /^(.*[\\/]\.staging-[^\\/]+)[\\/]/s;
+
 /**
  * A filesystem failure of a write the fetch layer needed, under the cache, as
  * a `CacheUnusableError` with reason `unwritable` in every mode, never a raw
@@ -168,6 +171,9 @@ export async function unwritable(err: unknown, cacheRoot: string): Promise<unkno
   for (const p of [e.dest, e.path]) {
     if (p === undefined) continue;
     const abs = path.resolve(p);
+    // What a build being unpacked holds has an archive entry's name, which is not shown.
+    const unpacking = STAGED.exec(abs)?.[1];
+    if (unpacking !== undefined && abs.startsWith(cacheRoot + path.sep)) return cacheError(unpacking, REASON_UNWRITABLE, codeOf(err));
     if (abs === cacheRoot || abs.startsWith(cacheRoot + path.sep)) return cacheError(abs, REASON_UNWRITABLE, codeOf(err), err);
   }
   return err;

@@ -309,7 +309,7 @@ fn install_modes_follow_the_umask() {
     let other = write_record(&base.join("other"), "26.8.1.1", "20260801.000001");
     let record = std::fs::read(other.join(constants::CACHE_VERIFIED_RECORD)).unwrap();
     let entry = layout::install_unpacked(&root, &digest, &|_| true, |tmp| {
-        unpack::unpack_tar(&tar_of("lib.so", b"library"), tmp)?;
+        unpack::unpack_tar(&tar_of("lib.so", b"library"), tmp, "sha256:")?;
         layout::write_atomic(&tmp.join(constants::CACHE_VERIFIED_RECORD), &record)
     })
     .unwrap()

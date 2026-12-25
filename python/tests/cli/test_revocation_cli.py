@@ -45,7 +45,7 @@ def test_a_stored_revocation_exits_eleven(
         "CHTYPES_TRUSTED_KEYS", (FETCH_V2 / "test-key" / "public.hex").read_text().strip()
     )
     monkeypatch.delenv("CHTYPES_ARTIFACTS_URL", raising=False)
-    monkeypatch.setattr(cli, "detect_host_platform", lambda: "linux-arm64")
+    monkeypatch.setattr("chtypes._ocifetch._ensure.detect_host_platform", lambda: "linux-arm64")
 
     code, _, err = run(capsys, "verify", "--cache", str(cache))
     assert code == 11, err

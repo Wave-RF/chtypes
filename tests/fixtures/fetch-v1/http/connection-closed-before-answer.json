@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "id": "connection-closed-before-answer",
+  "tree": "redirect-kinds",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/26.21.1.1",
+      "responses": [
+        {
+          "close": true
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": []
+}

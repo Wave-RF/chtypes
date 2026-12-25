@@ -7,12 +7,13 @@
  */
 
 import { noteIgnoredOverrides, offlineMode } from './channel.js';
-import { PLATFORMS } from './constants.gen.js';
-import { missingNotes, requestOptionsFor, resolveBases, resolveInstalled, verifyManifestTrust, WARN_UNSIGNED_REFERRER, withNotes } from './ensure.js';
+import { PLATFORMS, TEXT_WARNING_UNSIGNED } from './constants.gen.js';
+import { checkSpelling } from './checked.js';
+import { checkSettings, missingNotes, requestOptionsFor, resolveBases, resolveInstalled, verifyManifestTrust, withNew, withNotes } from './ensure.js';
 import { ArtifactMissingError, ArtifactUnpublishedError, ArtifactUntrustedError } from './errors.js';
 import { unwritable } from './faults.js';
 import { cacheRoot } from './layout.js';
-import { checkSpelling, type Descriptor, fetchManifestBytesByDigest, parseManifest, resolveIndex, selectPlatformDescriptor } from './oci.js';
+import { type Descriptor, fetchManifestBytesByDigest, parseBuildManifest, resolveIndex, selectPlatformDescriptor } from './oci.js';
 import type { FetchV1Options, PlatformKey, Resolved } from './types.js';
 
 /** What a request resolves to on one platform. */
@@ -44,7 +45,8 @@ export interface ResolveBuildsResult {
  * when no platform has an installed build. A platform with only entries this
  * call does not trust is left out like one with none, and when no platform
  * answers it is the first such platform's `ArtifactUntrustedError`. A refused
- * spelling is refused first, before anything is read (`SpellingRefusedError`).
+ * spelling is refused first, before anything is read (`SpellingRefusedError`),
+ * and then a base or a token no call accepts (`checkSettings`).
  */
 export async function resolveBuilds(spelling: string, options: FetchV1Options = {}): Promise<ResolveBuildsResult> {
   noteIgnoredOverrides(options);
@@ -59,6 +61,7 @@ export async function resolveBuilds(spelling: string, options: FetchV1Options = 
 
 async function resolveIn(spelling: string, options: FetchV1Options): Promise<ResolveBuildsResult> {
   checkSpelling(spelling);
+  checkSettings(options);
   if (offlineMode(options.offline)) {
     const resolutions: Resolution[] = [];
     const warnings: string[] = [];
@@ -73,7 +76,7 @@ async function resolveIn(spelling: string, options: FetchV1Options): Promise<Res
       }
       if (hit !== undefined) {
         resolutions.push({ platform: p.key, version: hit.version, build: hit.build, manifest: hit.digests.manifest });
-        if (hit.signedBy === '') warnings.push(WARN_UNSIGNED_REFERRER);
+        if (hit.signedBy === '') warnings.push(TEXT_WARNING_UNSIGNED);
       }
     }
     if (resolutions.length === 0) {
@@ -99,7 +102,7 @@ async function resolveIn(spelling: string, options: FetchV1Options): Promise<Res
       if (err instanceof ArtifactUnpublishedError) continue; // the index does not offer this platform
       throw err;
     }
-    const manifest = parseManifest(descriptor.digest, await fetchManifestBytesByDigest(bases, descriptor, reqOptions));
+    const manifest = parseBuildManifest(descriptor.digest, await fetchManifestBytesByDigest(bases, descriptor, reqOptions));
     // Under allow-unsigned with no verified statement, the version and build
     // are the config blob's, as an unsigned install records them.
     const verified = await verifyManifestTrust(bases, index.repositoryRoot, manifest, index.aliasAbsent, p.key, spelling, options, baseReqOptions);
@@ -114,7 +117,7 @@ async function resolveIn(spelling: string, options: FetchV1Options): Promise<Res
   if (resolutions.length === 0) {
     throw new ArtifactUnpublishedError(`chtypes: the index for ${spelling} offers no platform this SDK knows`);
   }
-  return { resolutions, warnings };
+  return { resolutions, warnings: withNew(warnings, baseReqOptions.call.warnings) };
 }
 
 /** A predicate member read as the signed statement holds it: its text, or `''` for anything that is not a string. */

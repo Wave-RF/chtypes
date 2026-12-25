@@ -1,28 +1,21 @@
 /**
- * The v1 HTTP stack (`docs/guides/fetch-v1.md` §2, §7): one retry table, one
- * redirect policy, the anonymous bearer-token flow (for mirrors), the system
- * CA store, and `HTTPS_PROXY`/`NO_PROXY`.
- *
- * Deliberately **not** global `fetch`: Node's built-in `fetch` (undici) does
- * not honor `HTTPS_PROXY` without a process-wide flag. `https.Agent({
- * proxyEnv })` and `tls.getCACertificates` are both real APIs on the v1 Node
- * floor (>=22.21) — measured on macOS (Node 22.23.2) during this lane's own
- * work: `tls.getCACertificates('system')` returns the Keychain roots,
- * `tls.getCACertificates('default')` returns Node's bundled Mozilla set, and
- * an `https.Agent({ proxyEnv: process.env })` request to an `https:` origin
- * issues a `CONNECT` to the host named by `HTTPS_PROXY` before anything else.
- * The Linux leg of that measurement is `v1-network`'s to make (not yet wired
- * — lane 0B).
+ * One request with its redirects, its credentials and its retries
+ * (`docs/guides/fetch-v1.md` §2, "Redirects and credentials", and §7).
+ * `redirect.ts` decides where a request may go, `transport.ts` makes it and names
+ * its failure, and `chain` below is the one place that follows a redirect or
+ * sends a credential.
  */
 
-import { readFileSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
-import * as http from 'node:http';
-import * as https from 'node:https';
-import * as tls from 'node:tls';
+import { readFile, realpath } from 'node:fs/promises';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { asString, field } from '../json.js';
+import { activeChannel } from './channel.js';
+import { bearerChallenge } from './challenge.js';
 import {
-  CONNECT_TIMEOUT_S,
+  BUNDLE_MAX_BYTES,
+  DNS_TOTAL_S,
+  DNS_WAIT_S,
   IDLE_READ_TIMEOUT_S,
   MAX_REDIRECTS,
   RETIRED_BODY_MAX_BYTES,
@@ -32,45 +25,70 @@ import {
   RETRY_MULTIPLIER,
   RETRY_STATUSES,
 } from './constants.gen.js';
-import { activeChannel, type Channel } from './channel.js';
-import { ArtifactCorruptError, SourceForbiddenError, SourceUnauthorizedError, SourceUnreachableError } from './errors.js';
-import { goneError, isRetiredStatus, readRetiredBody } from './retired.js';
+import { ArtifactCorruptError, SourceForbiddenError, SourceIncompatibleError, SourceUnauthorizedError, SourceUnreachableError } from './errors.js';
+import { type HttpAddress, isBearerToken, mayExchange, nextHop, originText, parseHttpAddress, printableHost, printableUrl, realmAddress, sameOrigin } from './redirect.js';
+import { goneError, isGone, isRetiredStatus } from './retired.js';
+import { readJsonObject } from './strictjson.js';
+import { type Answer, BodyTooLarge, observeRequest, retriedOnSchedule, send, type TransportClass, TransportFailure } from './transport.js';
 import type { Clock } from './types.js';
+
+export { onRequestForTests, USER_AGENT } from './transport.js';
 
 /**
  * The ceiling past which a `Retry-After` is refused rather than shortened
- * (`docs/guides/fetch-v1.md` §7, A6). Not yet pinned by a fixture (lane 0B);
- * `IDLE_READ_TIMEOUT_S` is this lane's own reasoned choice — the fetch layer
- * declines to sit idle waiting longer than it would already time out a read
- * for. **Flag for the merge/integration lane**: adjust this to match
- * `retry-after-over-budget`'s actual fixture value once it exists.
+ * (`docs/guides/fetch-v1.md` §7, A6): the sum of the retry table's own waits,
+ * which is also what a read may stay idle for.
  */
 export const RETRY_AFTER_BUDGET_S = IDLE_READ_TIMEOUT_S;
 
+/** What the requests of one call share. */
+export interface CallState {
+  /** When a host first did not resolve in this call, on the call's clock. */
+  dnsFailedAt: number | undefined;
+  /** How often the call has waited to try such a host again (`overBases`). */
+  dnsWaits: number;
+  /** What the call's result has to say of what its requests were answered, each once. */
+  readonly warnings: string[];
+  /** A token server's answer that could not be read is in `warnings`. */
+  tokenWarned: boolean;
+}
+
+export function newCall(): CallState {
+  return { dnsFailedAt: undefined, dnsWaits: 0, warnings: [], tokenWarned: false };
+}
+
+/** Adds `text` to what the call's result says, once. */
+export function warnOnce(call: CallState, text: string): void {
+  if (!call.warnings.includes(text)) call.warnings.push(text);
+}
+
+/** An answer whose status the caller reads: 200, 404 or one nobody expects. */
 export interface HttpResult {
   readonly status: number;
-  readonly headers: Readonly<Record<string, string>>;
+  /** The URL the request started at, as a message shows it. */
   readonly url: string;
 }
 
 export interface BufferedResult extends HttpResult {
   readonly body: Buffer;
+  /** The answer's `Link` fields. */
+  readonly link: readonly string[];
 }
 
 export interface RequestOptions {
-  readonly method?: 'GET' | 'HEAD';
-  readonly headers?: Readonly<Record<string, string>>;
+  readonly accept?: string;
+  /** The most of a 200's body that is read. One byte more is `ArtifactCorruptError`, never retried. */
   readonly maxBytes: number;
   readonly clock: Clock;
-  /** Sent as `Authorization: Bearer <token>` — only to a host in this exact list. */
+  /** The download token, sent only to the origins of `tokenBases`. */
   readonly token?: string;
-  readonly tokenHosts?: readonly string[];
+  readonly tokenBases?: readonly string[];
+  /** What this request shares with the others of its call. A request without one is a call of its own. */
+  readonly call?: CallState;
   /**
    * `docs/guides/fetch-v1.md` §7's digest rule: "a listed digest that 404s is
-   * a host fault" — on the **last** configured base only, `oci.ts` retries a
-   * by-digest 404 within the normal budget instead of accepting it as
-   * terminal, so this option makes 404 itself a retryable status for one
-   * call.
+   * a host fault" — on the **last** configured base only, a by-digest 404 is
+   * retried within the normal budget instead of accepted as terminal.
    */
   readonly retryOn404?: boolean;
   /**
@@ -82,24 +100,49 @@ export interface RequestOptions {
   readonly signal?: AbortSignal;
 }
 
-/** One GET/HEAD attempt's outcome, before the retry loop decides what to do with it. */
+/** One attempt's outcome, before the retry loop decides what to do with it. */
 interface AttemptOutcome {
   readonly ok: boolean;
   readonly retryable: boolean;
   readonly status: number | undefined;
   readonly retryAfterSeconds: number | undefined;
   readonly message: string;
+  /** What kind of failure it was, when no whole answer came. */
+  readonly transport?: TransportClass;
+}
+
+/** The class of the transport failure an error stands for (`transportClassOf`). */
+const transportClasses = new WeakMap<Error, TransportClass>();
+
+/** The transport failure `err` stands for, or `undefined` when a server answered, whatever the answer was. */
+export function transportClassOf(err: Error | undefined): TransportClass | undefined {
+  return err === undefined ? undefined : transportClasses.get(err);
+}
+
+/** Whether `err` is how the caller's own signal ended a request: the call is over, and no source said anything. */
+export function endedBySignal(err: unknown, signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true && err instanceof Error && transportClassOf(err) !== undefined;
+}
+
+/** The refusals of a file for where it lies (`readBaseFile`). */
+const outsideErrors = new WeakSet<Error>();
+
+/**
+ * Whether `err` ends the whole call wherever it is met, so that no step passes
+ * over it for another base, another candidate or a build taken unsigned: a
+ * retired repository, a file outside its base's folder, or the end of the call
+ * itself, by the caller's own `signal`.
+ */
+export function endsCall(err: unknown, signal: AbortSignal | undefined): boolean {
+  return isGone(err) || (err instanceof Error && outsideErrors.has(err)) || endedBySignal(err, signal);
 }
 
 /**
  * Runs `attempt` under the shared retry table (`docs/guides/fetch-v1.md`
  * §7): 5 attempts, waits doubling from 4s, honoring `Retry-After` on 429/503
- * and refusing one past `RETRY_AFTER_BUDGET_S`. `attempt` returns `{ok:
- * true}` with its own value already produced as a side effect (buffering a
- * body, or writing a file) — this loop only decides whether to retry.
- * `attempt` throwing directly (rather than returning `{ok: false, ...}`)
- * skips the retry loop entirely — used for a failure that is never
- * transient, such as an oversize response (`CORRUPT`, never retried).
+ * and refusing one past `RETRY_AFTER_BUDGET_S`. `attempt` throwing directly
+ * (rather than returning `{ok: false, ...}`) skips the retry loop entirely: a
+ * failure that is never transient, such as an oversize response.
  */
 export async function withRetry<T>(
   clock: Clock,
@@ -107,28 +150,27 @@ export async function withRetry<T>(
   single = false,
 ): Promise<T> {
   let last: AttemptOutcome | undefined;
+  let made = 0;
   const attempts = single ? 1 : RETRY_ATTEMPTS;
-  for (let n = 1; n <= attempts; n++) {
-    const { outcome, value } = await attempt(n);
+  while (made < attempts) {
+    made += 1;
+    const { outcome, value } = await attempt(made);
     if (outcome.ok) return value as T;
     last = outcome;
-    const isLast = n === attempts;
-    if (!outcome.retryable || isLast) break;
-    let waitSeconds = RETRY_FIRST_WAIT_S * RETRY_MULTIPLIER ** (n - 1);
+    if (!outcome.retryable || made === attempts) break;
+    let waitSeconds = RETRY_FIRST_WAIT_S * RETRY_MULTIPLIER ** (made - 1);
     if (outcome.retryAfterSeconds !== undefined) {
       if (outcome.retryAfterSeconds > RETRY_AFTER_BUDGET_S) {
         throw new SourceUnreachableError(
-          `chtypes: Retry-After named ${outcome.retryAfterSeconds}s, past the ${RETRY_AFTER_BUDGET_S}s retry budget; refusing rather than sleeping it`,
+          `chtypes: ${outcome.message}; its Retry-After is past the ${RETRY_AFTER_BUDGET_S}s retry budget and is refused rather than waited for`,
         );
       }
       waitSeconds = Math.max(0, outcome.retryAfterSeconds);
     }
     await clock.sleep(waitSeconds);
   }
-  const statusPart = last?.status !== undefined ? `, last status ${last.status}` : '';
-  const err = new SourceUnreachableError(
-    `chtypes: ${last?.message ?? 'request failed'} (after ${attempts} attempt${attempts === 1 ? '' : 's'}${statusPart})`,
-  );
+  const err = new SourceUnreachableError(`chtypes: ${last?.message ?? 'request failed'} (after ${made} attempt${made === 1 ? '' : 's'})`);
+  if (last?.transport !== undefined) transportClasses.set(err, last.transport);
   throw last?.status === 404 ? answeredNotFound(err) : err;
 }
 
@@ -145,591 +187,381 @@ export function isNotFound(err: unknown): boolean {
   return err instanceof Error && notFoundErrors.has(err);
 }
 
-/**
- * The error of a read no base answered, from each base's own in order: the
- * first that is not temporary (a 401, a 403, an oversize body), at which an
- * ordinary read stops, else the last one.
- */
-export function acrossBases(soFar: Error | undefined, next: Error): Error {
-  return soFar === undefined || soFar instanceof SourceUnreachableError ? next : soFar;
-}
+// -------------------------------------------------------------- several bases
 
-/** Is this status one the retry table retries on 408/429/500/502/503/504? */
-function isRetryableStatus(status: number): boolean {
-  return (RETRY_STATUSES as readonly number[]).includes(status);
+/** What one base made of a request: a `value`, a `failure`, or neither when it answered that it has nothing. */
+export interface Tried<T> {
+  readonly value?: T;
+  readonly failure?: Error;
 }
 
 /**
- * A connection-level failure meaning "nothing is answering here at all" —
- * refused, no route, or DNS failed to resolve a name — as opposed to a
- * timeout waiting for a slow or stalled peer. The retry table's backoff
- * schedule is for a peer that IS there but answering badly (a status code,
- * or a stall); a dead host gets **zero** sleep and fails this base
- * immediately, so the caller's multi-base loop moves on at once
- * (`connection-refused-then-next-base`: sleeps `[]`, not `[4]`). A timeout
- * (this server's own `connect timeout` on a stalled socket, `ETIMEDOUT`,
- * `ECONNRESET` mid-stream) stays in the normal backoff-and-retry path
- * (`stall-timeout-retried`: sleeps `[4]`).
+ * Asks each base in order until one has a value, and answers it and which base
+ * that was (`at`), with each base's last failure in order. An error `ask` throws ends the call.
+ *
+ * A base whose host does not resolve is passed over without waiting. It is asked
+ * again only when no base answered: after a wait of `DNS_WAIT_S` each time,
+ * within `DNS_TOTAL_S` of the call's first such failure and for as many waits as
+ * they hold. A request of one attempt never waits.
  */
-function isDeadHostError(err: unknown): boolean {
-  const code = (err as NodeJS.ErrnoException | undefined)?.code;
-  return code === 'ECONNREFUSED' || code === 'ENOTFOUND' || code === 'EAI_AGAIN' || code === 'EHOSTUNREACH' || code === 'ENETUNREACH';
+export async function overBases<T>(
+  bases: readonly string[],
+  options: Pick<RequestOptions, 'clock' | 'call' | 'single' | 'signal'>,
+  ask: (base: string, index: number) => Promise<Tried<T>>,
+): Promise<{ readonly value?: T; readonly at?: number; readonly failures: readonly (Error | undefined)[] }> {
+  const call = options.call ?? newCall();
+  const failures = new Array<Error | undefined>(bases.length).fill(undefined);
+  let order = bases.map((_, i) => i);
+  for (;;) {
+    let answered = false;
+    const again: number[] = [];
+    for (const i of order) {
+      const tried = await ask(bases[i]!, i);
+      if (tried.value !== undefined) return { value: tried.value, at: i, failures };
+      failures[i] = tried.failure;
+      const kind = transportClassOf(tried.failure);
+      if (kind === 'dns') {
+        call.dnsFailedAt ??= options.clock.now();
+        again.push(i);
+      } else if (kind === undefined) answered = true;
+    }
+    if (answered || again.length === 0 || options.single === true || options.signal?.aborted === true) return { failures };
+    if (call.dnsWaits >= DNS_TOTAL_S / DNS_WAIT_S || options.clock.now() - call.dnsFailedAt! >= DNS_TOTAL_S * 1000) return { failures };
+    call.dnsWaits += 1;
+    await options.clock.sleep(DNS_WAIT_S);
+    order = again;
+  }
+}
+
+/** Whether another try may end otherwise: every failure to reach a source, and no answer of it. */
+export function isTemporary(err: Error): boolean {
+  return err instanceof SourceUnreachableError;
 }
 
 /**
- * `Retry-After`, in both forms (`docs/guides/fetch-v1.md` §7): a delta in
- * seconds, or an HTTP-date, for which the delay is the date minus the
- * response's own `Date` header (or `clock.now()` when absent).
+ * The error of a read no base served, from each base's failure in order: the last
+ * one, or for a signature lookup (`lasting`) the first that is not temporary (a
+ * 401, a 403) when there is one. When no base answered and a host did not
+ * resolve, it is that host's, because it is what the call waited for.
  */
-export function parseRetryAfterSeconds(
-  value: string,
-  responseDateHeader: string | undefined,
-  clock: Clock,
-): number | undefined {
-  const trimmed = value.trim();
-  if (/^\d+$/.test(trimmed)) return Number.parseInt(trimmed, 10);
-  const target = Date.parse(trimmed);
-  if (Number.isNaN(target)) return undefined;
-  const base = responseDateHeader !== undefined ? Date.parse(responseDateHeader) : Number.NaN;
-  const from = Number.isNaN(base) ? clock.now() : base;
+export function failureOf(failures: readonly (Error | undefined)[], lasting = false): Error | undefined {
+  if (failures.length > 0 && failures.every((err) => transportClassOf(err) !== undefined)) {
+    const unresolved = failures.findLast((err) => transportClassOf(err) === 'dns');
+    if (unresolved !== undefined) return unresolved;
+  }
+  return lasting ? firstLasting(failures) : failures.findLast((err) => err !== undefined);
+}
+
+/** The first of `failures` that is not temporary, else the last one. */
+function firstLasting(failures: readonly (Error | undefined)[]): Error | undefined {
+  return failures.find((err) => err !== undefined && !isTemporary(err)) ?? failures.findLast((err) => err !== undefined);
+}
+
+// ---------------------------------------------------------------- Retry-After
+
+/** The three forms of an HTTP date (RFC 9110 §5.6.7). */
+const HTTP_DATE =
+  /^((Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT|(Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day, \d{2}-[A-Z][a-z]{2}-\d{2} \d{2}:\d{2}:\d{2} GMT|(Mon|Tue|Wed|Thu|Fri|Sat|Sun) [A-Z][a-z]{2} [ \d]\d \d{2}:\d{2}:\d{2} \d{4})$/;
+
+function httpDate(text: string): number | undefined {
+  if (!HTTP_DATE.test(text)) return undefined;
+  const at = Date.parse(text.endsWith('GMT') ? text : `${text} GMT`);
+  return Number.isNaN(at) ? undefined : at;
+}
+
+/**
+ * `Retry-After`, in both forms (`docs/guides/fetch-v1.md` §7): a whole number of
+ * seconds in digits alone, or an HTTP date, for which the delay is the date minus
+ * the response's own `Date` header (or `clock.now()` when absent). Anything else
+ * is `undefined`, and ignored.
+ */
+export function parseRetryAfterSeconds(value: string, responseDateHeader: string | undefined, clock: Clock): number | undefined {
+  const text = value.trim();
+  if (/^[0-9]+$/.test(text)) return Number(text); // one too large to hold is Infinity, over any budget
+  const target = httpDate(text);
+  if (target === undefined) return undefined;
+  const from = httpDate(responseDateHeader?.trim() ?? '') ?? clock.now();
   return Math.max(0, (target - from) / 1000);
 }
 
-function flattenHeaders(raw: http.IncomingHttpHeaders): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(raw)) {
-    if (v === undefined) continue;
-    out[k.toLowerCase()] = Array.isArray(v) ? v.join(', ') : v;
-  }
-  return out;
+// ------------------------------------------------------------------ one chain
+
+/** Where a 200's body goes. Every attempt starts it over. */
+export interface BodySink {
+  reset(): void;
+  write(chunk: Buffer): void;
 }
 
-/** The system + bundled CA roots, per `docs/guides/fetch-v1.md` §2. */
-function systemAndDefaultCertificates(): string[] {
-  const out: string[] = [];
-  try {
-    out.push(...tls.getCACertificates('default'));
-  } catch {
-    // Older runtime without this half of the API: fall back to the platform default.
-  }
-  try {
-    out.push(...tls.getCACertificates('system'));
-  } catch {
-    // No system store reachable (e.g. a minimal container); default-only is still correct.
-  }
-  return out;
-}
-
-let cachedAgent: https.Agent | undefined;
-function httpsAgent(): https.Agent {
-  cachedAgent ??= new https.Agent({
-    // A real, measured Node >=22.21 API — see this file's header comment.
-    proxyEnv: process.env,
-    ca: systemAndDefaultCertificates(),
-  } as https.AgentOptions);
-  return cachedAgent;
-}
-
-let cachedPlainAgent: http.Agent | undefined;
-function httpAgent(): http.Agent {
-  cachedPlainAgent ??= new http.Agent({ proxyEnv: process.env } as http.AgentOptions);
-  return cachedPlainAgent;
-}
-
-function isSameOrigin(a: URL, b: URL): boolean {
-  return a.protocol === b.protocol && a.hostname === b.hostname && (a.port || defaultPort(a)) === (b.port || defaultPort(b));
-}
-
-function defaultPort(u: URL): string {
-  return u.protocol === 'https:' ? '443' : '80';
-}
-
-const USER_AGENT_DEV_VERSION = '0.0.0-dev';
-
-/** The package's own version, from its `package.json` (one level above `src/` and `dist/` alike). */
-function readPackageVersion(): string {
-  try {
-    const raw: unknown = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
-    const v = raw !== null && typeof raw === 'object' ? (raw as Record<string, unknown>)['version'] : undefined;
-    return typeof v === 'string' && /^[0-9A-Za-z.+-]+$/.test(v) ? v : USER_AGENT_DEV_VERSION;
-  } catch {
-    return USER_AGENT_DEV_VERSION;
-  }
-}
-
-/**
- * `chtypes-ts/<version>`, the User-Agent on every request this module makes
- * (`docs/guides/fetch-v1.md` §2): delivery hosts may refuse a generic library
- * agent. Never omitted; `0.0.0-dev` when the version cannot be read.
- */
-export const USER_AGENT = `chtypes-ts/${readPackageVersion()}`;
-
-interface RawResponse {
+/** What a chain ended on. */
+interface ChainEnd {
   readonly status: number;
-  readonly headers: Record<string, string>;
-  readonly stream: http.IncomingMessage;
+  /** A 410's body, from the origin asked. */
+  readonly gone?: Buffer;
+  readonly retryAfterSeconds?: number | undefined;
+  readonly link: readonly string[];
+  /** The answer came from another origin than the one the chain started at. */
+  readonly elsewhere: boolean;
+  /** The URL that sent it. */
+  readonly from: HttpAddress;
+  /** A 401's `WWW-Authenticate` fields, when it may be answered with a token: the chain never left its first origin, and that is https or loopback. */
+  readonly challenges: readonly string[] | undefined;
 }
 
-/** What `onRequestForTests` registers: the observer of each request, and where an error it throws goes. */
-interface RequestObserver {
-  readonly request: (method: string, url: string) => void;
-  readonly error: (err: unknown) => void;
+/** A redirect that was not followed. It never holds the `Location`. */
+class RedirectRefused extends Error {}
+
+/** A transport failure with the words that name what it was sent to. */
+class ChainFailure extends Error {
+  constructor(
+    message: string,
+    readonly transport: TransportClass,
+  ) {
+    super(message);
+  }
 }
 
-/** The request observers a test registered with `onRequestForTests`, keyed by the channel each one watches. */
-const requestObservers = new WeakMap<Channel, RequestObserver>();
+/** A redirect. Any other 3xx is a status nobody expects. */
+const REDIRECTS: readonly number[] = [301, 302, 303, 307, 308];
 
 /**
- * Test only: `observer.request` is called with the method and the absolute URL of every request made while
- * `channel` is the active channel: each attempt, redirect hop and token exchange (`rawRequest`), and each object
- * read from a `file:` base, as `GET` (`readFileUrl`). It only observes: what it returns is discarded, and when it
- * throws, the request goes on exactly as it would without it and the error is handed to `observer.error` on a
- * microtask of its own. `undefined` removes it. Not part of the public API.
- *
- * @internal
+ * One attempt at `first`: the request and the redirects that follow it, at most
+ * `MAX_REDIRECTS` of them (§2). `credential` goes only to the origin the chain
+ * started at, and never again once a redirect has left it.
  */
-export function onRequestForTests(channel: Channel, observer: RequestObserver | undefined): void {
-  if (observer === undefined) requestObservers.delete(channel);
-  else requestObservers.set(channel, observer);
-}
-
-/** Tells the observer registered for the active channel, if there is one, of one request; nothing else. */
-function observeRequest(method: string, url: string): void {
-  const observer = requestObservers.get(activeChannel());
-  if (observer === undefined) return;
-  try {
-    observer.request(method, url);
-  } catch (err) {
-    queueMicrotask(() => observer.error(err));
-  }
-}
-
-/** One connection attempt with no retry and no redirect following — the unit `requestBuffered`/`requestToSink` build on. */
-function rawRequest(url: URL, method: 'GET' | 'HEAD', callerHeaders: Record<string, string>, signal?: AbortSignal): Promise<RawResponse> {
-  // The one place a request is made: manifests, blobs, referrers, tag lists,
-  // token exchanges and every redirect hop come through here, so the agent is
-  // set here and nowhere else. It replaces any caller-supplied one.
-  observeRequest(method, url.toString());
-  const headers: Record<string, string> = {};
-  for (const [k, v] of Object.entries(callerHeaders)) if (k.toLowerCase() !== 'user-agent') headers[k] = v;
-  headers['user-agent'] = USER_AGENT;
-  return new Promise((resolve, reject) => {
-    const mod = url.protocol === 'https:' ? https : http;
-    const agent = url.protocol === 'https:' ? httpsAgent() : httpAgent();
-    const req = mod.request(
-      url,
-      {
-        method,
-        agent,
-        headers,
-        timeout: CONNECT_TIMEOUT_S * 1000,
-        ...(signal !== undefined ? { signal } : {}),
-      },
-      (res) => {
-        resolve({ status: res.statusCode ?? 0, headers: flattenHeaders(res.headers), stream: res });
-      },
-    );
-    req.once('timeout', () => req.destroy(new Error('connect timeout')));
-    req.once('error', reject);
-    req.end();
-  });
-}
-
-/**
- * `anonBearerToken` (freshly obtained for this exact host via the mirror
- * token flow) is always applied when present. `token` (the static
- * `CHTYPES_DOWNLOAD_TOKEN`) is restricted to `tokenHosts` — an exact-host
- * allowlist of the configured bases, never "whatever host we happen to be
- * calling" (`docs/guides/fetch-v1.md` §2).
- */
-function buildHeaders(
-  url: URL,
-  base: Readonly<Record<string, string>> | undefined,
-  token: string | undefined,
-  tokenHosts: readonly string[] | undefined,
-  anonBearerToken: string | undefined,
-): Record<string, string> {
-  const headers: Record<string, string> = { ...base };
-  if (anonBearerToken !== undefined) {
-    headers['authorization'] = `Bearer ${anonBearerToken}`;
-  } else if (token !== undefined && tokenHosts !== undefined && tokenHosts.includes(url.host)) {
-    headers['authorization'] = `Bearer ${token}`;
-  }
-  return headers;
-}
-
-// ------------------------------------------------------- anonymous token flow
-//
-// `docs/guides/fetch-v1.md` §2 / the plan's §1.1: mirrors may front the
-// distribution API with a token endpoint (`WWW-Authenticate: Bearer
-// realm="…",service="…",scope="…"` on 401). Our own host never 401s a
-// public pull (A8), so this only ever fires against a mirror.
-
-interface BearerChallenge {
-  readonly realm: string;
-  readonly service: string | undefined;
-  readonly scope: string | undefined;
-}
-
-function parseBearerChallenge(headerValue: string | undefined): BearerChallenge | undefined {
-  if (headerValue === undefined) return undefined;
-  const m = /^\s*Bearer\s+(.*)$/i.exec(headerValue);
-  if (m?.[1] === undefined) return undefined;
-  const params: Record<string, string> = {};
-  const re = /(\w+)="([^"]*)"/g;
-  let mm: RegExpExecArray | null = re.exec(m[1]);
-  while (mm !== null) {
-    if (mm[1] !== undefined && mm[2] !== undefined) params[mm[1]] = mm[2];
-    mm = re.exec(m[1]);
-  }
-  if (params['realm'] === undefined) return undefined;
-  return { realm: params['realm'], service: params['service'], scope: params['scope'] };
-}
-
-/** Fetches an anonymous bearer token from a mirror's realm. `undefined` on any failure — the caller falls back to a plain 401. */
-async function fetchAnonymousToken(challenge: BearerChallenge, clock: Clock): Promise<string | undefined> {
-  try {
-    const realm = new URL(challenge.realm);
-    if (challenge.service !== undefined) realm.searchParams.set('service', challenge.service);
-    if (challenge.scope !== undefined) realm.searchParams.set('scope', challenge.scope);
-    const res = await rawRequest(realm, 'GET', {});
-    const body = await drain(res.stream, 1 << 20).catch(() => undefined);
-    void clock;
-    if (body === undefined || res.status !== 200) return undefined;
-    const parsed: unknown = JSON.parse(body.toString('utf8'));
-    if (parsed === null || typeof parsed !== 'object') return undefined;
-    const token = (parsed as Record<string, unknown>)['token'] ?? (parsed as Record<string, unknown>)['access_token'];
-    return typeof token === 'string' ? token : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/** Drains a stream into a `Buffer`. Rejects with `ArtifactCorruptError` (never retryable) past `maxBytes`, or the stream's own error otherwise. */
-function drain(stream: http.IncomingMessage, maxBytes: number): Promise<Buffer> {
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    let total = 0;
-    stream.on('data', (chunk: Buffer) => {
-      total += chunk.length;
-      if (total > maxBytes) {
-        stream.destroy();
-        reject(new ArtifactCorruptError(`chtypes: response exceeds the ${maxBytes}-byte limit`));
-        return;
-      }
-      chunks.push(chunk);
-    });
-    stream.on('end', () => resolve(Buffer.concat(chunks)));
-    stream.on('error', reject);
-  });
-}
-
-/**
- * GET/HEAD a small, fully-buffered object (a manifest, a referrers listing,
- * `tags/list`, a bundle) — redirects, retries, the anonymous token flow, the
- * system CA store and the proxy all handled. Throws
- * `SourceUnauthorizedError`/`SourceForbiddenError` on a 401/403 that survives
- * (neither code is retryable), `SourceRetiredError` on a 410 (a retired
- * repository, never retried) and `ArtifactCorruptError` on an oversize body
- * (never retryable — an oversize response is a content problem, not a
- * transient one). Any other non-2xx status is returned to the caller to
- * interpret (404 in particular means different things to a tag and a digest
- * GET, decided in `oci.ts`).
- */
-export async function requestBuffered(startUrl: string, options: RequestOptions): Promise<BufferedResult> {
-  const method = options.method ?? 'GET';
-  return withRetry(options.clock, async () => {
-    let url = new URL(startUrl);
-    const firstOrigin = url;
-    let redirects = 0;
-    let bearerToken: string | undefined;
-    let triedAnonToken = false;
-    let authDropped = false;
-    for (;;) {
-      let res: RawResponse;
-      try {
-        const headers = buildHeaders(
-          url,
-          options.headers,
-          authDropped ? undefined : options.token,
-          options.tokenHosts,
-          bearerToken,
-        );
-        res = await rawRequest(url, method, headers, options.signal);
-      } catch (err) {
-        return {
-          outcome: {
-            ok: false,
-            retryable: !isDeadHostError(err),
-            status: undefined,
-            retryAfterSeconds: undefined,
-            message: `${method} ${url.toString()} failed: ${(err as Error).message}`,
-          },
-        };
-      }
-      if (res.status >= 300 && res.status < 400 && res.headers['location'] !== undefined) {
-        res.stream.resume();
-        if (redirects >= MAX_REDIRECTS) {
-          return {
-            outcome: {
-              ok: false,
-              retryable: false,
-              status: res.status,
-              retryAfterSeconds: undefined,
-              message: `too many redirects (> ${MAX_REDIRECTS}) fetching ${startUrl}`,
-            },
-          };
-        }
-        const next = new URL(res.headers['location'], url);
-        redirects += 1;
-        const crossOrigin = !isSameOrigin(firstOrigin, next) || !isSameOrigin(url, next);
-        url = next;
-        if (crossOrigin) {
-          // Authorization (and our own Bearer token) never survive a cross-origin hop.
-          authDropped = true;
-          bearerToken = undefined;
-        }
-        continue;
-      }
-      if (isRetiredStatus(res.status)) {
-        // A 410 (guide §2): permanent, so thrown rather than returned, which
-        // skips the retry loop and every base loop above it. Under generation 2
-        // one whose body says the tag is revoked is `ArtifactRevokedError`.
-        const body = await readRetiredBody(res.stream, RETIRED_BODY_MAX_BYTES);
-        throw goneError(url.toString(), res.status, body, activeChannel().revocation);
-      }
-      if (res.status === 401) {
-        const challenge = parseBearerChallenge(res.headers['www-authenticate']);
-        res.stream.resume();
-        if (!triedAnonToken && challenge !== undefined) {
-          triedAnonToken = true;
-          const token = await fetchAnonymousToken(challenge, options.clock);
-          if (token !== undefined) {
-            bearerToken = token;
-            continue;
-          }
-        }
-        throw new SourceUnauthorizedError(`chtypes: ${method} ${startUrl}: 401 from ${url.host}`);
-      }
-      if (res.status === 403) {
-        res.stream.resume();
-        throw new SourceForbiddenError(`chtypes: ${method} ${startUrl}: 403 from ${url.host}`);
-      }
-      if (isRetryableStatus(res.status) || (res.status === 404 && options.retryOn404 === true)) {
-        let retryAfterSeconds: number | undefined;
-        if ((RETRY_AFTER_STATUSES as readonly number[]).includes(res.status) && res.headers['retry-after'] !== undefined) {
-          retryAfterSeconds = parseRetryAfterSeconds(res.headers['retry-after'], res.headers['date'], options.clock);
-        }
-        await drain(res.stream, options.maxBytes).catch(() => undefined);
-        return {
-          outcome: {
-            ok: false,
-            retryable: true,
-            status: res.status,
-            retryAfterSeconds,
-            message: `${method} ${url.toString()} returned ${res.status}`,
-          },
-        };
-      }
-      let body: Buffer;
-      try {
-        body = await drain(res.stream, options.maxBytes);
-      } catch (err) {
-        if (err instanceof ArtifactCorruptError) throw err;
-        return {
-          outcome: {
-            ok: false,
-            retryable: true,
-            status: res.status,
-            retryAfterSeconds: undefined,
-            message: `${method} ${url.toString()}: ${(err as Error).message}`,
-          },
-        };
-      }
-      return {
-        outcome: { ok: true, retryable: false, status: res.status, retryAfterSeconds: undefined, message: '' },
-        value: { status: res.status, headers: res.headers, url: url.toString(), body },
-      };
+async function chain(first: HttpAddress, credential: string | undefined, options: RequestOptions, sink: BodySink): Promise<ChainEnd> {
+  let at = first;
+  let left = false;
+  const named = async <T>(step: Promise<T>): Promise<T> => {
+    try {
+      return await step;
+    } catch (err) {
+      if (!(err instanceof TransportFailure)) throw err;
+      throw new ChainFailure(err.text(printableHost(at), sameOrigin(first, at) ? undefined : originText(at)), err.transportClass);
     }
-  }, options.single === true);
-}
-
-export interface ToSinkResult extends HttpResult {
-  readonly size: number;
-}
-
-/**
- * GET a (potentially large) object straight to a sink — the layer blob.
- * Every retry **restarts the sink from scratch**: a transient failure
- * partway through a download cannot be resumed, so the caller's sink
- * (`unpack.ts`'s temp file + hasher) must support `reset()`. `maxBytes`
- * should be the exact size the manifest's layer descriptor declares —
- * exceeding it is `ArtifactCorruptError`, never retried, exactly like an
- * oversize manifest.
- */
-export async function requestToSink(
-  startUrl: string,
-  options: RequestOptions,
-  sink: { reset(): void; write(chunk: Buffer): void },
-): Promise<ToSinkResult> {
-  return withRetry(options.clock, async () => {
-    let url = new URL(startUrl);
-    const firstOrigin = url;
-    let redirects = 0;
-    let bearerToken: string | undefined;
-    let triedAnonToken = false;
-    let authDropped = false;
-    for (;;) {
-      let res: RawResponse;
-      try {
-        const headers = buildHeaders(
-          url,
-          options.headers,
-          authDropped ? undefined : options.token,
-          options.tokenHosts,
-          bearerToken,
-        );
-        res = await rawRequest(url, 'GET', headers, options.signal);
-      } catch (err) {
-        return {
-          outcome: {
-            ok: false,
-            retryable: !isDeadHostError(err),
-            status: undefined,
-            retryAfterSeconds: undefined,
-            message: `GET ${url.toString()} failed: ${(err as Error).message}`,
-          },
-        };
-      }
-      if (res.status >= 300 && res.status < 400 && res.headers['location'] !== undefined) {
-        res.stream.resume();
-        if (redirects >= MAX_REDIRECTS) {
-          return {
-            outcome: {
-              ok: false,
-              retryable: false,
-              status: res.status,
-              retryAfterSeconds: undefined,
-              message: `too many redirects (> ${MAX_REDIRECTS}) fetching ${startUrl}`,
-            },
-          };
-        }
-        const next = new URL(res.headers['location'], url);
-        redirects += 1;
-        const crossOrigin = !isSameOrigin(firstOrigin, next) || !isSameOrigin(url, next);
-        url = next;
-        if (crossOrigin) {
-          authDropped = true;
-          bearerToken = undefined;
-        }
-        continue;
-      }
-      if (isRetiredStatus(res.status)) {
-        // A 410 (guide §2): permanent, so thrown rather than returned, which
-        // skips the retry loop and every base loop above it. Under generation 2
-        // one whose body says the tag is revoked is `ArtifactRevokedError`.
-        const body = await readRetiredBody(res.stream, RETIRED_BODY_MAX_BYTES);
-        throw goneError(url.toString(), res.status, body, activeChannel().revocation);
-      }
-      if (res.status === 401) {
-        const challenge = parseBearerChallenge(res.headers['www-authenticate']);
-        res.stream.resume();
-        if (!triedAnonToken && challenge !== undefined) {
-          triedAnonToken = true;
-          const token = await fetchAnonymousToken(challenge, options.clock);
-          if (token !== undefined) {
-            bearerToken = token;
-            continue;
-          }
-        }
-        throw new SourceUnauthorizedError(`chtypes: GET ${startUrl}: 401 from ${url.host}`);
-      }
-      if (res.status === 403) {
-        res.stream.resume();
-        throw new SourceForbiddenError(`chtypes: GET ${startUrl}: 403 from ${url.host}`);
-      }
-      if (isRetryableStatus(res.status) || (res.status === 404 && options.retryOn404 === true)) {
-        let retryAfterSeconds: number | undefined;
-        if ((RETRY_AFTER_STATUSES as readonly number[]).includes(res.status) && res.headers['retry-after'] !== undefined) {
-          retryAfterSeconds = parseRetryAfterSeconds(res.headers['retry-after'], res.headers['date'], options.clock);
-        }
-        res.stream.resume();
-        return {
-          outcome: {
-            ok: false,
-            retryable: true,
-            status: res.status,
-            retryAfterSeconds,
-            message: `GET ${url.toString()} returned ${res.status}`,
-          },
-        };
-      }
-      if (res.status !== 200 && res.status !== 206) {
-        res.stream.resume();
-        return {
-          outcome: { ok: true, retryable: false, status: res.status, retryAfterSeconds: undefined, message: '' },
-          value: { status: res.status, headers: res.headers, url: url.toString(), size: 0 },
-        };
-      }
+  };
+  for (let followed = 0; ; followed++) {
+    const answer: Answer = await named(send(at, left ? undefined : credential, options.accept, options.signal));
+    const { status } = answer;
+    if (REDIRECTS.includes(status)) {
+      answer.discard();
+      if (followed === MAX_REDIRECTS) throw new RedirectRefused(`more than ${MAX_REDIRECTS} redirects`);
+      const next = nextHop(at, answer.header('location'));
+      if (typeof next === 'string') throw new RedirectRefused(`a redirect was not followed: ${next}`);
+      if (!sameOrigin(first, next)) left = true;
+      at = next;
+      continue;
+    }
+    const end = { status, link: answer.header('link'), elsewhere: !sameOrigin(first, at), from: at, challenges: undefined };
+    if (status === 200) {
       sink.reset();
-      let size = 0;
-      let oversize = false;
-      try {
-        await new Promise<void>((resolve, reject) => {
-          res.stream.on('data', (chunk: Buffer) => {
-            size += chunk.length;
-            if (size > options.maxBytes) {
-              oversize = true;
-              res.stream.destroy();
-              reject(new ArtifactCorruptError(`chtypes: layer exceeds the ${options.maxBytes}-byte limit`));
-              return;
-            }
-            sink.write(chunk);
-          });
-          res.stream.on('end', resolve);
-          res.stream.on('error', reject);
-        });
-      } catch (err) {
-        if (oversize) throw err;
-        return {
-          outcome: {
-            ok: false,
-            retryable: true,
-            status: res.status,
-            retryAfterSeconds: undefined,
-            message: `GET ${url.toString()}: ${(err as Error).message}`,
-          },
-        };
-      }
-      return {
-        outcome: { ok: true, retryable: false, status: res.status, retryAfterSeconds: undefined, message: '' },
-        value: { status: res.status, headers: res.headers, url: url.toString(), size },
-      };
+      await named(answer.read(options.maxBytes, (chunk) => sink.write(chunk)));
+      return end;
     }
-  }, options.single === true);
+    if (isRetiredStatus(status) && !end.elsewhere) return { ...end, gone: await readGone(answer) };
+    answer.discard();
+    if (status === 401 && !left && mayExchange(at)) return { ...end, challenges: answer.header('www-authenticate') };
+    if ((RETRY_AFTER_STATUSES as readonly number[]).includes(status)) {
+      const retryAfter = answer.header('retry-after')[0];
+      if (retryAfter !== undefined) return { ...end, retryAfterSeconds: parseRetryAfterSeconds(retryAfter, answer.header('date')[0], options.clock) };
+    }
+    return end;
+  }
+}
+
+/** At most `RETIRED_BODY_MAX_BYTES` of a 410's body. One that fails part way is no body. */
+async function readGone(answer: Answer): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  try {
+    await answer.read(RETIRED_BODY_MAX_BYTES, (chunk) => chunks.push(chunk));
+  } catch (err) {
+    if (!(err instanceof BodyTooLarge)) return Buffer.alloc(0);
+  }
+  return Buffer.concat(chunks);
+}
+
+/** What the error of a 401 says beside its status. */
+const CHALLENGE_UNREAD = 'the login challenge could not be read';
+const TOKEN_UNREAD = "the token server's answer could not be read";
+
+/**
+ * Asks a 401's realm for an anonymous token (`WWW-Authenticate: Bearer
+ * realm="…",service="…",scope="…"`). It is one plain request that carries no
+ * credential, and nothing it answers is followed, retried or answered. Without a
+ * token, `unread` says what could not be read, if anything: the challenge, or an
+ * answer of 200, and that whole, with no token that can be used. The second is
+ * also one warning in a call.
+ */
+async function anonymousToken(end: ChainEnd, call: CallState, signal: AbortSignal | undefined): Promise<{ readonly token?: string; readonly unread?: string }> {
+  const { params, readable } = bearerChallenge(end.challenges ?? []);
+  if (!readable) return { unread: CHALLENGE_UNREAD };
+  const realm = realmAddress(end.from, params?.get('realm') ?? '');
+  if (typeof realm === 'string') return {};
+  for (const name of ['service', 'scope']) {
+    const value = params?.get(name) ?? '';
+    if (value !== '') realm.target.searchParams.set(name, value);
+  }
+  const chunks: Buffer[] = [];
+  let whole = true;
+  try {
+    const answer = await send(realm, undefined, undefined, signal);
+    if (answer.status !== 200) {
+      answer.discard();
+      return {};
+    }
+    await answer.read(BUNDLE_MAX_BYTES, (chunk) => chunks.push(chunk));
+  } catch (err) {
+    // The time for the whole request is over, which is no answer to the challenge.
+    if (signal?.aborted === true && err instanceof TransportFailure) throw new ChainFailure(err.message, err.transportClass);
+    if (!(err instanceof BodyTooLarge)) return {};
+    whole = false;
+  }
+  const token = whole ? tokenIn(Buffer.concat(chunks)) : undefined;
+  if (token !== undefined) return { token };
+  if (!call.tokenWarned) {
+    call.tokenWarned = true;
+    warnOnce(call, `chtypes: the token server at ${originText(realm)} sent an answer that could not be read; the request goes on without a token`);
+  }
+  return { unread: TOKEN_UNREAD };
+}
+
+/** The token in a realm's answer: the string under `token`, or under `access_token` in an answer that has no key `token`, when it is one that can be sent. */
+function tokenIn(body: Buffer): string | undefined {
+  const { value: doc } = readJsonObject(body);
+  const token = asString(field(doc, 'token') ?? field(doc, 'access_token'));
+  return isBearerToken(token) ? token : undefined;
+}
+
+/** The credential of a chain's first request: the download token, when `first` is on a configured base's origin. */
+function tokenFor(first: HttpAddress, options: RequestOptions): string | undefined {
+  if (options.token === undefined || options.token === '') return undefined;
+  const ours = (options.tokenBases ?? []).some((base) => {
+    const at = parseHttpAddress(base);
+    return typeof at !== 'string' && sameOrigin(at, first);
+  });
+  return ours ? options.token : undefined;
 }
 
 /**
- * Reads a `file://` base directly — no retry, no redirect, no query string
- * ever appended (a fixture rule: a route tree served from `file://` is a
- * plain static tree). ENOENT reads as a 404 so callers share one not-found
- * path across transports. An oversize file is `ArtifactCorruptError`, the
- * same verdict a too-large network response gets.
+ * GET an object into `sink`: its redirects, its retries, its `Retry-After` and
+ * its credentials. A 401 or a 403 that stands is `SourceUnauthorizedError` or
+ * `SourceForbiddenError`, a 410 from the origin asked `goneError`'s, and a body
+ * over `options.maxBytes` `ArtifactCorruptError`; none is retried. Any other
+ * status is returned for the caller to interpret (a 404 means different things to
+ * a tag and to a digest). Everything else is `SourceUnreachableError`.
+ *
+ * A retry starts a new chain at `startUrl`, with a new count and the credentials
+ * of a first request.
  */
-export async function readFileUrl(url: string, maxBytes: number): Promise<BufferedResult> {
-  observeRequest('GET', url);
-  const filePath = fileURLToPath(url);
-  try {
-    const body = await readFile(filePath);
-    if (body.length > maxBytes) {
-      throw new ArtifactCorruptError(`chtypes: ${filePath} exceeds the ${maxBytes}-byte limit`);
-    }
-    return { status: 200, headers: {}, url, body };
-  } catch (err) {
-    if (err instanceof ArtifactCorruptError) throw err;
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-      return { status: 404, headers: {}, url, body: Buffer.alloc(0) };
-    }
+export async function requestToSink(startUrl: string, options: RequestOptions, sink: BodySink): Promise<HttpResult & { readonly link: readonly string[] }> {
+  const shown = printableUrl(startUrl);
+  const first = parseHttpAddress(startUrl);
+  if (typeof first === 'string') {
+    // Nothing can be asked there, as where the connection is refused, and no wait changes that.
+    const err = new SourceUnreachableError(`chtypes: ${shown} was not requested: ${first}`);
+    transportClasses.set(err, 'refused');
     throw err;
   }
+  let credential = tokenFor(first, options);
+  let exchanged = options.token !== undefined && options.token !== '';
+  let unread: string | undefined;
+  const failed = (message: string, more: Partial<AttemptOutcome> = {}) => ({
+    outcome: { ok: false, retryable: false, status: undefined, retryAfterSeconds: undefined, message: `GET ${shown}${message}`, ...more },
+  });
+  return withRetry(
+    options.clock,
+    async () => {
+      let end: ChainEnd;
+      try {
+        end = await chain(first, credential, options, sink);
+        if (end.status === 401 && end.challenges !== undefined && !exchanged) {
+          exchanged = true;
+          const asked = await anonymousToken(end, options.call ?? newCall(), options.signal);
+          unread = asked.unread;
+          if (asked.token !== undefined) {
+            credential = asked.token;
+            end = await chain(first, credential, options, sink);
+          }
+        }
+      } catch (err) {
+        if (err instanceof BodyTooLarge) throw new ArtifactCorruptError(`chtypes: GET ${shown}: ${err.message}`);
+        if (err instanceof RedirectRefused) return failed(`: ${err.message}`);
+        if (!(err instanceof ChainFailure)) throw err;
+        const retryable = retriedOnSchedule(err.transport) && options.signal?.aborted !== true;
+        return failed(` failed: ${err.message}`, { retryable, transport: err.transport });
+      }
+      const { status } = end;
+      if (end.gone !== undefined) throw goneError(shown, status, end.gone, activeChannel().revocation);
+      if (status === 401) throw new SourceUnauthorizedError(`chtypes: ${shown} returned 401${unread === undefined ? '' : `; ${unread}`}`);
+      if (status === 403) throw new SourceForbiddenError(`chtypes: ${shown} returned 403`);
+      if ((RETRY_STATUSES as readonly number[]).includes(status) || (status === 404 && options.retryOn404 === true)) {
+        return failed(` returned ${status}`, { retryable: true, status, retryAfterSeconds: end.retryAfterSeconds });
+      }
+      return { outcome: { ok: true, retryable: false, status, retryAfterSeconds: undefined, message: '' }, value: { status, url: shown, link: end.link } };
+    },
+    options.single === true,
+  );
+}
+
+/** `requestToSink` of a small object, held whole (a manifest, a referrers listing, `tags/list`, a bundle). */
+export async function requestBuffered(startUrl: string, options: RequestOptions): Promise<BufferedResult> {
+  let chunks: Buffer[] = [];
+  const res = await requestToSink(startUrl, options, {
+    reset: () => {
+      chunks = [];
+    },
+    write: (chunk) => {
+      chunks.push(chunk);
+    },
+  });
+  return { ...res, body: res.status === 200 ? Buffer.concat(chunks) : Buffer.alloc(0) };
+}
+
+/**
+ * Reads one object of a `file://` base: no retry and no redirect. One that is not
+ * there is a 404, so callers share one not-found path across transports, one this
+ * process may not read is `SourceForbiddenError`, and an oversize one
+ * `ArtifactCorruptError`, as a registry's answer would be. `file` is the path it
+ * is read at, when the caller has followed its links.
+ */
+export async function readFileUrl(url: string, maxBytes: number, file: string = fileURLToPath(url)): Promise<BufferedResult> {
+  observeRequest('GET', url);
+  const shown = printableUrl(url);
+  let body: Buffer;
+  try {
+    body = await readFile(file);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EISDIR') return { status: 404, url: shown, link: [], body: Buffer.alloc(0) };
+    if (code === 'EACCES' || code === 'EPERM') throw new SourceForbiddenError(`chtypes: ${shown} may not be read`);
+    throw new SourceUnreachableError(`chtypes: ${shown} could not be read`);
+  }
+  if (body.length > maxBytes) throw new ArtifactCorruptError(`chtypes: ${shown}: the body is over its ${maxBytes}-byte limit`);
+  return { status: 200, url: shown, link: [], body };
+}
+
+/**
+ * `readFileUrl` of an object of `base`, a `file://` address, which stays in its
+ * folder: the file's real path, with every link on the way followed, lies in the
+ * folder's own. One that does not is `SourceIncompatibleError`, which ends the
+ * call. A link that leads to nothing is a missing file.
+ */
+export async function readBaseFile(base: string, url: string, maxBytes: number): Promise<BufferedResult> {
+  let file: string;
+  let folder: string;
+  try {
+    [file, folder] = [await realpath(fileURLToPath(url)), await realpath(fileURLToPath(base))];
+  } catch {
+    return readFileUrl(url, maxBytes); // which says what is wrong with it
+  }
+  if (!file.startsWith(folder.endsWith(path.sep) ? folder : folder + path.sep)) {
+    const err = new SourceIncompatibleError(`chtypes: ${printableUrl(url)} is a link that leads out of its registry's folder`);
+    outsideErrors.add(err);
+    throw err;
+  }
+  return readFileUrl(url, maxBytes, file);
+}
+
+/** One object of `base`, whatever its scheme. */
+export function requestObject(base: string, url: string, options: RequestOptions): Promise<BufferedResult> {
+  return url.startsWith('file:') ? readBaseFile(base, url, options.maxBytes) : requestBuffered(url, options);
 }

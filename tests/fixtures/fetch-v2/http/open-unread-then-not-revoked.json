@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "id": "open-unread-then-not-revoked",
+  "tree": "revocation-kept",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/referrers/sha256:ab58cfee97711f38707748e1f2519bcea9a3a36db071996603b382d2fe97ad4d",
+      "responses": [
+        {
+          "status": 503
+        },
+        {
+          "from_tree": true
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/sha256-ab58cfee97711f38707748e1f2519bcea9a3a36db071996603b382d2fe97ad4d",
+      "responses": [
+        {
+          "status": 503
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": []
+}

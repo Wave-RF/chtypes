@@ -40,10 +40,10 @@ func retiredError(rawURL string, status int, body []byte) *FetchError {
 // response body, made safe to print, or "" when it sent none. The body is
 // what was read of it (at most RetiredBodyMaxBytes). When it is UTF-8 JSON
 // whose errors[0].message is a string, that string is the message: every
-// code point in U+0000-U+001F, U+007F-U+009F, U+200E, U+200F, U+202A-U+202E
-// and U+2066-U+2069 is removed, and the rest is cut to
-// RetiredMessageMaxCodePoints code points, with U+2026 appended when it was
-// cut. Nothing else is changed. tests/fixtures/retired-message/cases.json is
+// code point in U+0000-U+001F, U+007F-U+009F, U+061C, U+200E, U+200F,
+// U+202A-U+202E and U+2066-U+2069 is removed, and the rest is cut to
+// GoneFieldMaxBytes bytes of UTF-8, less a character that would be cut in half,
+// with U+2026 appended when it was cut. Nothing else is changed. tests/fixtures/retired-message/cases.json is
 // the table all four bindings answer alike.
 func retiredMessage(body []byte) string {
 	// encoding/json replaces invalid UTF-8 and lone surrogate escapes with
@@ -79,27 +79,24 @@ func retiredMessage(body []byte) string {
 // code points and applies the cap (retiredMessage).
 func sanitizeRetiredMessage(message string) string {
 	var b strings.Builder
-	kept := 0
 	for _, r := range message {
 		if removedFromRetiredMessage(r) {
 			continue
 		}
-		if kept == RetiredMessageMaxCodePoints {
-			b.WriteRune('…')
-			return b.String()
+		if b.Len()+utf8.RuneLen(r) > GoneFieldMaxBytes {
+			return b.String() + "…"
 		}
 		b.WriteRune(r)
-		kept++
 	}
 	return b.String()
 }
 
 func removedFromRetiredMessage(r rune) bool {
-	return r <= 0x1f || (r >= 0x7f && r <= 0x9f) || r == 0x200e || r == 0x200f ||
+	return r <= 0x1f || (r >= 0x7f && r <= 0x9f) || r == 0x061c || r == 0x200e || r == 0x200f ||
 		(r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069)
 }
 
-// hasLoneSurrogateEscape reports whether a JSON string token holds a \u
+// hasLoneSurrogateEscape reports whether JSON text holds a \u
 // escape of a UTF-16 surrogate that is not half of a high-then-low pair.
 func hasLoneSurrogateEscape(token []byte) bool {
 	hex4 := func(i int) (rune, bool) {

@@ -6,7 +6,8 @@
 
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { checkSpelling, verifyDescriptor, verifyDigestAndSize } from '../../src/ocifetch/oci.js';
+import { checkSpelling } from '../../src/ocifetch/checked.js';
+import { verifyDescriptor, verifyDigestAndSize } from '../../src/ocifetch/oci.js';
 import { ArtifactCorruptError } from '../../src/ocifetch/errors.js';
 
 function digestOf(bytes: Buffer): string {

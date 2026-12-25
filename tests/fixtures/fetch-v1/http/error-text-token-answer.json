@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "id": "error-text-token-answer",
+  "tree": "http-redirect",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/26.12",
+      "responses": [
+        {
+          "status": 401,
+          "headers": {
+            "WWW-Authenticate": "Bearer realm=\"{origin}/v2/s-error-text-token-answer/chtypes/v1/token\""
+          }
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/token",
+      "responses": [
+        {
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          },
+          "body": "Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker"
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": []
+}

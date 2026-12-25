@@ -33,6 +33,7 @@ package ocifetch
 import (
 	"context"
 	"crypto/ed25519"
+	"fmt"
 	"net/http"
 )
 
@@ -47,25 +48,28 @@ import (
 // 410, §2): it is permanent, so it is returned at once, never passed over for
 // the next base or the fallback tag.
 func (s *session) fetchAuxIndex(ctx context.Context, bases []string, suffix, accept string) (*ReferrersIndex, bool, error) {
-	for _, base := range bases {
-		u, err := buildRequestURL(base, suffix)
-		if err != nil {
-			continue
-		}
-		result, err := s.client.doGet(ctx, u, requestOptions{maxBytes: ManifestMaxBytes, accept: accept})
-		if isGone(err) {
-			return nil, false, err
+	var idx *ReferrersIndex
+	var gone error
+	s.overBases(ctx, bases, false, func(_ int, base string) (bool, error) {
+		result, err := s.ask(ctx, base, suffix, requestOptions{maxBytes: ManifestMaxBytes, accept: accept})
+		if endsCall(err) {
+			gone = err
+			return true, nil
 		}
 		if err != nil || result.status != http.StatusOK {
-			continue
+			return false, err
 		}
-		var idx ReferrersIndex
-		if uerr := strictUnmarshal(result.body, &idx); uerr != nil {
-			continue
+		var read ReferrersIndex
+		if strictUnmarshal(result.body, &read) != nil {
+			return false, nil
 		}
-		return &idx, true, nil
+		idx = &read
+		return true, nil
+	})
+	if gone != nil {
+		return nil, false, gone
 	}
-	return nil, false, nil
+	return idx, idx != nil, nil
 }
 
 // findReferrers is the lookup of goldens, and of their signatures; readListing
@@ -116,15 +120,20 @@ func appendMatchingArtifactType(into []Descriptor, idx *ReferrersIndex, artifact
 // manifest; this fetches that manifest by digest, verifies it against desc,
 // then fetches and verifies its single layer, which must be of the bundle
 // media type. It returns the layer bytes, the layer's own digest ("bundle" in
-// Resolved.Digests) and the referrer manifest's digest ("bundle_manifest").
-func (s *session) fetchReferrerContent(ctx context.Context, bases []string, desc Descriptor) (body []byte, layerDigest, manifestDigest Digest, err error) {
-	return s.fetchReferrerContentWith(ctx, bases, desc, MediaTypeBundle, requestOptions{maxBytes: BundleMaxBytes, signature: true})
+// Resolved.Digests) and the referrer manifest's digest ("bundle_manifest"). A
+// referrer manifest that cannot be read at all is also one warning, which names
+// subject, the manifest it is a signature of.
+func (s *session) fetchReferrerContent(ctx context.Context, bases []string, subject Digest, desc Descriptor) (body []byte, layerDigest, manifestDigest Digest, err error) {
+	body, layerDigest, manifestDigest, err = s.fetchReferrerContentWith(ctx, bases, desc, MediaTypeBundle, requestOptions{maxBytes: BundleMaxBytes, signature: true})
+	if noObject(err) != nil {
+		s.client.warn(fmt.Sprintf("chtypes: signature %s for manifest %s could not be read and is ignored", desc.Digest, subject))
+	}
+	return body, layerDigest, manifestDigest, err
 }
 
 // fetchReferrerContentMax is fetchReferrerContent for a referrer that is not
-// a signature: a layer of any media type, with the layer's size cap named by
-// the caller (a goldens document is not small; maxBytes 0 means the
-// transport's default ceiling).
+// a signature: a layer of any media type, not requested when its descriptor
+// states more than maxBytes.
 func (s *session) fetchReferrerContentMax(ctx context.Context, bases []string, desc Descriptor, maxBytes int64) (body []byte, layerDigest, manifestDigest Digest, err error) {
 	return s.fetchReferrerContentWith(ctx, bases, desc, "", requestOptions{maxBytes: maxBytes})
 }
@@ -143,7 +152,7 @@ func (s *session) fetchReferrerContentWith(ctx context.Context, bases []string, 
 		return nil, "", "", newError(CodeArtifactCorrupt, "", "", result.url, verr, "referrer manifest at %s: %v", result.url, verr)
 	}
 	var m ImageManifest
-	if uerr := strictUnmarshal(result.body, &m); uerr != nil {
+	if uerr := strictUnmarshalObject(result.body, &m); uerr != nil {
 		return nil, "", "", notTheDocument(result.url, uerr, "referrer manifest at %s is not valid JSON: %v", result.url, uerr)
 	}
 	if len(m.Layers) != 1 {
@@ -153,7 +162,14 @@ func (s *session) fetchReferrerContentWith(ctx context.Context, bases []string, 
 	layerDesc := m.Layers[0]
 	if layerType != "" && layerDesc.MediaType != layerType {
 		return nil, "", "", notTheDocument(result.url, nil,
-			"referrer manifest at %s has a layer of media type %q, expected %q", result.url, layerDesc.MediaType, layerType)
+			"referrer manifest at %s has a layer of another media type than %s", result.url, layerType)
+	}
+	if !opts.signature {
+		if layerDesc.Size > opts.maxBytes {
+			return nil, "", "", newError(CodeArtifactCorrupt, "", "", result.url, nil,
+				"referrer manifest at %s names a layer of %d bytes, over the %d-byte limit", result.url, layerDesc.Size, opts.maxBytes)
+		}
+		opts = opts.describedBy(layerDesc)
 	}
 	blobResult, _, err := s.fetchAcrossBases(ctx, bases, "blobs/"+string(layerDesc.Digest), notFoundRetryOnLast, opts)
 	if err != nil {
@@ -180,37 +196,36 @@ func notTheDocument(url string, cause error, format string, args ...any) error {
 // allowUnsigned let it through unsigned: everything asked for was read, and no
 // signature verifies. With allowUnsigned, a listing or a listed signature that
 // no base answered, or answered with other bytes, is that failure's own error.
-func (s *session) verifyManifestTrust(ctx context.Context, bases []string, manifestDigest, layerDigest Digest, platform Platform, request string, trustedKeys []ed25519.PublicKey, allowUnsigned bool) (*verifiedStatement, []string, error) {
-	stmt, _, warnings, err := s.verifyManifestTrustListing(ctx, bases, manifestDigest, layerDigest, platform, request, trustedKeys, allowUnsigned)
+// hint is what the refusal says of using the build unsigned (unsignedHint), ""
+// for nothing.
+func (s *session) verifyManifestTrust(ctx context.Context, bases []string, manifestDigest, layerDigest Digest, platform Platform, request string, trustedKeys []ed25519.PublicKey, allowUnsigned bool, hint string) (*verifiedStatement, []string, error) {
+	stmt, _, warnings, err := s.verifyManifestTrustListing(ctx, bases, manifestDigest, layerDigest, platform, request, trustedKeys, allowUnsigned, hint)
 	return stmt, warnings, err
 }
 
-// The warnings an allow-unsigned skip returns, the same text in every binding:
-// a platform manifest with no verified signature, the bundle a lock pins that
-// does not verify, and a signed fetch (fixtures, goldens) with no verified
-// signature.
-const (
-	warnUnsignedReferrer = "chtypes: no referrer signature verified under a trusted key; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned"
-	warnUnsignedLocked   = "chtypes: the locked bundle is unsigned or untrusted; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned"
-	warnUnsignedSigned   = "chtypes: no signature found; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned"
-)
-
 // verifyManifestTrustListing is verifyManifestTrust that also returns the
 // listing it read, whose revocation candidates an install, a lock and an
-// update check at no extra listing request (revocation.go).
-func (s *session) verifyManifestTrustListing(ctx context.Context, bases []string, manifestDigest, layerDigest Digest, platform Platform, request string, trustedKeys []ed25519.PublicKey, allowUnsigned bool) (*verifiedStatement, *referrerListing, []string, error) {
+// update check at no extra listing request (revocation.go). The listing comes
+// with the error too when no signature verified, or that could not be read.
+func (s *session) verifyManifestTrustListing(ctx context.Context, bases []string, manifestDigest, layerDigest Digest, platform Platform, request string, trustedKeys []ed25519.PublicKey, allowUnsigned bool, hint string) (*verifiedStatement, *referrerListing, []string, error) {
 	listing, err := s.readListing(ctx, bases, manifestDigest, false)
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	if err := signaturesUnread(ctx, request, platform.Key, manifestDigest); err != nil {
+		return nil, listing, nil, err
+	}
 
 	skipped := 0
 	for _, cand := range listing.signatures {
-		body, bundleDigest, bundleManifestDigest, ferr := s.fetchReferrerContent(ctx, bases, cand)
-		if isGone(ferr) {
+		body, bundleDigest, bundleManifestDigest, ferr := s.fetchReferrerContent(ctx, bases, manifestDigest, cand)
+		if endsCall(ferr) {
 			return nil, nil, nil, ferr
 		}
 		if ferr != nil {
+			if err := signaturesUnread(ctx, request, platform.Key, manifestDigest); err != nil {
+				return nil, listing, nil, err
+			}
 			listing.missed(ferr)
 			skipped++
 			continue
@@ -239,12 +254,18 @@ func (s *session) verifyManifestTrustListing(ctx context.Context, bases []string
 		// "No signature verified" is a finding only over what could be read:
 		// when something could not be, the call fails as that read did.
 		if listing.unread != nil {
-			return nil, nil, nil, listing.unread
+			return nil, listing, nil, listing.unread
 		}
-		return nil, listing, []string{warnUnsignedReferrer}, nil
+		return nil, listing, []string{TextWarningUnsigned + listing.refused}, nil
 	}
-	return nil, nil, nil, newError(CodeArtifactUntrusted, request, platform.Key, "", nil,
-		"no referrer signature for manifest %s verifies under a trusted key%s", manifestDigest, skippedDetail(skipped))
+	return nil, listing, nil, newError(CodeArtifactUntrusted, request, platform.Key, "", nil,
+		"no referrer signature for manifest %s verifies under a trusted key%s%s%s", manifestDigest, hint, skippedDetail(skipped), listing.refused)
+}
+
+// signaturesUnread is the error of a call that ended while it asked for the
+// signatures of manifest, nil while it has not ended.
+func signaturesUnread(ctx context.Context, request, platform string, manifest Digest) error {
+	return callEnded(ctx, request, platform, "the signatures of manifest %s were not read", manifest)
 }
 
 // verifiedStatement is the accepted signature for one signed object.

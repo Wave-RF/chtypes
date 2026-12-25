@@ -11,6 +11,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use super::channel;
+use super::checked;
 use super::constants;
 use super::ensure::{Options, resources};
 use super::error::{Error, Result, unwritable};
@@ -204,7 +205,7 @@ pub fn prune(
             r.record.bundle_manifest_digest.as_ref(),
         ];
         for digest in named.into_iter().flatten() {
-            if layout::is_digest(digest) {
+            if checked::is_digest(digest) {
                 blobs.insert(digest.clone());
             }
         }
@@ -301,7 +302,7 @@ fn own_blobs(root: &Path, manifest: &str) -> Vec<String> {
     };
     if let Some(config) = doc["config"]["digest"]
         .as_str()
-        .filter(|d| layout::is_digest(d))
+        .filter(|d| checked::is_digest(d))
     {
         out.push(config.to_string());
     }
@@ -317,7 +318,7 @@ fn layer_digests(doc: &serde_json::Value) -> Vec<String> {
             layers
                 .iter()
                 .filter_map(|l| l["digest"].as_str())
-                .filter(|d| layout::is_digest(d))
+                .filter(|d| checked::is_digest(d))
                 .map(str::to_string)
                 .collect()
         })
@@ -342,7 +343,7 @@ fn blobs_of(root: &Path, manifests: &BTreeSet<String>) -> BTreeSet<String> {
         let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
-        if !layout::is_hex64(&name) {
+        if !checked::is_hex64(&name) {
             continue;
         }
         let Ok(meta) = entry.metadata() else {

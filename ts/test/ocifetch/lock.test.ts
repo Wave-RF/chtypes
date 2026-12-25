@@ -4,7 +4,7 @@
  * through `validateLock`/`writeLock`/`readLock` unchanged.
  */
 
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -48,10 +48,31 @@ describe('validateLock', () => {
     ).toThrow(ArtifactPinnedError);
   });
 
-  it('refuses an unknown platform key', () => {
-    expect(() =>
-      validateLock({ schema: 3, abi: 1, platforms: ['darwin-amd64'], requests: {} }, 'chtypes.lock'),
-    ).toThrow(ArtifactPinnedError);
+  it("refuses a platform that is no platform's name", () => {
+    for (const name of ['linux', 'Linux-amd64', 'linux-amd64\n', '../linux-amd64', '', 7]) {
+      expect(() => validateLock({ schema: 3, abi: 1, platforms: ['linux-arm64', name], requests: {} }, 'chtypes.lock')).toThrow(ArtifactPinnedError);
+    }
+  });
+
+  const other = (pin: object) => ({ schema: 3, abi: 1, platforms: ['linux-arm64', 'linux-riscv64'], requests: { '26.8': { 'linux-arm64': GOOD_PIN, 'linux-riscv64': pin } } });
+
+  it('takes a platform this SDK does not know, and checks its digests all the same', () => {
+    expect(getPin(validateLock(other(GOOD_PIN), 'chtypes.lock'), '26.8', 'linux-arm64')).toEqual(GOOD_PIN);
+    for (const field of ['manifest', 'layer', 'bundle', 'index']) {
+      for (const digest of ['', 'a'.repeat(64), `sha256:${'A'.repeat(64)}`]) {
+        expect(() => validateLock(other({ ...GOOD_PIN, [field]: digest }), 'chtypes.lock'), `${field} ${digest}`).toThrow(
+          expect.objectContaining({ code: 'CHTYPES_ARTIFACT_PINNED', message: expect.stringContaining('26.8/linux-riscv64') as string }),
+        );
+      }
+    }
+  });
+
+  it('refuses a request that is no version, and takes one named __proto__', () => {
+    const lock = (requests: string) => validateLock(JSON.parse(`{"schema":3,"abi":1,"platforms":["linux-arm64"],"requests":{${requests}}}`), 'chtypes.lock');
+    const row = JSON.stringify({ 'linux-arm64': GOOD_PIN });
+    for (const name of ['', '../x', '26.8 ', '26.8\\n']) expect(() => lock(`"${name}":${row}`), name).toThrow(ArtifactPinnedError);
+    expect(getPin(lock(`"__proto__":${row}`), '__proto__', 'linux-arm64')).toEqual(GOOD_PIN);
+    expect(getPin(lock(`"26.8":${row}`), 'constructor', 'linux-arm64')).toBeUndefined();
   });
 
   it('refuses a pin whose digest is not a sha256 digest', () => {
@@ -112,6 +133,21 @@ describe('readLock / writeLock round-trip', () => {
     await writeLock(lockPath, lock);
     const read = await readLock(lockPath);
     expect(read).toEqual(lock);
+  });
+
+  it('keeps a request named __proto__ and the pins of a platform this SDK does not know, as they were read', async () => {
+    dir = await mkdtemp(path.join(tmpdir(), 'ocifetch-v1-lock-'));
+    const lockPath = path.join(dir, 'chtypes.lock');
+    const kept = { ...GOOD_PIN, index: `sha256:${'d'.repeat(64)}`, note: 'not a member this SDK reads' };
+    const text = `{"schema":3,"abi":1,"platforms":["linux-riscv64","linux-arm64"],"requests":{"__proto__":{"linux-arm64":${JSON.stringify(GOOD_PIN)},"linux-riscv64":${JSON.stringify(kept)}}}}`;
+    await writeFile(lockPath, text);
+    await writeLock(lockPath, withPin((await readLock(lockPath))!, '26.8', 'linux-amd64', GOOD_PIN));
+    const read = JSON.parse(await readFile(lockPath, 'utf8')) as { platforms: string[]; requests: object };
+    expect(read.platforms).toEqual(['linux-amd64', 'linux-arm64', 'linux-riscv64']);
+    expect(Object.entries(read.requests)).toEqual([
+      ['__proto__', { 'linux-arm64': GOOD_PIN, 'linux-riscv64': kept }],
+      ['26.8', { 'linux-amd64': GOOD_PIN }],
+    ]);
   });
 
   it('readLock returns undefined for a missing file', async () => {

@@ -30,8 +30,12 @@ type Resolution struct {
 // each platform's resolve_installed, and CHTYPES_ARTIFACT_MISSING when no
 // platform has an installed build. A platform whose only installed builds this
 // call does not trust is left out too, and is CHTYPES_ARTIFACT_UNTRUSTED only
-// when no platform answers. The warnings are allow-unsigned's.
+// when no platform answers. The warnings are allow-unsigned's, and
+// that a token server's answer could not be read.
 func Resolve(ctx context.Context, spelling string, opts *Options) ([]Resolution, []string, error) {
+	if err := CheckSpelling(spelling); err != nil {
+		return nil, nil, err
+	}
 	ro, err := resolveOptions(opts)
 	if err != nil {
 		return nil, nil, err
@@ -41,9 +45,6 @@ func Resolve(ctx context.Context, spelling string, opts *Options) ([]Resolution,
 }
 
 func resolveBuilds(ctx context.Context, ro resolvedOptions, spelling string) ([]Resolution, []string, error) {
-	if err := validateSpelling(spelling); err != nil {
-		return nil, nil, err
-	}
 	if ro.offline {
 		var out []Resolution
 		var warnings []string
@@ -61,8 +62,8 @@ func resolveBuilds(ctx context.Context, ro resolvedOptions, spelling string) ([]
 			}
 			if res != nil {
 				out = append(out, Resolution{Platform: p.Key, Version: res.Version, Build: res.Build, Manifest: res.Digests.Manifest})
-				if slices.Contains(res.Warnings, warnUnsignedReferrer) {
-					warnings = append(warnings, warnUnsignedReferrer)
+				if slices.ContainsFunc(res.Warnings, isUnsignedWarning) {
+					warnings = append(warnings, TextWarningUnsigned)
 				}
 			}
 		}
@@ -98,7 +99,7 @@ func resolveBuilds(ctx context.Context, ro resolvedOptions, spelling string) ([]
 			return nil, nil, err
 		}
 		manifestDigest := digestOf(body)
-		stmt, w, err := s.verifyManifestTrust(ctx, ro.bases, manifestDigest, manifest.Layers[0].Digest, p, spelling, ro.trustedKeys, ro.allowUnsigned)
+		stmt, w, err := s.verifyManifestTrust(ctx, ro.bases, manifestDigest, manifest.Layers[0].Digest, p, spelling, ro.trustedKeys, ro.allowUnsigned, ro.unsignedHint())
 		if err != nil {
 			return nil, nil, err
 		}
@@ -131,5 +132,5 @@ func resolveBuilds(ctx context.Context, ro resolvedOptions, spelling string) ([]
 	if len(out) == 0 {
 		return nil, nil, newError(CodeArtifactUnpublished, spelling, "", "", nil, "the index for %s offers no platform this SDK knows", spelling)
 	}
-	return out, warnings, nil
+	return out, append(warnings, s.client.warnings...), nil
 }

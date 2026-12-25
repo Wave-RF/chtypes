@@ -36,7 +36,7 @@ def basic(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "CHTYPES_TARGET",
     ):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(cli, "detect_host_platform", lambda: "linux-arm64")
+    monkeypatch.setattr("chtypes._ocifetch._ensure.detect_host_platform", lambda: "linux-arm64")
     return cache
 
 
@@ -123,3 +123,16 @@ def test_prune_removes_the_superseded_build(basic: Path, capsys) -> None:
         "26.7.10.3" not in out and "installed 26.7.15.5 " in out and "installed 26.8.15.10 " in out
     )
     assert run(capsys, "prune")[:2] == (0, "")
+
+
+@pytest.mark.parametrize(
+    "argv", [("resolve", "--json", "26.8"), ("resolve", "26.8"), ("fetch", "26.8")]
+)
+def test_no_command_prints_the_user_information_of_a_base(
+    basic: Path, monkeypatch: pytest.MonkeyPatch, capsys, argv: tuple[str, ...]
+) -> None:
+    monkeypatch.setenv("CHTYPES_ARTIFACTS_URL", "http://Zq7Marker:Zq7Marker@127.0.0.1:1/chtypes/v2")
+    code, out, err = run(capsys, *argv)
+    assert (code, out) == (7, "")
+    assert "CHTYPES_SOURCE_INCOMPATIBLE" in err and "http://127.0.0.1:1/chtypes/v2" in err
+    assert "Zq7Marker" not in err

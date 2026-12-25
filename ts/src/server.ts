@@ -6,36 +6,30 @@
  *
  * A server is immutable once made. `close` releases the caller's reference; a
  * schema compiled on the server holds its own counted reference inside the
- * library, so a server and its schemas close in any order. A closed server
- * raises a `UsageError` before any call (its freed handle would otherwise cross
- * as NULL, which the library takes for no server). A `FinalizationRegistry`
+ * library, so a server and its schemas close in any order. A server
+ * that can't be used (closed, or not made by `newServer`) is a `UsageError`
+ * before any call (`./objects.ts`). A `FinalizationRegistry`
  * frees what the caller abandons.
  */
 
 import type { ServerHandle } from './abi2/index.js';
+import { Objects } from './objects.js';
 
 export type { ServerProfile } from './settings.js';
 
-const serverHandles = new WeakMap<Server, ServerHandle>();
-
-/** The generated layer's handle behind a `Server`. */
-export function serverHandleOf(server: Server): ServerHandle {
-  return serverHandles.get(server) as ServerHandle;
-}
+/** The generated layer's handle behind each `Server`. */
+export const servers = new Objects<ServerHandle>('Server');
 
 /** One ClickHouse server, made by `Library.newServer`. */
 export class Server {
-  readonly #h: ServerHandle;
-
   /** Not for callers: use `Library.newServer`. */
   constructor(handle: ServerHandle) {
-    this.#h = handle;
-    serverHandles.set(this, handle);
+    servers.made(this, handle);
   }
 
   /** Release this server; idempotent. Schemas compiled on it keep working. */
   close(): void {
-    this.#h.close();
+    servers.close(this);
   }
 
   [Symbol.dispose](): void {

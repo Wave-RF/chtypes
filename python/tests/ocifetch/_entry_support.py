@@ -8,13 +8,13 @@ import hashlib
 import json
 import re
 import threading
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from chtypes._ocifetch import _constants as C
 from chtypes._ocifetch._dsse import TrustedKey
-from chtypes._ocifetch._ensure import Options
+from chtypes._ocifetch._ensure import Options, Resolved
 from chtypes._ocifetch._http import RetryPolicy
 from chtypes._ocifetch._layout import VerifiedRecord, resolve_cache_root
 
@@ -25,17 +25,15 @@ PLATFORM = "linux-arm64"
 PLANTED = b"a library some other writer put here"
 UNKNOWN_KEYID = "0123456789abcdef"  # 16 hex, in no trust list
 
-NO_SIGNER_TEXT = "an entry installed without a signature was not used"
-UNKNOWN_SIGNER_TEXT = "an entry whose signer this call does not trust was not used"
-BOTH_TEXT = (
-    "an entry installed without a signature and an entry whose signer this call does not "
-    "trust were not used"
-)
+NO_SIGNER_TEXT = C.TEXT_ENTRY_NO_SIGNER
+UNKNOWN_SIGNER_TEXT = C.TEXT_ENTRY_UNKNOWN_SIGNER
+BOTH_TEXT = C.TEXT_ENTRY_BOTH_SIGNERS
 
 
 def refusal(detail: str, request: str = "26.8", platform: str = PLATFORM) -> str:
     """The whole text of a refusal of `request`, for `platform`."""
-    return f"chtypes: {detail}, and no other installed artifact satisfies {request} for {platform}"
+    text = C.TEXT_ENTRY_NOT_USED.format(entry=detail, request=request, platform=platform)
+    return f"chtypes: {text}"
 
 
 def trust(tree: BuiltTree) -> tuple[TrustedKey, ...]:
@@ -90,6 +88,26 @@ def plant(
     return entry
 
 
+def write_record(res: Resolved) -> None:
+    """The record an entry holds beside the build `res` says is installed there."""
+    record = VerifiedRecord(
+        manifest=res.digests["manifest"],
+        layer=res.digests["layer"],
+        platform=res.platform,
+        version=res.version,
+        build=res.build,
+        channel=res.channel,
+        predicate=res.predicate,
+        signed_by=res.signed_by,
+        library=res.library_path.name,
+        library_sha256="0" * 64,
+        library_bytes=0,
+        bundle=res.digests["bundle"],
+        bundle_manifest=None,
+    )
+    (res.dir / C.CACHE_VERIFIED_RECORD).write_text(json.dumps(record.to_json()))
+
+
 def files(entry: Path) -> dict[str, bytes]:
     """Every file of an entry and its bytes."""
     return {p.name: p.read_bytes() for p in sorted(entry.iterdir())}
@@ -120,8 +138,9 @@ def revocation_bundle(tree: BuiltTree, **edit) -> bytes:
     return json.dumps(bundle).encode()
 
 
-def publish_revocation(tree: BuiltTree) -> str:
+def publish_revocation(tree: BuiltTree, **edit) -> str:
     """List a revocation of `tree`'s build beside its signature, in its registry.
+    `edit` changes members of its predicate.
     Returns the digest of the revocation's manifest."""
 
     def blob(kind: str, body: bytes) -> dict:
@@ -129,7 +148,7 @@ def publish_revocation(tree: BuiltTree) -> str:
         (tree.root / kind / digest).write_bytes(body)
         return {"digest": digest, "size": len(body)}
 
-    layer = {"mediaType": C.MEDIA_TYPE_BUNDLE, **blob("blobs", revocation_bundle(tree))}
+    layer = {"mediaType": C.MEDIA_TYPE_BUNDLE, **blob("blobs", revocation_bundle(tree, **edit))}
     manifest = {"schemaVersion": 2, "mediaType": C.MEDIA_TYPE_MANIFEST, "layers": [layer]}
     entry = {
         "mediaType": C.MEDIA_TYPE_MANIFEST,
@@ -150,10 +169,13 @@ class Host:
     """A registry host over HTTP. It serves the repository at `root` (none: every
     route is a 404) and logs each route asked for, `manifests/<ref>`,
     `blobs/<digest>` or `referrers/<digest>`. `answers` replaces the answer of
-    every route that starts with a key by a status, or by a 200 with that body."""
+    every route that starts with a key by a status, by a 200 with that body, or by
+    what a function returns, once it does."""
 
     def __init__(
-        self, root: Path | None = None, answers: Mapping[str, int | bytes] | None = None
+        self,
+        root: Path | None = None,
+        answers: Mapping[str, int | bytes | Callable[[], int | bytes | None]] | None = None,
     ) -> None:
         self.requests: list[str] = []
         self.answers = dict(answers or {})
@@ -170,6 +192,8 @@ class Host:
                 with lock:
                     host.requests.append(route)
                 answer = next((a for k, a in host.answers.items() if route.startswith(k)), None)
+                if callable(answer):
+                    answer = answer()
                 if answer is None:
                     path = None if root is None else root / route
                     answer = path.read_bytes() if path is not None and path.is_file() else 404

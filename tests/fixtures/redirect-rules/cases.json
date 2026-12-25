@@ -1,0 +1,3057 @@
+{
+  "_comment": "Single decisions of docs/guides/fetch-v1.md \u00a72, \"Redirects and credentials\", for a unit test in every binding. `locations`: where a Location sent by `from` leads (`to`), or that it is refused; `refused` says why for the reader, and a binding need only refuse. `realms`: the same for the realm of a Bearer challenge answered by `from`; one that is refused means no token exchange. `origins`: whether two URLs share an origin, which decides whether a hop keeps its credentials. `token_bases`: whether a configured base may be used while a download token is set; a file: base may, because nothing is sent to it. `bases`: whether a configured base may be used at all. `tokens`: whether an exchange's answer is a token (`repeat` repeats `token` that many times). `challenges`: the first Bearer challenge in an answer's `WWW-Authenticate` fields (`headers`, in order): its `realm`, or null for none; `readable` false means that the list cannot be read or that the challenge names a parameter twice, which the error says. `download_tokens`: whether a configured download token may be used, with `repeat` as above; an empty one is not set. `printed_origins`: how a warning or an error names `url` where a redirect led there or a realm names it. A binding's test reads each row out of the whole text of a call, once for a realm whose answer holds no token and once for a redirect's target that does not answer; a binding that refuses such a URL altogether never prints it, and that is right too. `malformed_bases`: configured bases that are not well formed. A call that uses a base (a list of tags, a resolve, a fetch, offline too, an open that may fetch) and is given one, as an option or in CHTYPES_ARTIFACTS_URL, fails and sends nothing. The table says nothing of a command that uses no base. `setting` is a whole value of that variable, which is split into bases as `base_settings` says, so a row with `option_only` is for the option alone. A row with `with_token` is for a call that has a download token too. A row with a `code` is refused when the options are read: the error has that code, and `text` is the whole message, after the binding's own prefix. A row without one is an address that cannot be reached: a call that would ask it is CHTYPES_SOURCE_UNREACHABLE, and `text` is the part of its message that names the base; a call that asks no server says nothing of it. No text of the call (the message, the error object, a warning, what a command prints) holds any of `hidden`. `base_settings`: the `bases` that a value of CHTYPES_ARTIFACTS_URL gives, in order; none means that it counts as not set, and the default base is used. `printed_objects`: what no printed object holds (guide \u00a78, \"What a printed object shows\"). A binding's test makes every public object that a row can reach: the options with `token` (as the option, and in CHTYPES_DOWNLOAD_TOKEN) or with `base` (as the option, and in CHTYPES_ARTIFACTS_URL), what is made from them, and the errors and warnings of calls with them; for `anonymous_token`, a server of the test's own on loopback gives that token to a `401`. It prints each in every way of `printing_ways` for its language. No text holds any of `hidden`: each marker as text, in hexadecimal and in decimal bytes, and a token in base64. Where a base is printed at all, `printed` stands for it. A row with `same_as` prints what that row does, once addresses in memory are taken out: a token's length shows nowhere. `printing_ways`: how each `language` prints an object, and `of`, what it is printed as: the object alone or inside a value of the caller's. A way that a type doesn't have (`{}` or Serialize in Rust) is for the types that have it; a test fails on a way it does not know.",
+  "locations": [
+    {
+      "name": "absolute-http",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "http://b.test/x",
+      "to": "http://b.test/x"
+    },
+    {
+      "name": "http-to-https",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "https://b.test/x",
+      "to": "https://b.test/x"
+    },
+    {
+      "name": "https-to-https",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "location": "https://b.test/x",
+      "to": "https://b.test/x"
+    },
+    {
+      "name": "path",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "location": "/x/y",
+      "to": "https://a.test/x/y"
+    },
+    {
+      "name": "digest-as-relative-path",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "location": "sha256:ab/../y",
+      "refused": "scheme",
+      "why": "sha256 has the form of a scheme, so this names one"
+    },
+    {
+      "name": "dot-relative-path",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "location": "./26.8.1",
+      "to": "https://a.test/v2/r/manifests/26.8.1"
+    },
+    {
+      "name": "scheme-relative",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "location": "//b.test/x",
+      "to": "https://b.test/x"
+    },
+    {
+      "name": "query-kept",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "location": "/x?sig=1",
+      "to": "https://a.test/x?sig=1"
+    },
+    {
+      "name": "scheme-case",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "location": "HTTPS://b.test/x",
+      "to": "https://b.test/x"
+    },
+    {
+      "name": "https-to-http",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "location": "http://a.test/x",
+      "refused": "downgrade"
+    },
+    {
+      "name": "https-to-http-loopback",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "location": "http://127.0.0.1/x",
+      "refused": "downgrade",
+      "why": "loopback is an exception for the token, not for this"
+    },
+    {
+      "name": "file",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "file:///etc/hosts",
+      "refused": "scheme"
+    },
+    {
+      "name": "file-one-slash",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "file:/etc/hosts",
+      "refused": "scheme"
+    },
+    {
+      "name": "data",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "data:text/plain,x",
+      "refused": "scheme"
+    },
+    {
+      "name": "ftp",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "ftp://b.test/x",
+      "refused": "scheme"
+    },
+    {
+      "name": "unix",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "unix:/run/x.sock",
+      "refused": "scheme"
+    },
+    {
+      "name": "unknown",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "gopher://b.test/x",
+      "refused": "scheme"
+    },
+    {
+      "name": "bad-port",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "http://b.test:99999999/x",
+      "refused": "unparsable"
+    },
+    {
+      "name": "port-not-a-number",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "http://b.test:x/y",
+      "refused": "unparsable"
+    },
+    {
+      "name": "port-zero",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "http://b.test:0/x",
+      "refused": "unparsable"
+    },
+    {
+      "name": "port-empty",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "http://b.test:/x",
+      "refused": "unparsable"
+    },
+    {
+      "name": "port-over-65535",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "http://b.test:65536/x",
+      "refused": "unparsable"
+    },
+    {
+      "name": "port-65535",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "http://b.test:65535/x",
+      "to": "http://b.test:65535/x"
+    },
+    {
+      "name": "port-leading-zero",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "location": "https://b.test:0443/x",
+      "to": "https://b.test:0443/x"
+    },
+    {
+      "name": "port-six-digits",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "http://b.test:000080/x",
+      "refused": "unparsable"
+    },
+    {
+      "name": "bad-ipv6",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "http://[::1/x",
+      "refused": "unparsable"
+    },
+    {
+      "name": "query-names-a-url",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "location": "/t?next=http://b.test/",
+      "to": "https://a.test/t?next=http://b.test/"
+    },
+    {
+      "name": "empty",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "location": "",
+      "refused": "unparsable"
+    },
+    {
+      "name": "one-slash",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "http:/x",
+      "refused": "scheme",
+      "why": "only http:// and https:// with a host are accepted"
+    },
+    {
+      "name": "no-slash",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "http:x",
+      "refused": "scheme"
+    },
+    {
+      "name": "no-host",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "http:///x",
+      "refused": "unparsable"
+    },
+    {
+      "name": "port-alone",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "http://:80/x",
+      "refused": "unparsable"
+    },
+    {
+      "name": "backslashes",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "\\\\b.test\\x",
+      "refused": "unparsable"
+    },
+    {
+      "name": "backslash-in-host",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "http://b.test\\@c.test/x",
+      "refused": "unparsable"
+    },
+    {
+      "name": "backslash-in-path",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "/x\\y",
+      "refused": "unparsable"
+    },
+    {
+      "name": "space",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "/x y",
+      "refused": "unparsable"
+    },
+    {
+      "name": "leading-space",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": " /x",
+      "refused": "unparsable"
+    },
+    {
+      "name": "tab",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "/x\ty",
+      "refused": "unparsable"
+    },
+    {
+      "name": "line-feed",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "/x\ny",
+      "refused": "unparsable"
+    },
+    {
+      "name": "delete",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "/x\u007fy",
+      "refused": "unparsable"
+    },
+    {
+      "name": "userinfo",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "http://u:p@b.test/x",
+      "refused": "unparsable"
+    },
+    {
+      "name": "userinfo-name-alone",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "http://u@b.test/x",
+      "refused": "unparsable"
+    },
+    {
+      "name": "userinfo-empty",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "http://@b.test/x",
+      "refused": "unparsable"
+    },
+    {
+      "name": "scheme-relative-userinfo",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "//u:p@b.test/x",
+      "refused": "unparsable"
+    },
+    {
+      "name": "at-sign-in-path",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "/x@y",
+      "to": "http://a.test/x@y"
+    },
+    {
+      "name": "ipv6",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "http://[::1]:81/x",
+      "to": "http://[::1]:81/x"
+    },
+    {
+      "name": "digest-in-path",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "location": "/v2/r/blobs/sha256:ab",
+      "to": "https://a.test/v2/r/blobs/sha256:ab"
+    },
+    {
+      "name": "not-ascii",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "/x\u00e9y",
+      "refused": "unparsable"
+    },
+    {
+      "name": "host-two-part-number",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "http://127.1/x",
+      "refused": "unparsable"
+    },
+    {
+      "name": "host-one-number",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "http://2130706433/x",
+      "refused": "unparsable"
+    },
+    {
+      "name": "host-four-parts-and-a-dot",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "http://127.0.0.1./x",
+      "refused": "unparsable"
+    },
+    {
+      "name": "host-hex-number",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "http://0x7f000001/x",
+      "refused": "unparsable"
+    },
+    {
+      "name": "host-last-label-a-number",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "http://a.1/x",
+      "refused": "unparsable"
+    },
+    {
+      "name": "host-leading-zero",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "http://127.0.0.01/x",
+      "refused": "unparsable"
+    },
+    {
+      "name": "host-part-over-255",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "http://256.1.1.1/x",
+      "refused": "unparsable"
+    },
+    {
+      "name": "host-hex-prefix-alone",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "http://a.0x/x",
+      "refused": "unparsable"
+    },
+    {
+      "name": "host-address-with-a-dotted-part",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "location": "https://[::ffff:127.0.0.1]/x",
+      "refused": "an address in brackets with a dotted part"
+    },
+    {
+      "name": "host-dot-last",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "http://b.test./x",
+      "refused": "unparsable"
+    },
+    {
+      "name": "host-two-dots",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "http://b..test/x",
+      "refused": "unparsable"
+    },
+    {
+      "name": "host-character",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "http://b^c.test/x",
+      "refused": "unparsable"
+    },
+    {
+      "name": "host-label-64",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "http://bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.test/x",
+      "refused": "unparsable"
+    },
+    {
+      "name": "host-characters-254",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "http://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/x",
+      "to": "http://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/x"
+    },
+    {
+      "name": "host-encoded-letter",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "http://%62.test/x",
+      "refused": "unparsable"
+    },
+    {
+      "name": "host-zone",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "http://[fe80::1%25eth0]/x",
+      "refused": "unparsable"
+    },
+    {
+      "name": "host-brackets-word",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "http://[b]/x",
+      "refused": "unparsable"
+    },
+    {
+      "name": "host-three-numbers",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "http://1.2.3/x",
+      "refused": "unparsable"
+    },
+    {
+      "name": "host-five-numbers",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "http://1.2.3.4.5/x",
+      "refused": "unparsable"
+    },
+    {
+      "name": "host-hex-last",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "http://b.0x10/x",
+      "refused": "unparsable"
+    },
+    {
+      "name": "host-hex-one-digit-capital",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "http://b.0X1/x",
+      "refused": "unparsable"
+    },
+    {
+      "name": "host-dash-first",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "http://-b.test/x",
+      "refused": "unparsable"
+    },
+    {
+      "name": "host-dash-last",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "http://b-.test/x",
+      "refused": "unparsable"
+    },
+    {
+      "name": "host-two-colons",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "http://b:1:80/x",
+      "refused": "unparsable"
+    },
+    {
+      "name": "host-hex-prefix-then-letter",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "http://b.0xg/x",
+      "to": "http://b.0xg/x"
+    },
+    {
+      "name": "host-underscore",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "http://my_registry:5000/x",
+      "to": "http://my_registry:5000/x"
+    },
+    {
+      "name": "host-punycode",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "http://xn--4ca.test/x",
+      "to": "http://xn--4ca.test/x"
+    },
+    {
+      "name": "host-ipv4",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "location": "http://10.0.0.1/x",
+      "to": "http://10.0.0.1/x"
+    }
+  ],
+  "origins": [
+    {
+      "name": "same",
+      "a": "https://a.test/x",
+      "b": "https://a.test/y?z",
+      "same": true
+    },
+    {
+      "name": "default-https-port",
+      "a": "https://a.test/x",
+      "b": "https://a.test:443/x",
+      "same": true
+    },
+    {
+      "name": "default-http-port",
+      "a": "http://a.test/x",
+      "b": "http://a.test:80/x",
+      "same": true
+    },
+    {
+      "name": "default-https-port-leading-zero",
+      "a": "https://a.test/x",
+      "b": "https://a.test:0443/x",
+      "same": true
+    },
+    {
+      "name": "host-case",
+      "a": "https://A.test/x",
+      "b": "https://a.TEST/x",
+      "same": true
+    },
+    {
+      "name": "other-scheme",
+      "a": "http://a.test/x",
+      "b": "https://a.test/x",
+      "same": false
+    },
+    {
+      "name": "other-scheme-same-port",
+      "a": "http://a.test:443/x",
+      "b": "https://a.test/x",
+      "same": false
+    },
+    {
+      "name": "other-port",
+      "a": "https://a.test/x",
+      "b": "https://a.test:8443/x",
+      "same": false
+    },
+    {
+      "name": "other-host",
+      "a": "https://a.test/x",
+      "b": "https://b.test/x",
+      "same": false
+    },
+    {
+      "name": "subdomain",
+      "a": "https://a.test/x",
+      "b": "https://x.a.test/x",
+      "same": false
+    },
+    {
+      "name": "host-prefix",
+      "a": "https://a.test/x",
+      "b": "https://a.test.b.test/x",
+      "same": false
+    },
+    {
+      "name": "loopback-names",
+      "a": "http://127.0.0.1:5000/x",
+      "b": "http://localhost:5000/x",
+      "same": false
+    },
+    {
+      "name": "host-trailing-dot",
+      "a": "https://a.test/x",
+      "b": "https://a.test./x",
+      "same": false
+    },
+    {
+      "name": "host-case-and-port",
+      "a": "https://a.test/x",
+      "b": "https://A.TEST:443/x",
+      "same": true
+    },
+    {
+      "name": "ipv6",
+      "a": "http://[::1]:80/x",
+      "b": "http://[::1]/x",
+      "same": true
+    },
+    {
+      "name": "ipv6-long-spelling",
+      "a": "https://[::1]/x",
+      "b": "https://[0:0:0:0:0:0:0:1]/x",
+      "same": false
+    }
+  ],
+  "token_bases": [
+    {
+      "name": "https",
+      "base": "https://a.test/r",
+      "allowed": true
+    },
+    {
+      "name": "https-port",
+      "base": "https://a.test:8443/r",
+      "allowed": true
+    },
+    {
+      "name": "http",
+      "base": "http://a.test/r",
+      "allowed": false
+    },
+    {
+      "name": "http-private-address",
+      "base": "http://10.0.0.1/r",
+      "allowed": false
+    },
+    {
+      "name": "http-any-address",
+      "base": "http://0.0.0.0:5000/r",
+      "allowed": false
+    },
+    {
+      "name": "http-loopback",
+      "base": "http://127.0.0.1:5000/r",
+      "allowed": true
+    },
+    {
+      "name": "http-loopback-net",
+      "base": "http://127.8.9.10/r",
+      "allowed": true
+    },
+    {
+      "name": "http-loopback-v6",
+      "base": "http://[::1]:5000/r",
+      "allowed": true
+    },
+    {
+      "name": "http-localhost",
+      "base": "http://localhost:5000/r",
+      "allowed": true
+    },
+    {
+      "name": "http-localhost-case",
+      "base": "http://LOCALHOST/r",
+      "allowed": true
+    },
+    {
+      "name": "http-localhost-prefix",
+      "base": "http://localhost.a.test/r",
+      "allowed": false
+    },
+    {
+      "name": "http-loopback-prefix",
+      "base": "http://127.0.0.1.a.test/r",
+      "allowed": false
+    },
+    {
+      "name": "file",
+      "base": "file:///srv/r",
+      "allowed": true
+    },
+    {
+      "name": "http-loopback-short",
+      "base": "http://127.1/r",
+      "allowed": false
+    },
+    {
+      "name": "http-loopback-number",
+      "base": "http://2130706433/r",
+      "allowed": false
+    },
+    {
+      "name": "http-loopback-octal",
+      "base": "http://0177.0.0.1/r",
+      "allowed": false
+    },
+    {
+      "name": "http-loopback-leading-zero",
+      "base": "http://127.0.0.01/r",
+      "allowed": false
+    },
+    {
+      "name": "http-loopback-mapped",
+      "base": "http://[::ffff:127.0.0.1]/r",
+      "allowed": false
+    },
+    {
+      "name": "http-loopback-v6-long",
+      "base": "http://[0:0:0:0:0:0:0:1]/r",
+      "allowed": false
+    },
+    {
+      "name": "http-localhost-dot",
+      "base": "http://localhost./r",
+      "allowed": false
+    },
+    {
+      "name": "https-any",
+      "base": "https://10.0.0.1/r",
+      "allowed": true
+    }
+  ],
+  "realms": [
+    {
+      "name": "https",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "realm": "https://auth.test/token",
+      "allowed": true
+    },
+    {
+      "name": "https-query",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "realm": "https://auth.test/token?x=y",
+      "allowed": true
+    },
+    {
+      "name": "https-to-http",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "realm": "http://auth.test/token",
+      "allowed": false
+    },
+    {
+      "name": "https-to-http-loopback",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "realm": "http://127.0.0.1/token",
+      "allowed": false
+    },
+    {
+      "name": "loopback-to-loopback",
+      "from": "http://127.0.0.1:5000/v2/r/manifests/26.8",
+      "realm": "http://127.0.0.1:5001/token",
+      "allowed": true
+    },
+    {
+      "name": "loopback-to-localhost",
+      "from": "http://127.0.0.1:5000/v2/r/manifests/26.8",
+      "realm": "http://localhost:5001/token",
+      "allowed": true
+    },
+    {
+      "name": "loopback-to-https",
+      "from": "http://127.0.0.1:5000/v2/r/manifests/26.8",
+      "realm": "https://auth.test/token",
+      "allowed": true
+    },
+    {
+      "name": "loopback-to-http",
+      "from": "http://127.0.0.1:5000/v2/r/manifests/26.8",
+      "realm": "http://auth.test/token",
+      "allowed": false
+    },
+    {
+      "name": "http-to-http",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "realm": "http://a.test/token",
+      "allowed": false,
+      "why": "over http that is not loopback there is no token exchange"
+    },
+    {
+      "name": "http-to-https",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "realm": "https://auth.test/token",
+      "allowed": false,
+      "why": "over http that is not loopback there is no token exchange"
+    },
+    {
+      "name": "http-to-loopback",
+      "from": "http://a.test/v2/r/manifests/26.8",
+      "realm": "http://127.0.0.1/token",
+      "allowed": false
+    },
+    {
+      "name": "path-alone",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "realm": "/token",
+      "allowed": false,
+      "why": "a realm is a whole URL"
+    },
+    {
+      "name": "scheme-relative",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "realm": "//auth.test/token",
+      "allowed": false,
+      "why": "a realm is a whole URL"
+    },
+    {
+      "name": "empty",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "realm": "",
+      "allowed": false
+    },
+    {
+      "name": "file",
+      "from": "http://127.0.0.1:5000/v2/r/manifests/26.8",
+      "realm": "file:///etc/hosts",
+      "allowed": false
+    },
+    {
+      "name": "data",
+      "from": "http://127.0.0.1:5000/v2/r/manifests/26.8",
+      "realm": "data:application/json,x",
+      "allowed": false
+    },
+    {
+      "name": "userinfo",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "realm": "https://u:p@auth.test/token",
+      "allowed": false
+    },
+    {
+      "name": "space",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "realm": "https://auth.test/to ken",
+      "allowed": false
+    },
+    {
+      "name": "bad-port",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "realm": "https://auth.test:99999999/token",
+      "allowed": false
+    },
+    {
+      "name": "port-zero",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "realm": "https://auth.test:0/token",
+      "allowed": false
+    },
+    {
+      "name": "port-empty",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "realm": "https://auth.test:/token",
+      "allowed": false
+    },
+    {
+      "name": "port-over-65535",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "realm": "https://auth.test:65536/token",
+      "allowed": false
+    },
+    {
+      "name": "port-leading-zero",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "realm": "https://auth.test:0443/token",
+      "allowed": true
+    },
+    {
+      "name": "port-six-digits",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "realm": "https://auth.test:000080/token",
+      "allowed": false
+    },
+    {
+      "name": "host-two-part-number",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "realm": "https://127.1/token",
+      "allowed": false
+    },
+    {
+      "name": "host-hex-number",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "realm": "https://0x7f000001/token",
+      "allowed": false
+    },
+    {
+      "name": "host-address-with-a-dotted-part",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "realm": "https://[::ffff:127.0.0.1]/token",
+      "allowed": false
+    },
+    {
+      "name": "host-dot-last",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "realm": "https://b.test./token",
+      "allowed": false
+    },
+    {
+      "name": "host-two-dots",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "realm": "https://b..test/token",
+      "allowed": false
+    },
+    {
+      "name": "host-character",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "realm": "https://b^c.test/token",
+      "allowed": false
+    },
+    {
+      "name": "host-label-64",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "realm": "https://bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.test/token",
+      "allowed": false
+    },
+    {
+      "name": "host-characters-254",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "realm": "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/token",
+      "allowed": true
+    },
+    {
+      "name": "host-encoded-letter",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "realm": "https://%62.test/token",
+      "allowed": false
+    },
+    {
+      "name": "host-zone",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "realm": "https://[fe80::1%25eth0]/token",
+      "allowed": false
+    },
+    {
+      "name": "host-brackets-word",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "realm": "https://[b]/token",
+      "allowed": false
+    },
+    {
+      "name": "host-three-numbers",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "realm": "https://1.2.3/token",
+      "allowed": false
+    },
+    {
+      "name": "host-five-numbers",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "realm": "https://1.2.3.4.5/token",
+      "allowed": false
+    },
+    {
+      "name": "host-hex-last",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "realm": "https://b.0x10/token",
+      "allowed": false
+    },
+    {
+      "name": "host-hex-one-digit-capital",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "realm": "https://b.0X1/token",
+      "allowed": false
+    },
+    {
+      "name": "host-dash-first",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "realm": "https://-b.test/token",
+      "allowed": false
+    },
+    {
+      "name": "host-dash-last",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "realm": "https://b-.test/token",
+      "allowed": false
+    },
+    {
+      "name": "host-two-colons",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "realm": "https://b:1:80/token",
+      "allowed": false
+    },
+    {
+      "name": "host-hex-prefix-then-letter",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "realm": "https://b.0xg/token",
+      "allowed": true
+    },
+    {
+      "name": "host-underscore",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "realm": "https://my_registry:5000/token",
+      "allowed": true
+    },
+    {
+      "name": "host-punycode",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "realm": "https://xn--4ca.test/token",
+      "allowed": true
+    },
+    {
+      "name": "host-ipv4",
+      "from": "https://a.test/v2/r/manifests/26.8",
+      "realm": "https://10.0.0.1/token",
+      "allowed": true
+    }
+  ],
+  "bases": [
+    {
+      "name": "https",
+      "base": "https://a.test/r",
+      "allowed": true
+    },
+    {
+      "name": "http",
+      "base": "http://a.test/r",
+      "allowed": true
+    },
+    {
+      "name": "file",
+      "base": "file:///srv/r",
+      "allowed": true
+    },
+    {
+      "name": "at-sign-in-path",
+      "base": "https://a.test/r@x",
+      "allowed": false
+    },
+    {
+      "name": "at-sign-in-query",
+      "base": "https://a.test/r?x=u:p@b.test",
+      "allowed": false
+    },
+    {
+      "name": "at-sign-in-query-no-path",
+      "base": "https://a.test?x=u:p@b.test",
+      "allowed": false
+    },
+    {
+      "name": "at-sign-in-fragment-no-path",
+      "base": "https://a.test#u:p@b.test",
+      "allowed": false
+    },
+    {
+      "name": "userinfo",
+      "base": "https://u:p@a.test/r",
+      "allowed": false
+    },
+    {
+      "name": "userinfo-name-alone",
+      "base": "https://u@a.test/r",
+      "allowed": false
+    },
+    {
+      "name": "userinfo-empty",
+      "base": "https://@a.test/r",
+      "allowed": false
+    },
+    {
+      "name": "file-userinfo",
+      "base": "file://user:word@host/r",
+      "allowed": false
+    },
+    {
+      "name": "file-userinfo-localhost",
+      "base": "file://user:word@localhost/srv/r",
+      "allowed": false
+    }
+  ],
+  "tokens": [
+    {
+      "name": "letters",
+      "token": "abcXYZ019",
+      "allowed": true
+    },
+    {
+      "name": "every-mark",
+      "token": "a-._~+/b",
+      "allowed": true
+    },
+    {
+      "name": "padding",
+      "token": "YWJj==",
+      "allowed": true
+    },
+    {
+      "name": "at-the-cap",
+      "token": "a",
+      "allowed": true,
+      "repeat": 16384
+    },
+    {
+      "name": "past-the-cap",
+      "token": "a",
+      "allowed": false,
+      "repeat": 16385
+    },
+    {
+      "name": "empty",
+      "token": "",
+      "allowed": false
+    },
+    {
+      "name": "padding-alone",
+      "token": "==",
+      "allowed": false
+    },
+    {
+      "name": "padding-inside",
+      "token": "a=b",
+      "allowed": false
+    },
+    {
+      "name": "space",
+      "token": "a b",
+      "allowed": false
+    },
+    {
+      "name": "line-break",
+      "token": "a\r\nb",
+      "allowed": false
+    },
+    {
+      "name": "trailing-line-feed",
+      "token": "a\n",
+      "allowed": false
+    },
+    {
+      "name": "quote",
+      "token": "a\"b",
+      "allowed": false
+    },
+    {
+      "name": "not-ascii",
+      "token": "a\u00e9",
+      "allowed": false
+    }
+  ],
+  "challenges": [
+    {
+      "name": "bearer",
+      "headers": [
+        "Bearer realm=\"https://auth.test/token\""
+      ],
+      "realm": "https://auth.test/token",
+      "readable": true
+    },
+    {
+      "name": "lower-case",
+      "headers": [
+        "bearer realm=\"https://auth.test/token\""
+      ],
+      "realm": "https://auth.test/token",
+      "readable": true
+    },
+    {
+      "name": "mixed-case",
+      "headers": [
+        "bEaReR realm=\"https://auth.test/token\""
+      ],
+      "realm": "https://auth.test/token",
+      "readable": true
+    },
+    {
+      "name": "realm-name-case",
+      "headers": [
+        "Bearer REALM=\"https://auth.test/token\""
+      ],
+      "realm": "https://auth.test/token",
+      "readable": true
+    },
+    {
+      "name": "realm-without-quotes",
+      "headers": [
+        "Bearer realm=abc"
+      ],
+      "realm": "abc",
+      "readable": true
+    },
+    {
+      "name": "space-around-equals",
+      "headers": [
+        "Bearer realm = \"https://auth.test/token\""
+      ],
+      "realm": "https://auth.test/token",
+      "readable": true
+    },
+    {
+      "name": "several-spaces",
+      "headers": [
+        "Bearer   realm=\"https://auth.test/token\""
+      ],
+      "realm": "https://auth.test/token",
+      "readable": true
+    },
+    {
+      "name": "other-parameters",
+      "headers": [
+        "Bearer service=\"s\",scope=\"a,b\", realm=\"https://auth.test/token\""
+      ],
+      "realm": "https://auth.test/token",
+      "readable": true
+    },
+    {
+      "name": "basic-first",
+      "headers": [
+        "Basic realm=\"x\", Bearer realm=\"https://auth.test/token\""
+      ],
+      "realm": "https://auth.test/token",
+      "readable": true
+    },
+    {
+      "name": "basic-first-two-headers",
+      "headers": [
+        "Basic realm=\"x\"",
+        "Bearer realm=\"https://auth.test/token\""
+      ],
+      "realm": "https://auth.test/token",
+      "readable": true
+    },
+    {
+      "name": "bearer-first-two-headers",
+      "headers": [
+        "Bearer realm=\"https://auth.test/token\"",
+        "Basic realm=\"x\""
+      ],
+      "realm": "https://auth.test/token",
+      "readable": true
+    },
+    {
+      "name": "first-of-two-bearers",
+      "headers": [
+        "Bearer realm=\"https://auth.test/token\", Bearer realm=\"https://b.test/token\""
+      ],
+      "realm": "https://auth.test/token",
+      "readable": true
+    },
+    {
+      "name": "credentials-form-first",
+      "headers": [
+        "Negotiate YWJj==, Bearer realm=\"https://auth.test/token\""
+      ],
+      "realm": "https://auth.test/token",
+      "readable": true
+    },
+    {
+      "name": "scheme-alone-first",
+      "headers": [
+        "Negotiate, Bearer realm=\"https://auth.test/token\""
+      ],
+      "realm": "https://auth.test/token",
+      "readable": true
+    },
+    {
+      "name": "bearer-in-a-quoted-value",
+      "headers": [
+        "Basic realm=\"x, Bearer realm=\\\"https://b.test/token\\\"\", Bearer realm=\"https://auth.test/token\""
+      ],
+      "realm": "https://auth.test/token",
+      "readable": true
+    },
+    {
+      "name": "bearer-only-in-a-quoted-value",
+      "headers": [
+        "Basic realm=\"x, Bearer realm=\\\"https://auth.test/token\\\"\""
+      ],
+      "realm": null,
+      "readable": true
+    },
+    {
+      "name": "escaped-characters",
+      "headers": [
+        "Bearer realm=\"https:\\/\\/auth.test/tok\\en\""
+      ],
+      "realm": "https://auth.test/token",
+      "readable": true
+    },
+    {
+      "name": "escaped-quote-and-backslash",
+      "headers": [
+        "Bearer realm=\"a\\\"b\\\\c\""
+      ],
+      "realm": "a\"b\\c",
+      "readable": true
+    },
+    {
+      "name": "empty-list-elements",
+      "headers": [
+        ", ,Bearer realm=\"https://auth.test/token\", ,"
+      ],
+      "realm": "https://auth.test/token",
+      "readable": true
+    },
+    {
+      "name": "empty-realm",
+      "headers": [
+        "Bearer realm=\"\""
+      ],
+      "realm": "",
+      "readable": true
+    },
+    {
+      "name": "another-scheme-with-the-prefix",
+      "headers": [
+        "BearerX realm=\"https://auth.test/token\""
+      ],
+      "realm": null,
+      "readable": true
+    },
+    {
+      "name": "no-bearer",
+      "headers": [
+        "Basic realm=\"x\""
+      ],
+      "realm": null,
+      "readable": true
+    },
+    {
+      "name": "no-header",
+      "headers": [],
+      "realm": null,
+      "readable": true
+    },
+    {
+      "name": "bearer-alone",
+      "headers": [
+        "Bearer"
+      ],
+      "realm": null,
+      "readable": true
+    },
+    {
+      "name": "bearer-without-realm",
+      "headers": [
+        "Bearer service=\"s\""
+      ],
+      "realm": null,
+      "readable": true
+    },
+    {
+      "name": "first-bearer-without-realm",
+      "headers": [
+        "Bearer service=\"s\", Bearer realm=\"https://auth.test/token\""
+      ],
+      "realm": null,
+      "readable": true
+    },
+    {
+      "name": "realm-twice",
+      "headers": [
+        "Bearer realm=\"https://auth.test/token\", realm=\"https://auth.test/token\""
+      ],
+      "realm": null,
+      "readable": false
+    },
+    {
+      "name": "realm-twice-name-case",
+      "headers": [
+        "Bearer realm=\"https://auth.test/token\", Realm=\"x\""
+      ],
+      "realm": null,
+      "readable": false
+    },
+    {
+      "name": "service-twice",
+      "headers": [
+        "Bearer realm=\"https://auth.test/token\", service=\"a\", service=\"b\""
+      ],
+      "realm": null,
+      "readable": false
+    },
+    {
+      "name": "realm-twice-in-basic",
+      "headers": [
+        "Basic realm=\"x\", realm=\"y\", Bearer realm=\"https://auth.test/token\""
+      ],
+      "realm": "https://auth.test/token",
+      "readable": true
+    },
+    {
+      "name": "open-quote",
+      "headers": [
+        "Bearer realm=\"https://auth.test/token"
+      ],
+      "realm": null,
+      "readable": false
+    },
+    {
+      "name": "open-quote-after-bearer",
+      "headers": [
+        "Bearer realm=\"https://auth.test/token\", Basic realm=\"x"
+      ],
+      "realm": null,
+      "readable": false
+    },
+    {
+      "name": "open-quote-in-another-header",
+      "headers": [
+        "Bearer realm=\"https://auth.test/token\"",
+        "Basic realm=\"x"
+      ],
+      "realm": null,
+      "readable": false
+    },
+    {
+      "name": "no-comma",
+      "headers": [
+        "Bearer realm=\"https://auth.test/token\" service=\"s\""
+      ],
+      "realm": null,
+      "readable": false
+    },
+    {
+      "name": "text-after-a-quoted-value",
+      "headers": [
+        "Bearer realm=\"https://auth.test/token\"x"
+      ],
+      "realm": null,
+      "readable": false
+    },
+    {
+      "name": "no-value",
+      "headers": [
+        "Bearer service=, realm=\"https://auth.test/token\""
+      ],
+      "realm": null,
+      "readable": false
+    },
+    {
+      "name": "no-scheme",
+      "headers": [
+        "realm=\"https://auth.test/token\""
+      ],
+      "realm": null,
+      "readable": false
+    },
+    {
+      "name": "control-character",
+      "headers": [
+        "Bearer realm=\"a\u0001b\""
+      ],
+      "realm": null,
+      "readable": false
+    },
+    {
+      "name": "parameter-after-a-scheme-alone",
+      "headers": [
+        "Bearer, realm=\"https://auth.test/token\""
+      ],
+      "realm": null,
+      "readable": false
+    },
+    {
+      "name": "empty-element-before-a-parameter",
+      "headers": [
+        "Bearer , realm=\"https://auth.test/token\""
+      ],
+      "realm": "https://auth.test/token",
+      "readable": true
+    },
+    {
+      "name": "tab-after-the-scheme",
+      "headers": [
+        "Bearer\trealm=\"https://auth.test/token\""
+      ],
+      "realm": null,
+      "readable": false
+    },
+    {
+      "name": "parameter-after-a-value-alone",
+      "headers": [
+        "Negotiate abc, realm=\"https://auth.test/token\""
+      ],
+      "realm": null,
+      "readable": false
+    },
+    {
+      "name": "name-and-equals-alone",
+      "headers": [
+        "Bearer realm="
+      ],
+      "realm": null,
+      "readable": true
+    },
+    {
+      "name": "realm-twice-in-a-second-bearer",
+      "headers": [
+        "Bearer realm=\"https://auth.test/token\", Bearer realm=\"x\", realm=\"y\""
+      ],
+      "realm": "https://auth.test/token",
+      "readable": true
+    }
+  ],
+  "download_tokens": [
+    {
+      "name": "letters",
+      "token": "abcXYZ019",
+      "allowed": true
+    },
+    {
+      "name": "every-mark",
+      "token": "a-._~+/b",
+      "allowed": true
+    },
+    {
+      "name": "mark-first",
+      "token": "-a",
+      "allowed": true
+    },
+    {
+      "name": "padding",
+      "token": "YWJj==",
+      "allowed": true
+    },
+    {
+      "name": "much-padding",
+      "token": "a======",
+      "allowed": true
+    },
+    {
+      "name": "long",
+      "token": "a",
+      "allowed": true,
+      "repeat": 16385
+    },
+    {
+      "name": "padding-alone",
+      "token": "==",
+      "allowed": false
+    },
+    {
+      "name": "padding-inside",
+      "token": "a=b",
+      "allowed": false
+    },
+    {
+      "name": "colon",
+      "token": "a:b",
+      "allowed": false
+    },
+    {
+      "name": "percent",
+      "token": "a%20b",
+      "allowed": false
+    },
+    {
+      "name": "quote",
+      "token": "a\"b",
+      "allowed": false
+    },
+    {
+      "name": "comma",
+      "token": "a,b",
+      "allowed": false
+    },
+    {
+      "name": "space",
+      "token": "a b",
+      "allowed": false
+    },
+    {
+      "name": "space-first",
+      "token": " a",
+      "allowed": false
+    },
+    {
+      "name": "space-last",
+      "token": "a ",
+      "allowed": false
+    },
+    {
+      "name": "tab",
+      "token": "a\tb",
+      "allowed": false
+    },
+    {
+      "name": "line-break",
+      "token": "a\r\nb",
+      "allowed": false
+    },
+    {
+      "name": "trailing-line-feed",
+      "token": "a\n",
+      "allowed": false
+    },
+    {
+      "name": "trailing-line-break",
+      "token": "a\r\n",
+      "allowed": false
+    },
+    {
+      "name": "nul",
+      "token": "a\u0000b",
+      "allowed": false
+    },
+    {
+      "name": "delete",
+      "token": "a\u007fb",
+      "allowed": false
+    },
+    {
+      "name": "not-ascii",
+      "token": "a\u00e9",
+      "allowed": false
+    }
+  ],
+  "printed_origins": [
+    {
+      "name": "name",
+      "url": "https://b.test/x",
+      "printed": "https://b.test"
+    },
+    {
+      "name": "port",
+      "url": "https://b.test:8443/x?sig=1",
+      "printed": "https://b.test:8443"
+    },
+    {
+      "name": "loopback-v6",
+      "url": "https://[::1]:81/x",
+      "printed": "https://[::1]:81"
+    },
+    {
+      "name": "capitals",
+      "url": "https://B.Test:8443/x",
+      "printed": "https://B.Test:8443"
+    },
+    {
+      "name": "ipv6-long-spelling",
+      "url": "https://[0:0:0:0:0:0:0:1]:81/x",
+      "printed": "https://[0:0:0:0:0:0:0:1]:81"
+    },
+    {
+      "name": "underscore",
+      "url": "https://a_b.test/x",
+      "printed": "https://a_b.test"
+    },
+    {
+      "name": "apostrophe",
+      "url": "https://a'b.test:8443/x",
+      "printed": "https://(unreadable host)"
+    },
+    {
+      "name": "parenthesis",
+      "url": "https://a(b.test:8443/x",
+      "printed": "https://(unreadable host)"
+    },
+    {
+      "name": "exclamation-mark",
+      "url": "https://a!b.test:8443/x",
+      "printed": "https://(unreadable host)"
+    },
+    {
+      "name": "dollar",
+      "url": "https://a$b.test:8443/x",
+      "printed": "https://(unreadable host)"
+    },
+    {
+      "name": "ampersand",
+      "url": "https://a&b.test:8443/x",
+      "printed": "https://(unreadable host)"
+    },
+    {
+      "name": "asterisk",
+      "url": "https://a*b.test:8443/x",
+      "printed": "https://(unreadable host)"
+    },
+    {
+      "name": "plus",
+      "url": "https://a+b.test:8443/x",
+      "printed": "https://(unreadable host)"
+    },
+    {
+      "name": "comma",
+      "url": "https://a,b.test:8443/x",
+      "printed": "https://(unreadable host)"
+    },
+    {
+      "name": "semicolon",
+      "url": "https://a;b.test:8443/x",
+      "printed": "https://(unreadable host)"
+    },
+    {
+      "name": "equals",
+      "url": "https://a=b.test:8443/x",
+      "printed": "https://(unreadable host)"
+    },
+    {
+      "name": "tilde",
+      "url": "https://a~b.test:8443/x",
+      "printed": "https://(unreadable host)"
+    },
+    {
+      "name": "255-bytes",
+      "url": "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/x",
+      "printed": "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "name": "256-bytes",
+      "url": "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/x",
+      "printed": "https://(unreadable host)"
+    }
+  ],
+  "malformed_bases": [
+    {
+      "name": "no-scheme",
+      "base": "zz-user:zz-word@zz-host.test",
+      "text": "the base (not shown) was given with user information, which is not accepted; set CHTYPES_DOWNLOAD_TOKEN instead",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-user",
+        "zz-word",
+        "zz-host"
+      ]
+    },
+    {
+      "name": "no-scheme-path",
+      "base": "zz-user:zz-word@zz-host.test/zz-path",
+      "text": "the base (not shown) was given with user information, which is not accepted; set CHTYPES_DOWNLOAD_TOKEN instead",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-user",
+        "zz-word",
+        "zz-host",
+        "zz-path"
+      ]
+    },
+    {
+      "name": "no-scheme-url-in-path",
+      "base": "zz-user:zz-word@zz-host.test/://zz-path",
+      "text": "the base (not shown) was given with user information, which is not accepted; set CHTYPES_DOWNLOAD_TOKEN instead",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-user",
+        "zz-word",
+        "zz-host",
+        "zz-path"
+      ],
+      "why": "a scheme is one at the start alone"
+    },
+    {
+      "name": "no-scheme-url-in-query",
+      "base": "zz-user:zz-word@zz-host.test/zz-path?next=https://zz-query.test/y",
+      "text": "the base (not shown) was given with user information, which is not accepted; set CHTYPES_DOWNLOAD_TOKEN instead",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-user",
+        "zz-word",
+        "zz-host",
+        "zz-path",
+        "zz-query"
+      ]
+    },
+    {
+      "name": "no-scheme-url-in-fragment",
+      "base": "zz-user:zz-word@zz-host.test/zz-path#https://zz-query.test/y",
+      "text": "the base (not shown) was given with user information, which is not accepted; set CHTYPES_DOWNLOAD_TOKEN instead",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-user",
+        "zz-word",
+        "zz-host",
+        "zz-path",
+        "zz-query"
+      ]
+    },
+    {
+      "name": "no-scheme-no-path-query",
+      "base": "zz-user:zz-word@zz-host.test?next=https://zz-query.test/y",
+      "text": "the base (not shown) was given with user information, which is not accepted; set CHTYPES_DOWNLOAD_TOKEN instead",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-user",
+        "zz-word",
+        "zz-host",
+        "zz-query"
+      ]
+    },
+    {
+      "name": "no-scheme-no-path-fragment",
+      "base": "zz-user:zz-word@zz-host.test#https://zz-query.test/y",
+      "text": "the base (not shown) was given with user information, which is not accepted; set CHTYPES_DOWNLOAD_TOKEN instead",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-user",
+        "zz-word",
+        "zz-host",
+        "zz-query"
+      ]
+    },
+    {
+      "name": "no-scheme-name-alone",
+      "base": "zz-user@zz-host.test/zz-path?next=https://zz-query.test/y",
+      "text": "the base (not shown) was given with user information, which is not accepted; set CHTYPES_DOWNLOAD_TOKEN instead",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-user",
+        "zz-host",
+        "zz-path",
+        "zz-query"
+      ]
+    },
+    {
+      "name": "no-scheme-no-user-query",
+      "base": "zz-host.test/zz-path?sig=zz-query&next=https://b.test/y",
+      "text": "the base (not shown) is not a URL",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-host",
+        "zz-path",
+        "zz-query"
+      ]
+    },
+    {
+      "name": "no-scheme-no-user-fragment",
+      "base": "zz-host.test/zz-path#sig=zz-query&next=https://b.test/y",
+      "text": "the base (not shown) is not a URL",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-host",
+        "zz-path",
+        "zz-query"
+      ]
+    },
+    {
+      "name": "no-scheme-user-in-query",
+      "base": "zz-host.test/zz-path?next=https://zz-user:zz-word@b.test/y",
+      "text": "the base (not shown) is not a URL",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-user",
+        "zz-word",
+        "zz-host",
+        "zz-path"
+      ],
+      "why": "an @ after the first / is no user information"
+    },
+    {
+      "name": "no-scheme-port-query",
+      "base": "zz-host.test:443/zz-path?next=https://zz-query.test/y",
+      "text": "the base (not shown) is not a URL",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-host",
+        "zz-path",
+        "zz-query"
+      ]
+    },
+    {
+      "name": "no-scheme-no-user",
+      "base": "zz-host.test/zz-path",
+      "text": "the base (not shown) is not a URL",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-host",
+        "zz-path"
+      ]
+    },
+    {
+      "name": "no-scheme-one-word",
+      "base": "zz-word",
+      "text": "the base (not shown) is not a URL",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-word"
+      ],
+      "why": "what a comma in a password leaves between two commas of the setting"
+    },
+    {
+      "name": "no-scheme-host-and-port",
+      "base": "zz-word:8443",
+      "text": "the base (not shown) is not a URL",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-word"
+      ]
+    },
+    {
+      "name": "quote-in-host-query",
+      "base": "zz-host'b.test:8443/zz-path?next=https://zz-query.test/y",
+      "text": "the base (not shown) is not a URL",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-host",
+        "zz-path",
+        "zz-query"
+      ]
+    },
+    {
+      "name": "quote-in-scheme",
+      "base": "zz-host'b://a.test/zz-path",
+      "text": "the base (not shown) is not a URL",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-host",
+        "zz-path"
+      ]
+    },
+    {
+      "name": "two-slashes",
+      "base": "//zz-user:zz-word@zz-host.test/zz-path",
+      "text": "the base (not shown) is not a URL",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-user",
+        "zz-word",
+        "zz-host",
+        "zz-path"
+      ]
+    },
+    {
+      "name": "two-slashes-query",
+      "base": "//zz-user:zz-word@zz-host.test/zz-path?next=https://zz-query.test/y",
+      "text": "the base (not shown) is not a URL",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-user",
+        "zz-word",
+        "zz-host",
+        "zz-path",
+        "zz-query"
+      ]
+    },
+    {
+      "name": "one-slash",
+      "base": "http:/zz-user:zz-word@zz-host.test/zz-path",
+      "text": "the base (not shown) is not a URL",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-user",
+        "zz-word",
+        "zz-host",
+        "zz-path"
+      ]
+    },
+    {
+      "name": "one-slash-query",
+      "base": "https:/zz-user:zz-word@zz-host.test/zz-path?next=https://zz-query.test/y",
+      "text": "the base (not shown) is not a URL",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-user",
+        "zz-word",
+        "zz-host",
+        "zz-path",
+        "zz-query"
+      ]
+    },
+    {
+      "name": "no-slash",
+      "base": "http:zz-user:zz-word@zz-host.test/zz-path",
+      "text": "the base (not shown) was given with user information, which is not accepted; set CHTYPES_DOWNLOAD_TOKEN instead",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-user",
+        "zz-word",
+        "zz-host",
+        "zz-path"
+      ]
+    },
+    {
+      "name": "no-slash-query",
+      "base": "https:zz-user:zz-word@zz-host.test/zz-path?next=https://zz-query.test/y",
+      "text": "the base (not shown) was given with user information, which is not accepted; set CHTYPES_DOWNLOAD_TOKEN instead",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-user",
+        "zz-word",
+        "zz-host",
+        "zz-path",
+        "zz-query"
+      ]
+    },
+    {
+      "name": "backslashes",
+      "base": "https:\\\\zz-user:zz-word@zz-host.test/zz-path",
+      "text": "the base (not shown) was given with user information, which is not accepted; set CHTYPES_DOWNLOAD_TOKEN instead",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-user",
+        "zz-word",
+        "zz-host",
+        "zz-path"
+      ]
+    },
+    {
+      "name": "backslashes-upper-case",
+      "base": "HTTPS:\\\\zz-user:zz-word@zz-host.test/zz-path",
+      "text": "the base (not shown) was given with user information, which is not accepted; set CHTYPES_DOWNLOAD_TOKEN instead",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-user",
+        "zz-word",
+        "zz-host",
+        "zz-path"
+      ]
+    },
+    {
+      "name": "leading-space",
+      "base": " https://zz-user:zz-word@zz-host.test/zz-path",
+      "option_only": true,
+      "text": "the base (not shown) is not a URL",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-user",
+        "zz-word",
+        "zz-host",
+        "zz-path"
+      ]
+    },
+    {
+      "name": "leading-tab",
+      "base": "\thttps://zz-user:zz-word@zz-host.test/zz-path",
+      "option_only": true,
+      "text": "the base (not shown) is not a URL",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-user",
+        "zz-word",
+        "zz-host",
+        "zz-path"
+      ]
+    },
+    {
+      "name": "space-in-scheme",
+      "base": "https ://zz-user:zz-word@zz-host.test/zz-path",
+      "text": "the base (not shown) is not a URL",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-user",
+        "zz-word",
+        "zz-host",
+        "zz-path"
+      ]
+    },
+    {
+      "name": "empty-scheme",
+      "base": "://zz-user:zz-word@zz-host.test/zz-path",
+      "text": "the base (not shown) is not a URL",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-user",
+        "zz-word",
+        "zz-host",
+        "zz-path"
+      ]
+    },
+    {
+      "name": "scheme-starts-with-a-digit",
+      "base": "1https://zz-user:zz-word@zz-host.test/zz-path",
+      "text": "the base (not shown) is not a URL",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-user",
+        "zz-word",
+        "zz-host",
+        "zz-path"
+      ]
+    },
+    {
+      "name": "three-slashes",
+      "base": "https:///zz-user:zz-word@zz-host.test/zz-path",
+      "text": "the base https://(unreadable host) names no host",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-user",
+        "zz-word",
+        "zz-host",
+        "zz-path"
+      ]
+    },
+    {
+      "name": "three-slashes-query",
+      "base": "https:///zz-path?sig=zz-query",
+      "text": "the base https://(unreadable host) names no host",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-path",
+        "zz-query"
+      ]
+    },
+    {
+      "name": "other-scheme",
+      "base": "FTP://zz-user:zz-word@zz-host.test/zz-path",
+      "text": "the base (not shown) has a scheme that is not https, http or file",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-user",
+        "zz-word",
+        "zz-host",
+        "zz-path",
+        "FTP:"
+      ]
+    },
+    {
+      "name": "other-scheme-no-user",
+      "base": "ftp://zz-host.test/zz-path?sig=zz-query",
+      "text": "the base (not shown) has a scheme that is not https, http or file",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-host",
+        "zz-path",
+        "zz-query",
+        "ftp:"
+      ]
+    },
+    {
+      "name": "other-scheme-query",
+      "base": "oci://zz-host.test/zz-path?sig=zz-query#zz-fragment",
+      "text": "the base (not shown) has a scheme that is not https, http or file",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-host",
+        "zz-path",
+        "zz-query",
+        "zz-fragment",
+        "oci:"
+      ]
+    },
+    {
+      "name": "other-scheme-long",
+      "base": "zz-wordxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx://zz-host.test/zz-path",
+      "text": "the base (not shown) has a scheme that is not https, http or file",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-word",
+        "xxxxxxxx",
+        "zz-host",
+        "zz-path"
+      ]
+    },
+    {
+      "name": "other-scheme-unreadable-host",
+      "base": "zz-word://zz-host'b.test/zz-path",
+      "text": "the base (not shown) has a scheme that is not https, http or file",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-word",
+        "zz-host",
+        "zz-path"
+      ]
+    },
+    {
+      "name": "query",
+      "base": "https://zz-user:zz-word@zz-host.test/zz-path?next=https://zz-query.test/y",
+      "text": "the base https://zz-host.test/zz-path was given with user information, which is not accepted; set CHTYPES_DOWNLOAD_TOKEN instead",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-user",
+        "zz-word",
+        "zz-query"
+      ]
+    },
+    {
+      "name": "query-no-path",
+      "base": "https://zz-user:zz-word@zz-host.test?next=https://zz-query.test/y",
+      "text": "the base https://zz-host.test was given with user information, which is not accepted; set CHTYPES_DOWNLOAD_TOKEN instead",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-user",
+        "zz-word",
+        "zz-query"
+      ]
+    },
+    {
+      "name": "fragment-no-path",
+      "base": "https://zz-user:zz-word@zz-host.test#https://zz-query.test/y",
+      "text": "the base https://zz-host.test was given with user information, which is not accepted; set CHTYPES_DOWNLOAD_TOKEN instead",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-user",
+        "zz-word",
+        "zz-query"
+      ]
+    },
+    {
+      "name": "slash-in-password",
+      "base": "https://zz-user:zz-word/x@zz-host.test/zz-path",
+      "text": "https://(unreadable host)",
+      "hidden": [
+        "zz-user",
+        "zz-word",
+        "zz-host",
+        "zz-path"
+      ],
+      "why": "the / ends the host, so what stands before it is a host with a port that is no number"
+    },
+    {
+      "name": "slash-in-password-of-digits",
+      "base": "https://zz-user:7/zz-word@zz-host.test/zz-path",
+      "text": "the base (not shown) is malformed",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-user",
+        "zz-word",
+        "zz-host",
+        "zz-path"
+      ]
+    },
+    {
+      "name": "query-no-user",
+      "base": "https://zz-host.test/zz-path?sig=zz-query",
+      "text": "the base (not shown) is malformed",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-host",
+        "zz-path",
+        "zz-query"
+      ]
+    },
+    {
+      "name": "user-before-port",
+      "base": "https://zz-user:zz-word@zz-host.test:99999/zz-path",
+      "text": "the base https://(unreadable host) was given with user information, which is not accepted; set CHTYPES_DOWNLOAD_TOKEN instead",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-user",
+        "zz-word",
+        "zz-host",
+        "zz-path"
+      ]
+    },
+    {
+      "name": "host-malformed",
+      "base": "https://zz-host'b.test/zz-path",
+      "text": "the base (not shown) is malformed",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-host",
+        "zz-path"
+      ]
+    },
+    {
+      "name": "host-malformed-before-port",
+      "base": "https://zz-host..test:99999/zz-path",
+      "text": "the base (not shown) is malformed",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-host",
+        "99999",
+        "zz-path"
+      ]
+    },
+    {
+      "name": "host-dot-last",
+      "base": "https://zz-host.test./zz-path",
+      "text": "the base (not shown) is malformed",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-host",
+        "zz-path"
+      ]
+    },
+    {
+      "name": "query-before-port",
+      "base": "https://zz-host.test:99999/zz-path?sig=zz-query",
+      "text": "the base (not shown) is malformed",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-host",
+        "zz-path",
+        "zz-query"
+      ]
+    },
+    {
+      "name": "two-at-signs",
+      "base": "https://zz-user:zz-word@@zz-host.test/zz-path",
+      "text": "the base https://zz-host.test/zz-path was given with user information, which is not accepted; set CHTYPES_DOWNLOAD_TOKEN instead",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-user",
+        "zz-word"
+      ]
+    },
+    {
+      "name": "backslash-in-host",
+      "base": "https://zz-user:zz-word@zz-host.test\\x/zz-path",
+      "text": "the base https://(unreadable host) was given with user information, which is not accepted; set CHTYPES_DOWNLOAD_TOKEN instead",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-user",
+        "zz-word",
+        "zz-host",
+        "zz-path"
+      ]
+    },
+    {
+      "name": "host-empty",
+      "base": "https://zz-user:zz-word@/zz-path",
+      "text": "the base https://(unreadable host) was given with user information, which is not accepted; set CHTYPES_DOWNLOAD_TOKEN instead",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-user",
+        "zz-word",
+        "zz-path"
+      ]
+    },
+    {
+      "name": "setting-leading-space",
+      "setting": " https://zz-user:zz-word@zz-host.test/zz-path",
+      "text": "the base https://zz-host.test/zz-path was given with user information, which is not accepted; set CHTYPES_DOWNLOAD_TOKEN instead",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-user",
+        "zz-word"
+      ]
+    },
+    {
+      "name": "setting-leading-tab",
+      "setting": "\thttps://zz-user:zz-word@zz-host.test/zz-path",
+      "text": "the base https://zz-host.test/zz-path was given with user information, which is not accepted; set CHTYPES_DOWNLOAD_TOKEN instead",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-user",
+        "zz-word"
+      ]
+    },
+    {
+      "name": "setting-space-around",
+      "setting": " \t\r\nhttps://zz-user:zz-word@zz-host.test/zz-path\n\r\t ",
+      "text": "the base https://zz-host.test/zz-path was given with user information, which is not accepted; set CHTYPES_DOWNLOAD_TOKEN instead",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-user",
+        "zz-word"
+      ]
+    },
+    {
+      "name": "setting-empty-parts",
+      "setting": ", ,\t,https://zz-user:zz-word@zz-host.test/zz-path,\r\n,",
+      "text": "the base https://zz-host.test/zz-path was given with user information, which is not accepted; set CHTYPES_DOWNLOAD_TOKEN instead",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-user",
+        "zz-word"
+      ]
+    },
+    {
+      "name": "setting-leading-vertical-tab",
+      "setting": "\u000bhttps://zz-user:zz-word@zz-host.test/zz-path",
+      "text": "the base (not shown) is not a URL",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-user",
+        "zz-word",
+        "zz-host",
+        "zz-path"
+      ]
+    },
+    {
+      "name": "setting-leading-no-break-space",
+      "setting": "\u00a0https://zz-user:zz-word@zz-host.test/zz-path",
+      "text": "the base (not shown) is not a URL",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-user",
+        "zz-word",
+        "zz-host",
+        "zz-path"
+      ]
+    },
+    {
+      "name": "setting-no-break-space-alone",
+      "setting": "\u00a0",
+      "text": "the base (not shown) is not a URL",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "\u00a0"
+      ]
+    },
+    {
+      "name": "setting-password-with-one-comma",
+      "setting": "https://zz-user:zz-word-1,zz-word-2@zz-host.test/zz-path",
+      "text": "the base (not shown) was given with user information, which is not accepted; set CHTYPES_DOWNLOAD_TOKEN instead",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-user",
+        "zz-word",
+        "zz-host",
+        "zz-path"
+      ]
+    },
+    {
+      "name": "setting-password-with-commas",
+      "setting": "https://zz-user:zz-word-1,zz-word-2,zz-word-3@zz-host.test/zz-path",
+      "text": "the base (not shown) is not a URL",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-user",
+        "zz-word",
+        "zz-host",
+        "zz-path"
+      ]
+    },
+    {
+      "name": "setting-password-with-an-encoded-comma",
+      "setting": "https://zz-user:zz-one%2Czz-two@zz-host.test/zz-path",
+      "text": "the base https://zz-host.test/zz-path was given with user information, which is not accepted; set CHTYPES_DOWNLOAD_TOKEN instead",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-user",
+        "zz-one",
+        "zz-two"
+      ]
+    },
+    {
+      "name": "setting-password-with-a-comma-and-a-scheme",
+      "setting": "https://zz-user:1,zz-word://zz-more@zz-host.test/zz-path",
+      "text": "the base (not shown) has a scheme that is not https, http or file",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-user",
+        "zz-word",
+        "zz-more",
+        "zz-host",
+        "zz-path"
+      ]
+    },
+    {
+      "name": "setting-password-with-two-commas-and-a-scheme",
+      "setting": "https://zz-user:zz-one,zz-word://zz-two,zz-three@zz-host.test/zz-path",
+      "text": "the base (not shown) has a scheme that is not https, http or file",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-user",
+        "zz-one",
+        "zz-word",
+        "zz-two",
+        "zz-three",
+        "zz-host",
+        "zz-path"
+      ]
+    },
+    {
+      "name": "setting-other-scheme-second",
+      "setting": "https://a.test/r,zz-word://zz-host.test/zz-path",
+      "text": "the base (not shown) has a scheme that is not https, http or file",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-word",
+        "zz-host",
+        "zz-path"
+      ]
+    },
+    {
+      "name": "setting-password-of-digits-with-commas",
+      "setting": "https://zz-user:111,222,333@zz-host.test/zz-path",
+      "text": "the base (not shown) is not a URL",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-user",
+        "zz-host",
+        "zz-path",
+        "111",
+        "222",
+        "333"
+      ]
+    },
+    {
+      "name": "setting-no-scheme-password-with-commas",
+      "setting": "zz-user:zz-word-1,zz-word-2,zz-word-3@zz-host.test/zz-path",
+      "text": "the base (not shown) is not a URL",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-user",
+        "zz-word",
+        "zz-host",
+        "zz-path"
+      ]
+    },
+    {
+      "name": "setting-http-password-of-digits-with-a-comma",
+      "setting": "http://zz-user:111,222@zz-host.test/zz-path",
+      "text": "the base (not shown) was given with user information, which is not accepted; set CHTYPES_DOWNLOAD_TOKEN instead",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-user",
+        "zz-host",
+        "zz-path",
+        "111",
+        "222"
+      ],
+      "with_token": true
+    },
+    {
+      "name": "setting-user-before-another-scheme",
+      "setting": "https://zz-user:zz-word@zz-host.test/zz-path,zz-word://zz-host.test/zz-path",
+      "text": "the base https://zz-host.test/zz-path was given with user information, which is not accepted; set CHTYPES_DOWNLOAD_TOKEN instead",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-user",
+        "zz-word"
+      ]
+    },
+    {
+      "name": "setting-user-before-no-scheme",
+      "setting": "https://zz-user:zz-word@zz-host.test/zz-path,zz-host.test/zz-path",
+      "text": "the base https://zz-host.test/zz-path was given with user information, which is not accepted; set CHTYPES_DOWNLOAD_TOKEN instead",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-user",
+        "zz-word"
+      ]
+    },
+    {
+      "name": "http-host-malformed-with-a-token",
+      "base": "http://zz-host.test:1:2/zz-path",
+      "text": "the base (not shown) is malformed",
+      "code": "CHTYPES_SOURCE_INCOMPATIBLE",
+      "hidden": [
+        "zz-host",
+        "zz-path"
+      ],
+      "with_token": true
+    }
+  ],
+  "base_settings": [
+    {
+      "name": "empty",
+      "setting": "",
+      "bases": []
+    },
+    {
+      "name": "only-space",
+      "setting": " \t\r\n",
+      "bases": []
+    },
+    {
+      "name": "only-a-comma",
+      "setting": ",",
+      "bases": []
+    },
+    {
+      "name": "only-commas-and-space",
+      "setting": " ,\t,\r\n, ",
+      "bases": []
+    },
+    {
+      "name": "one",
+      "setting": "https://a.test/r",
+      "bases": [
+        "https://a.test/r"
+      ]
+    },
+    {
+      "name": "space-around-each-part",
+      "setting": " \t\r\nhttps://a.test/r\n\r\t ,\r\nhttps://b.test/r\r\n",
+      "bases": [
+        "https://a.test/r",
+        "https://b.test/r"
+      ]
+    },
+    {
+      "name": "empty-parts-between",
+      "setting": ",https://a.test/r,, \t,https://b.test/r,",
+      "bases": [
+        "https://a.test/r",
+        "https://b.test/r"
+      ]
+    },
+    {
+      "name": "space-inside-a-part",
+      "setting": "https://a.test/r \t/x",
+      "bases": [
+        "https://a.test/r \t/x"
+      ]
+    },
+    {
+      "name": "comma-written-as-%2C",
+      "setting": "file:///srv/r%2Cx,https://b.test/r",
+      "bases": [
+        "file:///srv/r%2Cx",
+        "https://b.test/r"
+      ]
+    },
+    {
+      "name": "vertical-tab",
+      "setting": " \u000bhttps://a.test/r\u000b ",
+      "bases": [
+        "\u000bhttps://a.test/r\u000b"
+      ]
+    },
+    {
+      "name": "form-feed",
+      "setting": " \fhttps://a.test/r\f ",
+      "bases": [
+        "\fhttps://a.test/r\f"
+      ]
+    },
+    {
+      "name": "file-separator",
+      "setting": " \u001chttps://a.test/r\u001c ",
+      "bases": [
+        "\u001chttps://a.test/r\u001c"
+      ]
+    },
+    {
+      "name": "next-line",
+      "setting": " \u0085https://a.test/r\u0085 ",
+      "bases": [
+        "\u0085https://a.test/r\u0085"
+      ]
+    },
+    {
+      "name": "no-break-space",
+      "setting": " \u00a0https://a.test/r\u00a0 ",
+      "bases": [
+        "\u00a0https://a.test/r\u00a0"
+      ]
+    },
+    {
+      "name": "em-space",
+      "setting": " \u2003https://a.test/r\u2003 ",
+      "bases": [
+        "\u2003https://a.test/r\u2003"
+      ]
+    },
+    {
+      "name": "line-separator",
+      "setting": " \u2028https://a.test/r\u2028 ",
+      "bases": [
+        "\u2028https://a.test/r\u2028"
+      ]
+    },
+    {
+      "name": "byte-order-mark",
+      "setting": " \ufeffhttps://a.test/r\ufeff ",
+      "bases": [
+        "\ufeffhttps://a.test/r\ufeff"
+      ]
+    },
+    {
+      "name": "no-break-space-alone",
+      "setting": "\u00a0",
+      "bases": [
+        "\u00a0"
+      ]
+    }
+  ],
+  "printed_objects": [
+    {
+      "name": "download-token",
+      "token": "zz-token-short",
+      "hidden": [
+        "zz-token-short",
+        "7a7a2d746f6b656e2d73686f7274",
+        "7A7A2D746F6B656E2D73686F7274",
+        "7a 7a 2d 74 6f 6b 65 6e 2d 73 68 6f 72 74",
+        "122 122 45 116 111 107 101 110 45 115 104 111 114 116",
+        "122, 122, 45, 116, 111, 107, 101, 110, 45, 115, 104, 111, 114, 116",
+        "122,122,45,116,111,107,101,110,45,115,104,111,114,116",
+        "enotdG9rZW4tc2hvcnQ"
+      ]
+    },
+    {
+      "name": "download-token-long",
+      "token": "zz-token-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-end",
+      "same_as": "download-token",
+      "hidden": [
+        "zz-token-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-long-end",
+        "7a7a2d746f6b656e2d6c6f6e672d6c6f6e672d6c6f6e672d6c6f6e672d6c6f6e672d6c6f6e672d6c6f6e672d6c6f6e672d6c6f6e672d6c6f6e672d6c6f6e672d6c6f6e672d6c6f6e672d6c6f6e672d6c6f6e672d6c6f6e672d6c6f6e672d6c6f6e672d6c6f6e672d6c6f6e672d656e64",
+        "7A7A2D746F6B656E2D6C6F6E672D6C6F6E672D6C6F6E672D6C6F6E672D6C6F6E672D6C6F6E672D6C6F6E672D6C6F6E672D6C6F6E672D6C6F6E672D6C6F6E672D6C6F6E672D6C6F6E672D6C6F6E672D6C6F6E672D6C6F6E672D6C6F6E672D6C6F6E672D6C6F6E672D6C6F6E672D656E64",
+        "7a 7a 2d 74 6f 6b 65 6e 2d 6c 6f 6e 67 2d 6c 6f 6e 67 2d 6c 6f 6e 67 2d 6c 6f 6e 67 2d 6c 6f 6e 67 2d 6c 6f 6e 67 2d 6c 6f 6e 67 2d 6c 6f 6e 67 2d 6c 6f 6e 67 2d 6c 6f 6e 67 2d 6c 6f 6e 67 2d 6c 6f 6e 67 2d 6c 6f 6e 67 2d 6c 6f 6e 67 2d 6c 6f 6e 67 2d 6c 6f 6e 67 2d 6c 6f 6e 67 2d 6c 6f 6e 67 2d 6c 6f 6e 67 2d 6c 6f 6e 67 2d 65 6e 64",
+        "122 122 45 116 111 107 101 110 45 108 111 110 103 45 108 111 110 103 45 108 111 110 103 45 108 111 110 103 45 108 111 110 103 45 108 111 110 103 45 108 111 110 103 45 108 111 110 103 45 108 111 110 103 45 108 111 110 103 45 108 111 110 103 45 108 111 110 103 45 108 111 110 103 45 108 111 110 103 45 108 111 110 103 45 108 111 110 103 45 108 111 110 103 45 108 111 110 103 45 108 111 110 103 45 108 111 110 103 45 101 110 100",
+        "122, 122, 45, 116, 111, 107, 101, 110, 45, 108, 111, 110, 103, 45, 108, 111, 110, 103, 45, 108, 111, 110, 103, 45, 108, 111, 110, 103, 45, 108, 111, 110, 103, 45, 108, 111, 110, 103, 45, 108, 111, 110, 103, 45, 108, 111, 110, 103, 45, 108, 111, 110, 103, 45, 108, 111, 110, 103, 45, 108, 111, 110, 103, 45, 108, 111, 110, 103, 45, 108, 111, 110, 103, 45, 108, 111, 110, 103, 45, 108, 111, 110, 103, 45, 108, 111, 110, 103, 45, 108, 111, 110, 103, 45, 108, 111, 110, 103, 45, 108, 111, 110, 103, 45, 108, 111, 110, 103, 45, 101, 110, 100",
+        "122,122,45,116,111,107,101,110,45,108,111,110,103,45,108,111,110,103,45,108,111,110,103,45,108,111,110,103,45,108,111,110,103,45,108,111,110,103,45,108,111,110,103,45,108,111,110,103,45,108,111,110,103,45,108,111,110,103,45,108,111,110,103,45,108,111,110,103,45,108,111,110,103,45,108,111,110,103,45,108,111,110,103,45,108,111,110,103,45,108,111,110,103,45,108,111,110,103,45,108,111,110,103,45,108,111,110,103,45,101,110,100",
+        "enotdG9rZW4tbG9uZy1sb25nLWxvbmctbG9uZy1sb25nLWxvbmctbG9uZy1sb25nLWxvbmctbG9uZy1sb25nLWxvbmctbG9uZy1sb25nLWxvbmctbG9uZy1sb25nLWxvbmctbG9uZy1sb25nLWVuZA"
+      ]
+    },
+    {
+      "name": "anonymous-token",
+      "anonymous_token": "zz-anonymous-token",
+      "hidden": [
+        "zz-anonymous-token",
+        "7a7a2d616e6f6e796d6f75732d746f6b656e",
+        "7A7A2D616E6F6E796D6F75732D746F6B656E",
+        "7a 7a 2d 61 6e 6f 6e 79 6d 6f 75 73 2d 74 6f 6b 65 6e",
+        "122 122 45 97 110 111 110 121 109 111 117 115 45 116 111 107 101 110",
+        "122, 122, 45, 97, 110, 111, 110, 121, 109, 111, 117, 115, 45, 116, 111, 107, 101, 110",
+        "122,122,45,97,110,111,110,121,109,111,117,115,45,116,111,107,101,110",
+        "enotYW5vbnltb3VzLXRva2Vu"
+      ]
+    },
+    {
+      "name": "base-query",
+      "base": "https://zz-host.test/zz-path?sig=zz-query",
+      "printed": "https://zz-host.test/zz-path",
+      "hidden": [
+        "zz-query",
+        "7a7a2d7175657279",
+        "7A7A2D7175657279",
+        "7a 7a 2d 71 75 65 72 79",
+        "122 122 45 113 117 101 114 121",
+        "122, 122, 45, 113, 117, 101, 114, 121",
+        "122,122,45,113,117,101,114,121"
+      ]
+    },
+    {
+      "name": "base-fragment",
+      "base": "https://zz-host.test/zz-path#zz-fragment",
+      "printed": "https://zz-host.test/zz-path",
+      "hidden": [
+        "zz-fragment",
+        "7a7a2d667261676d656e74",
+        "7A7A2D667261676D656E74",
+        "7a 7a 2d 66 72 61 67 6d 65 6e 74",
+        "122 122 45 102 114 97 103 109 101 110 116",
+        "122, 122, 45, 102, 114, 97, 103, 109, 101, 110, 116",
+        "122,122,45,102,114,97,103,109,101,110,116"
+      ]
+    },
+    {
+      "name": "base-user-information",
+      "base": "https://zz-user:zz-word@zz-host.test/zz-path?sig=zz-query",
+      "printed": "https://zz-host.test/zz-path",
+      "hidden": [
+        "zz-user",
+        "7a7a2d75736572",
+        "7A7A2D75736572",
+        "7a 7a 2d 75 73 65 72",
+        "122 122 45 117 115 101 114",
+        "122, 122, 45, 117, 115, 101, 114",
+        "122,122,45,117,115,101,114",
+        "zz-word",
+        "7a7a2d776f7264",
+        "7A7A2D776F7264",
+        "7a 7a 2d 77 6f 72 64",
+        "122 122 45 119 111 114 100",
+        "122, 122, 45, 119, 111, 114, 100",
+        "122,122,45,119,111,114,100",
+        "zz-query",
+        "7a7a2d7175657279",
+        "7A7A2D7175657279",
+        "7a 7a 2d 71 75 65 72 79",
+        "122 122 45 113 117 101 114 121",
+        "122, 122, 45, 113, 117, 101, 114, 121",
+        "122,122,45,113,117,101,114,121"
+      ]
+    },
+    {
+      "name": "base-user-information-no-scheme",
+      "base": "zz-user:zz-word@zz-host.test/zz-path",
+      "printed": "(not shown)",
+      "hidden": [
+        "zz-user",
+        "7a7a2d75736572",
+        "7A7A2D75736572",
+        "7a 7a 2d 75 73 65 72",
+        "122 122 45 117 115 101 114",
+        "122, 122, 45, 117, 115, 101, 114",
+        "122,122,45,117,115,101,114",
+        "zz-word",
+        "7a7a2d776f7264",
+        "7A7A2D776F7264",
+        "7a 7a 2d 77 6f 72 64",
+        "122 122 45 119 111 114 100",
+        "122, 122, 45, 119, 111, 114, 100",
+        "122,122,45,119,111,114,100",
+        "zz-host",
+        "7a7a2d686f7374",
+        "7A7A2D686F7374",
+        "7a 7a 2d 68 6f 73 74",
+        "122 122 45 104 111 115 116",
+        "122, 122, 45, 104, 111, 115, 116",
+        "122,122,45,104,111,115,116",
+        "zz-path",
+        "7a7a2d70617468",
+        "7A7A2D70617468",
+        "7a 7a 2d 70 61 74 68",
+        "122 122 45 112 97 116 104",
+        "122, 122, 45, 112, 97, 116, 104",
+        "122,122,45,112,97,116,104"
+      ]
+    },
+    {
+      "name": "base-other-scheme",
+      "base": "zz-word://zz-host.test/zz-path",
+      "printed": "(not shown)",
+      "hidden": [
+        "zz-word",
+        "7a7a2d776f7264",
+        "7A7A2D776F7264",
+        "7a 7a 2d 77 6f 72 64",
+        "122 122 45 119 111 114 100",
+        "122, 122, 45, 119, 111, 114, 100",
+        "122,122,45,119,111,114,100",
+        "zz-host",
+        "zz-path"
+      ]
+    },
+    {
+      "name": "base-no-url",
+      "base": "zz-word",
+      "printed": "(not shown)",
+      "hidden": [
+        "zz-word",
+        "7a7a2d776f7264",
+        "7A7A2D776F7264",
+        "7a 7a 2d 77 6f 72 64",
+        "122 122 45 119 111 114 100",
+        "122, 122, 45, 119, 111, 114, 100",
+        "122,122,45,119,111,114,100"
+      ]
+    }
+  ],
+  "printing_ways": [
+    {
+      "name": "go-fmt-v",
+      "language": "go",
+      "way": "%v",
+      "of": [
+        "value",
+        "pointer",
+        "exported field",
+        "map value",
+        "slice element"
+      ]
+    },
+    {
+      "name": "go-fmt-plus-v",
+      "language": "go",
+      "way": "%+v",
+      "of": [
+        "value",
+        "pointer",
+        "exported field",
+        "map value",
+        "slice element"
+      ]
+    },
+    {
+      "name": "go-fmt-sharp-v",
+      "language": "go",
+      "way": "%#v",
+      "of": [
+        "value",
+        "pointer",
+        "exported field",
+        "map value",
+        "slice element"
+      ]
+    },
+    {
+      "name": "go-fmt-s",
+      "language": "go",
+      "way": "%s",
+      "of": [
+        "value",
+        "pointer",
+        "exported field",
+        "map value",
+        "slice element"
+      ]
+    },
+    {
+      "name": "go-fmt-q",
+      "language": "go",
+      "way": "%q",
+      "of": [
+        "value",
+        "pointer",
+        "exported field",
+        "map value",
+        "slice element"
+      ]
+    },
+    {
+      "name": "go-fmt-x",
+      "language": "go",
+      "way": "%x",
+      "of": [
+        "value",
+        "pointer",
+        "exported field",
+        "map value",
+        "slice element"
+      ]
+    },
+    {
+      "name": "go-fmt-upper-x",
+      "language": "go",
+      "way": "%X",
+      "of": [
+        "value",
+        "pointer",
+        "exported field",
+        "map value",
+        "slice element"
+      ]
+    },
+    {
+      "name": "go-fmt-d",
+      "language": "go",
+      "way": "%d",
+      "of": [
+        "value",
+        "pointer",
+        "exported field",
+        "map value",
+        "slice element"
+      ]
+    },
+    {
+      "name": "go-json",
+      "language": "go",
+      "way": "json.Marshal",
+      "of": [
+        "value",
+        "pointer",
+        "exported field",
+        "map value",
+        "slice element"
+      ]
+    },
+    {
+      "name": "go-slog-json",
+      "language": "go",
+      "way": "slog.JSONHandler",
+      "of": [
+        "value",
+        "pointer",
+        "exported field",
+        "map value",
+        "slice element"
+      ]
+    },
+    {
+      "name": "go-slog-text",
+      "language": "go",
+      "way": "slog.TextHandler",
+      "of": [
+        "value",
+        "pointer",
+        "exported field",
+        "map value",
+        "slice element"
+      ]
+    },
+    {
+      "name": "python-repr",
+      "language": "python",
+      "way": "repr(x)",
+      "of": [
+        "value",
+        "attribute of a dataclass",
+        "dict value",
+        "list element"
+      ]
+    },
+    {
+      "name": "python-str",
+      "language": "python",
+      "way": "str(x)",
+      "of": [
+        "value",
+        "attribute of a dataclass",
+        "dict value",
+        "list element"
+      ]
+    },
+    {
+      "name": "python-format",
+      "language": "python",
+      "way": "format(x)",
+      "of": [
+        "value",
+        "attribute of a dataclass",
+        "dict value",
+        "list element"
+      ]
+    },
+    {
+      "name": "python-percent-r",
+      "language": "python",
+      "way": "'%r' % (x,)",
+      "of": [
+        "value",
+        "attribute of a dataclass",
+        "dict value",
+        "list element"
+      ]
+    },
+    {
+      "name": "python-percent-s",
+      "language": "python",
+      "way": "'%s' % (x,)",
+      "of": [
+        "value",
+        "attribute of a dataclass",
+        "dict value",
+        "list element"
+      ]
+    },
+    {
+      "name": "python-logging-r",
+      "language": "python",
+      "way": "logging, %r",
+      "of": [
+        "value",
+        "attribute of a dataclass",
+        "dict value",
+        "list element"
+      ]
+    },
+    {
+      "name": "python-logging-s",
+      "language": "python",
+      "way": "logging, %s",
+      "of": [
+        "value",
+        "attribute of a dataclass",
+        "dict value",
+        "list element"
+      ]
+    },
+    {
+      "name": "python-pprint",
+      "language": "python",
+      "way": "pprint.pformat(x)",
+      "of": [
+        "value",
+        "attribute of a dataclass",
+        "dict value",
+        "list element"
+      ]
+    },
+    {
+      "name": "python-traceback",
+      "language": "python",
+      "way": "the traceback of an uncaught exception",
+      "of": [
+        "value"
+      ]
+    },
+    {
+      "name": "typescript-inspect",
+      "language": "typescript",
+      "way": "util.inspect(x, { depth: Infinity, showHidden: true })",
+      "of": [
+        "value",
+        "property",
+        "array element"
+      ]
+    },
+    {
+      "name": "typescript-console",
+      "language": "typescript",
+      "way": "console.log(x)",
+      "of": [
+        "value",
+        "property",
+        "array element"
+      ]
+    },
+    {
+      "name": "typescript-string",
+      "language": "typescript",
+      "way": "String(x)",
+      "of": [
+        "value",
+        "property",
+        "array element"
+      ]
+    },
+    {
+      "name": "typescript-json",
+      "language": "typescript",
+      "way": "JSON.stringify(x)",
+      "of": [
+        "value",
+        "property",
+        "array element"
+      ]
+    },
+    {
+      "name": "rust-debug",
+      "language": "rust",
+      "way": "{:?}",
+      "of": [
+        "value",
+        "reference",
+        "field",
+        "element of a Vec"
+      ]
+    },
+    {
+      "name": "rust-debug-pretty",
+      "language": "rust",
+      "way": "{:#?}",
+      "of": [
+        "value",
+        "reference",
+        "field",
+        "element of a Vec"
+      ]
+    },
+    {
+      "name": "rust-display",
+      "language": "rust",
+      "way": "{}",
+      "of": [
+        "value"
+      ]
+    },
+    {
+      "name": "rust-serialize",
+      "language": "rust",
+      "way": "serde::Serialize",
+      "of": [
+        "value"
+      ]
+    }
+  ]
+}

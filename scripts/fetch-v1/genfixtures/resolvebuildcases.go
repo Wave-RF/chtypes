@@ -71,7 +71,7 @@ func buildResolveBuildCases(fs *FileSet) []Case {
 	untrustedAllow := mk("resolve-build-allow-unsigned", "26.5")
 	untrustedAllow.Request.AllowUnsigned = true
 	untrustedAllow.Expect.Resolutions = []Resolution{resolutionOf(untrusted)}
-	untrustedAllow.Expect.Warnings = []string{warnUnsignedReferrer}
+	untrustedAllow.Expect.Warnings = []string{C.Texts.WarningUnsigned}
 	untrustedAllow.Expect.WarningsMax = intp(1)
 	untrustedAllow.Expect.Requests.NoneMatching = []string{"GET .*/blobs/" + untrusted.LayerDesc.Digest}
 	cases = append(cases, untrustedAllow)

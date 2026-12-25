@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // constants.go — genfixtures reads spec/fetch-v1/constants.json directly
@@ -73,14 +74,24 @@ type constantsFile struct {
 		// MaxSignatures is the most signatures an envelope may carry.
 		MaxSignatures int `json:"max_signatures"`
 	} `json:"dsse"`
+	Retry struct {
+		// DNSWaitS and DNSTotalS are the waits for a host that does not resolve.
+		DNSWaitS  float64 `json:"dns_wait_s"`
+		DNSTotalS float64 `json:"dns_total_s"`
+	} `json:"retry"`
 	Limits struct {
 		ManifestBytes    int64 `json:"manifest_bytes"`
 		BundleBytes      int64 `json:"bundle_bytes"`
 		MaxUnpackedBytes int64 `json:"max_unpacked_bytes"`
 		ZstdWindowLogMax int   `json:"zstd_window_log_max"`
 		MaxRedirects     int   `json:"max_redirects"`
+		// AnonymousTokenBytes is the longest anonymous token that is one.
+		AnonymousTokenBytes int `json:"anonymous_token_bytes"`
+		// GoldensBytes is the largest goldens document a client asks for.
+		GoldensBytes int64 `json:"goldens_bytes"`
 	} `json:"limits"`
 	Registry struct {
+		EnvBases                 string `json:"env_bases"`
 		FixturesRepositorySuffix string `json:"fixtures_repository_suffix"`
 	} `json:"registry"`
 	Cache struct {
@@ -88,6 +99,25 @@ type constantsFile struct {
 		// installed build's entry (revocationcases.go).
 		RevocationRecord string `json:"revocation_record"`
 	} `json:"cache"`
+	Env struct {
+		AllowUnsigned string `json:"allow_unsigned"`
+	} `json:"env"`
+	Texts struct {
+		WarningUnsigned         string `json:"warning_unsigned"`
+		WarningVariableNotRead  string `json:"warning_variable_not_read"`
+		HintAllowUnsigned       string `json:"hint_allow_unsigned"`
+		PinnedBundleNotVerified string `json:"pinned_bundle_not_verified"`
+		EntryNoSigner           string `json:"entry_no_signer"`
+		EntryUnknownSigner      string `json:"entry_unknown_signer"`
+		EntryBothSigners        string `json:"entry_both_signers"`
+		EntryNotUsed            string `json:"entry_not_used"`
+	} `json:"texts"`
+}
+
+// variableNotRead is the line a call prints, once per process, when the
+// allow-unsigned variable is set.
+func variableNotRead() string {
+	return strings.ReplaceAll(C.Texts.WarningVariableNotRead, "{name}", C.Env.AllowUnsigned)
 }
 
 // testKeyEntry is one test_keys entry: {keyid, algorithm, public_key_hex}, or

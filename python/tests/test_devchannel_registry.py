@@ -82,7 +82,7 @@ def test_fetch_options_overrides_are_ignored_and_named_once(
         assert options.resolved_bases() == (_channel.DEV_CHANNEL_BASE,)
         assert [k.keyid for k in options.resolved_trusted_keys()] == [_channel.DEV_KEY_ID]
         assert options.resolved_allow_unsigned() is False
-        # The variable alone does not become an unsigned option on the dev channel.
+        # The variable never becomes the option, on this channel or any other.
         assert FetchOptions()._to_options().allow_unsigned is False
         for _ in range(2):
             assert Registry(fetch=fetch).installed() == ()

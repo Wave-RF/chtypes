@@ -1,8 +1,13 @@
 package main
 
 import (
+	"bytes"
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/klauspost/compress/zstd"
 )
@@ -21,12 +26,19 @@ func runSelftest(root string) {
 	selftestOnlineTagsExist()
 	selftestCacheLayoutsExist()
 	selftestLocationHeaders()
+	selftestBasesAreNamed()
 	selftestBase2ScriptsCanSucceed()
 	selftestRedirectsNamed()
 	selftestRequestPatterns()
+	selftestAddresses()
 	selftestExpectFitsKind()
 	selftestSigner()
 	selftestCallShape()
+	selftestExceptions()
+	selftestProxy()
+	selftestSteps()
+	selftestKeepRule()
+	selftestLinks()
 	selftestCompareTwoRealVersions()
 	selftestZstdWindowDeclaration()
 
@@ -245,6 +257,24 @@ func selftestLocationHeaders() {
 	}}})
 }
 
+// selftestBasesAreNamed proves checkBasesAreNamed refuses a case with no base at
+// all, or with an empty variable, and takes one whose base is the variable's.
+func selftestBasesAreNamed() {
+	refused := func(env map[string]string) (caught bool) {
+		defer func() { caught = recover() != nil }()
+		c := newCase("selftest-no-base", "selftest-tree", "http")
+		c.Request.Bases, c.Env = []string{}, env
+		checkBasesAreNamed([]Case{c})
+		return false
+	}
+	if !refused(nil) || !refused(map[string]string{C.Registry.EnvBases: " , "}) {
+		fatalf("selftest: checkBasesAreNamed did not catch a case that names no base")
+	}
+	if refused(map[string]string{"CHTYPES_ARTIFACTS_URL": "https://a.test/r"}) {
+		fatalf("selftest: checkBasesAreNamed refused a case whose base is the variable's")
+	}
+}
+
 // selftestBase2ScriptsCanSucceed proves checkBase2ScriptsCanSucceed
 // (cases.go) actually catches the exact defect class mirror-failover-5xx
 // and mirror-failover-digest-404 both shipped with: a {base2} case whose
@@ -449,6 +479,43 @@ func selftestRedirectsNamed() {
 	wantProblem("no script", redirectProblem(newCase("planted-file", "t", "file"), nil), "")
 }
 
+// selftestExceptions proves exceptionProblem holds expect_in to the list, both
+// ways, and refuses an exception with no reason and one that is none.
+func selftestExceptions() {
+	c := newCase("line-ok", "t", "file")
+	c.ExpectIn = map[string]Exception{"python": {Reason: "planted", Expect: Expect{}}}
+	wantProblem("an exception nobody decided", exceptionProblem(c),
+		"case line-ok: expect_in has an entry for python, which is not on the list of decided exceptions")
+	c = newCase("https-proxy", "t", "https")
+	wantProblem("a decided exception that is missing", exceptionProblem(c),
+		"case https-proxy: it is on the list of decided exceptions for python and has no expect_in entry for it")
+	c.ExpectIn = map[string]Exception{"python": {Reason: " ", Expect: Expect{}}}
+	wantProblem("an exception with no reason", exceptionProblem(c), "case https-proxy: expect_in for python gives no reason")
+	c.ExpectIn = map[string]Exception{"python": {Reason: "planted", Expect: c.Expect}}
+	wantProblem("an exception that is none", exceptionProblem(c), "case https-proxy: expect_in for python is the same as expect")
+	c.ExpectIn = map[string]Exception{"python": {Reason: "planted", Expect: Expect{}}, "go": {Reason: "planted", Expect: Expect{}}}
+	wantProblem("another binding's", exceptionProblem(c),
+		"case https-proxy: expect_in has an entry for go, which is not on the list of decided exceptions")
+	delete(c.ExpectIn, "go")
+	wantProblem("a decided exception", exceptionProblem(c), "")
+}
+
+// selftestProxy proves proxyProblem ties expect.proxy to a case that names the
+// stand-in proxy.
+func selftestProxy() {
+	c := newCase("planted-proxy", "t", "https")
+	c.Expect.Proxy = "tls"
+	wantProblem("a proxy no variable names", proxyProblem(c), "case planted-proxy: expect.proxy is set and its env does not name {proxy}")
+	c.Env = map[string]string{"HTTPS_PROXY": "http://{proxy}"}
+	wantProblem("a proxy", proxyProblem(c), "")
+	c.Expect.Proxy = ""
+	wantProblem("a proxy nothing is asked of", proxyProblem(c), "case planted-proxy: its env names {proxy} and expect.proxy is missing")
+	c.Expect.Proxy = "direct"
+	wantProblem("an unknown word", proxyProblem(c), `case planted-proxy: expect.proxy is "direct", not unasked, tls, plain or untrusted`)
+	c.Expect.Proxy, c.Transports = "tls", []string{"file"}
+	wantProblem("no server", proxyProblem(c), "case planted-proxy: its env names {proxy} on file, which has no fixture server")
+}
+
 // selftestRequestPatterns proves requestPatternProblem accepts the four forms
 // a runner reads and refuses anything else, an unclosed group included.
 func selftestRequestPatterns() {
@@ -539,9 +606,84 @@ func selftestSigner() {
 		"case planted-record: expect.record_signed_by repeats expect.signed_by (null); leave it out")
 }
 
-// selftestCallShape proves callShapeProblem refuses request.opens on a case
+// selftestCallShape proves callShapeProblem refuses request.calls on a call no
+// runner repeats and a count of one, request.opens on a case
 // whose id is not an open- id, and auth_on_second_origin on a case that runs
 // on more than the http transport; and passes the well-formed cases.
+// selftestSteps plants each way a case's opens and its own text can differ.
+func selftestSteps() {
+	planted := func(edit func(c *Case)) Case {
+		c := newCase("open-planted", "t", "file")
+		two := []OpenStep{
+			{Spelling: "1.1", Cache: "a", Bases: []string{"{base}"}, Trust: "test", Expect: StepExpect{OK: true, Manifest: strp("m"), Warnings: []string{"w"}, Requests: 2}},
+			{Spelling: "1.1", Cache: "a", Bases: []string{"{base}"}, Trust: "test", Expect: StepExpect{Code: strp("C"), MessageContains: strp("why"), Warnings: []string{}, Requests: 3}},
+		}
+		c.setSteps(two, PlatformArtifact{})
+		edit(&c)
+		return c
+	}
+	wantProblem("opens as the case says", callShapeProblem(planted(func(*Case) {})), "")
+	for _, p := range []struct {
+		what, want string
+		edit       func(c *Case)
+	}{
+		{"one open too few", "case open-planted: request.steps has 1 opens and request.opens does not say so",
+			func(c *Case) { c.Request.Steps = c.Request.Steps[:1] }},
+		{"steps with no opens", "case open-planted: request.steps has 2 opens and request.opens does not say so",
+			func(c *Case) { c.Request.Opens = nil }},
+		{"one open as a step", "case open-planted: request.steps has one open, which the case's own request already says",
+			func(c *Case) { c.Request.Steps, c.Request.Opens = c.Request.Steps[:1], intp(1) }},
+		{"a success with a code", "case open-planted: open 1 succeeds, so it names a manifest and neither a code nor a message",
+			func(c *Case) { c.Request.Steps[0].Expect.Code = strp("C") }},
+		{"a failure with no message", "case open-planted: open 2 fails, so it names a code and a message and no manifest",
+			func(c *Case) { c.Request.Steps[1].Expect.MessageContains = nil }},
+		{"a wait for nothing", "case open-planted: request.revocation_retry_s and an open that waits come together",
+			func(c *Case) { c.Request.Steps[1].WaitS = 1 }},
+		{"another request", "case open-planted: its request is not its last open's",
+			func(c *Case) { c.Request.Trust = "release" }},
+		{"another outcome", "case open-planted: its expect is not its last open's",
+			func(c *Case) { c.Expect.Code = strp("D") }},
+		{"a second count of requests", "case open-planted: each of its opens says how many requests it makes, so expect.requests.max says nothing",
+			func(c *Case) { c.Expect.Requests.Max = intp(5) }},
+		{"another count of warnings", "case open-planted: its opens give 1 warnings, and expect.warnings_max does not say so",
+			func(c *Case) { c.Expect.WarningsMax = intp(2) }},
+	} {
+		wantProblem(p.what, callShapeProblem(planted(p.edit)), p.want)
+	}
+	c := newCase("planted-deadline", "t", "file")
+	deadline := 1.0
+	c.Request.RevocationCheckS = &deadline
+	retried := newCase("planted-retry", "t", "file")
+	retried.Request.RevocationRetryS = &deadline
+	wantProblem("a time to wait with no open", callShapeProblem(retried), "case planted-retry: request.revocation_retry_s is set on a case with no open that waits")
+	wantProblem("a deadline with no open", callShapeProblem(c), "case planted-deadline: request.revocation_check_s is set on a case that opens nothing")
+}
+
+// selftestKeepRule breaks the rule for what a process keeps in one way at a
+// time, and requires a case that would then expect something else: a part of the
+// rule no case depends on is a part a binding could leave out.
+func selftestKeepRule() {
+	if !revocationCorpus() {
+		return
+	}
+	if len(keptOpens) == 0 {
+		fatalf("selftest: no case opens several times in one process")
+	}
+	broken := brokenRules()
+	for _, name := range slices.Sorted(maps.Keys(broken)) {
+		var changed []string
+		for _, id := range slices.Sorted(maps.Keys(keptOpens)) {
+			if !bytes.Equal(canonicalJSON(theRule.steps(keptOpens[id])), canonicalJSON(broken[name].steps(keptOpens[id]))) {
+				changed = append(changed, id)
+			}
+		}
+		if len(changed) == 0 {
+			fatalf("selftest: no case changes when %s", name)
+		}
+		fmt.Printf("selftest: when %s, %d cases change: %s\n", name, len(changed), strings.Join(changed, " "))
+	}
+}
+
 func selftestCallShape() {
 	c := newCase("resolve-build-planted", "t", "file")
 	c.Request.Opens = intp(2)
@@ -551,6 +693,18 @@ func selftestCallShape() {
 	c = newCase("open-planted", "t", "file")
 	c.Request.Opens = intp(2)
 	wantProblem("opens on an open", callShapeProblem(c), "")
+
+	c = newCase("goldens-planted", "t", "file")
+	c.Request.Calls = intp(2)
+	wantProblem("calls on a goldens call", callShapeProblem(c),
+		"case goldens-planted: request.calls is set on a goldens call")
+
+	c = newCase("planted-calls", "t", "file")
+	c.Request.Calls = intp(1)
+	wantProblem("one call spelled out", callShapeProblem(c),
+		"case planted-calls: request.calls is 1; a case that makes one call leaves it out")
+	c.Request.Calls = intp(2)
+	wantProblem("two calls", callShapeProblem(c), "")
 
 	c = newCase("planted-auth", "t", "http", "file")
 	c.Expect.Requests.AuthOnSecondOrigin = true
@@ -565,4 +719,92 @@ func selftestCallShape() {
 	c.Expect.Sleeps = []float64{4}
 	wantProblem("sleeps on a resolve-installed", expectFitsKindProblem(c),
 		"case resolve-installed-planted: expect.sleeps is set on a resolve-installed call, which returns no sleeps")
+}
+
+// selftestLinks proves that a link is written as one, that --check sees one that
+// leads elsewhere, one that a file replaced and one that is gone, and that no
+// link has an absolute target.
+func selftestLinks() {
+	tmp, err := os.MkdirTemp("", "genfixtures-links-*")
+	if err != nil {
+		fatalf("selftest: %v", err)
+	}
+	defer os.RemoveAll(tmp)
+	fs := NewFileSet()
+	fs.Put("trees/file", []byte("x"))
+	fs.Link("trees/link", "file")
+	link := filepath.Join(tmp, "trees", "link")
+	must := func(errs ...error) {
+		for _, err := range errs {
+			if err != nil {
+				fatalf("selftest: links: %v", err)
+			}
+		}
+	}
+	diff := func(want string) {
+		got := strings.Join(fs.Diff(tmp, []string{"trees"}), "; ")
+		if got != want {
+			fatalf("selftest: links: --check says %q, want %q", got, want)
+		}
+	}
+	must(fs.WriteTo(tmp))
+	diff("")
+	must(os.Remove(link), os.Symlink("elsewhere", link))
+	diff("link differs: trees/link")
+	must(os.Remove(link), os.WriteFile(link, []byte("x"), 0o644))
+	diff("link differs: trees/link")
+	must(os.Remove(link))
+	diff("missing on disk: trees/link")
+	defer func() {
+		if recover() == nil {
+			fatalf("selftest: a link with an absolute target was not refused")
+		}
+	}()
+	fs.Link("trees/absolute", "/file")
+}
+
+// selftestAddresses proves addressProblem refuses a case whose base, redirect
+// target or realm has a malformed host that the case does not expect to be
+// refused, and one that expects the refusal of a well-formed address.
+func selftestAddresses() {
+	const bad = "https://a..test/r"
+	c := newCase("planted", "t", "http")
+	c.Request.Bases = []string{"{base}", bad}
+	wantProblem("a malformed base in a case that succeeds", addressProblem(c, nil),
+		`case planted: the address "https://a..test/r" is malformed, and the case does not expect its refusal`)
+	c.refuses("CHTYPES_SOURCE_UNREACHABLE", "a..test")
+	if addressProblem(c, nil) == "" {
+		fatalf("selftest: a malformed base in a case that expects an unreachable one was not caught")
+	}
+	c.refuses(codeMalformedSource, textMalformed)
+	wantProblem("a malformed base that is refused", addressProblem(c, nil), "")
+	c.Request.Bases = []string{"{base}", "https://" + unresolvedHost + "/r"}
+	if addressProblem(c, nil) == "" {
+		fatalf("selftest: a case that expects a malformed address and names none was not caught")
+	}
+
+	c = newCase("planted", "t", "http")
+	c.Request.Bases = []string{}
+	c.Env = map[string]string{C.Registry.EnvBases: "{base}, " + bad}
+	if addressProblem(c, nil) == "" {
+		fatalf("selftest: a malformed base in %s was not caught", C.Registry.EnvBases)
+	}
+
+	c = newCase("planted", "t", "http")
+	c.Request.Bases = []string{"{base}"}
+	c.Request.Steps = []OpenStep{{Bases: []string{"{base}"}}, {Bases: []string{bad}}}
+	wantProblem("a malformed base of a step", addressProblem(c, nil),
+		`case planted step 1: the address "https://a..test/r" is malformed, and the case does not expect its refusal`)
+
+	for header, value := range map[string]string{"Location": "http://a..test/x", "WWW-Authenticate": `Bearer realm="https://a..test/token"`} {
+		c = newCase("planted", "t", "http")
+		c.Request.Bases = []string{"{base}"}
+		script := &HTTPScript{SecondOriginRoutes: []httpRoute{{Responses: []httpResponse{{Headers: map[string]string{header: value}}}}}}
+		if addressProblem(c, script) == "" {
+			fatalf("selftest: a %s with a malformed host in a case that succeeds was not caught", header)
+		}
+		code := map[string]string{"Location": codeRefusedTarget, "WWW-Authenticate": codeRefusedRealm}[header]
+		c.refuses(code, "")
+		wantProblem("a refused "+header, addressProblem(c, script), "")
+	}
 }

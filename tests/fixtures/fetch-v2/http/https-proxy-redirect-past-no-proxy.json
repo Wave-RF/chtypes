@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "id": "https-proxy-redirect-past-no-proxy",
+  "tree": "http-redirect",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/26.12",
+      "responses": [
+        {
+          "status": 302,
+          "headers": {
+            "Location": "https://registry.invalid/v2/s-https-proxy-redirect-past-no-proxy/chtypes/v1/manifests/26.12.1"
+          }
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": []
+}

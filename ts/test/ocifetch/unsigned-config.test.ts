@@ -18,9 +18,9 @@ import {
   checkSignedPredicateFields,
   checkUnsignedConfigBytes,
   pinDisagreement,
-  printServerValue,
   readUnsignedConfig,
 } from '../../src/ocifetch/unsignedconfig.js';
+import { printServerValue } from '../../src/ocifetch/printed.js';
 
 const ABI = activeChannel().abi;
 
@@ -57,10 +57,10 @@ describe('config blob refusal texts', () => {
   });
 
   it('pins every text', () => {
-    expect(refusal(Buffer.from('not json\n'))).toBe('config blob is not valid JSON: not a single valid JSON value');
+    expect(refusal(Buffer.from('not json\n'))).toBe('config blob is not valid JSON: syntax error');
     expect(refusal(Buffer.from('[{"abi":2}]'))).toBe('config blob is not a JSON object');
     expect(refusal(Buffer.from('null'))).toBe('config blob is not a JSON object');
-    expect(refusal(Buffer.from('{"build":"a","build":"b"}'))).toBe('config blob is not valid JSON: duplicate key build');
+    expect(refusal(Buffer.from('{"build":"a","build":"b"}'))).toBe('config blob is not valid JSON: duplicate key');
     expect(refusal(config((c) => (c['abi'] = ABI + 1)))).toBe(`config blob abi=${ABI + 1}, want ${ABI}`);
     expect(refusal(config((c) => delete c['abi']))).toBe('config blob abi is not an integer');
     expect(refusal(config((c) => (c['os'] = 'darwin')))).toBe('config blob platform darwin-arm64 disagreed with requested linux-arm64');

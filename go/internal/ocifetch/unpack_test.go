@@ -5,7 +5,12 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/klauspost/compress/zstd"
@@ -174,5 +179,57 @@ func TestWriteCappedAccumulatesAcrossCalls(t *testing.T) {
 	}
 	if _, _, err := writeCapped(dir+"/b", bytes.NewReader(bytes.Repeat([]byte("x"), 4)), &total, 5); err == nil {
 		t.Fatalf("second write should fail: the running total (8) now exceeds the cap (5)")
+	}
+}
+
+// No text about an archive that cannot be unpacked holds an entry's name, in the
+// error or in what it wraps: one the archive contradicts itself on is a corrupt
+// layer, and one the system does not take names the directory alone.
+func TestAnEntrysNameIsNeverPrinted(t *testing.T) {
+	const word = "s3cr3t\x1b[31m-n4me"
+	file := func(name string) tarEntry { return tarEntry{name: name, body: []byte("x")} }
+	dir := func(name string) tarEntry { return tarEntry{name: name, typeflag: tar.TypeDir} }
+	for name, tc := range map[string]struct {
+		entries []tarEntry
+		errno   syscall.Errno // 0 when the entry is refused by its header
+		cache   bool
+	}{
+		"a file under a file":            {[]tarEntry{file(word), file(word + "/x")}, syscall.ENOTDIR, false},
+		"a file deep under a file":       {[]tarEntry{file(word), file(word + "/x/y")}, syscall.ENOTDIR, false},
+		"a directory where a file is":    {[]tarEntry{file(word), dir(word + "/")}, syscall.ENOTDIR, false},
+		"a file where a directory is":    {[]tarEntry{dir(word + "/"), file(word)}, syscall.EEXIST, false},
+		"a file where a parent is":       {[]tarEntry{file(word + "/x"), file(word)}, syscall.EEXIST, false},
+		"a file's name that is too long": {[]tarEntry{file(word + strings.Repeat("n", 300))}, syscall.ENAMETOOLONG, true},
+		"a directory's that is too long": {[]tarEntry{dir(word + strings.Repeat("n", 300) + "/")}, syscall.ENAMETOOLONG, true},
+		"a duplicate":                    {[]tarEntry{file(word), file(word)}, 0, false},
+		"a name that leaves the archive": {[]tarEntry{file(word + "/../x")}, 0, false},
+		"a link":                         {[]tarEntry{{name: word, typeflag: tar.TypeSymlink, linkname: word}}, 0, false},
+	} {
+		r := newEntryRig(t)
+		p := r.publish("26.8", rigBuild{version: "26.8.1.1", build: "20260801.000001", signer: r.trusted, entries: &tc.entries})
+		_, err := r.ensure("26.8")
+		if err == nil {
+			t.Errorf("%s: installed", name)
+			continue
+		}
+		unpackDir := filepath.Dir(r.entryDir(r.cache, p))
+		want := "chtypes: layer " + string(p.layer) + " could not be unpacked [CHTYPES_ARTIFACT_CORRUPT]"
+		if tc.cache {
+			want = "chtypes: " + unpackDir + " is unusable as a cache: unwritable (ENAMETOOLONG) [CHTYPES_CACHE_UNUSABLE]"
+		}
+		if tc.errno != 0 && (err.Error() != want || !errors.Is(err, tc.errno)) {
+			t.Errorf("%s:\n got %v\nwant %s", name, err, want)
+		}
+		if code := fetchErrorOf(err); !tc.cache && code != CodeArtifactCorrupt {
+			t.Errorf("%s: %v, want CHTYPES_ARTIFACT_CORRUPT", name, err)
+		}
+		for held := err; held != nil; held = errors.Unwrap(held) {
+			if text := fmt.Sprintf("%v %+v %#v", held, held, held); strings.Contains(text, "s3cr3t") || strings.Contains(text, "n4me") {
+				t.Errorf("%s: the error holds the entry's name: %s", name, text)
+			}
+		}
+		if left, err := os.ReadDir(unpackDir); err != nil || len(left) != 0 {
+			t.Errorf("%s: %d entries are left in %s, %v; want none", name, len(left), unpackDir, err)
+		}
 	}
 }

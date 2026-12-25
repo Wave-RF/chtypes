@@ -230,7 +230,7 @@ def _helper_problems() -> list[str]:
     found = []
     with _revocation._memo_lock:
         kept = dict(_revocation._memo)
-        _revocation._memo["sentinel-probe"] = _revocation._MemoEntry()
+        _revocation._memo["sentinel-probe", True] = _revocation._MemoEntry()
     try:
         seams.reset_revocation_memo_for_tests()
         with _revocation._memo_lock:

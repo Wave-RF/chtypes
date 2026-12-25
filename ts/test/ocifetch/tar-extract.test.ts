@@ -4,13 +4,19 @@
  * since `extractTarStream` takes an already-decompressed stream.
  */
 
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { chmod, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
-import { afterEach, describe, expect, it } from 'vitest';
+import { inspect } from 'node:util';
+import { zstdCompressSync } from 'node:zlib';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { extractTarStream } from '../../src/tar.js';
-import { ArtifactCorruptError } from '../../src/ocifetch/errors.js';
+import { MAX_UNPACKED_BYTES } from '../../src/ocifetch/constants.gen.js';
+import { ArtifactCorruptError, CacheUnusableError } from '../../src/ocifetch/errors.js';
+import { unwritable } from '../../src/ocifetch/faults.js';
+import { verifyAndUnpackLayerBytes } from '../../src/ocifetch/unpack.js';
 
 const BLOCK = 512;
 
@@ -111,5 +117,93 @@ describe('extractTarStream', () => {
       throw new Error('upstream decompressor failed');
     }
     await expect(extractTarStream([Readable.from(bad())], dest)).rejects.toThrow();
+  });
+});
+
+describe('an entry whose name a message must not show', () => {
+  const NAME = 'Zq7Marker\u001b[2J';
+  /** Unpacks a layer of `entries` into `dest`, and answers its refusal. */
+  const refusal = async (dest: string, ...entries: Buffer[]): Promise<{ readonly err: Error; readonly digest: string }> => {
+    const bytes = zstdCompressSync(tarOf(...entries));
+    const digest = `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
+    const err = await verifyAndUnpackLayerBytes(bytes, { mediaType: 'x', digest, size: bytes.length }, dest).then(
+      () => new Error('it was unpacked'),
+      (e: Error) => e,
+    );
+    for (let e: unknown = err; e !== undefined; e = (e as Error).cause) expect(`${inspect(e, { depth: 9, showHidden: true })} ${JSON.stringify({ ...(e as object) })} ${(e as Error).message}`).not.toContain('Zq7');
+    return { err, digest };
+  };
+  const longName = (name: string): Buffer => {
+    const data = Buffer.from(`${name}\0`);
+    return Buffer.concat([ustarHeader('././@LongLink', data.length, 'L'), padTo(data)]);
+  };
+
+  it.each([
+    ['a file, and an entry below it', [fileEntry(NAME, 'x'), fileEntry(`${NAME}/b`, 'x')]],
+    ['a file, and a directory below it', [fileEntry(NAME, 'x'), ustarHeader(`${NAME}/b/`, 0, '5')]],
+    ['a file, and a directory of its name', [fileEntry(NAME, 'x'), ustarHeader(`${NAME}/`, 0, '5')]],
+    ['a directory, and a file of its name', [ustarHeader(`${NAME}/`, 0, '5'), fileEntry(NAME, 'x')]],
+  ] as const)('is one of a corrupt layer: %s', async (_what, entries) => {
+    const { err, digest } = await refusal(await freshDir(), ...entries);
+    expect(err).toBeInstanceOf(ArtifactCorruptError);
+    expect(err.message).toBe(`chtypes: layer ${digest} could not be unpacked`);
+  });
+
+  it('is one the disk refuses: the message names the directory alone', async () => {
+    const dest = await freshDir();
+    const long = await refusal(dest, longName(NAME.repeat(30)), fileEntry('x', 'x'));
+    expect(long.err).toBeInstanceOf(CacheUnusableError);
+    expect(long.err.message).toBe(`chtypes: ${dest} is unusable as a cache: unwritable (ENAMETOOLONG)`);
+    await chmod(dest, 0o500);
+    const denied = await refusal(dest, fileEntry(NAME, 'x'));
+    await chmod(dest, 0o700);
+    expect(denied.err).toBeInstanceOf(CacheUnusableError);
+    expect(denied.err.message).toBe(`chtypes: ${dest} is unusable as a cache: unwritable (EACCES)`);
+  });
+
+  it('is not in the error of a later step on the unpacked files', async () => {
+    const root = await freshDir();
+    const staging = path.join(root, 'unpacked', 'sha256', '.staging-1-ab');
+    const file = path.join(staging, NAME, 'b');
+    const err = (await unwritable(Object.assign(new Error(`EIO: '${file}'`), { code: 'EIO', errno: -5, syscall: 'open', path: file }), root)) as CacheUnusableError;
+    expect(err).toBeInstanceOf(CacheUnusableError);
+    expect(err.message).toBe(`chtypes: ${staging} is unusable as a cache: unwritable (EIO)`);
+    expect(inspect(err, { depth: 9, showHidden: true })).not.toContain('Zq7');
+  });
+});
+
+describe("a layer's own limits", () => {
+  /** Unpacks `layer`, whose descriptor is its own. */
+  async function unpack(layer: Buffer, unpackLayer = verifyAndUnpackLayerBytes): Promise<readonly string[]> {
+    tmp = await mkdtemp(path.join(tmpdir(), 'layer-limits-'));
+    const digest = `sha256:${createHash('sha256').update(layer).digest('hex')}`;
+    return (await unpackLayer(layer, { mediaType: '', digest, size: layer.length }, tmp)).map((e) => e.name);
+  }
+
+  it('refuse one that unpacks to more than the limit, all its files together', async () => {
+    expect(MAX_UNPACKED_BYTES).toBe(4 * 1024 ** 3);
+    vi.resetModules();
+    vi.doMock('../../src/ocifetch/constants.gen.js', async (original) => ({ ...(await original<object>()), MAX_UNPACKED_BYTES: 2000 }));
+    try {
+      const { verifyAndUnpackLayerBytes: limited } = await import('../../src/ocifetch/unpack.js');
+      const layer = (last: number): Buffer => zstdCompressSync(tarOf(fileEntry('a', 'x'.repeat(1000)), fileEntry('b', 'x'.repeat(last))));
+      expect(await unpack(layer(1000), limited)).toEqual(['a', 'b']);
+      await expect(unpack(layer(1001), limited)).rejects.toMatchObject({ code: 'CHTYPES_ARTIFACT_CORRUPT', message: "chtypes: tarball's unpacked size exceeds the 2000-byte limit" });
+    } finally {
+      vi.doUnmock('../../src/ocifetch/constants.gen.js');
+      vi.resetModules();
+    }
+  });
+
+  it('refuse a zstd frame whose window is over 128 MiB', async () => {
+    const tar = tarOf(fileEntry('a', 'a'));
+    /** One frame that holds `tar` as it is, in one block, and asks for a window of 2^`log` bytes. */
+    const frame = (log: number): Buffer => {
+      const block = Buffer.alloc(3);
+      block.writeUIntLE((tar.length << 3) | 1, 0, 3);
+      return Buffer.concat([Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0, (log - 10) << 3]), block, tar]);
+    };
+    expect(await unpack(frame(27))).toEqual(['a']);
+    await expect(unpack(frame(28))).rejects.toBeInstanceOf(ArtifactCorruptError);
   });
 });

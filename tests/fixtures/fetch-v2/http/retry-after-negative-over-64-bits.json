@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "id": "retry-after-negative-over-64-bits",
+  "tree": "retry-after",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/26.12",
+      "responses": [
+        {
+          "status": 503,
+          "headers": {
+            "Retry-After": "-18446744073709551616"
+          }
+        },
+        {
+          "from_tree": true
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": []
+}

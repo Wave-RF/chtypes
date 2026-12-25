@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "id": "listing-refused-403-before-an-answer-allow-unsigned",
+  "tree": "installed-signer",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/referrers/sha256:4a9b208355cf193e77ced09c0873063bb3ace40d8b9099b37282d6197c8112bf",
+      "responses": [
+        {
+          "status": 403
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/sha256-4a9b208355cf193e77ced09c0873063bb3ace40d8b9099b37282d6197c8112bf",
+      "responses": [
+        {
+          "status": 403
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/sha256:4a9b208355cf193e77ced09c0873063bb3ace40d8b9099b37282d6197c8112bf",
+      "responses": [
+        {
+          "from_tree": true
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "id": "redirect-location-header-case",
+  "tree": "http-redirect",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/26.12",
+      "responses": [
+        {
+          "status": 302,
+          "headers": {
+            "Location": "{origin}/v2/s-redirect-location-header-case/chtypes/v1/manifests/26.12-hop1"
+          }
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/26.12-hop1",
+      "responses": [
+        {
+          "raw_head": "HTTP/1.1 302 Found\r\nLOCATION: /v2/s-redirect-location-header-case/chtypes/v1/manifests/26.12.1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": []
+}

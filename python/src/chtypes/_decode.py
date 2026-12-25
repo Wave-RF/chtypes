@@ -29,6 +29,7 @@ import re
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from . import _verdicts
 from ._abi2._vocab import (
     DeclinedLayer,
     DeclinedTier,
@@ -481,7 +482,8 @@ def _framing(obj: dict[str, Any], where: str) -> Framing:
     )
 
 
-def decode_batch(raw: bytes, export: bytes | None) -> BatchResult:
+def decode_batch(raw: bytes, export: bytes | None, filtered: bool = False) -> BatchResult:
+    """`filtered`: the answer is checked for a verdict on each row and for its counts."""
     where = "batch"
     obj = _obj(strict_loads(raw, where), where)
     framing = obj.get("framing")
@@ -500,7 +502,7 @@ def decode_batch(raw: bytes, export: bytes | None) -> BatchResult:
         # 20261011.105019 returned a zero-length buffer), and the document's
         # export_declined decides, never the buffer.
         export, spans, row_positions, export_columns = None, None, None, None
-    return BatchResult(
+    result = BatchResult(
         outcome=Outcome.of(_text(obj, "outcome", where)),
         err_code=_int(obj, "code", where),
         err_msg=_bytes(obj, "err", where),
@@ -528,6 +530,10 @@ def decode_batch(raw: bytes, export: bytes | None) -> BatchResult:
         unsupported_settings=_name_list(obj, "unsupported_settings", where),
         at_merge=_objects(obj, "at_merge", where, _at_merge),
     )
+    if filtered:
+        counted = obj.get("rows_passed") is not None and obj.get("rows_cut") is not None
+        _verdicts.batch(result, counted)
+    return result
 
 
 def decode_insert_result(raw: bytes, output: bytes | None) -> InsertResult:

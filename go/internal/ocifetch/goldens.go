@@ -49,7 +49,7 @@ func statementRevision(payload []byte) (int64, error) {
 		Predicate map[string]json.RawMessage `json:"predicate"`
 	}
 	if err := json.Unmarshal(payload, &doc); err != nil {
-		return 0, fmt.Errorf("statement is not valid JSON: %w", err)
+		return 0, fmt.Errorf("statement is not valid JSON: %w", jsonFailure(err))
 	}
 	raw, ok := doc.Predicate["revision"]
 	if !ok {
@@ -57,11 +57,11 @@ func statementRevision(payload []byte) (int64, error) {
 	}
 	text := string(bytes.TrimSpace(raw))
 	if !canonicalRevisionRE.MatchString(text) {
-		return 0, fmt.Errorf(`predicate "revision" is %s, not a non-negative JSON integer`, text)
+		return 0, fmt.Errorf(`predicate "revision" is %s, not a non-negative JSON integer`, jsonKind(raw))
 	}
 	n, err := strconv.ParseInt(text, 10, 64)
 	if err != nil || n > maxGoldensRevision {
-		return 0, fmt.Errorf(`predicate "revision" %s is larger than %d`, text, int64(maxGoldensRevision))
+		return 0, fmt.Errorf(`predicate "revision" is larger than %d`, int64(maxGoldensRevision))
 	}
 	return n, nil
 }
@@ -95,11 +95,11 @@ func selectGoldens(cands []goldensCandidate, ref string) (*goldensCandidate, err
 // PLATFORM manifest digest, and the answer is its highest-revision verified
 // goldens referrer.
 func (s *session) fetchGoldens(ctx context.Context, ro resolvedOptions, bases []string, ref string) (*SignedArtifact, error) {
-	if !Digest(ref).Valid() {
-		return nil, newError(CodeArtifactCorrupt, ref, "", "", nil, "a goldens fetch names a platform manifest by digest, not %q", ref)
-	}
 	listed, err := s.findReferrers(ctx, bases, Digest(ref), GoldensArtifactType)
 	if err != nil {
+		return nil, err
+	}
+	if err := signaturesUnread(ctx, ref, "", Digest(ref)); err != nil {
 		return nil, err
 	}
 	if len(listed) == 0 {
@@ -121,7 +121,7 @@ func (s *session) fetchGoldens(ctx context.Context, ro resolvedOptions, bases []
 			firstMismatch = err
 		}
 	}
-	// What an unsigned run (CHTYPES_ALLOW_UNSIGNED) can still return: only an
+	// What a call that allows unsigned artifacts can still return: only an
 	// unambiguous single document, and only when no bundle of any document
 	// verifies: one that does ends in verified or in firstMismatch, and both
 	// are answered first.
@@ -137,8 +137,8 @@ func (s *session) fetchGoldens(ctx context.Context, ro resolvedOptions, bases []
 			continue
 		}
 		seen[cand.Digest] = true
-		body, blobDigest, manifestDigest, ferr := s.fetchReferrerContentMax(ctx, bases, cand, 0)
-		if isGone(ferr) {
+		body, blobDigest, manifestDigest, ferr := s.fetchReferrerContentMax(ctx, bases, cand, GoldensMaxBytes)
+		if endsCall(ferr) {
 			return nil, ferr
 		}
 		if ferr != nil {
@@ -153,8 +153,8 @@ func (s *session) fetchGoldens(ctx context.Context, ro resolvedOptions, bases []
 			return nil, err
 		}
 		for _, sigDesc := range sigDescs {
-			bundleBody, bundleDigest, bundleManifestDigest, berr := s.fetchReferrerContentWith(ctx, bases, sigDesc, MediaTypeBundle, requestOptions{maxBytes: BundleMaxBytes})
-			if isGone(berr) {
+			bundleBody, bundleDigest, bundleManifestDigest, berr := s.fetchReferrerContent(ctx, bases, manifestDigest, sigDesc)
+			if endsCall(berr) {
 				return nil, berr
 			}
 			if berr != nil {
@@ -192,6 +192,10 @@ func (s *session) fetchGoldens(ctx context.Context, ro resolvedOptions, bases []
 		}
 	}
 
+	// A document the call did not get to read may be a newer one.
+	if err := signaturesUnread(ctx, ref, "", Digest(ref)); err != nil {
+		return nil, err
+	}
 	if len(verified) > 0 {
 		best, err := selectGoldens(verified, ref)
 		if err != nil {
@@ -211,7 +215,7 @@ func (s *session) fetchGoldens(ctx context.Context, ro resolvedOptions, bases []
 		return &SignedArtifact{
 			Bytes:    unsigned[0].body,
 			Digests:  Digests{Manifest: unsigned[0].manifest, Layer: unsigned[0].blob},
-			Warnings: []string{warnUnsignedSigned},
+			Warnings: []string{TextWarningUnsigned},
 		}, nil
 	}
 	if ro.allowUnsigned && len(unsigned) > 1 {

@@ -5,7 +5,9 @@
  */
 
 import { MEDIA_TYPE_INDEX, MEDIA_TYPE_MANIFEST, PLATFORMS } from './constants.gen.js';
-import type { Revocation } from './errors.js';
+import { ArtifactCorruptError, type Revocation } from './errors.js';
+import { checkPlatform } from './checked.js';
+import { isDigest, lengthAndHash } from './printed.js';
 
 /**
  * Every `GET …/manifests/<ref>` — by tag or by digest — sends this `Accept`
@@ -109,7 +111,7 @@ export interface Resolved {
   readonly predicate: ArtifactPredicate;
   /** The key id that verified the signature, or `""` under allow-unsigned. */
   readonly signedBy: string;
-  /** A base URL, `"cache"`, or `"system:<dir>"`. */
+  /** The base that served it, as a message shows one (no query, no fragment), `"cache"`, or `"system:<dir>"`. */
   readonly source: string;
   /** Whether the call downloaded no layer, because the build was on this machine already, installed or pre-seeded. `false` when it downloaded one, also when the install step then kept another process's entry. */
   readonly alreadyInstalled: boolean;
@@ -171,7 +173,7 @@ export interface FetchV1Options {
   /** Replaces (never appends to) the default trust list. */
   readonly trustedKeys?: readonly TrustedKey[];
   readonly allowUnsigned?: boolean;
-  /** Sent as `Authorization: Bearer <token>` to configured base hosts only. */
+  /** Sent as `Authorization: Bearer <token>` to the origins of the configured bases only. */
   readonly token?: string;
   /** `resolve_installed`'s mode for `ensure`: cache/system dirs only, no network. Unset reads `CHTYPES_OFFLINE` ("1" is on); offline is on when this is true OR the variable is "1"; neither turns the other off (public issue #528). */
   readonly offline?: boolean;
@@ -203,6 +205,8 @@ export interface FetchV1Options {
   /** A revocation status that cannot be read is the transport's error rather than one warning. */
   readonly requireRevocationCheck?: boolean;
   readonly clock?: Clock;
+  /** Test-only: ends every request of the call, and with it the call, as a cancel or a deadline of the whole call does. */
+  readonly signal?: AbortSignal;
   /** Test-only: runs after the index's temp-write, before its atomic rename. */
   readonly beforeIndexRename?: () => Promise<void> | void;
   /** Test-only: an explicit `now()`-relative deadline is not used; retries read `clock`. */
@@ -210,8 +214,11 @@ export interface FetchV1Options {
 }
 
 /** Thrown-safe helper: the exact platform this call targets. */
-export function resolvePlatformOption(option: PlatformKey | undefined, osName: string, archName: string): PlatformKey {
-  if (option !== undefined) return option;
+export function resolvePlatformOption(option: string | undefined, osName: string, archName: string): PlatformKey {
+  if (option !== undefined) {
+    checkPlatform(option);
+    return option;
+  }
   const host = hostPlatformKey(osName, archName);
   if (host === undefined) {
     throw new Error(
@@ -225,11 +232,8 @@ export function resolvePlatformOption(option: PlatformKey | undefined, osName: s
 
 /** Every digest in this module is `sha256:<64 hex>` (OCI's own spelling); this is the one place that parses it. */
 export function hexOfDigest(digest: string): string {
-  const [algo, hex] = digest.split(':', 2);
-  if (algo !== 'sha256' || hex === undefined || !/^[0-9a-f]{64}$/.test(hex)) {
-    throw new Error(`chtypes: not a sha256 digest: ${JSON.stringify(digest)}`);
-  }
-  return hex;
+  if (!isDigest(digest)) throw new ArtifactCorruptError(`chtypes: a document is named by ${lengthAndHash(digest)}, which is not a digest`);
+  return digest.slice('sha256:'.length);
 }
 
 /** `<hex>` back to `sha256:<hex>`. */
@@ -251,15 +255,9 @@ export function digestOfHex(hex: string): string {
 // literal `v2` directory, so nothing is inserted — see
 // `tests/fixtures/fetch-v1/trees/*/v2/...` (lane 0B) once it exists.
 
-export function trimTrailingSlash(s: string): string {
-  return s.endsWith('/') ? s.slice(0, -1) : s;
-}
-
-/** `${repositoryRoot}${suffix}` with the OCI `/v2` segment inserted for http(s), never for `file:`. */
+/** `${repositoryRoot}${suffix}` with the OCI `/v2` segment inserted for http(s), never for `file:`. The root is an address `checkBases` let through, and its host and port stay as it spells them, for `redirect.ts` to judge. */
 export function endpointUrl(repositoryRoot: string, suffix: string): string {
-  const root = trimTrailingSlash(repositoryRoot);
-  if (root.startsWith('file:')) return `${root}${suffix}`;
-  const u = new URL(root);
-  const repoPath = trimTrailingSlash(u.pathname);
-  return `${u.origin}/v2${repoPath}${suffix}`;
+  if (repositoryRoot.startsWith('file:')) return `${repositoryRoot}${suffix}`;
+  const [, origin, repoPath] = /^([^:]*:\/\/[^/]*)(.*)$/.exec(repositoryRoot) ?? ['', repositoryRoot, ''];
+  return `${origin}/v2${repoPath}${suffix}`;
 }

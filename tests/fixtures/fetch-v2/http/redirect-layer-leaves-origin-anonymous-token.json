@@ -1,0 +1,49 @@
+{
+  "schema": 1,
+  "id": "redirect-layer-leaves-origin-anonymous-token",
+  "tree": "http-redirect",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/blobs/sha256:c930f836e9b6f6a30f847287b55d9fc039d03eb8d7592f0cc505c7f710c7c76a",
+      "responses": [
+        {
+          "status": 401,
+          "headers": {
+            "WWW-Authenticate": "Bearer realm=\"{origin}/v2/s-redirect-layer-leaves-origin-anonymous-token/chtypes/v1/token\""
+          }
+        },
+        {
+          "status": 302,
+          "headers": {
+            "Location": "{second-origin}/v2/s-redirect-layer-leaves-origin-anonymous-token/chtypes/v1/blobs/sha256:c930f836e9b6f6a30f847287b55d9fc039d03eb8d7592f0cc505c7f710c7c76a"
+          }
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/token",
+      "responses": [
+        {
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          },
+          "body": "{\"token\":\"fixture-anonymous-token\"}"
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/blobs/sha256:c930f836e9b6f6a30f847287b55d9fc039d03eb8d7592f0cc505c7f710c7c76a",
+      "responses": [
+        {
+          "from_tree": true
+        }
+      ]
+    }
+  ]
+}

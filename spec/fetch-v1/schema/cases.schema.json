@@ -35,7 +35,7 @@
         "transports": {
           "type": "array",
           "minItems": 1,
-          "items": {"type": "string", "enum": ["file", "http", "registry"]},
+          "items": {"type": "string", "enum": ["file", "http", "https", "registry"]},
           "uniqueItems": true
         },
         "http_script": {
@@ -70,18 +70,17 @@
                        "allow_revoked", "require_revocation_check", "opens"],
           "properties": {
             "spelling": {"type": "string"},
-            "platform": {"type": "string", "enum": ["linux-amd64", "linux-arm64", "darwin-arm64"]},
+            "platform": {"type": "string", "description": "A platform key; a `checked-platform-` case carries one no platform has (docs/guides/fetch-v1.md §3)."},
             "offline": {"type": "boolean"},
             "frozen": {"type": "boolean"},
             "lock_write": {"type": "boolean"},
             "update": {"type": "boolean"},
             "allow_unsigned": {"type": "boolean"},
-            "trust": {"type": "string", "enum": ["release", "test"], "description": "Which trust list the runner configures. `test`: the fixture test key (opt-in, see test-key/README.md). `release`: none, so the binding resolves its own: CHTYPES_TRUSTED_KEYS where the case's `env` sets it, else the default release key."},
+            "trust": {"type": "string", "enum": ["release", "test", "test-and-other"], "description": "Which trust list the runner configures. `test`: the fixture test key (opt-in, see test-key/README.md). `test-and-other`: that key and then the fixtures' other key (other-key/public.hex). `release`: none, so the binding resolves its own: CHTYPES_TRUSTED_KEYS where the case's `env` sets it, else the default release key."},
             "bases": {
               "type": "array",
-              "minItems": 1,
               "items": {"type": "string"},
-              "description": "Base URL templates; `{base}` expands per transport (docs/guides/fetch-v1.md §2)."
+              "description": "Base URL templates; `{base}` expands per transport (docs/guides/fetch-v1.md §2). Empty: the call is given no base, and the case's `env` has CHTYPES_ARTIFACTS_URL."
             },
             "own_fingerprint": {
               "type": ["string", "null"],
@@ -99,7 +98,58 @@
             "opens": {
               "type": ["integer", "null"],
               "minimum": 1,
-              "description": "The registry-open driver (docs/guides/fetch-v1.md §10, \"The runner contract\"): the runner makes this many opens of the request in one process, each resolve_installed then check_installed, and judges the last. null for every other case, which makes one call of its own kind."
+              "description": "The registry-open driver (docs/guides/fetch-v1.md §10, \"The runner contract\"): the runner makes this many opens of the request in one process, each resolve_installed then check_installed, and judges the last, or each one where the case has `steps`. null for every other case, which makes one call of its own kind."
+            },
+            "calls": {
+              "type": "integer",
+              "minimum": 2,
+              "description": "For an ensure case, how many times the runner makes the case's call, one after another in one process: the last call's outcome is judged, and `expect.warnings` must be among the warnings that call returned; `warnings_max`, the printed lines and the requests count every call's. Absent, the case makes one call."
+            },
+            "steps": {
+              "type": "array",
+              "minItems": 2,
+              "description": "One entry for each of the case's `opens`, in order, in one process: that open's own request and the outcome it must have (docs/guides/fetch-v1.md §10, \"The registry-open driver\"). The case's own request and expect repeat the last one's. Each open has a fresh copy of its `cache` in a directory of its own, so that nothing an earlier open wrote on disk can answer a later one. The runner makes and judges every open, and fails a case whose number of steps is not `opens`. Absent, every open makes the case's own request on the case's one cache, and the last one's outcome is judged.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["spelling", "cache", "bases", "trust", "allow_unsigned", "allow_revoked", "require_revocation_check", "expect"],
+                "properties": {
+                  "spelling": {"type": "string"},
+                  "cache": {"type": "string", "description": "As setup.cache."},
+                  "bases": {"type": "array", "minItems": 1, "items": {"type": "string"}, "description": "As request.bases. `{base}/<path>` is another repository on the same server."},
+                  "trust": {"type": "string", "enum": ["test", "test-and-other"], "description": "As request.trust. `test-and-other`: the fixture test key, then the fixture's other key."},
+                  "allow_unsigned": {"type": "boolean"},
+                  "allow_revoked": {"type": "boolean"},
+                  "require_revocation_check": {"type": "boolean"},
+                  "token": {"type": "string", "minLength": 1, "description": "The download token this open is called with. Absent, it has none. No text the open gives may hold it."},
+                  "wait_s": {"type": "number", "exclusiveMinimum": 0, "description": "How long the runner waits, in seconds, between the end of the open before this one and its start. The wait is no part of the open's own time. Absent, it does not wait."},
+                  "cache_at_check": {"type": "string", "description": "A cache, as `cache`, whose files replace this open's between its two calls, resolve_installed and check_installed, as another process that installs the build again would."},
+                  "expect": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["ok", "manifest", "code", "message_contains", "warnings", "requests", "seconds_max"],
+                    "properties": {
+                      "ok": {"type": "boolean"},
+                      "manifest": {"type": ["string", "null"], "pattern": "^sha256:[0-9a-f]{64}$", "description": "The build the open returns; null when it fails."},
+                      "code": {"type": ["string", "null"], "pattern": "^CHTYPES_[A-Z_]+$"},
+                      "message_contains": {"type": ["string", "null"]},
+                      "warnings": {"type": "array", "items": {"type": "string"}, "description": "This open's warnings, exactly: as many as are listed, and each contains its entry, in order."},
+                      "requests": {"type": "integer", "minimum": 0, "description": "How many requests this open makes, exactly: over http, those the registry logged while the open ran; over file, those the binding made."},
+                      "seconds_max": {"type": ["number", "null"], "exclusiveMinimum": 0, "description": "The longest this open may take, in seconds, or null."}
+                    }
+                  }
+                }
+              }
+            },
+            "revocation_check_s": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "description": "For a case whose servers never answer: the deadline the runner gives the installed-build revocation check, in seconds, through its binding's test seam. The runner first requires the deadline it replaces to be timeouts.revocation_check_s (constants.json). Absent, that constant applies."
+            },
+            "revocation_retry_s": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "description": "For a case that waits until the servers of a check that ran into its deadline are asked again: how long that is, in seconds, which the runner sets, after requiring timeouts.revocation_retry_s, as it does revocation_check_s. Absent, that constant applies."
             },
             "prune": {
               "type": ["object", "null"],
@@ -116,149 +166,205 @@
         },
         "env": {
           "type": "object",
-          "description": "Extra environment variables the runner sets for this case only, beyond what `request` already implies.",
+          "description": "Extra environment variables the runner sets for this case only, beyond what `request` already implies. `{base}` in a value expands as in request.bases, and `{proxy}` is the host and port of the case's stand-in proxy.",
           "additionalProperties": {"type": "string"}
         },
-        "expect": {
+        "expect": {"$ref": "#/$defs/expect"},
+        "expect_in": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["ok", "version", "build", "manifest", "library_sha256", "code", "sleeps",
-                       "warnings", "requests", "lock_after", "tags", "records_intact",
-                       "message_contains", "message_excludes", "resolutions", "prune",
-                       "warnings_max", "stored_revocations"],
+          "required": ["python"],
+          "description": "An exception that was decided: what the case expects in one binding, in place of `expect`, and the reason, in plain words. The four bindings give one answer, so only the cases on the generator's own list may have it, and every runner holds the same list (docs/guides/fetch-v1.md §10).",
           "properties": {
-            "ok": {"type": "boolean"},
-            "version": {"type": ["string", "null"]},
-            "build": {"type": ["string", "null"]},
-            "manifest": {"type": ["string", "null"], "pattern": "^sha256:[0-9a-f]{64}$"},
-            "library_sha256": {"type": ["string", "null"], "pattern": "^[0-9a-f]{64}$"},
-            "signed_by": {
-              "type": ["string", "null"],
-              "pattern": "^[0-9a-f]{16}$",
-              "description": "The signer the build the call returned must report: a key id, or null for none. Present in every case whose call returns a build, and in no other: such a case without it fails by name in every runner, which never reads a missing member as null."
-            },
-            "record_signed_by": {
-              "type": ["string", "null"],
-              "pattern": "^[0-9a-f]{16}$",
-              "description": "The signer that verified.json, read from the directory the call returned, must name, where that is not `signed_by`: an installed build whose signer the call does not trust reports none while its record still names one. Absent, the record must name `signed_by`."
-            },
-            "code": {
-              "type": ["string", "null"],
-              "enum": [null, "CHTYPES_ARTIFACT_MISSING", "CHTYPES_ARTIFACT_UNTRUSTED",
-                       "CHTYPES_ARTIFACT_CORRUPT", "CHTYPES_ARTIFACT_PINNED",
-                       "CHTYPES_ARTIFACT_UNPUBLISHED", "CHTYPES_SOURCE_UNREACHABLE",
-                       "CHTYPES_SOURCE_UNAUTHORIZED", "CHTYPES_SOURCE_FORBIDDEN",
-                       "CHTYPES_SOURCE_INCOMPATIBLE", "CHTYPES_ARTIFACT_INCOMPATIBLE",
-                       "CHTYPES_SOURCE_RETIRED", "CHTYPES_ARTIFACT_REVOKED"]
-            },
-            "sleeps": {
+            "python": {"$ref": "#/$defs/exception"}
+          }
+        }
+      }
+    },
+    "exception": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reason", "expect"],
+      "properties": {
+        "reason": {"type": "string", "minLength": 1},
+        "expect": {"$ref": "#/$defs/expect"}
+      }
+    },
+    "expect": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok", "version", "build", "manifest", "library_sha256", "code", "sleeps",
+                   "warnings", "requests", "lock_after", "tags", "records_intact",
+                   "message_contains", "message_excludes", "resolutions", "prune",
+                   "warnings_max", "stored_revocations"],
+      "properties": {
+        "ok": {"type": "boolean"},
+        "version": {"type": ["string", "null"]},
+        "build": {"type": ["string", "null"]},
+        "manifest": {"type": ["string", "null"], "pattern": "^sha256:[0-9a-f]{64}$"},
+        "library_sha256": {"type": ["string", "null"], "pattern": "^[0-9a-f]{64}$"},
+        "signed_by": {
+          "type": ["string", "null"],
+          "pattern": "^[0-9a-f]{16}$",
+          "description": "The signer the build the call returned must report: a key id, or null for none. Present in every case whose call returns a build, and in no other: such a case without it fails by name in every runner, which never reads a missing member as null."
+        },
+        "record_signed_by": {
+          "type": ["string", "null"],
+          "pattern": "^[0-9a-f]{16}$",
+          "description": "The signer that verified.json, read from the directory the call returned, must name, where that is not `signed_by`: an installed build whose signer the call does not trust reports none while its record still names one. Absent, the record must name `signed_by`."
+        },
+        "code": {
+          "type": ["string", "null"],
+          "enum": [null, "CHTYPES_ARTIFACT_MISSING", "CHTYPES_ARTIFACT_UNTRUSTED",
+                   "CHTYPES_ARTIFACT_CORRUPT", "CHTYPES_ARTIFACT_PINNED",
+                   "CHTYPES_ARTIFACT_UNPUBLISHED", "CHTYPES_SOURCE_UNREACHABLE",
+                   "CHTYPES_SOURCE_UNAUTHORIZED", "CHTYPES_SOURCE_FORBIDDEN",
+                   "CHTYPES_SOURCE_INCOMPATIBLE", "CHTYPES_ARTIFACT_INCOMPATIBLE",
+                   "CHTYPES_SOURCE_RETIRED", "CHTYPES_ARTIFACT_REVOKED"],
+          "description": "The shared code a failed call must carry. null on a failed call is a usage error, the binding's own refusal of what the caller asked for: any other failure without a code fails the case."
+        },
+        "sleeps": {
+          "type": "array",
+          "items": {"type": "number", "minimum": 0},
+          "description": "The exact sequence of injected sleep(seconds) calls a retrying fetch must make."
+        },
+        "warnings": {
+          "type": "array",
+          "items": {"type": "string"},
+          "description": "Text each of which some warning of the case must contain (a call's own warnings; for the registry-open driver, every open's)."
+        },
+        "warnings_max": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "description": "The most warnings the case may produce in all (every open's, for the registry-open driver): with `warnings`, an exact count, such as the revocation check's one warning per check. null in every case that does not count them."
+        },
+        "content_excludes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"type": "string", "minLength": 1},
+          "uniqueItems": true,
+          "description": "Text a server sent that must not come back (docs/guides/fetch-v1.md §8, \"What an error may print\"): not in the failed call's error message, not in any warning of the case, and not in a dump of the error object (its fields, the errors it wraps and what they hold). Judged on every outcome and every transport. Absent in every case that plants none."
+        },
+        "notices": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"type": "string", "minLength": 1},
+          "description": "Every line written to standard error during the case's calls, whichever way it is written: each whole, ended by one newline, in order, and no others. Nothing may be written to standard output. They are not the call's own `warnings`, which it returns. Absent, nothing is written. A warning that a setting is ignored is printed once per process, and the runner starts every case as a new process would."
+        },
+        "proxy": {
+          "enum": ["unasked", "tls", "plain", "untrusted"],
+          "description": "What came to the case's stand-in proxy (docs/guides/fetch-v1.md §10, \"The stand-in proxy\"). `unasked`: no connection, at a port that was open. `tls`: at least one connection, and every one began with a TLS handshake. `plain`: at least one, and every one in the clear. `untrusted`: at least one, every one began with a handshake, and none sent anything inside TLS. In each, no text of content_excludes is among what a connection held before a handshake. Present in every case whose `env` holds `{proxy}`, and in no other."
+        },
+        "untouched": {
+          "const": true,
+          "description": "The cache directory, every system directory and the lock file are the same after the call as before it: the same names, contents and modes, and nothing created. Absent, the case asks nothing of them beyond its other members."
+        },
+        "stored_revocations": {
+          "type": "array",
+          "uniqueItems": true,
+          "description": "Installed builds whose cache entry must hold a stored revocation after the call (docs/guides/fetch-v1.md, \"Build-level revocation\", the stored record): <layout>/unpacked/sha256/<manifest hex>/<cache.revocation_record> exists, and its sha256 is the bundle digest named. Empty in every other case.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["manifest", "bundle"],
+            "properties": {
+              "manifest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+              "bundle": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+            }
+          }
+        },
+        "requests": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["max", "none_matching", "auth_on_second_origin", "redirects_followed"],
+          "properties": {
+            "max": {"type": ["integer", "null"], "minimum": 0},
+            "none_matching": {
               "type": "array",
-              "items": {"type": "number", "minimum": 0},
-              "description": "The exact sequence of injected sleep(seconds) calls a retrying fetch must make."
+              "description": "Each entry has exactly one of four forms; <lit> is [A-Za-z0-9/._:-]+, matched literally. `GET .*<lit>`: some GET line contains lit. `GET .*<lit>$`: some GET line ends with lit. `GET .*/manifests/(?!sha256:)`: some GET of a manifest whose reference does not start with sha256:. `<lit>`: some line contains lit. A case lists the lines that must NOT occur.",
+              "items": {"type": "string", "pattern": "^(GET \\.\\*/manifests/\\(\\?!sha256:\\)|GET \\.\\*[A-Za-z0-9/._:-]+\\$?|[A-Za-z0-9/._:-]+)$"}
             },
-            "warnings": {
+            "auth_on_second_origin": {"type": "boolean"},
+            "redirects_followed": {
               "type": "array",
-              "items": {"type": "string"},
-              "description": "Text each of which some warning of the case must contain (a call's own warnings; for the registry-open driver, every open's)."
-            },
-            "warnings_max": {
-              "type": ["integer", "null"],
-              "minimum": 0,
-              "description": "The most warnings the case may produce in all (every open's, for the registry-open driver): with `warnings`, an exact count, such as the revocation check's one warning per process. null in every case that does not count them."
-            },
-            "stored_revocations": {
-              "type": "array",
-              "uniqueItems": true,
-              "description": "Installed builds whose cache entry must hold a stored revocation after the call (docs/guides/fetch-v1.md, \"Build-level revocation\", the stored record): <layout>/unpacked/sha256/<manifest hex>/<cache.revocation_record> exists, and its sha256 is the bundle digest named. Empty in every other case.",
+              "description": "Places the case's scripted redirects lead, at least one for every case whose http script answers a 3xx and none otherwise. On http, each entry must appear at least once in the case's server log (same origin, same path, query ignored) whatever the outcome; zero requests fails the case. The path is as the server logs it, including its /v2/s-<id>/ prefix.",
               "items": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["manifest", "bundle"],
+                "required": ["origin", "path"],
                 "properties": {
-                  "manifest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
-                  "bundle": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+                  "origin": {"enum": ["primary", "second", "secure"]},
+                  "path": {"type": "string", "pattern": "^/v2/s-[a-z0-9-]+/"}
                 }
               }
             },
-            "requests": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["max", "none_matching", "auth_on_second_origin", "redirects_followed"],
-              "properties": {
-                "max": {"type": ["integer", "null"], "minimum": 0},
-                "none_matching": {
-                  "type": "array",
-                  "description": "Each entry has exactly one of four forms; <lit> is [A-Za-z0-9/._:-]+, matched literally. `GET .*<lit>`: some GET line contains lit. `GET .*<lit>$`: some GET line ends with lit. `GET .*/manifests/(?!sha256:)`: some GET of a manifest whose reference does not start with sha256:. `<lit>`: some line contains lit. A case lists the lines that must NOT occur.",
-                  "items": {"type": "string", "pattern": "^(GET \\.\\*/manifests/\\(\\?!sha256:\\)|GET \\.\\*[A-Za-z0-9/._:-]+\\$?|[A-Za-z0-9/._:-]+)$"}
-                },
-                "auth_on_second_origin": {"type": "boolean"},
-                "redirects_followed": {
-                  "type": "array",
-                  "description": "Places the case's scripted redirects lead, at least one for every case whose http script answers a 3xx and none otherwise. On http, each entry must appear at least once in the case's server log (same origin, same path, query ignored) whatever the outcome; zero requests fails the case. The path is as the server logs it, including its /v2/s-<id>/ prefix.",
-                  "items": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["origin", "path"],
-                    "properties": {
-                      "origin": {"enum": ["primary", "second"]},
-                      "path": {"type": "string", "pattern": "^/v2/s-[a-z0-9-]+/"}
-                    }
-                  }
-                }
-              }
-            },
-            "lock_after": {
-              "type": ["string", "null"],
-              "description": "The name of an expected-lock fixture under locks/ this case's resulting lock file must equal, or null when the case does not write a lock."
-            },
-            "tags": {
-              "type": ["array", "null"],
-              "items": {"type": "string"},
-              "description": "For a `list-tags-` case (docs/guides/fetch-v1.md §10), the published lines the binding's listing must return, in numeric order: the two-part tags of the tree's tags/list, with every other tag (aliases, three- and four-part versions, sha256- fallback tags) dropped. null for every other case."
-            },
-            "records_intact": {
+            "authorization": {
               "type": "array",
-              "items": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
-              "uniqueItems": true,
-              "description": "Installed manifests whose cache directory (unpacked/sha256/<hex>/, every file in it) must be byte for byte the same after the call as before it: another ABI fingerprint's build in a cache the dev channel shares (docs/guides/fetch-v1.md §3). The runner snapshots each after its pre-install step and compares after the call."
-            },
-            "message_contains": {
-              "type": ["string", "null"],
-              "description": "Text the failed call's error message must contain, exactly (for a CHTYPES_SOURCE_RETIRED case, the registry's sanitized message: docs/guides/fetch-v1.md §2, \"A retired repository\"). null in every other case."
-            },
-            "message_excludes": {
-              "type": "array",
-              "items": {"type": "string", "minLength": 1},
-              "uniqueItems": true,
-              "description": "Text the failed call's error message must not contain anywhere (a retired repository with no message must not print `null` or `undefined` in its place). Empty in every other case."
-            },
-            "resolutions": {
-              "type": ["array", "null"],
-              "description": "For a successful `resolve-build-` case (docs/guides/fetch-v1.md §10), what the binding's resolve must return, in the constants' platform order: each offered platform's signed version and build and its platform manifest digest. null for every other case.",
+              "minItems": 1,
+              "description": "Requests the case must make, and the whole Authorization header each must carry. For each entry at least one request must be in the case's server log (same origin, same path, query ignored), and every request there carries exactly `value`, the header's name compared in any case; null is a request with no such header. Only on http and https. Absent in every case that does not say.",
               "items": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["platform", "version", "build", "manifest"],
+                "required": ["origin", "path", "value"],
                 "properties": {
-                  "platform": {"type": "string", "enum": ["linux-amd64", "linux-arm64", "darwin-arm64"]},
-                  "version": {"type": "string"},
-                  "build": {"type": "string"},
-                  "manifest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+                  "origin": {"enum": ["primary", "second", "secure"]},
+                  "path": {"type": "string", "pattern": "^/v2/s-[a-z0-9-]+/"},
+                  "value": {"type": ["string", "null"], "minLength": 1}
                 }
-              }
-            },
-            "prune": {
-              "type": ["object", "null"],
-              "additionalProperties": false,
-              "required": ["removed", "in_use", "gone", "index_after"],
-              "description": "For a successful `prune-` case (docs/guides/fetch-v1.md §10): the manifests the prune reports removed (in a dry run, to be removed) and superseded but in use, each in report order; the paths under the cache's layout that must not exist after the call (every other file the layout held before it must); and what index.json lists after the call, in order. null for every other case.",
-              "properties": {
-                "removed": {"type": "array", "items": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}, "uniqueItems": true},
-                "in_use": {"type": "array", "items": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}, "uniqueItems": true},
-                "gone": {"type": "array", "items": {"type": "string", "pattern": "^(unpacked|blobs)/sha256/[0-9a-f]{64}$"}, "uniqueItems": true},
-                "index_after": {"type": "array", "items": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}}
               }
             }
+          }
+        },
+        "lock_after": {
+          "type": ["string", "null"],
+          "description": "The name of an expected-lock fixture under locks/ this case's resulting lock file must equal, or null when the case does not write a lock."
+        },
+        "tags": {
+          "type": ["array", "null"],
+          "items": {"type": "string"},
+          "description": "For a `list-tags-` case (docs/guides/fetch-v1.md §10), the published lines the binding's listing must return, in numeric order: the two-part tags of the tree's tags/list, with every other tag (aliases, three- and four-part versions, sha256- fallback tags) dropped. null for every other case."
+        },
+        "records_intact": {
+          "type": "array",
+          "items": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+          "uniqueItems": true,
+          "description": "Installed manifests whose cache directory (unpacked/sha256/<hex>/, every file in it) must be byte for byte the same after the call as before it: another ABI fingerprint's build in a cache the dev channel shares (docs/guides/fetch-v1.md §3). The runner snapshots each after its pre-install step and compares after the call."
+        },
+        "message_contains": {
+          "type": ["string", "null"],
+          "description": "Text the failed call's error message must contain, exactly (for a CHTYPES_SOURCE_RETIRED case, the registry's sanitized message: docs/guides/fetch-v1.md §2, \"A retired repository\"). null in every other case."
+        },
+        "message_excludes": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1},
+          "uniqueItems": true,
+          "description": "Text the failed call's error message must not contain anywhere (a retired repository with no message must not print `null` or `undefined` in its place). Empty in every other case."
+        },
+        "resolutions": {
+          "type": ["array", "null"],
+          "description": "For a successful `resolve-build-` case (docs/guides/fetch-v1.md §10), what the binding's resolve must return, in the constants' platform order: each offered platform's signed version and build and its platform manifest digest. null for every other case.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["platform", "version", "build", "manifest"],
+            "properties": {
+              "platform": {"type": "string", "enum": ["linux-amd64", "linux-arm64", "darwin-arm64"]},
+              "version": {"type": "string"},
+              "build": {"type": "string"},
+              "manifest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+            }
+          }
+        },
+        "prune": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["removed", "in_use", "gone", "index_after"],
+          "description": "For a successful `prune-` case (docs/guides/fetch-v1.md §10): the manifests the prune reports removed (in a dry run, to be removed) and superseded but in use, each in report order; the paths under the cache's layout that must not exist after the call (every other file the layout held before it must); and what index.json lists after the call, in order. null for every other case.",
+          "properties": {
+            "removed": {"type": "array", "items": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}, "uniqueItems": true},
+            "in_use": {"type": "array", "items": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}, "uniqueItems": true},
+            "gone": {"type": "array", "items": {"type": "string", "pattern": "^(unpacked|blobs)/sha256/[0-9a-f]{64}$"}, "uniqueItems": true},
+            "index_after": {"type": "array", "items": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}}
           }
         }
       }

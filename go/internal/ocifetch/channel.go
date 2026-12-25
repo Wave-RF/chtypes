@@ -198,10 +198,10 @@ func (c *channel) aheadOfRegistry(l *layout, aliasAbsent bool, pred map[string]a
 // cachedOwnSuffix is the clause aheadOfRegistry appends when the cache holds
 // an own-fingerprint build: "; a cached build for this fingerprint (build
 // <id>) is still usable by open; upgrade the SDK to get newer builds", the
-// parenthesis dropped when the record names no build.
+// parenthesis dropped when the record names no build of a build's form.
 func cachedOwnSuffix(build string) string {
 	suffix := "; a cached build for this fingerprint"
-	if build != "" {
+	if hasSignedForm("build", build) {
 		suffix += " (build " + build + ")"
 	}
 	return suffix + " is still usable by open; upgrade the SDK to get newer builds"
@@ -210,16 +210,15 @@ func cachedOwnSuffix(build string) string {
 // aheadMessage is aheadOfRegistry's message: "no published build for this
 // SDK's fingerprint <own>; newest published on this channel is <fp> (build
 // <id>)", each fingerprint 64 lowercase hex without its "sha256:" prefix, the
-// parenthesis dropped when the predicate names no build, and "unnamed" for a
-// predicate that names no fingerprint.
+// parenthesis dropped when the predicate names no build of a build's form, and
+// "unnamed" for a predicate that names no fingerprint.
 func aheadMessage(own string, pred map[string]any) string {
-	theirs, _ := pred["abi_fingerprint"].(string)
-	theirs = strings.TrimPrefix(theirs, "sha256:")
-	if theirs == "" {
-		theirs = "unnamed"
+	theirs := "unnamed"
+	if v := pred["abi_fingerprint"]; v != nil && v != "" {
+		theirs = strings.TrimPrefix(printableSigned("abi_fingerprint", v), "sha256:")
 	}
 	msg := "no published build for this SDK's fingerprint " + own + "; newest published on this channel is " + theirs
-	if build, _ := pred["build"].(string); build != "" {
+	if build, _ := pred["build"].(string); hasSignedForm("build", build) {
 		msg += " (build " + build + ")"
 	}
 	return msg
@@ -251,6 +250,19 @@ func warnIgnored(setting string) {
 	ignoredWarned[setting] = true
 	fmt.Fprintf(ignoredOut, "chtypes: WARNING: %s is set and IGNORED: this is a 2.0.0-dev SDK, which fetches only from %s "+
 		"and trusts only the staging key %s (spec/abi-v2/docs.md, rule r6)\n", setting, DevChannelBase, DevKeyID)
+}
+
+// warnNotRead prints, once per process per variable, that this channel does not
+// read the environment variable name. It shares warnIgnored's printer and its
+// once-only set.
+func warnNotRead(name string) {
+	ignoredMu.Lock()
+	defer ignoredMu.Unlock()
+	if ignoredWarned[name] {
+		return
+	}
+	ignoredWarned[name] = true
+	fmt.Fprintln(ignoredOut, strings.ReplaceAll(TextWarningVariableNotRead, "{name}", name))
 }
 
 // IgnoredSettingsWarned lists the settings warned about so far, sorted; for tests.

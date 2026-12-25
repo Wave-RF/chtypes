@@ -238,16 +238,15 @@ def clean_process():
 
 @pytest.fixture
 def stub_copy(stubs_dir: Path, stubs_manifest: dict, tmp_path: Path, clean_process):
-    """A factory: a fresh copy of the "ok" stub, as (path, predicate)."""
-    entry = stubs_manifest["variants"]["ok"]
-    source = stubs_dir / Path(entry["path"]).name
+    """A factory: a fresh copy of a stub variant ("ok" by default), as (path, predicate)."""
     count = 0
 
-    def make() -> tuple[str, dict]:
+    def make(variant: str = "ok") -> tuple[str, dict]:
         nonlocal count
         count += 1
-        target = tmp_path / f"ok-{count}.so"
-        shutil.copyfile(source, target)
+        entry = stubs_manifest["variants"][variant]
+        target = tmp_path / f"{variant}-{count}.so"
+        shutil.copyfile(stub_path(stubs_dir, entry), target)
         target.chmod(0o755)
         return str(target), dict(entry["predicate"])
 

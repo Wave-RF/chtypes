@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "id": "open-kept-revoked-beside-server-error",
+  "tree": "revocation-kept",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/referrers/sha256:147ba1bba0e298d12dca524f50f636be15c0db532b54304190912ec585423eb4",
+      "responses": [
+        {
+          "from_tree": true
+        },
+        {
+          "status": 503
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/sha256:106a8b6a5a81443b457a248eda274571b1215fc86142bf973cd5d83721b4151d",
+      "responses": [
+        {
+          "status": 503
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/sha256-147ba1bba0e298d12dca524f50f636be15c0db532b54304190912ec585423eb4",
+      "responses": [
+        {
+          "status": 503
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": []
+}

@@ -1,0 +1,7 @@
+{
+  "schema": 1,
+  "id": "https-proxy-other-variable",
+  "tree": "http-redirect",
+  "routes": [],
+  "second_origin_routes": []
+}

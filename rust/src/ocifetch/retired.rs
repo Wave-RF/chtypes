@@ -20,6 +20,7 @@ fn removed(c: char) -> bool {
     let cp = c as u32;
     cp <= 0x1f
         || (0x7f..=0x9f).contains(&cp)
+        || cp == 0x061c
         || cp == 0x200e
         || cp == 0x200f
         || (0x202a..=0x202e).contains(&cp)
@@ -30,11 +31,11 @@ fn removed(c: char) -> bool {
 /// safe to print, or `None` when it sent none. `body` is what was read of it
 /// (at most `constants::RETIRED_BODY_MAX_BYTES`). When it is UTF-8 JSON whose
 /// `errors[0].message` is a string, that string is the message: every code
-/// point in U+0000-U+001F, U+007F-U+009F, U+200E, U+200F, U+202A-U+202E and
-/// U+2066-U+2069 is removed, and the rest is cut to
-/// `constants::RETIRED_MESSAGE_MAX_CODE_POINTS` code points, with U+2026
-/// appended when it was cut. Nothing else is changed, and an empty result is
-/// no message.
+/// point in U+0000-U+001F, U+007F-U+009F, U+061C, U+200E, U+200F,
+/// U+202A-U+202E and U+2066-U+2069 is removed, and the rest is cut to
+/// `constants::GONE_FIELD_MAX_BYTES` bytes of UTF-8 at a character boundary,
+/// with U+2026 appended when it was cut. Nothing else is changed, and an empty
+/// result is no message.
 pub fn retired_message(body: &[u8]) -> Option<String> {
     let text = std::str::from_utf8(body).ok()?;
     // serde_json refuses a byte order mark, NaN and a lone surrogate escape,
@@ -52,15 +53,15 @@ pub fn retired_message(body: &[u8]) -> Option<String> {
 }
 
 /// `message` made safe to print: every code point in U+0000-U+001F,
-/// U+007F-U+009F, U+200E, U+200F, U+202A-U+202E and U+2066-U+2069 removed, the
-/// rest cut to `constants::RETIRED_MESSAGE_MAX_CODE_POINTS` code points, with
-/// U+2026 appended when it was cut. A revocation's advisory strings are made
-/// safe the same way (docs/guides/fetch-v1.md, "Build-level revocation").
+/// U+007F-U+009F, U+061C, U+200E, U+200F, U+202A-U+202E and U+2066-U+2069
+/// removed, the rest cut to `constants::GONE_FIELD_MAX_BYTES` bytes of UTF-8 at a
+/// character boundary, with U+2026 appended when it was cut. A revocation's
+/// advisory strings are made safe the same way (docs/guides/fetch-v1.md,
+/// "Build-level revocation").
 pub fn sanitize(message: &str) -> String {
-    let max = constants::RETIRED_MESSAGE_MAX_CODE_POINTS as usize;
     let mut out = String::new();
-    for (kept, c) in message.chars().filter(|c| !removed(*c)).enumerate() {
-        if kept == max {
+    for c in message.chars().filter(|c| !removed(*c)) {
+        if out.len() + c.len_utf8() > constants::GONE_FIELD_MAX_BYTES {
             out.push('\u{2026}');
             break;
         }
@@ -69,8 +70,8 @@ pub fn sanitize(message: &str) -> String {
     out
 }
 
-/// The error text for a retired repository's answer: the URL and status
-/// that answered, and the registry's message when it sent one.
+/// The error text for a retired repository's answer: the URL that was asked,
+/// the status that answered, and the registry's message when it sent one.
 pub fn retired_text(url: &str, status: u16, body: &[u8]) -> String {
     let text = format!("{url} answered {status} Gone: the repository is retired");
     match retired_message(body) {
@@ -118,7 +119,7 @@ mod tests {
             "c0-escape-sequence",
             "bidi-override",
             "over-cap-300",
-            "non-bmp-is-the-256th",
+            "non-bmp-at-the-cap",
             "empty-string",
             "message-number",
         ] {

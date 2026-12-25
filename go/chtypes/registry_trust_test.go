@@ -16,9 +16,9 @@ import (
 	"github.com/wave-rf/chtypes/go/v2/internal/ocifetch"
 )
 
-// unsignedWarning is in the fetch layer's warning that a build is used with no
+// unsignedWarning is the fetch layer's warning that a build is used with no
 // trusted signature.
-const unsignedWarning = "no referrer signature verified under a trusted key; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned"
+const unsignedWarning = ocifetch.TextWarningUnsigned
 
 // anotherKey is a well-formed public key that signed nothing here.
 var anotherKey = strings.Repeat("ab", 32)

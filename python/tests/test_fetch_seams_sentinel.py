@@ -149,11 +149,11 @@ def test_a_restore_that_keeps_the_switch_is_named(monkeypatch: pytest.MonkeyPatc
 def test_a_memo_reset_that_clears_nothing_is_named(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(_fetch_seams, "reset_revocation_memo_for_tests", lambda: None)
     with _revocation._memo_lock:
-        _revocation._memo["sha256:plant"] = _revocation._MemoEntry()
+        _revocation._memo["sha256:plant", True] = _revocation._MemoEntry()
     try:
         _fetch_seams.reset_revocation_memo_for_tests()
-        assert "sha256:plant" in _revocation._memo
+        assert ("sha256:plant", True) in _revocation._memo
         _named("reset_revocation_memo_for_tests left _revocation._memo non-empty")
     finally:
         with _revocation._memo_lock:
-            _revocation._memo.pop("sha256:plant", None)
+            _revocation._memo.pop(("sha256:plant", True), None)

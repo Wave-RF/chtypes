@@ -6,10 +6,13 @@
  * and freed) and every new handle wrapped. No raw buffer or error handle ever escapes.
  * The accessors and frees of those two kinds, and the handshake, tombstone and tooling
  * exports, get no method: the generic engine and the loader own them.
+ *
+ * Every handle a call is given goes through `givenPointer`, which refuses one that has no
+ * pointer. Only `null` is an absent handle: NULL has a meaning of its own there.
  */
 
 import { SYMBOL } from './decls.gen.js';
-import { type Abi2Handle, wrapHandle } from './handles.js';
+import { type Abi2Handle, givenPointer, wrapHandle } from './handles.js';
 import { asBuffer, checkStatus, type HandleRef, NULL_EXTERNAL, type RawApi, rawCall } from './raw.js';
 
 export type ServerHandle = Abi2Handle & { readonly kind: "chs_server" };
@@ -79,25 +82,25 @@ export class Calls {
 
   /** The generated call wrapper for chs_schema_create. */
   schemaCreate(server: ServerHandle | null, createTable: Uint8Array, settings: Uint8Array, options: Uint8Array): SchemaHandle {
-    const outs = checkStatus(rawCall(this.raw, SYMBOL.SCHEMA_CREATE, [server === null ? NULL_EXTERNAL : server.ptr, asBuffer(createTable), asBuffer(settings), asBuffer(options)]));
+    const outs = checkStatus(rawCall(this.raw, SYMBOL.SCHEMA_CREATE, [server === null ? NULL_EXTERNAL : givenPointer(server), asBuffer(createTable), asBuffer(settings), asBuffer(options)]));
     return wrapHandle(this.raw, outs["out"] as HandleRef) as SchemaHandle;
   }
 
   /** The generated call wrapper for chs_schema_describe. */
   schemaDescribe(schema: SchemaHandle): Buffer {
-    const outs = checkStatus(rawCall(this.raw, SYMBOL.SCHEMA_DESCRIBE, [schema.ptr]));
+    const outs = checkStatus(rawCall(this.raw, SYMBOL.SCHEMA_DESCRIBE, [givenPointer(schema)]));
     return outs["out"] as Buffer;
   }
 
   /** The generated call wrapper for chs_preview_row. */
   previewRow(schema: SchemaHandle, format: number, body: Uint8Array, settings: Uint8Array, columns: Uint8Array, options: Uint8Array): Buffer {
-    const outs = checkStatus(rawCall(this.raw, SYMBOL.PREVIEW_ROW, [schema.ptr, format, asBuffer(body), asBuffer(settings), asBuffer(columns), asBuffer(options)]));
+    const outs = checkStatus(rawCall(this.raw, SYMBOL.PREVIEW_ROW, [givenPointer(schema), format, asBuffer(body), asBuffer(settings), asBuffer(columns), asBuffer(options)]));
     return outs["out"] as Buffer;
   }
 
   /** The generated call wrapper for chs_preview_batch. */
   previewBatch(schema: SchemaHandle, format: number, body: Uint8Array, settings: Uint8Array, columns: Uint8Array, filter: FilterHandle | null, exportFormat: number, docFlags: number, options: Uint8Array): { readonly out: Buffer; readonly outExport: Buffer } {
-    const outs = checkStatus(rawCall(this.raw, SYMBOL.PREVIEW_BATCH, [schema.ptr, format, asBuffer(body), asBuffer(settings), asBuffer(columns), filter === null ? NULL_EXTERNAL : filter.ptr, exportFormat, docFlags, asBuffer(options)]));
+    const outs = checkStatus(rawCall(this.raw, SYMBOL.PREVIEW_BATCH, [givenPointer(schema), format, asBuffer(body), asBuffer(settings), asBuffer(columns), filter === null ? NULL_EXTERNAL : givenPointer(filter), exportFormat, docFlags, asBuffer(options)]));
     return {
       out: outs["out"] as Buffer,
       outExport: outs["out_export"] as Buffer,
@@ -106,7 +109,7 @@ export class Calls {
 
   /** The generated call wrapper for chs_preview_insert. */
   previewInsert(schema: SchemaHandle, format: number, body: Uint8Array, settings: Uint8Array, columns: Uint8Array, filter: FilterHandle | null, outputFormat: number, options: Uint8Array): { readonly out: Buffer; readonly outRows: Buffer } {
-    const outs = checkStatus(rawCall(this.raw, SYMBOL.PREVIEW_INSERT, [schema.ptr, format, asBuffer(body), asBuffer(settings), asBuffer(columns), filter === null ? NULL_EXTERNAL : filter.ptr, outputFormat, asBuffer(options)]));
+    const outs = checkStatus(rawCall(this.raw, SYMBOL.PREVIEW_INSERT, [givenPointer(schema), format, asBuffer(body), asBuffer(settings), asBuffer(columns), filter === null ? NULL_EXTERNAL : givenPointer(filter), outputFormat, asBuffer(options)]));
     return {
       out: outs["out"] as Buffer,
       outRows: outs["out_rows"] as Buffer,
@@ -115,25 +118,25 @@ export class Calls {
 
   /** The generated call wrapper for chs_filter_create. */
   filterCreate(schema: SchemaHandle, expr: Uint8Array, queryParams: Uint8Array, settings: Uint8Array, options: Uint8Array): FilterHandle {
-    const outs = checkStatus(rawCall(this.raw, SYMBOL.FILTER_CREATE, [schema.ptr, asBuffer(expr), asBuffer(queryParams), asBuffer(settings), asBuffer(options)]));
+    const outs = checkStatus(rawCall(this.raw, SYMBOL.FILTER_CREATE, [givenPointer(schema), asBuffer(expr), asBuffer(queryParams), asBuffer(settings), asBuffer(options)]));
     return wrapHandle(this.raw, outs["out"] as HandleRef) as FilterHandle;
   }
 
   /** The generated call wrapper for chs_filter_eval_body. */
   filterEvalBody(filter: FilterHandle, format: number, body: Uint8Array, settings: Uint8Array, columns: Uint8Array, options: Uint8Array): Buffer {
-    const outs = checkStatus(rawCall(this.raw, SYMBOL.FILTER_EVAL_BODY, [filter.ptr, format, asBuffer(body), asBuffer(settings), asBuffer(columns), asBuffer(options)]));
+    const outs = checkStatus(rawCall(this.raw, SYMBOL.FILTER_EVAL_BODY, [givenPointer(filter), format, asBuffer(body), asBuffer(settings), asBuffer(columns), asBuffer(options)]));
     return outs["out"] as Buffer;
   }
 
   /** The generated call wrapper for chs_block_create. */
   blockCreate(schema: SchemaHandle, format: number, body: Uint8Array, settings: Uint8Array, columns: Uint8Array, options: Uint8Array): BlockHandle {
-    const outs = checkStatus(rawCall(this.raw, SYMBOL.BLOCK_CREATE, [schema.ptr, format, asBuffer(body), asBuffer(settings), asBuffer(columns), asBuffer(options)]));
+    const outs = checkStatus(rawCall(this.raw, SYMBOL.BLOCK_CREATE, [givenPointer(schema), format, asBuffer(body), asBuffer(settings), asBuffer(columns), asBuffer(options)]));
     return wrapHandle(this.raw, outs["out"] as HandleRef) as BlockHandle;
   }
 
   /** The generated call wrapper for chs_filter_eval_block. */
   filterEvalBlock(filter: FilterHandle, block: BlockHandle): Buffer {
-    const outs = checkStatus(rawCall(this.raw, SYMBOL.FILTER_EVAL_BLOCK, [filter.ptr, block.ptr]));
+    const outs = checkStatus(rawCall(this.raw, SYMBOL.FILTER_EVAL_BLOCK, [givenPointer(filter), givenPointer(block)]));
     return outs["out"] as Buffer;
   }
 

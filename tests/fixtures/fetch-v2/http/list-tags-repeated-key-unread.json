@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "id": "list-tags-repeated-key-unread",
+  "tree": "repeated-key",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/tags/list",
+      "responses": [
+        {
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          },
+          "body": "{\"name\":\"chtypes/v1\",\"annotations\":{\"Zq7Marker\":\"1\",\"Zq7Marker\":\"2\"},\"tags\":[\"26.19\"]}"
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": []
+}

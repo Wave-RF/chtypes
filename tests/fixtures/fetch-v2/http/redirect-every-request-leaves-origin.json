@@ -1,0 +1,135 @@
+{
+  "schema": 1,
+  "id": "redirect-every-request-leaves-origin",
+  "tree": "http-redirect",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/26.12",
+      "responses": [
+        {
+          "status": 302,
+          "headers": {
+            "Location": "{second-origin}/v2/s-redirect-every-request-leaves-origin/chtypes/v1/manifests/26.12"
+          }
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/sha256:280dd1ee6a6f928b43cd3199979da6c84efd88e273ed3e89cd510d3ca6458b21",
+      "responses": [
+        {
+          "status": 302,
+          "headers": {
+            "Location": "{second-origin}/v2/s-redirect-every-request-leaves-origin/chtypes/v1/manifests/sha256:280dd1ee6a6f928b43cd3199979da6c84efd88e273ed3e89cd510d3ca6458b21"
+          }
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/referrers/sha256:280dd1ee6a6f928b43cd3199979da6c84efd88e273ed3e89cd510d3ca6458b21",
+      "responses": [
+        {
+          "status": 302,
+          "headers": {
+            "Location": "{second-origin}/v2/s-redirect-every-request-leaves-origin/chtypes/v1/referrers/sha256:280dd1ee6a6f928b43cd3199979da6c84efd88e273ed3e89cd510d3ca6458b21"
+          }
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/sha256:63d0419eded600a92ecef68b22e72b57a6ebb3c69759d58e65ff01678d3a5938",
+      "responses": [
+        {
+          "status": 302,
+          "headers": {
+            "Location": "{second-origin}/v2/s-redirect-every-request-leaves-origin/chtypes/v1/manifests/sha256:63d0419eded600a92ecef68b22e72b57a6ebb3c69759d58e65ff01678d3a5938"
+          }
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/blobs/sha256:ddd1d515d1723f87e896f647b30bd15a28f2320fc7c4164ee9ba68c9a62c0a6a",
+      "responses": [
+        {
+          "status": 302,
+          "headers": {
+            "Location": "{second-origin}/v2/s-redirect-every-request-leaves-origin/chtypes/v1/blobs/sha256:ddd1d515d1723f87e896f647b30bd15a28f2320fc7c4164ee9ba68c9a62c0a6a"
+          }
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/blobs/sha256:c930f836e9b6f6a30f847287b55d9fc039d03eb8d7592f0cc505c7f710c7c76a",
+      "responses": [
+        {
+          "status": 302,
+          "headers": {
+            "Location": "{second-origin}/v2/s-redirect-every-request-leaves-origin/chtypes/v1/blobs/sha256:c930f836e9b6f6a30f847287b55d9fc039d03eb8d7592f0cc505c7f710c7c76a"
+          }
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/26.12",
+      "responses": [
+        {
+          "from_tree": true
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/sha256:280dd1ee6a6f928b43cd3199979da6c84efd88e273ed3e89cd510d3ca6458b21",
+      "responses": [
+        {
+          "from_tree": true
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/referrers/sha256:280dd1ee6a6f928b43cd3199979da6c84efd88e273ed3e89cd510d3ca6458b21",
+      "responses": [
+        {
+          "from_tree": true
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/sha256:63d0419eded600a92ecef68b22e72b57a6ebb3c69759d58e65ff01678d3a5938",
+      "responses": [
+        {
+          "from_tree": true
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/blobs/sha256:ddd1d515d1723f87e896f647b30bd15a28f2320fc7c4164ee9ba68c9a62c0a6a",
+      "responses": [
+        {
+          "from_tree": true
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/blobs/sha256:c930f836e9b6f6a30f847287b55d9fc039d03eb8d7592f0cc505c7f710c7c76a",
+      "responses": [
+        {
+          "from_tree": true
+        }
+      ]
+    }
+  ]
+}

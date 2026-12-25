@@ -7,9 +7,8 @@
 use super::channel;
 use super::constants;
 use super::ensure::{
-    Options, WARN_UNSIGNED_REFERRER, WHAT_SIGNED, cached_own_build, check_artifact_statement,
-    find_installed, library_fields, notes_for, probe, resources, unsigned_config,
-    validate_predicate, with_notes,
+    Options, Resources, WHAT_SIGNED, cached_own_build, check_artifact_statement, find_installed,
+    library_fields, notes_for, probe, resources, unsigned_config, validate_predicate, with_notes,
 };
 use super::entrypolicy::PassedOver;
 use super::error::{Error, Result};
@@ -52,9 +51,19 @@ pub fn resolve(spelling: &str, mut options: Options) -> Result<(Vec<Resolution>,
         options.platform = constants::PLATFORMS.first().map(|p| p.key.to_string());
     }
     let res = resources(&mut options)?;
+    let (out, mut warnings) = resolve_each(spelling, &version_request, &options, &res)?;
+    warnings.extend(res.client.take_warnings());
+    Ok((out, warnings))
+}
 
+fn resolve_each(
+    spelling: &str,
+    version_request: &VersionRequest,
+    options: &Options,
+    res: &Resources,
+) -> Result<(Vec<Resolution>, Vec<String>)> {
     if channel::offline_mode(options.offline) {
-        probe(&res)?;
+        probe(res)?;
         let policy = res.policy();
         let mut out = Vec::new();
         let mut warnings = Vec::new();
@@ -63,7 +72,7 @@ pub fn resolve(spelling: &str, mut options: Options) -> Result<(Vec<Resolution>,
             let lookup = find_installed(
                 &res.root,
                 &res.system_dirs,
-                &version_request,
+                version_request,
                 platform.key,
                 policy,
             )?;
@@ -74,7 +83,7 @@ pub fn resolve(spelling: &str, mut options: Options) -> Result<(Vec<Resolution>,
                 continue;
             };
             if !policy.trusts(&record.signed_by) {
-                warnings.push(WARN_UNSIGNED_REFERRER.to_string());
+                warnings.push(constants::TEXT_WARNING_UNSIGNED.to_string());
             }
             out.push(Resolution {
                 platform: platform.key.to_string(),
@@ -91,7 +100,7 @@ pub fn resolve(spelling: &str, mut options: Options) -> Result<(Vec<Resolution>,
                 &format!(
                     "no installed artifact for {spelling} on any platform, and --offline forbids a network fetch"
                 ),
-                &notes_for(&res),
+                &notes_for(res),
             )));
         }
         return Ok((out, warnings));
@@ -103,7 +112,7 @@ pub fn resolve(spelling: &str, mut options: Options) -> Result<(Vec<Resolution>,
         auth: &res.auth,
         budget: super::http::Budget::default(),
     };
-    let (fetched_index, alias_absent) = oci::fetch_by_request(&source, &version_request)?;
+    let (fetched_index, alias_absent) = oci::fetch_by_request(&source, version_request)?;
     let index = oci::parse_index(&fetched_index.bytes, &format!("index for {spelling:?}"))?;
     let mut out = Vec::new();
     let mut warnings = Vec::new();
@@ -114,11 +123,9 @@ pub fn resolve(spelling: &str, mut options: Options) -> Result<(Vec<Resolution>,
             Err(Error::ArtifactUnpublished(_)) => continue,
             Err(e) => return Err(e),
         };
-        let fetched_manifest =
-            oci::fetch_by_digest(&source, &descriptor.digest, constants::MANIFEST_MAX_BYTES)?;
-        let manifest_digest = format!("sha256:{}", oci::sha256_hex(&fetched_manifest.bytes));
-        let manifest: oci::Manifest = serde_json::from_slice(&fetched_manifest.bytes)?;
-        oci::check_platform_manifest(&manifest, &format!("manifest {manifest_digest}"))?;
+        let fetched_manifest = oci::fetch_platform_manifest(&source, &descriptor.digest)?;
+        let manifest_digest = descriptor.digest.clone();
+        let manifest = &fetched_manifest.manifest;
         let layer = &manifest.layers[0];
         // The signature lookup a fetch makes.
         let found = referrers::artifact_statement(
@@ -126,11 +133,11 @@ pub fn resolve(spelling: &str, mut options: Options) -> Result<(Vec<Resolution>,
             &manifest_digest,
             &res.trust,
             res.allow_unsigned,
-        );
-        let predicate = match found {
-            Ok((stmt, _)) => {
+        )?;
+        let predicate = match found.signature {
+            Ok(stmt) => {
                 check_artifact_statement(&stmt, &layer.digest)?;
-                validate_predicate(&stmt.predicate, platform.key, Some(&version_request))?;
+                validate_predicate(&stmt.predicate, platform.key, Some(version_request))?;
                 // The shared field check, as a fetch runs it on the signed
                 // predicate, right after the statement is validated.
                 library_fields(&stmt.predicate, WHAT_SIGNED)?;
@@ -140,7 +147,7 @@ pub fn resolve(spelling: &str, mut options: Options) -> Result<(Vec<Resolution>,
                     cached_own_build(
                         &res.root,
                         &res.system_dirs,
-                        &version_request,
+                        version_request,
                         platform.key,
                         res.policy(),
                     )
@@ -151,11 +158,13 @@ pub fn resolve(spelling: &str, mut options: Options) -> Result<(Vec<Resolution>,
             // build are the config blob's, as an unsigned install records
             // them, and the blob is checked against the request exactly as
             // a fetch checks it.
-            Err(Error::ArtifactUntrusted(_)) if res.allow_unsigned => {
-                warnings.push(WARN_UNSIGNED_REFERRER.to_string());
-                unsigned_config(&source, &manifest, platform.key, &version_request)?
+            Err(unverified) if res.allow_unsigned => {
+                warnings.push(unverified.warning());
+                unsigned_config(&source, manifest, platform.key, version_request)?
             }
-            Err(e) => return Err(e),
+            Err(unverified) => {
+                return Err(unverified.refusal(&channel::unsigned_hint(options)));
+            }
         };
         out.push(Resolution {
             platform: platform.key.to_string(),

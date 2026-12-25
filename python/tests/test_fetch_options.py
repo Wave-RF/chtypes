@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 import chtypes
+from chtypes import FetchOptions
 from chtypes._ocifetch import _channel
 from chtypes._ocifetch._layout import search_roots
 
@@ -34,3 +37,13 @@ def test_none_keeps_the_default_list_and_empty_searches_none(tmp_path: Path) -> 
     assert search_roots(cache, default.system_dirs) == (cache / "v2-dev", *map(Path, dev_dirs))
     none = chtypes.FetchOptions(cache_dir=cache, system_dirs=())._to_options()
     assert search_roots(cache, none.system_dirs) == (cache / "v2-dev",)
+
+
+def test_an_empty_token_option_is_no_token_and_the_variable_is_not_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("CHTYPES_DOWNLOAD_TOKEN", "from-the-variable")
+    assert FetchOptions(token="")._to_options().token == ""
+    assert FetchOptions()._to_options().token == "from-the-variable"
+    monkeypatch.setenv("CHTYPES_DOWNLOAD_TOKEN", "")
+    assert FetchOptions()._to_options().token is None

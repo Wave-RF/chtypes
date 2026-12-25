@@ -3,7 +3,14 @@
 //! (`ocifetch::revocation::tests`). The source sits under `tests/`, with the
 //! rest of the test code, outside the published crate.
 
+use std::collections::HashMap;
+
 use super::*;
+
+/// The installed-build check, as an open makes it.
+fn check(res: &Resources, resolved: &Resolved) -> Result<Vec<String>> {
+    Ok(check_installed_once(res, resolved)??)
+}
 
 fn decode_hex(s: &str) -> Vec<u8> {
     (0..s.len())
@@ -36,14 +43,14 @@ fn gone_error_answers_the_shared_table() {
         };
         let want_code = case["code"].as_str().expect("code");
         let err = gone_error(URL, 410, &body, true);
-        if err.code() != want_code {
+        if err.code() != Some(want_code) {
             failures.push(format!(
-                "{name}: code {}, want {want_code}: {err}",
+                "{name}: code {:?}, want {want_code}: {err}",
                 err.code()
             ));
             continue;
         }
-        if gone_error(URL, 410, &body, false).code() != "CHTYPES_SOURCE_RETIRED" {
+        if gone_error(URL, 410, &body, false).code() != Some("CHTYPES_SOURCE_RETIRED") {
             failures.push(format!(
                 "{name}: with revocation off, not a retired repository"
             ));
@@ -102,22 +109,6 @@ fn lone_surrogate_escapes_are_found_only_when_unpaired() {
 }
 
 #[test]
-fn a_password_in_a_base_is_redacted() {
-    assert_eq!(
-        redact("https://user:secret@registry.example/chtypes/v2"),
-        "https://user:xxxxx@registry.example/chtypes/v2"
-    );
-    assert_eq!(
-        redact("https://registry.example/chtypes/v2"),
-        "https://registry.example/chtypes/v2"
-    );
-    assert_eq!(
-        redact("https://user@registry.example/chtypes/v2"),
-        "https://user@registry.example/chtypes/v2"
-    );
-}
-
-#[test]
 fn advisory_parts_are_left_out_with_their_separators() {
     let a = Advisory {
         id: "GHSA-x".into(),
@@ -138,7 +129,7 @@ fn advisory_parts_are_left_out_with_their_separators() {
     };
     assert_eq!(advisory_text(&only_summary), "just this");
     assert_eq!(
-        revoked_410_text(&[]),
+        revoked_410_text(&[], 0),
         "revoked, and the registry names no advisory"
     );
 }
@@ -152,55 +143,50 @@ fn advisory_parts_are_left_out_with_their_separators() {
 // out of the middle of one.
 
 use std::io::{Read, Write};
-use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use super::super::ensure::entry_trust_support::Loopback;
 use super::super::http::{AuthConfig, Client, Clock};
 
 /// A registry that answers every request 404, as a tree with no discovery,
 /// and counts them. While `stall` is set it holds each request unanswered.
 struct ListingServer {
-    port: u16,
+    server: Loopback,
     requests: Arc<AtomicUsize>,
     stall: Arc<AtomicBool>,
 }
 
 impl ListingServer {
     fn start(stalled: bool) -> ListingServer {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
         let requests = Arc::new(AtomicUsize::new(0));
         let stall = Arc::new(AtomicBool::new(stalled));
         let (n, hold) = (requests.clone(), stall.clone());
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(mut sock) = stream else { continue };
-                let (n, hold) = (n.clone(), hold.clone());
-                std::thread::spawn(move || {
-                    let mut buf = [0u8; 4096];
-                    if sock.read(&mut buf).unwrap_or(0) == 0 {
-                        return;
-                    }
-                    n.fetch_add(1, Ordering::SeqCst);
-                    let started = Instant::now();
-                    while hold.load(Ordering::SeqCst) && started.elapsed().as_secs() < 10 {
-                        std::thread::sleep(Duration::from_millis(20));
-                    }
-                    let _ = sock.write_all(
-                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                    );
-                });
-            }
+        let server = Loopback::start(move |mut sock| {
+            let (n, hold) = (n.clone(), hold.clone());
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                if sock.read(&mut buf).unwrap_or(0) == 0 {
+                    return;
+                }
+                n.fetch_add(1, Ordering::SeqCst);
+                let started = Instant::now();
+                while hold.load(Ordering::SeqCst) && started.elapsed().as_secs() < 10 {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                let _ = sock.write_all(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            });
         });
         ListingServer {
-            port,
+            server,
             requests,
             stall,
         }
     }
 
     fn base(&self, path: &str) -> String {
-        format!("http://127.0.0.1:{}{path}", self.port)
+        format!("http://{}{path}", self.server.address)
     }
 
     fn count(&self) -> usize {
@@ -231,20 +217,45 @@ fn resources_for(root: &Path, bases: Vec<String>, strict: bool, client: Client) 
         client,
         auth: AuthConfig::default(),
         trust: Vec::new(),
-        allow_unsigned: false,
+        allow_unsigned: true,
         offline: false,
         allow_revoked: false,
         require_revocation_check: strict,
     }
 }
 
-/// A build "installed" in a directory of its own, whose manifest digest is
-/// `serial` (so no two tests share a memo key).
+/// Writes the record an install of `resolved` leaves in its directory.
+fn record_install(resolved: &Resolved) {
+    let record = layout::VerifiedRecord {
+        platform: resolved.platform.clone(),
+        version: resolved.version.clone(),
+        build: resolved.build.clone(),
+        channel: None,
+        index_digest: None,
+        manifest_digest: resolved.digests.manifest.clone(),
+        layer_digest: resolved.digests.layer.clone(),
+        bundle_digest: None,
+        bundle_manifest_digest: None,
+        signed_by: resolved.signed_by.clone(),
+        library: "libchtypes.so".to_string(),
+        library_sha256: "0".repeat(64),
+        library_bytes: 0,
+        predicate: resolved.predicate.clone(),
+    };
+    std::fs::write(
+        resolved.dir.join(constants::CACHE_VERIFIED_RECORD),
+        record.to_json_bytes().unwrap(),
+    )
+    .unwrap();
+}
+
+/// A build installed without a signature in a directory of its own, whose
+/// manifest digest is `serial` (so no two tests share a memo key).
 fn installed_build(root: &Path, serial: u64) -> Resolved {
     let manifest = format!("sha256:{serial:064x}");
     let dir = root.join(format!("entry-{serial}"));
     std::fs::create_dir_all(&dir).unwrap();
-    Resolved {
+    let resolved = Resolved {
         abi_generation: 2,
         platform: "linux-arm64".to_string(),
         request: "26.13".to_string(),
@@ -267,8 +278,11 @@ fn installed_build(root: &Path, serial: u64) -> Resolved {
         signed_by: String::new(),
         source: String::new(),
         already_installed: true,
-        warnings: Vec::new(),
-    }
+        // As the lookup that takes it leaves it.
+        warnings: vec![constants::TEXT_WARNING_UNSIGNED.to_string()],
+    };
+    record_install(&resolved);
+    resolved
 }
 
 fn scratch(name: &str) -> PathBuf {
@@ -278,11 +292,11 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-/// Two checks of one build make one listing and one warning; a strict call
-/// never reuses the kept "not checked", checks for itself and fails; a later
-/// call without strict mode is answered from what was kept.
+/// A process keeps nothing of a check that could not be completed: each call
+/// checks again, makes its own two requests (the referrers API, then the
+/// fallback tag) and warns, and a call that requires the check is refused.
 #[test]
-fn an_installed_build_is_checked_once_per_process() {
+fn a_status_that_was_not_checked_is_checked_again_by_every_call() {
     let _serial = MEMO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let root = scratch("once");
     let server = ListingServer::start(false);
@@ -291,7 +305,7 @@ fn an_installed_build_is_checked_once_per_process() {
     let lenient = resources_for(&root, bases.clone(), false, Client::new());
     let strict = resources_for(&root, bases, true, Client::new());
 
-    let first = check_installed_once(&lenient, &build).expect("a first check fails open");
+    let first = check(&lenient, &build).expect("a first check fails open");
     assert_eq!(first.len(), 1, "one not-checked warning: {first:?}");
     assert!(
         first[0].contains(&format!(
@@ -306,28 +320,20 @@ fn an_installed_build_is_checked_once_per_process() {
         "one listing: the referrers API, then the fallback tag"
     );
 
-    let second = check_installed_once(&lenient, &build).expect("a second check fails open");
-    assert!(
-        second.is_empty(),
-        "the second check says nothing: {second:?}"
-    );
-    assert_eq!(server.count(), 2, "the second check made no request");
+    let second = check(&lenient, &build).expect("a second check fails open");
+    assert_eq!(second, first, "the second call warns again");
+    assert_eq!(server.count(), 4, "the second call checked again");
 
-    let err = check_installed_once(&strict, &build)
-        .expect_err("a strict call never takes a kept \"not checked\"");
+    let err = check(&strict, &build).expect_err("the check is required");
     assert!(
         matches!(&err, Error::SourceUnreachable(m) if m.contains("revocation status not checked")),
         "want SourceUnreachable naming the unchecked status, got {err:?}"
     );
-    assert_eq!(server.count(), 4, "the strict call checked for itself");
+    assert_eq!(server.count(), 6, "the strict call checked again");
 
-    let after = check_installed_once(&lenient, &build).expect("a lenient call after");
-    assert!(after.is_empty(), "answered from what was kept: {after:?}");
-    assert_eq!(
-        server.count(),
-        4,
-        "the kept outcome survived the strict failure"
-    );
+    let after = check(&lenient, &build).expect("a lenient call after");
+    assert_eq!(after, first, "a call after a refused one warns too");
+    assert_eq!(server.count(), 8);
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -356,7 +362,7 @@ fn a_stalled_registry_costs_the_check_its_deadline() {
     );
 
     let started = Instant::now();
-    let result = check_installed_once(&res, &build);
+    let result = check(&res, &build);
     let elapsed = started.elapsed();
     server.stall.store(false, Ordering::SeqCst);
     DEADLINE_FOR_TESTS.with(|d| d.set(None));
@@ -388,8 +394,6 @@ fn a_stalled_registry_costs_the_check_its_deadline() {
 // wins. The statement rows call `verify_revocation`; the listing rows drive
 // the real candidate loop (`check_listing`, then `check_installed_once`)
 // against a local registry.
-
-use sha2::{Digest as _, Sha256};
 
 fn statement_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/revocation-statement")
@@ -475,7 +479,7 @@ fn revocation_statement_table_cases() {
         return;
     };
     let sub = Subject::of_statement(
-        &build["predicate"],
+        Some(&build["predicate"]),
         build["manifest"].as_str().expect("manifest"),
         build["layer"].as_str().expect("layer"),
         "linux-amd64",
@@ -512,7 +516,7 @@ fn revocation_statement_table_cases() {
             }
             ("ignored", Ok(_)) => failures.push(format!("{name}: verifies, want it refused")),
             ("ignored", Err(reason)) => {
-                if reason.is_empty() {
+                if reason.reason.is_empty() {
                     failures.push(format!("{name}: refused with no reason"));
                 }
             }
@@ -530,7 +534,7 @@ fn revocation_statement_table_cases() {
 /// referrer's manifest and its bundle. `served` maps a bundle file to the
 /// manifest digest it is served under.
 struct ReferrerRegistry {
-    port: u16,
+    server: Loopback,
     served: HashMap<String, String>,
 }
 
@@ -588,53 +592,48 @@ impl ReferrerRegistry {
             .unwrap(),
         );
         let objects = Arc::new(objects);
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(mut sock) = stream else { continue };
-                let objects = Arc::clone(&objects);
-                std::thread::spawn(move || {
-                    let mut buf = [0u8; 8192];
-                    let n = sock.read(&mut buf).unwrap_or(0);
-                    if n == 0 {
-                        return;
-                    }
-                    let head = String::from_utf8_lossy(&buf[..n]).to_string();
-                    let path = head
-                        .split_whitespace()
-                        .nth(1)
-                        .unwrap_or("")
-                        .replace("%3A", ":")
-                        .replace("%3a", ":");
-                    let found = objects
-                        .iter()
-                        .find(|(suffix, _)| path.ends_with(suffix.as_str()));
-                    match found {
-                        Some((_, body)) => {
-                            let _ = sock.write_all(
+        let server = Loopback::start(move |mut sock| {
+            let objects = Arc::clone(&objects);
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 8192];
+                let n = sock.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    return;
+                }
+                let head = String::from_utf8_lossy(&buf[..n]).to_string();
+                let path = head
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("")
+                    .replace("%3A", ":")
+                    .replace("%3a", ":");
+                let found = objects
+                    .iter()
+                    .find(|(suffix, _)| path.ends_with(suffix.as_str()));
+                match found {
+                    Some((_, body)) => {
+                        let _ = sock.write_all(
                                 format!(
                                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                                     body.len()
                                 )
                                 .as_bytes(),
                             );
-                            let _ = sock.write_all(body);
-                        }
-                        None => {
-                            let _ = sock.write_all(
+                        let _ = sock.write_all(body);
+                    }
+                    None => {
+                        let _ = sock.write_all(
                                 b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                             );
-                        }
                     }
-                });
-            }
+                }
+            });
         });
-        ReferrerRegistry { port, served }
+        ReferrerRegistry { server, served }
     }
 
     fn base(&self) -> String {
-        format!("http://127.0.0.1:{}/chtypes/v2", self.port)
+        format!("http://{}/chtypes/v2", self.server.address)
     }
 }
 
@@ -726,11 +725,12 @@ fn revocation_statement_table_listings() {
                 bundle_manifest: None,
             },
             predicate: build["predicate"].clone(),
-            signed_by: String::new(),
+            signed_by: key.keyid.clone(),
             source: String::new(),
             already_installed: true,
             warnings: Vec::new(),
         };
+        record_install(&resolved);
 
         // The candidate loop itself.
         let sub = Subject::of_resolved(&res, &resolved);
@@ -753,7 +753,7 @@ fn revocation_statement_table_listings() {
         }
 
         // The installed-build check around it.
-        let answer = check_installed_once(&res, &resolved);
+        let answer = check(&res, &resolved);
         match (row["expect"].as_str().expect("expect"), answer) {
             ("revoked", Err(Error::ArtifactRevoked(rev))) => {
                 revoked_rows += 1;
@@ -798,4 +798,313 @@ fn revocation_statement_table_listings() {
         revoked_rows > 0,
         "no listing revokes: the comparison checked nothing"
     );
+}
+
+// ---- a revocation of an unsigned build ---------------------------------------
+
+/// An unsigned build is matched by its manifest and its layer alone: a
+/// revocation that names other values than the build's own document still
+/// revokes it. Those values must still be an integer and strings, and the
+/// message, which has nothing else to go by, prints them made safe. A signed
+/// build is still compared member by member.
+#[test]
+fn an_unsigned_build_is_matched_by_its_digests_alone() {
+    use super::super::ensure::entry_trust_support::{Build, Key, PLATFORM};
+    let _v2 = channel::use_prod_v2_for_tests();
+    let key = Key::new(1);
+    let trust = dsse::trusted_keys(Some(std::slice::from_ref(&key.hex))).unwrap();
+    let build = Build::new("matched-by-digests", "26.8.1.1", "20260801.000001");
+    let subject = |signed: bool| {
+        let predicate = signed.then_some(&build.predicate);
+        Subject::of_statement(predicate, &build.manifest, &build.layer, PLATFORM, "26.8")
+    };
+    let verify = |member: &str, value: serde_json::Value, signed: bool| {
+        let mut named = build.clone();
+        named.predicate[member] = value;
+        verify_revocation(&named.revocation(&key), &trust, &subject(signed))
+    };
+    let own = build.predicate["build"].clone();
+    for signed in [false, true] {
+        let rev = verify("build", own.clone(), signed).expect("the build's own revocation");
+        assert_eq!(rev.advisories[0].build, build.build);
+    }
+    for (member, other, malformed, kind) in [
+        (
+            "abi",
+            serde_json::json!(3),
+            serde_json::json!("2"),
+            "an integer",
+        ),
+        (
+            "abi_fingerprint",
+            "x".into(),
+            serde_json::json!(2),
+            "a string",
+        ),
+        ("os", "darwin".into(), serde_json::json!(null), "a string"),
+        ("arch", "amd64".into(), serde_json::json!(true), "a string"),
+        (
+            "clickhouse_version",
+            "26.8.1.9".into(),
+            serde_json::json!(26.8),
+            "a string",
+        ),
+        (
+            "build",
+            "20260801.000009".into(),
+            serde_json::json!([]),
+            "a string",
+        ),
+    ] {
+        verify(member, other.clone(), false).unwrap_or_else(|e| panic!("{member}: {e}"));
+        let reason = verify(member, other, true).expect_err(member);
+        assert!(
+            reason.to_string().contains(", not the build's "),
+            "{member}: {reason}"
+        );
+        for signed in [false, true] {
+            let reason = verify(member, malformed.clone(), signed).expect_err(member);
+            assert!(
+                signed || reason.to_string() == format!("predicate {member} is not {kind}"),
+                "{member}: {reason}"
+            );
+        }
+    }
+    // The two digests still decide.
+    for (manifest, layer) in [
+        (&build.layer, &build.layer),
+        (&build.manifest, &build.manifest),
+    ] {
+        let another = Subject::of_statement(None, manifest, layer, PLATFORM, "26.8");
+        assert!(verify_revocation(&build.revocation(&key), &trust, &another).is_err());
+    }
+    // What the revocation names is printed made safe.
+    let rev = verify("build", "2026\u{1b}[31m".into(), false).expect("an odd build id");
+    assert_eq!(rev.advisories[0].build, "2026[31m");
+    assert!(
+        revoked_text(&subject(false), &rev).starts_with(&format!(
+            "26.8.1.1 linux-arm64 build 2026[31m (manifest {})",
+            build.manifest
+        )),
+        "{}",
+        revoked_text(&subject(false), &rev)
+    );
+    let rev = verify("clickhouse_version", "26\u{202e}8".into(), false).expect("an odd version");
+    assert!(revoked_text(&subject(false), &rev).starts_with("268 linux-arm64 build "));
+}
+
+/// The answers, the running checks and the remembered deadlines are kept under
+/// digests, and nothing of a key or of what went into it is ever printed: not the
+/// download token, and not the digest.
+#[test]
+fn what_is_kept_of_a_check_never_prints_its_key_or_the_token() {
+    let _serial = MEMO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    memo().clear();
+    let root = scratch("debug");
+    let build = installed_build(&root, 0x3001);
+    let mut res = resources_for(&root, Vec::new(), false, Client::new());
+    res.auth.static_token = Some("a-download-token".to_string());
+    let sub = installed_subject(&res, &build)
+        .unwrap()
+        .expect("the installed build");
+    let servers = ServersKey::new(&res);
+    let key = MemoKey::new(&res, &sub, &servers);
+    let printed = {
+        let mut memo = memo();
+        memo.kept.insert(key, None);
+        memo.running.insert(key, Arc::default());
+        memo.late.insert(servers, Instant::now());
+        let printed = format!("{memo:?} {memo:#?}");
+        memo.clear();
+        printed
+    };
+    assert!(printed.contains("MemoKey(..)") && printed.contains("ServersKey(..)"));
+    assert!(!printed.contains("a-download-token"), "{printed}");
+    for bytes in [key.0, servers.0] {
+        let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let list = format!("{}, {}, {}", bytes[0], bytes[1], bytes[2]);
+        let pretty: String = bytes[..3].iter().map(|b| format!("{b},")).collect();
+        let packed: String = printed.split_whitespace().collect();
+        assert!(
+            !printed.contains(&hex) && !printed.contains(&list),
+            "{printed}"
+        );
+        assert!(!packed.contains(&pretty), "{printed}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The key of a kept answer changes with each thing the answer depends on, and
+/// with nothing else.
+#[test]
+fn the_key_of_a_kept_answer_is_every_input_of_the_check() {
+    use super::super::ensure::entry_trust_support::Key;
+    let _v2 = channel::use_prod_v2_for_tests();
+    let root = scratch("key");
+    let trusted = |seed: u8| {
+        let hex = Key::new(seed).hex;
+        dsse::trusted_keys(Some(std::slice::from_ref(&hex)))
+            .unwrap()
+            .remove(0)
+    };
+    let mut resolved = installed_build(&root, 0x4001);
+    resolved.predicate["abi_fingerprint"] = "f".into();
+    let make = |res: &dyn Fn(&mut Resources), sub: &dyn Fn(&mut Subject)| {
+        let bases = vec!["https://a/x".to_string(), "https://b/x".to_string()];
+        let mut r = resources_for(&root, bases, false, Client::new());
+        r.trust = vec![trusted(1)];
+        r.auth.static_token = Some("one".to_string());
+        res(&mut r);
+        let mut s = Subject::of_resolved(&r, &resolved);
+        s.predicate = Some(resolved.predicate.clone());
+        sub(&mut s);
+        MemoKey::new(&r, &s, &ServersKey::new(&r))
+    };
+    let same = make(&|_| (), &|_| ());
+    type OfRes<'a> = &'a dyn Fn(&mut Resources);
+    let other: [(&str, OfRes<'_>); 10] = [
+        ("another base", &|r| r.bases[1] = "https://c/x".into()),
+        ("one base", &|r| r.bases.truncate(1)),
+        ("another order", &|r| r.bases.reverse()),
+        ("two bases as one", &|r| r.bases = vec![r.bases.concat()]),
+        ("another trusted key", &|r| r.trust = vec![trusted(2)]),
+        ("a second trusted key", &|r| r.trust.push(trusted(2))),
+        ("another second one", &|r| r.trust.push(trusted(3))),
+        ("no trusted key", &|r| r.trust.clear()),
+        ("another token", &|r| {
+            r.auth.static_token = Some("two".into())
+        }),
+        ("no token", &|r| r.auth.static_token = None),
+    ];
+    let mut keys = vec![("as it is", same)];
+    keys.extend(other.iter().map(|(what, act)| (*what, make(act, &|_| ()))));
+    type OfSub<'a> = &'a dyn Fn(&mut Subject);
+    let subjects: [(&str, OfSub<'_>); 3] = [
+        ("another manifest", &|s| s.manifest = s.layer.clone()),
+        ("another layer", &|s| s.layer = s.manifest.clone()),
+        ("taken unsigned", &|s| s.predicate = None),
+    ];
+    keys.extend(subjects.iter().map(|(w, act)| (*w, make(&|_| (), act))));
+    for field in COMPARED {
+        let another = |s: &mut Subject| s.predicate.as_mut().unwrap()[field] = "other".into();
+        keys.push((field, make(&|_| (), &another)));
+        let without = |s: &mut Subject| {
+            let predicate = s.predicate.as_mut().and_then(|p| p.as_object_mut());
+            predicate.unwrap().remove(field);
+        };
+        keys.push((field, make(&|_| (), &without)));
+    }
+    for (i, (what, key)) in keys.iter().enumerate() {
+        for (other, earlier) in &keys[..i] {
+            assert!(key != earlier, "{what}, and {other}, have one key");
+        }
+    }
+    let unlike: [(&str, OfRes<'_>); 4] = [
+        ("strict mode", &|r| r.require_revocation_check = true),
+        ("the override", &|r| r.allow_revoked = true),
+        ("the cache", &|r| r.root = "/elsewhere".into()),
+        ("allow-unsigned", &|r| r.allow_unsigned = false),
+    ];
+    for (what, act) in unlike {
+        assert!(make(act, &|_| ()) == same, "{what} is not an input");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A check that panics ends for every call that waits for it, as a status that
+/// was not read, and leaves no check running and nothing remembered.
+#[test]
+fn a_check_that_panics_ends_as_one_that_was_not_completed() {
+    struct Broken;
+    impl Clock for Broken {
+        fn now(&self) -> std::time::SystemTime {
+            panic!("a clock that cannot be read")
+        }
+        fn sleep(&self, _seconds: f64) {}
+    }
+    let _serial = MEMO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    memo().clear();
+    let root = scratch("panic");
+    let build = installed_build(&root, 0x6001);
+    // A Retry-After is weighed against the clock.
+    let server = Loopback::start(|mut sock| {
+        let _ = sock.read(&mut [0u8; 4096]);
+        let _ = sock.write_all(
+            b"HTTP/1.1 503 Busy\r\nRetry-After: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
+    });
+    let base = format!("http://{}/chtypes/v2", server.address);
+    for strict in [false, true, false] {
+        let client = Client::with_clock(Box::new(Broken));
+        let res = resources_for(&root, vec![base.clone()], strict, client);
+        let text = match check(&res, &build) {
+            Ok(warnings) if !strict => warnings.join("; "),
+            Err(e @ Error::SourceUnreachable(_)) if strict => e.to_string(),
+            other => panic!("strict {strict}: {other:?}"),
+        };
+        assert!(text.contains("the check ended with a panic"), "{text}");
+        assert_nothing_is_left(&res, std::slice::from_ref(&build));
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The process holds nothing of a check of `builds` with `res`: none runs, and
+/// neither an answer nor a deadline is kept. What it holds of another test's
+/// builds, which may be checked at the same time, is that test's.
+fn assert_nothing_is_left(res: &Resources, builds: &[Resolved]) {
+    let servers = ServersKey::new(res);
+    let subjects = builds.iter().map(|build| {
+        let found = installed_subject(res, build).unwrap();
+        found.expect("the installed build")
+    });
+    let keys: Vec<MemoKey> = subjects
+        .map(|sub| MemoKey::new(res, &sub, &servers))
+        .collect();
+    let memo = memo();
+    for key in &keys {
+        assert!(!memo.running.contains_key(key), "a check still runs");
+        assert!(!memo.kept.contains_key(key), "an answer is kept");
+    }
+    assert!(!memo.late.contains_key(&servers), "a deadline is kept");
+}
+
+/// Many opens at once, of three builds, some of which require the check, over a
+/// registry that answers and one that fails: every call returns, calls of one
+/// round and one key share checks, and nothing is left running.
+#[test]
+fn many_opens_at_once_all_end_and_leave_no_check_running() {
+    const ROUNDS: usize = 20;
+    const THREADS: usize = 12;
+    let _serial = MEMO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    memo().clear();
+    let root = scratch("many");
+    let server = ListingServer::start(false); // answers 404: never completed
+    let builds: Vec<Resolved> = (0..3).map(|n| installed_build(&root, 0x5001 + n)).collect();
+    for _ in 0..ROUNDS {
+        let before = server.count();
+        let barrier = std::sync::Barrier::new(THREADS);
+        std::thread::scope(|s| {
+            for t in 0..THREADS {
+                let (root, server, builds, barrier) = (&root, &server, &builds, &barrier);
+                s.spawn(move || {
+                    let bases = vec![server.base("/chtypes/v2")];
+                    let strict = t % 4 == 0;
+                    let res = resources_for(root, bases, strict, Client::new());
+                    barrier.wait();
+                    let got = check(&res, &builds[t % builds.len()]);
+                    match got {
+                        Err(Error::SourceUnreachable(_)) if strict => {}
+                        Ok(warnings) if !strict => assert_eq!(warnings.len(), 1),
+                        other => panic!("strict {strict}: {other:?}"),
+                    }
+                });
+            }
+        });
+        let asked = server.count() - before;
+        assert!((6..=2 * THREADS).contains(&asked), "{asked} requests");
+        let bases = vec![server.base("/chtypes/v2")];
+        let res = resources_for(&root, bases, false, Client::new());
+        assert_nothing_is_left(&res, &builds);
+    }
+    let _ = std::fs::remove_dir_all(&root);
 }

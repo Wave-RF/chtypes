@@ -9,8 +9,8 @@ import json
 import pytest
 
 from chtypes import ArtifactUntrustedError, FetchOptions, Registry
+from chtypes._ocifetch import _constants as C
 from chtypes._ocifetch._ensure import (
-    WARN_UNSIGNED_REFERRER,
     detect_host_platform,
     list_installed,
 )
@@ -18,8 +18,8 @@ from chtypes._ocifetch._ensure import (
 from ._stub_tree import StubTree, build_stub_tree
 
 NOT_USED = {
-    None: "an entry installed without a signature was not used",
-    "0123456789abcdef": "an entry whose signer this call does not trust was not used",
+    None: C.TEXT_ENTRY_NO_SIGNER,
+    "0123456789abcdef": C.TEXT_ENTRY_UNKNOWN_SIGNER,
 }
 SIGNERS = pytest.mark.parametrize("signer", list(NOT_USED), ids=["no-signer", "unknown-signer"])
 
@@ -84,7 +84,7 @@ def test_autofetch_fetches_past_an_untrusted_entry(make_tree, tmp_path, signer, 
     assert lib.resolved.signed_by == tree.trusted.keyid
     assert lib.resolved.library_path.read_bytes() == tree.library_bytes
     assert lib.validate_type("UInt8")
-    assert WARN_UNSIGNED_REFERRER not in capfd.readouterr().err
+    assert C.TEXT_WARNING_UNSIGNED not in capfd.readouterr().err
     (listed,) = list_installed(registry._fetch._to_options())
     assert listed.signed_by == tree.trusted.keyid
 
@@ -102,9 +102,9 @@ def test_an_open_prints_its_warnings_once_per_load(make_tree, tmp_path, branch, 
     registry = Registry(fetch=opted, autofetch=branch == "fetch")
     lib = registry.for_version(minor)
     lines = capfd.readouterr().err.splitlines()
-    assert lines.count(WARN_UNSIGNED_REFERRER) == 1, lines
+    assert lines.count(C.TEXT_WARNING_UNSIGNED) == 1, lines
     assert all(line.startswith("chtypes: ") for line in lines), lines
-    assert lib.resolved.signed_by == "" and lib.resolved.warnings[0] == WARN_UNSIGNED_REFERRER
+    assert lib.resolved.signed_by == "" and lib.resolved.warnings[0] == C.TEXT_WARNING_UNSIGNED
     assert registry.for_version(minor) is lib
     assert capfd.readouterr().err == ""
 
@@ -117,4 +117,4 @@ def test_the_opt_in_opens_without_a_request(make_tree, tmp_path, capfd) -> None:
     opts = _options(tree, tmp_path, allow_unsigned=True, bases=("file:///nonexistent/chtypes/v2",))
     lib = Registry(fetch=opts, autofetch=True).for_version(tree.predicate["clickhouse_minor"])
     assert lib.resolved.dir == entry and lib.resolved.signed_by == ""
-    assert capfd.readouterr().err.splitlines().count(WARN_UNSIGNED_REFERRER) == 1
+    assert capfd.readouterr().err.splitlines().count(C.TEXT_WARNING_UNSIGNED) == 1

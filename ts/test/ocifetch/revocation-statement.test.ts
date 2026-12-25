@@ -8,7 +8,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -21,6 +21,7 @@ import { keyIdOfRawKey } from '../../src/ocifetch/dsse.js';
 import { checkInstalled } from '../../src/ocifetch/ensure.js';
 import { ArtifactRevokedError } from '../../src/ocifetch/errors.js';
 import type { Advisory } from '../../src/ocifetch/errors.js';
+import { encodeRecord, type VerifiedRecord } from '../../src/ocifetch/layout.js';
 import { revokedText, verifyRevocation } from '../../src/ocifetch/revocation.js';
 import type { RevocationSubject } from '../../src/ocifetch/revocation.js';
 import type { Clock, Resolved } from '../../src/ocifetch/types.js';
@@ -73,6 +74,7 @@ describe('the shared revocation-statement table (tests/fixtures/revocation-state
   });
 
   const sub: RevocationSubject = {
+    unsigned: false,
     manifest: build.manifest,
     layer: build.layer,
     predicate: build.predicate,
@@ -96,7 +98,7 @@ describe('the shared revocation-statement table (tests/fixtures/revocation-state
       expect(v.revocation.advisories.length).toBe(1);
       expect(wire(v.revocation.advisories[0]!)).toEqual(c.expect_advisory);
       const hasFix = c.expect_advisory!.superseded_by !== '';
-      expect(revokedText(sub, v.revocation).includes('; superseded by build ')).toBe(hasFix);
+      expect(revokedText(sub, v).includes('; superseded by build ')).toBe(hasFix);
     });
   }
 });
@@ -184,7 +186,7 @@ describe.skipIf(!present)('the shared revocation-statement table: listings throu
           version: '26.8.15.10',
           build: '20260101.000000',
           libraryPath: '',
-          dir: '',
+          dir: path.join(cache, 'entry'),
           digests: { manifest: build.manifest, layer: build.layer, bundle: '' },
           predicate: build.predicate,
           // A signer this call trusts, so only the revocation decides.
@@ -193,6 +195,25 @@ describe.skipIf(!present)('the shared revocation-statement table: listings throu
           alreadyInstalled: true,
           warnings: [],
         } as unknown as Resolved;
+        // The check judges the build by the record its entry holds.
+        const record: VerifiedRecord = {
+          platform: 'linux-amd64',
+          version: res.version,
+          channel: 'lts',
+          build: res.build,
+          library: 'libchtypes.so',
+          librarySha256: 'a'.repeat(64),
+          libraryBytes: 1,
+          indexDigest: null,
+          manifestDigest: build.manifest,
+          layerDigest: build.layer,
+          bundleDigest: null,
+          bundleManifestDigest: null,
+          signedBy: res.signedBy,
+          predicate: res.predicate,
+        };
+        mkdirSync(res.dir);
+        writeFileSync(path.join(res.dir, 'verified.json'), encodeRecord(record));
         const { warnings, error } = await checkInstalled(res, { bases: [served.base], cacheDir: cache, systemDirs: [], trustedKeys: keys, clock });
 
         const ignored = l.ignored.map((f) => served.byFile.get(f)!);

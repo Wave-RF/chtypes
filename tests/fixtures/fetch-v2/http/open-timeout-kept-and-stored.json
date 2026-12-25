@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "id": "open-timeout-kept-and-stored",
+  "tree": "revocation-kept",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/referrers/sha256:abe7f7775e5e35afb5596ef7a5cc4264aaec9aeb3730240e4451ccbfe52bcc86",
+      "responses": [
+        {
+          "stall": true
+        },
+        {
+          "from_tree": true
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": []
+}

@@ -564,6 +564,69 @@ fn fetch_all_offline_is_every_installed_line() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// `--allow-unsigned` reaches the option on `fetch` and `resolve` (the dev
+/// channel this binary speaks names the option, once, as one it ignores), and
+/// every other command refuses it with the usage status.
+#[test]
+fn allow_unsigned_flag_reaches_the_option() {
+    let base = scratch("allow-unsigned");
+    let cache = base.join("cache");
+    let c = cache.to_str().unwrap();
+    let named = "WARNING: the allow_unsigned option is set and IGNORED";
+    for args in [
+        &["fetch", "26.8", "--offline", "--cache", c][..],
+        &["resolve", "26.8", "--offline", "--cache", c][..],
+    ] {
+        let (code, _, err) = run(args);
+        assert!(code == 1 && !err.contains(named), "{args:?}: {code} {err}");
+        let with: Vec<&str> = args.iter().copied().chain(["--allow-unsigned"]).collect();
+        let (code, _, err) = run(&with);
+        assert!(
+            code == 1 && err.matches(named).count() == 1,
+            "{with:?}: {code} {err}"
+        );
+    }
+    for args in [
+        &["list", "--offline", "--allow-unsigned", "--cache", c][..],
+        &["verify", "--allow-unsigned", "--cache", c][..],
+        &["where", "--allow-unsigned", "--cache", c][..],
+        &["prune", "--allow-unsigned", "--cache", c][..],
+    ] {
+        let (code, out, err) = run(args);
+        assert!(
+            code == 2 && out.is_empty() && err.contains("--allow-unsigned"),
+            "{args:?}: {code} {out:?} {err}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// A base with user information is refused before any request, and no output
+/// repeats any part of it. `--offline`: this binary's channel names a real
+/// host.
+#[test]
+fn a_base_with_user_information_is_refused_and_not_printed() {
+    let base = scratch("userinfo");
+    let (code, out, err) = run_env(
+        &[
+            "resolve",
+            "--json",
+            "26.8",
+            "--offline",
+            "--cache",
+            base.to_str().unwrap(),
+        ],
+        &[(
+            "CHTYPES_ARTIFACTS_URL",
+            "http://Zq7Marker:Zq7Marker@127.0.0.1:1/chtypes/v2",
+        )],
+    );
+    assert_eq!((code, out.as_str()), (1, ""), "{err}");
+    assert!(!err.is_empty());
+    assert!(!err.contains("Zq7Marker"), "{err}");
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
 /// Text from outside prints with its control characters escaped, the same in
 /// all four CLIs (`tests/fixtures/cli/printed-text.json`); a directory that a
 /// script reads is always on one line.
@@ -640,5 +703,68 @@ fn printed_text_holds_no_control_character() {
         assert_eq!(out, want, "{id}: {err}");
     }
     assert_eq!(installed, 3);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// A cache directory whose name is not UTF-8 is used, and its own bytes are what
+/// a script reads where it is alone on its line; in a row, and in a line for
+/// people, such a byte is `\xNN`. As an argument it is a usage error. Only a file
+/// system that takes such a name can hold a build in it.
+#[test]
+fn a_directory_that_is_not_utf8_prints_as_its_own_bytes() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+    let root = scratch("not-utf8");
+    let given = root.join(OsStr::from_bytes(b"a\xff\xc3\xa9\nb"));
+    let print = |args: &[&OsStr], cache: Option<&Path>| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_chtypes"));
+        cmd.args(args).env_remove("CHTYPES_CACHE_STRICT");
+        cmd.env_remove("CHTYPES_CACHE").env("HOME", &given);
+        cmd.env_remove("XDG_CACHE_HOME");
+        if let Some(cache) = cache {
+            cmd.env("CHTYPES_CACHE", cache);
+        }
+        let out = cmd.output().expect("run the chtypes binary");
+        let err = String::from_utf8(out.stderr).expect("text on standard error");
+        (out.status.code(), out.stdout, err)
+    };
+    let parent = root.as_os_str().as_bytes();
+    let line = |rest: &str| [parent, b"/a\xff\xc3\xa9\\u{a}b", rest.as_bytes(), b"\n"].concat();
+    let where_ = [OsStr::new("where")];
+    let (code, out, err) = print(&where_, Some(&given));
+    assert_eq!((code, out), (Some(0), line("/v2-dev")), "{err}");
+    let (code, out, err) = print(&where_, None);
+    let default = line("/.cache/chtypes/v2-dev");
+    assert_eq!((code, out), (Some(0), default), "{err}");
+    let (_, out, _) = print(&[where_[0], OsStr::new("--all")], Some(&given));
+    assert!(out.starts_with(&line("/v2-dev")));
+
+    let (code, _, err) = print(&[OsStr::new("verify")], Some(&given));
+    assert_eq!(code, Some(0), "{err}");
+    let shown = format!("{}/a\\xffé\nb/v2-dev", root.display());
+    assert!(
+        err.contains(&format!("verified 0 builds under {shown}\n")),
+        "{err:?}"
+    );
+    let argument = [where_[0], OsStr::new("--cache"), given.as_os_str()];
+    let (code, out, err) = print(&argument, None);
+    assert_eq!((code, out), (Some(2), Vec::new()), "{err}");
+    assert!(err.starts_with("chtypes: an argument is not valid UTF-8 "));
+
+    if std::fs::create_dir(&given).is_ok() {
+        let entry = install_record(&given, 1, "26.7.10.3", "20260710.000000");
+        let entry = entry.strip_prefix(&given).unwrap().to_str().unwrap();
+        let fetch = ["fetch", "26.7", "--offline", "--platform", "linux-arm64"];
+        let (_, out, err) = print(&fetch.map(OsStr::new), Some(&given));
+        assert_eq!(out, line(&format!("/{entry}")), "{err}");
+        let (_, out, err) = print(&["list", "--offline"].map(OsStr::new), Some(&given));
+        let row = format!(
+            "installed 26.7.10.3 linux-arm64 {}/a\\xffé\\u{{a}}b/{entry}\n",
+            root.display()
+        );
+        assert_eq!(String::from_utf8_lossy(&out), row, "{err}");
+    } else {
+        eprintln!("SKIPPED (loudly): this file system takes no name that is not UTF-8");
+    }
     std::fs::remove_dir_all(&root).unwrap();
 }

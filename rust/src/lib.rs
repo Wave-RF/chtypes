@@ -119,6 +119,11 @@ mod registry_flight_tests;
 #[cfg(test)]
 #[path = "../tests/unit/registry_entry_trust.rs"]
 mod registry_entry_trust_tests;
+// What the public objects print of a token and of a base: a unit test for the
+// same reason.
+#[cfg(test)]
+#[path = "../tests/unit/printed_objects.rs"]
+mod printed_object_tests;
 // The insert projection gate over the shared fixture, and `Schema::insert`
 // over the stub: unit tests, because they read the crate-internal decoders and
 // the raw echo.
@@ -148,10 +153,23 @@ mod decoder_cases_tests;
 #[cfg(test)]
 #[path = "../tests/unit/cancel_stub.rs"]
 mod cancel_stub_tests;
+
+// The objects over the generated stub: what a clone shares, and when a handle
+// is released. A unit test because it scans this crate's own signatures.
+#[cfg(test)]
+#[path = "../tests/unit/objects_stub.rs"]
+mod objects_stub_tests;
+
+// What the compiler refuses, as `compile_fail` documentation tests: only
+// rustdoc's test run reads the file, and no published page shows it.
+#[cfg(doctest)]
+#[path = "../tests/unit/objects_compile_fail.rs"]
+mod objects_compile_fail;
 mod result;
 mod schema;
 mod server;
 mod setup;
+mod verdicts;
 
 pub use abi2::vocab_gen::{
     CODE_DECLINED, DeclinedLayer, DeclinedTier, DefaultKind, DefaultSupport, DiscoverQueryParam,

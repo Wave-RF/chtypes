@@ -1,5 +1,5 @@
 {
-  "_comment": "The one table every binding's test of its 410 classification reads (docs/guides/fetch-v1.md, \"Build-level revocation\", A 410 on a tag; public issue #625). Each case is one 410 body, as the bytes the fetch layer read (body_text encoded as UTF-8, or body_hex), the code it maps to, and for CHTYPES_ARTIFACT_REVOKED the text that follows \"<url> answered 410 Gone: \" and the advisories the typed error carries (each of the six fields a string, \"\" where absent). The rule: the body must be UTF-8 JSON whose errors[0].detail.revoked is an object to be CHTYPES_ARTIFACT_REVOKED; anything else is CHTYPES_SOURCE_RETIRED, whose message is tests/fixtures/retired-message's. A repeated key reads as its last value. Each advisory string is made safe as the retired message is (control and bidirectional-formatting code points removed, cut to 256 code points with U+2026), and one that is not a string, is empty once made safe, or whose raw token holds a lone surrogate escape is absent.",
+  "_comment": "The one table every binding's test of its 410 classification reads (docs/guides/fetch-v1.md, \"Build-level revocation\", A 410 on a tag; public issue #625). Each case is one 410 body, as the bytes the fetch layer read (body_text encoded as UTF-8, or body_hex), the code it maps to, and for CHTYPES_ARTIFACT_REVOKED the text that follows \"<url> answered 410 Gone: \" and the advisories the typed error carries (each of the six fields a string, \"\" where absent). The rule: the body must be UTF-8 JSON whose errors[0].detail.revoked is an object to be CHTYPES_ARTIFACT_REVOKED; anything else is CHTYPES_SOURCE_RETIRED, whose message is tests/fixtures/retired-message's. A repeated key reads as its last value. Each advisory string is made safe as the retired message is (control and bidirectional-formatting code points removed, cut to 200 bytes of UTF-8 at a character boundary with U+2026), and one that is not a string, is empty once made safe, or whose raw token holds a lone surrogate escape is absent. A url that is not https, or has user information or a query, is absent. The first four advisories that name something are printed and carried, and the rest are counted.",
   "cases": [
     {
       "name": "contract-revoked",
@@ -180,19 +180,167 @@
     },
     {
       "name": "advisory-sanitized-and-capped",
-      "why": "each string is made safe on its own: control and bidirectional-formatting code points removed, then cut to 256 code points with U+2026",
+      "why": "each string is made safe on its own: control and bidirectional-formatting code points removed, then cut to 200 bytes with U+2026",
       "body_text": "{\"errors\":[{\"code\":\"DENIED\",\"message\":\"this tag's every build is revoked\",\"detail\":{\"revoked\":{\"repository\":\"chtypes/v2\",\"reference\":\"26.13.6.1\",\"advisories\":[{\"id\":\"GHSA-fx01-test-0009\",\"url\":\"https://github.com/Wave-RF/chtypes/security/advisories/GHSA-fx01-test-0009\",\"class\":\"\\u001b[31mover-accept\\u001b[0m\",\"summary\":\"\u202eevil\u202c xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"build\":\"2026\u200f1012.000009\",\"superseded_by\":\"20261019.000009\"}]}}}]}",
       "code": "CHTYPES_ARTIFACT_REVOKED",
       "revoked": {
-        "text": "revoked: GHSA-fx01-test-0009 https://github.com/Wave-RF/chtypes/security/advisories/GHSA-fx01-test-0009 ([31mover-accept[0m) build 20261012.000009, superseded by build 20261019.000009: evil xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\u2026",
+        "text": "revoked: GHSA-fx01-test-0009 https://github.com/Wave-RF/chtypes/security/advisories/GHSA-fx01-test-0009 ([31mover-accept[0m) build 20261012.000009, superseded by build 20261019.000009: evil xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\u2026",
         "advisories": [
           {
             "id": "GHSA-fx01-test-0009",
             "url": "https://github.com/Wave-RF/chtypes/security/advisories/GHSA-fx01-test-0009",
             "class": "[31mover-accept[0m",
-            "summary": "evil xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\u2026",
+            "summary": "evil xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\u2026",
             "build": "20261012.000009",
             "superseded_by": "20261019.000009"
+          }
+        ]
+      }
+    },
+    {
+      "name": "advisory-url-forms",
+      "why": "a URL is printed only when it is https and has no user information and no query: any other counts as absent",
+      "body_text": "{\"errors\":[{\"code\":\"DENIED\",\"message\":\"this tag's every build is revoked\",\"detail\":{\"revoked\":{\"repository\":\"chtypes/v2\",\"reference\":\"26.13.6.1\",\"advisories\":[{\"id\":\"GHSA-fx01-test-0020\",\"url\":\"http://github.com/x\",\"class\":\"crash\",\"summary\":\"fixture advisory 20\",\"build\":\"20261001.000020\",\"superseded_by\":\"\"},{\"id\":\"GHSA-fx01-test-0021\",\"url\":\"https://user@github.com/x\",\"class\":\"crash\",\"summary\":\"fixture advisory 21\",\"build\":\"20261001.000021\",\"superseded_by\":\"\"},{\"id\":\"GHSA-fx01-test-0022\",\"url\":\"https://github.com/x?y=z\",\"class\":\"crash\",\"summary\":\"fixture advisory 22\",\"build\":\"20261001.000022\",\"superseded_by\":\"\"},{\"id\":\"GHSA-fx01-test-0023\",\"url\":\"mailto:security@example.com\",\"class\":\"crash\",\"summary\":\"fixture advisory 23\",\"build\":\"20261001.000023\",\"superseded_by\":\"\"}]}}}]}",
+      "code": "CHTYPES_ARTIFACT_REVOKED",
+      "revoked": {
+        "text": "revoked: GHSA-fx01-test-0020 (crash) build 20261001.000020: fixture advisory 20; GHSA-fx01-test-0021 (crash) build 20261001.000021: fixture advisory 21; GHSA-fx01-test-0022 (crash) build 20261001.000022: fixture advisory 22; GHSA-fx01-test-0023 (crash) build 20261001.000023: fixture advisory 23",
+        "advisories": [
+          {
+            "id": "GHSA-fx01-test-0020",
+            "url": "",
+            "class": "crash",
+            "summary": "fixture advisory 20",
+            "build": "20261001.000020",
+            "superseded_by": ""
+          },
+          {
+            "id": "GHSA-fx01-test-0021",
+            "url": "",
+            "class": "crash",
+            "summary": "fixture advisory 21",
+            "build": "20261001.000021",
+            "superseded_by": ""
+          },
+          {
+            "id": "GHSA-fx01-test-0022",
+            "url": "",
+            "class": "crash",
+            "summary": "fixture advisory 22",
+            "build": "20261001.000022",
+            "superseded_by": ""
+          },
+          {
+            "id": "GHSA-fx01-test-0023",
+            "url": "",
+            "class": "crash",
+            "summary": "fixture advisory 23",
+            "build": "20261001.000023",
+            "superseded_by": ""
+          }
+        ]
+      }
+    },
+    {
+      "name": "advisory-url-userinfo-past-the-cut",
+      "why": "a URL is judged before it is cut: its user information is past the first 200 bytes, and it still counts as absent",
+      "body_text": "{\"errors\":[{\"code\":\"DENIED\",\"message\":\"this tag's every build is revoked\",\"detail\":{\"revoked\":{\"repository\":\"chtypes/v2\",\"reference\":\"26.13.6.1\",\"advisories\":[{\"id\":\"GHSA-fx01-test-0020\",\"url\":\"https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@github.com/x\",\"class\":\"crash\",\"summary\":\"fixture advisory 20\",\"build\":\"20261001.000020\",\"superseded_by\":\"\"}]}}}]}",
+      "code": "CHTYPES_ARTIFACT_REVOKED",
+      "revoked": {
+        "text": "revoked: GHSA-fx01-test-0020 (crash) build 20261001.000020: fixture advisory 20",
+        "advisories": [
+          {
+            "id": "GHSA-fx01-test-0020",
+            "url": "",
+            "class": "crash",
+            "summary": "fixture advisory 20",
+            "build": "20261001.000020",
+            "superseded_by": ""
+          }
+        ]
+      }
+    },
+    {
+      "name": "advisories-four",
+      "why": "four advisories are all printed",
+      "body_text": "{\"errors\":[{\"code\":\"DENIED\",\"message\":\"this tag's every build is revoked\",\"detail\":{\"revoked\":{\"repository\":\"chtypes/v2\",\"reference\":\"26.13.6.1\",\"advisories\":[{\"id\":\"GHSA-fx01-test-0030\",\"url\":\"https://github.com/Wave-RF/chtypes/security/advisories/GHSA-fx01-test-0030\",\"class\":\"crash\",\"summary\":\"fixture advisory 30\",\"build\":\"20261001.000030\",\"superseded_by\":\"\"},{\"id\":\"GHSA-fx01-test-0031\",\"url\":\"https://github.com/Wave-RF/chtypes/security/advisories/GHSA-fx01-test-0031\",\"class\":\"crash\",\"summary\":\"fixture advisory 31\",\"build\":\"20261001.000031\",\"superseded_by\":\"\"},{\"id\":\"GHSA-fx01-test-0032\",\"url\":\"https://github.com/Wave-RF/chtypes/security/advisories/GHSA-fx01-test-0032\",\"class\":\"crash\",\"summary\":\"fixture advisory 32\",\"build\":\"20261001.000032\",\"superseded_by\":\"\"},{\"id\":\"GHSA-fx01-test-0033\",\"url\":\"https://github.com/Wave-RF/chtypes/security/advisories/GHSA-fx01-test-0033\",\"class\":\"crash\",\"summary\":\"fixture advisory 33\",\"build\":\"20261001.000033\",\"superseded_by\":\"\"}]}}}]}",
+      "code": "CHTYPES_ARTIFACT_REVOKED",
+      "revoked": {
+        "text": "revoked: GHSA-fx01-test-0030 https://github.com/Wave-RF/chtypes/security/advisories/GHSA-fx01-test-0030 (crash) build 20261001.000030: fixture advisory 30; GHSA-fx01-test-0031 https://github.com/Wave-RF/chtypes/security/advisories/GHSA-fx01-test-0031 (crash) build 20261001.000031: fixture advisory 31; GHSA-fx01-test-0032 https://github.com/Wave-RF/chtypes/security/advisories/GHSA-fx01-test-0032 (crash) build 20261001.000032: fixture advisory 32; GHSA-fx01-test-0033 https://github.com/Wave-RF/chtypes/security/advisories/GHSA-fx01-test-0033 (crash) build 20261001.000033: fixture advisory 33",
+        "advisories": [
+          {
+            "id": "GHSA-fx01-test-0030",
+            "url": "https://github.com/Wave-RF/chtypes/security/advisories/GHSA-fx01-test-0030",
+            "class": "crash",
+            "summary": "fixture advisory 30",
+            "build": "20261001.000030",
+            "superseded_by": ""
+          },
+          {
+            "id": "GHSA-fx01-test-0031",
+            "url": "https://github.com/Wave-RF/chtypes/security/advisories/GHSA-fx01-test-0031",
+            "class": "crash",
+            "summary": "fixture advisory 31",
+            "build": "20261001.000031",
+            "superseded_by": ""
+          },
+          {
+            "id": "GHSA-fx01-test-0032",
+            "url": "https://github.com/Wave-RF/chtypes/security/advisories/GHSA-fx01-test-0032",
+            "class": "crash",
+            "summary": "fixture advisory 32",
+            "build": "20261001.000032",
+            "superseded_by": ""
+          },
+          {
+            "id": "GHSA-fx01-test-0033",
+            "url": "https://github.com/Wave-RF/chtypes/security/advisories/GHSA-fx01-test-0033",
+            "class": "crash",
+            "summary": "fixture advisory 33",
+            "build": "20261001.000033",
+            "superseded_by": ""
+          }
+        ]
+      }
+    },
+    {
+      "name": "advisories-past-four",
+      "why": "the first four that name something are printed and carried, and the rest are counted; one that names nothing is not",
+      "body_text": "{\"errors\":[{\"code\":\"DENIED\",\"message\":\"this tag's every build is revoked\",\"detail\":{\"revoked\":{\"repository\":\"chtypes/v2\",\"reference\":\"26.13.6.1\",\"advisories\":[{\"id\":\"GHSA-fx01-test-0040\",\"url\":\"https://github.com/Wave-RF/chtypes/security/advisories/GHSA-fx01-test-0040\",\"class\":\"crash\",\"summary\":\"fixture advisory 40\",\"build\":\"20261001.000040\",\"superseded_by\":\"\"},{},{\"id\":\"GHSA-fx01-test-0041\",\"url\":\"https://github.com/Wave-RF/chtypes/security/advisories/GHSA-fx01-test-0041\",\"class\":\"crash\",\"summary\":\"fixture advisory 41\",\"build\":\"20261001.000041\",\"superseded_by\":\"\"},{\"id\":\"GHSA-fx01-test-0042\",\"url\":\"https://github.com/Wave-RF/chtypes/security/advisories/GHSA-fx01-test-0042\",\"class\":\"crash\",\"summary\":\"fixture advisory 42\",\"build\":\"20261001.000042\",\"superseded_by\":\"\"},{\"id\":\"GHSA-fx01-test-0043\",\"url\":\"https://github.com/Wave-RF/chtypes/security/advisories/GHSA-fx01-test-0043\",\"class\":\"crash\",\"summary\":\"fixture advisory 43\",\"build\":\"20261001.000043\",\"superseded_by\":\"\"},{\"id\":\"GHSA-fx01-test-0044\",\"url\":\"https://github.com/Wave-RF/chtypes/security/advisories/GHSA-fx01-test-0044\",\"class\":\"crash\",\"summary\":\"fixture advisory 44\",\"build\":\"20261001.000044\",\"superseded_by\":\"\"},7,{\"id\":\"GHSA-fx01-test-0045\",\"url\":\"https://github.com/Wave-RF/chtypes/security/advisories/GHSA-fx01-test-0045\",\"class\":\"crash\",\"summary\":\"fixture advisory 45\",\"build\":\"20261001.000045\",\"superseded_by\":\"\"}]}}}]}",
+      "code": "CHTYPES_ARTIFACT_REVOKED",
+      "revoked": {
+        "text": "revoked: GHSA-fx01-test-0040 https://github.com/Wave-RF/chtypes/security/advisories/GHSA-fx01-test-0040 (crash) build 20261001.000040: fixture advisory 40; GHSA-fx01-test-0041 https://github.com/Wave-RF/chtypes/security/advisories/GHSA-fx01-test-0041 (crash) build 20261001.000041: fixture advisory 41; GHSA-fx01-test-0042 https://github.com/Wave-RF/chtypes/security/advisories/GHSA-fx01-test-0042 (crash) build 20261001.000042: fixture advisory 42; GHSA-fx01-test-0043 https://github.com/Wave-RF/chtypes/security/advisories/GHSA-fx01-test-0043 (crash) build 20261001.000043: fixture advisory 43; and 2 more",
+        "advisories": [
+          {
+            "id": "GHSA-fx01-test-0040",
+            "url": "https://github.com/Wave-RF/chtypes/security/advisories/GHSA-fx01-test-0040",
+            "class": "crash",
+            "summary": "fixture advisory 40",
+            "build": "20261001.000040",
+            "superseded_by": ""
+          },
+          {
+            "id": "GHSA-fx01-test-0041",
+            "url": "https://github.com/Wave-RF/chtypes/security/advisories/GHSA-fx01-test-0041",
+            "class": "crash",
+            "summary": "fixture advisory 41",
+            "build": "20261001.000041",
+            "superseded_by": ""
+          },
+          {
+            "id": "GHSA-fx01-test-0042",
+            "url": "https://github.com/Wave-RF/chtypes/security/advisories/GHSA-fx01-test-0042",
+            "class": "crash",
+            "summary": "fixture advisory 42",
+            "build": "20261001.000042",
+            "superseded_by": ""
+          },
+          {
+            "id": "GHSA-fx01-test-0043",
+            "url": "https://github.com/Wave-RF/chtypes/security/advisories/GHSA-fx01-test-0043",
+            "class": "crash",
+            "summary": "fixture advisory 43",
+            "build": "20261001.000043",
+            "superseded_by": ""
           }
         ]
       }

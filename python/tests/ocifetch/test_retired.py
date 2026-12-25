@@ -60,7 +60,7 @@ def test_the_table_holds_the_required_kinds() -> None:
         "c0-escape-sequence",
         "bidi-override",
         "over-cap-300",
-        "non-bmp-is-the-256th",
+        "non-bmp-at-the-cap",
         "empty-string",
         "message-number",
     ):
@@ -161,7 +161,7 @@ def test_a_410_is_retired_never_retried_and_never_sent_to_the_next_base(
     assert C.ERROR_EXIT_CODES[translated.code] == 10
 
 
-def test_a_410_after_a_redirect_names_the_url_that_answered(server: _Server) -> None:
+def test_a_410_after_a_redirect_names_the_url_the_request_started_at(server: _Server) -> None:
     server.routes["/v2/start/manifests/26.9"] = (302, {"Location": "/v2/gone/manifests/26.9"}, b"")
     server.routes["/v2/gone/manifests/26.9"] = (410, {}, b"")
     with pytest.raises(RetiredHttpError) as caught:
@@ -169,7 +169,7 @@ def test_a_410_after_a_redirect_names_the_url_that_answered(server: _Server) -> 
     text = str(caught.value)
     assert (
         text
-        == f"{server.origin}/v2/gone/manifests/26.9 answered 410 Gone: the repository is retired"
+        == f"{server.origin}/v2/start/manifests/26.9 answered 410 Gone: the repository is retired"
     )
 
 

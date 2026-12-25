@@ -172,5 +172,5 @@ def test_unpack_rejects_library_size_mismatch(tmp_path: Path) -> None:
 
 def test_unpack_rejects_missing_library_entry(tmp_path: Path) -> None:
     info = tarfile.TarInfo(name="not-the-library")
-    with pytest.raises(ArtifactCorruptError, match="no entry named"):
+    with pytest.raises(ArtifactCorruptError, match="had no file at"):
         _unpack(tmp_path, _make_tar([(info, b"x")]))

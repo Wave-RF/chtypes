@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 2,
+  "mediaType": "application/vnd.oci.image.index.v1+json",
+  "manifests": [
+    {
+      "mediaType": "application/vnd.oci.image.manifest.v1+json",
+      "\u0064igest":"sha256:28aa03494db56a4a6e9e54c003f78291fa6b26a5f59f77d42ce070196f8931ce","digest": "sha256:9435e66f915a9b5dc5738a69812917e96fee94d38f0eebce96190d76fe1ee2f1",
+      "size": 552,
+      "artifactType": "application/vnd.wavehouse.chtypes.artifact.v1",
+      "platform": {
+        "os": "linux",
+        "architecture": "arm64"
+      }
+    }
+  ]
+}

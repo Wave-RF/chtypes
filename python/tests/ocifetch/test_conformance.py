@@ -27,22 +27,30 @@ import contextlib
 import dataclasses
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import urllib.request
+import warnings
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
+import chtypes
 import chtypes._ocifetch._http as _http_module
+import chtypes._ocifetch._revocation as _revocation_module
 from _fetch_seams import (
     corpus_trusted_keys,
     reset_revocation_memo_for_tests,
+    use_fetch_v1_for_tests,
     use_own_fingerprint_for_tests,
     use_prod_v2_for_tests,
 )
@@ -52,6 +60,7 @@ from chtypes._ocifetch import _constants as C
 from chtypes._ocifetch._dsse import (
     TrustedKey,
     release_trusted_keys,
+    trusted_keys_from_hex,
     verify_bundle,
 )
 from chtypes._ocifetch._ensure import (
@@ -63,7 +72,7 @@ from chtypes._ocifetch._ensure import (
     fetch_signed,
     resolve_installed,
 )
-from chtypes._ocifetch._errors import ArtifactMissingError, FetchError
+from chtypes._ocifetch._errors import ArtifactMissingError, FetchError, SourceIncompatibleError
 from chtypes._ocifetch._hold import HELD, hold
 from chtypes._ocifetch._http import TransportError
 from chtypes._ocifetch._layout import VerifiedRecord, search_roots, write_verified_install
@@ -228,6 +237,19 @@ def http_server(fixtures_root: Path) -> Iterator[_FixtureServer]:
         yield server
 
 
+# The runner's own requests to the fixture server, never through a proxy: a case's
+# own variables may name one, for the call.
+_DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _secure_origin(http_port: int) -> tuple[str, str]:
+    """The fixture server's https origin and the CA that signs for it,
+    as PEM     (server.py: `GET /_secure`)."""
+    with _DIRECT.open(f"http://127.0.0.1:{http_port}/_secure", timeout=10) as r:
+        at = json.loads(r.read())
+    return at["origin"], at["ca"]
+
+
 def _expand_base(
     template: str,
     *,
@@ -239,11 +261,24 @@ def _expand_base(
     http_port2: int | None = None,
     registry_base: str | None = None,
 ) -> str:
-    if "{base}" not in template and "{base2}" not in template:
+    if "{http-base}" in template:  # an https pair whose chain starts at the first http origin
+        return template.replace(
+            "{http-base}", f"http://127.0.0.1:{http_port}/s-{case_id}/chtypes/v1"
+        )
+    if "{wildcard-base}" in template:  # the same, at this machine's address that is not loopback
+        return template.replace(
+            "{wildcard-base}", f"http://0.0.0.0:{http_port}/s-{case_id}/chtypes/v1"
+        )
+    if not any(name in template for name in ("{base}", "{base2}", "{BASE}")):
         return template  # a second, non-templated mirror base, used verbatim.
     if transport == "file":
         base = f"file://{fixtures_root}/trees/{tree}/v2/chtypes/v1"
         base2 = base  # file transport has no second origin; unused by any file case.
+    elif transport == "https":
+        if http_port is None:
+            raise RuntimeError("https transport with no fixture server")
+        base = f"{_secure_origin(http_port)[0]}/s-{case_id}/chtypes/v1"
+        base2 = base  # no https case has a second base.
     elif transport == "http":
         if http_port is None:
             raise RuntimeError("http transport with no fixture server")
@@ -271,6 +306,8 @@ def _expand_base(
     # A suffix like "{base}/does-not-exist" (frozen-mirror) is a SUBSTRING
     # substitution, not an exact-match template — a deliberately unreachable
     # mirror ahead of the real one.
+    scheme, _, rest = base.partition(":")
+    template = template.replace("{BASE}", f"{scheme.upper()}:{rest}")
     return template.replace("{base2}", base2).replace("{base}", base)
 
 
@@ -285,7 +322,17 @@ _KNOWN_KEYS: dict[str, frozenset[str]] = {
     "": frozenset({"schema", "source", "cases"}),
     "source": frozenset({"generator_commit", "go_sum_sha256"}),
     "case": frozenset(
-        {"id", "tree", "transports", "http_script", "setup", "request", "env", "expect"}
+        {
+            "id",
+            "tree",
+            "transports",
+            "http_script",
+            "setup",
+            "request",
+            "env",
+            "expect",
+            "expect_in",
+        }
     ),
     "setup": frozenset({"cache", "system_dirs", "lock", "before_index_rename_hook", "held"}),
     "request": frozenset(
@@ -304,9 +351,31 @@ _KNOWN_KEYS: dict[str, frozenset[str]] = {
             "allow_revoked",
             "require_revocation_check",
             "opens",
+            "calls",
+            "steps",
+            "revocation_check_s",
+            "revocation_retry_s",
         }
     ),
     "request.prune": frozenset({"line", "keep", "dry_run"}),
+    "request.steps": frozenset(
+        {
+            "spelling",
+            "cache",
+            "bases",
+            "trust",
+            "allow_unsigned",
+            "allow_revoked",
+            "require_revocation_check",
+            "token",
+            "wait_s",
+            "cache_at_check",
+            "expect",
+        }
+    ),
+    "request.steps.expect": frozenset(
+        {"ok", "manifest", "code", "message_contains", "warnings", "requests", "seconds_max"}
+    ),
     "expect": frozenset(
         {
             "ok",
@@ -329,12 +398,19 @@ _KNOWN_KEYS: dict[str, frozenset[str]] = {
             "prune",
             "warnings_max",
             "stored_revocations",
+            "content_excludes",
+            "notices",
+            "untouched",
+            "proxy",
         }
     ),
+    "expect_in": frozenset({"python"}),
+    "expect_in.python": frozenset({"reason", "expect"}),
     "expect.requests": frozenset(
-        {"max", "none_matching", "auth_on_second_origin", "redirects_followed"}
+        {"max", "none_matching", "auth_on_second_origin", "redirects_followed", "authorization"}
     ),
     "expect.requests.redirects_followed": frozenset({"origin", "path"}),
+    "expect.requests.authorization": frozenset({"origin", "path", "value"}),
     "expect.prune": frozenset({"removed", "in_use", "gone", "index_after"}),
     "expect.resolutions": frozenset({"platform", "version", "build", "manifest"}),
     "expect.stored_revocations": frozenset({"manifest", "bundle"}),
@@ -358,15 +434,26 @@ def _unknown_keys(node: object, kind: str, where: str) -> list[str]:
             )
     nested = {
         "": (("source", "source"),),
-        "case": (("setup", "setup"), ("request", "request"), ("expect", "expect")),
-        "request": (("prune", "request.prune"),),
+        "case": (
+            ("setup", "setup"),
+            ("request", "request"),
+            ("expect", "expect"),
+            ("expect_in", "expect_in"),
+        ),
+        "expect_in": (("python", "expect_in.python"),),
+        "expect_in.python": (("expect", "expect"),),
+        "request": (("prune", "request.prune"), ("steps", "request.steps")),
+        "request.steps": (("expect", "request.steps.expect"),),
         "expect": (
             ("requests", "expect.requests"),
             ("prune", "expect.prune"),
             ("resolutions", "expect.resolutions"),
             ("stored_revocations", "expect.stored_revocations"),
         ),
-        "expect.requests": (("redirects_followed", "expect.requests.redirects_followed"),),
+        "expect.requests": (
+            ("redirects_followed", "expect.requests.redirects_followed"),
+            ("authorization", "expect.requests.authorization"),
+        ),
     }.get(kind, ())
     for key, child in nested:
         if key in node:
@@ -379,14 +466,75 @@ def _check_known_keys(doc: dict) -> list[str]:
     found = _unknown_keys(doc, "", "cases.json")
     for case in doc.get("cases", []):
         found += _unknown_keys(case, "case", f"cases.json: case {case.get('id')}")
+    if not found:
+        found += [f"cases.json: {p}" for p in map(_exception_problem, doc.get("cases", [])) if p]
     return found
 
 
+# Every case in which one binding answers otherwise than the rest: the same list
+# as the generator's (scripts/fetch-v1/genfixtures/checks.go), so that a corpus
+# cannot let a difference pass by itself.
+_DECIDED_EXCEPTIONS = {
+    "https-proxy": ("python",),
+    "https-proxy-certificate-expired": ("python",),
+    "https-proxy-certificate-next-base": ("python",),
+    "https-proxy-certificate-unknown-ca": ("python",),
+    "https-proxy-certificate-wrong-name": ("python",),
+    "https-proxy-http-base": ("python",),
+    "https-proxy-http-base-certificate-expired": ("python",),
+    "https-proxy-http-base-certificate-unknown-ca": ("python",),
+    "https-proxy-http-base-certificate-wrong-name": ("python",),
+    "https-proxy-http-variable-alone": ("python",),
+    "https-proxy-https-variable-alone": ("python",),
+    "https-proxy-password": ("python",),
+    "https-proxy-realm": ("python",),
+    "https-proxy-redirect-http-to-https": ("python",),
+    "https-proxy-redirect-past-no-proxy": ("python",),
+    "https-proxy-redirect-target": ("python",),
+}
+
+
+def _exception_problem(case: dict) -> str:
+    """What is wrong with a case's `expect_in` against that list; "" for nothing."""
+    held = case.get("expect_in") or {}
+    decided = _DECIDED_EXCEPTIONS.get(case.get("id", ""), ())
+    where = f"case {case.get('id')}:"
+    for name in held:
+        if name not in decided:
+            return (
+                f"{where} expect_in has an entry for {name},"
+                " which is not on the list of decided exceptions"
+            )
+    for name in decided:
+        if name not in held:
+            return (
+                f"{where} it is on the list of decided exceptions for {name}"
+                " and has no expect_in entry for it"
+            )
+        if not held[name].get("reason", "").strip():
+            return f"{where} expect_in for {name} gives no reason"
+        if held[name].get("expect") == case["expect"]:
+            return f"{where} expect_in for {name} is the same as expect"
+    return ""
+
+
+def _in_this_binding(case: dict) -> dict:
+    """The case with what it expects in this binding."""
+    own = (case.get("expect_in") or {}).get(BINDING)
+    return case if own is None else {**case, "expect": own["expect"]}
+
+
 def _trusted_keys_for(trust: str, fixtures_root: Path) -> tuple[TrustedKey, ...] | None:
-    """The trust list a case's call is handed: the corpus's own test key for
-    `test`, and none for `release`, so that the call resolves its own from the
-    case's environment or the default."""
-    return corpus_trusted_keys(fixtures_root) if trust == "test" else None
+    """The trust list a case's call is handed: the corpus's own test key for `test`, that
+    and the fixtures' other key for `test-and-other`, and none for `release`, so
+    that the call resolves its own from the case's environment or the default."""
+    if trust not in ("test", "test-and-other"):
+        return None
+    own = corpus_trusted_keys(fixtures_root)
+    if trust == "test-and-other":
+        other = (fixtures_root / "other-key" / "public.hex").read_text().strip()
+        return (*own, *trusted_keys_from_hex([other], "other-key/public.hex"))
+    return own
 
 
 # ---------------------------------------------------------------------------
@@ -424,6 +572,13 @@ class _RequestLog:
 
 @pytest.fixture
 def request_log(monkeypatch: pytest.MonkeyPatch) -> _RequestLog:
+    return _record_requests(monkeypatch)
+
+
+def _record_requests(monkeypatch: pytest.MonkeyPatch) -> _RequestLog:
+    """Every request the fetch layer makes, from here until `monkeypatch` is undone.
+    One that it refuses to send is none; that nothing was sent is what the fixture
+    server and the stand-in proxy count."""
     log = _RequestLog()
     real_fetch_file = _http_module._fetch_file
     real_single_request = _http_module._single_request
@@ -434,9 +589,13 @@ def request_log(monkeypatch: pytest.MonkeyPatch) -> _RequestLog:
         return real_fetch_file(*args, **kwargs)
 
     def logging_single_request(*args, **kwargs):
-        url = args[0] if args else kwargs["url"]
-        log.entries.append(f"GET {url}")
-        return real_single_request(*args, **kwargs)
+        line = f"GET {args[0] if args else kwargs['url']}"
+        log.entries.append(line)
+        try:
+            return real_single_request(*args, **kwargs)
+        except SourceIncompatibleError:
+            log.entries.remove(line)
+            raise
 
     monkeypatch.setattr(_http_module, "_fetch_file", logging_fetch_file)
     monkeypatch.setattr(_http_module, "_single_request", logging_single_request)
@@ -522,6 +681,65 @@ def _snapshot_install(cache_dir: Path, manifest_digest: str) -> dict[str, str]:
     }
 
 
+def _snapshot_tree(root: Path) -> dict[str, str]:
+    """Everything under `root` by relative path, itself included: its mode, and
+    a file's sha256 or a link's target. What `expect.untouched` compares before
+    and after a call."""
+    tree: dict[str, str] = {}
+    for p in [root, *root.rglob("*")] if root.exists() else []:
+        entry = stat.filemode(p.lstat().st_mode)
+        if p.is_symlink():
+            entry += f" {os.readlink(p)}"
+        elif p.is_file():
+            entry += f" {hashlib.sha256(p.read_bytes()).hexdigest()}"
+        tree[p.relative_to(root).as_posix()] = entry
+    return tree
+
+
+def _wrote_outside(pair_dir: Path, given: list[Path]) -> str | None:
+    """The first thing in a pair's directory that is none of what the call was
+    given and lies in none of it, or None."""
+
+    def walk(folder: Path) -> str | None:
+        for p in sorted(folder.iterdir()):
+            if p in given:
+                continue
+            if any(p in g.parents for g in given):  # on the way to it
+                found = walk(p)
+                if found is not None:
+                    return found
+                continue
+            return p.relative_to(pair_dir).as_posix()
+        return None
+
+    return walk(pair_dir)
+
+
+def _before_call(cache_dir: Path) -> None:
+    """Nothing: the point a plant replaces, just before a pair's call."""
+
+
+def _tree_difference(before: dict[str, str], after: dict[str, str]) -> str | None:
+    """The first entry, by name, that two snapshots of one directory do not
+    share, or None."""
+    for name in sorted(before.keys() | after.keys()):
+        if name not in before:
+            return f"{name!r} is new"
+        if name not in after:
+            return f"{name!r} is gone"
+        if before[name] != after[name]:
+            return f"{name!r} was {before[name]} and is {after[name]}"
+    return None
+
+
+def _is_usage_error(e: Exception) -> bool:
+    """Whether `e` refuses what the caller asked for, which is what `code: null`
+    asks of a failed call: a `chtypes.SpellingError`, which is a ValueError and
+    no FetchError. Any other ValueError is a failure of its own."""
+    refusal = getattr(chtypes, "SpellingError", None)
+    return refusal is not None and isinstance(e, refusal) and not isinstance(e, FetchError)
+
+
 def _layout_files(layout_dir: Path) -> list[str]:
     """Every file under the cache's layout, as `/`-separated relative paths,
     sorted: what a `prune-` case compares before and after the call."""
@@ -561,12 +779,122 @@ def _check_prune(
     return None
 
 
+def _judge_authorization(log: list[dict], want: dict) -> str | None:
+    """One `requests.authorization` entry against the registry's log: at least
+    one request there, each with exactly the named Authorization header (or, for
+    null, none)."""
+    where = f"the {want['origin']} origin for {want['path']}"
+    there = [
+        e
+        for e in log
+        if e["origin"] == want["origin"] and e["path"].split("?", 1)[0] == want["path"]
+    ]
+    if not there:
+        return f"authorization: no request logged on {where}"
+    for entry in there:
+        got = [v for k, v in entry["headers"].items() if k.lower() == "authorization"]
+        if got != ([] if want["value"] is None else [want["value"]]):
+            return f"authorization: a request to {where} carried {got}, want {want['value']!r}"
+    return None
+
+
+def _held_text(value: object, seen: set[int]) -> Iterator[str]:
+    """Every text an error object holds: its own and its attributes', whatever
+    their type, and those of every error it wraps or was raised from. A
+    traceback is not part of the object: its frames are the client's locals."""
+    if isinstance(value, str):
+        yield value
+        return
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        yield bytes(value).decode("utf-8", "replace")
+        return
+    if value is None or isinstance(value, (int, float, type)) or id(value) in seen:
+        return
+    seen.add(id(value))
+    if isinstance(value, dict):
+        for k, v in value.items():
+            yield from _held_text(k, seen)
+            yield from _held_text(v, seen)
+        return
+    if isinstance(value, (list, tuple, set, frozenset)):
+        for v in value:
+            yield from _held_text(v, seen)
+        return
+    yield str(value)
+    yield repr(value)
+    held = list(getattr(value, "__dict__", {}).values())
+    for cls in type(value).__mro__:
+        slots = cls.__dict__.get("__slots__", ())
+        for name in (slots,) if isinstance(slots, str) else slots:
+            held.append(getattr(value, name, None))
+    if isinstance(value, BaseException):
+        held += [value.args, value.__cause__, value.__context__]
+        # What the standard library's own errors keep in fields of their C type.
+        held += [getattr(value, name, None) for name in ("object", "doc", "reason", "filename")]
+    for v in held:
+        yield from _held_text(v, seen)
+
+
+def _content_mismatches(
+    excluded: list[str], error: BaseException | None, warnings: list[str]
+) -> list[str]:
+    """`expect.content_excludes`: none of it is in the failed call's message, in
+    a warning, or anywhere in the error object."""
+    found = []
+    for bad in excluded:
+        if error is not None and bad in str(error):
+            found.append(
+                f"content_excludes: the error message contains {bad!r}: {str(error)[:300]!r}"
+            )
+        elif error is not None and any(bad in text for text in _held_text(error, set())):
+            found.append(f"content_excludes: the error object contains {bad!r}")
+        for w in warnings:
+            if bad in w:
+                found.append(f"content_excludes: a warning contains {bad!r}: {w[:300]!r}")
+    return found
+
+
+def _ask_server(http_port: int | None, target: str) -> dict:
+    """A JSON answer of the fixture server's primary origin."""
+    with _DIRECT.open(f"http://127.0.0.1:{http_port}{target}", timeout=10) as r:
+        return json.loads(r.read())
+
+
+def _proxy_mismatch(want: str, excluded: list[str], seen: dict) -> str:
+    """Holds what a case's stand-in proxy saw (server.py: `GET /_proxy/s-<case-id>`)
+    to `expect.proxy`; "" is right."""
+    if not seen["listening"]:
+        return "proxy: the stand-in proxy was not listening"
+    connections = seen["connections"]
+    for text in excluded:
+        if any(text in c["first"] for c in connections):
+            return f"proxy: the first bytes of a connection contain {text!r}"
+    if want == "unasked":
+        return f"proxy: {len(connections)} connection(s), want none" if connections else ""
+    if want not in ("tls", "plain", "untrusted"):
+        return f"proxy: expect.proxy is {want!r}, not unasked, tls, plain or untrusted"
+    if not connections:
+        return f"proxy: no connection, want {want}"
+    if want != "plain" and not all(c["tls"] for c in connections):
+        return "proxy: a connection began in the clear, want a TLS handshake"
+    sent = max(c["sent"] for c in connections)  # bytes inside TLS
+    if want == "untrusted" and sent:
+        return f"proxy: {sent} byte(s) sent to a proxy whose certificate does not verify"
+    if want == "plain" and any(c["tls"] for c in connections):
+        return "proxy: a connection began with a TLS handshake, want one in the clear"
+    return ""
+
+
+def _registry_log(http_port: int | None, case_id: str) -> list[dict]:
+    with _DIRECT.open(f"http://127.0.0.1:{http_port}/_log/s-{case_id}", timeout=10) as r:
+        return json.loads(r.read())
+
+
 def _check_registry_log(http_port: int, case_id: str, expect_requests: dict) -> str | None:
     """The same expectations, over http, against what the registry itself logged
     (`GET /_log/s-<case-id>`, docs/guides/fetch-v1.md §10), which every binding's
     runner reads: what was served, not what this process believes it asked for."""
-    with urllib.request.urlopen(f"http://127.0.0.1:{http_port}/_log/s-{case_id}", timeout=10) as r:
-        log = json.loads(r.read())
+    log = _registry_log(http_port, case_id)
     lines = [f"{e['method']} {e['path']}" for e in log]
     judged = _judge_lines(lines, expect_requests, "registry log: ")
     if judged:
@@ -581,6 +909,10 @@ def _check_registry_log(http_port: int, case_id: str, expect_requests: dict) -> 
                 f"redirect not followed: no request logged on the {target['origin']} origin"
                 f" for {target['path']}"
             )
+    for want in expect_requests.get("authorization") or []:
+        judged = _judge_authorization(log, want)
+        if judged:
+            return judged
     auth_on_second = any(
         e["origin"] == "second" and any(k.lower() == "authorization" for k in e["headers"])
         for e in log
@@ -742,6 +1074,14 @@ def _chmod_tree(root: Path, *, dir_mode: int, file_mode: int) -> None:
         os.chmod(dirpath, dir_mode)
 
 
+def _given_dir(tmp_path: Path) -> Path:
+    """Where in the pair's own directory everything the call is given lies: the
+    cache, the system directories and the lock file. The cache is three folders
+    down, so that a path that climbs out of it still ends where `_wrote_outside`
+    looks."""
+    return tmp_path / "a" / "b"
+
+
 def _install_system_dirs(
     fixtures_root: Path,
     names: list[str],
@@ -760,7 +1100,7 @@ def _install_system_dirs(
     dirs = []
     for i, name in enumerate(names):
         src = fixtures_root / "layouts" / name
-        dst = tmp_path / f"system-dir-{i}"
+        dst = _given_dir(tmp_path) / f"system-dir-{i}"
         shutil.copytree(src, dst)
         _preinstall_listed(dst, f"system dir {name}", trusted_keys)
         dirs.append(dst)
@@ -769,6 +1109,223 @@ def _install_system_dirs(
     for dst in dirs:
         _chmod_tree(dst, dir_mode=0o555, file_mode=0o444)
     return tuple(dirs)
+
+
+@dataclasses.dataclass
+class _Opened:
+    """What one open of the registry-open driver did."""
+
+    resolved: Resolved | None = None
+    failed: FetchError | TransportError | ValueError | None = None
+    warnings: list[str] = dataclasses.field(default_factory=list)
+    requests: int = 0
+    seconds: float = 0.0
+
+
+def _open_once(spelling: str, platform: str, options, between=lambda: None) -> _Opened:
+    """One open: the two calls a registry makes before it loads a build,
+    resolve_installed then check_installed. A miss is CHTYPES_ARTIFACT_MISSING.
+    resolve_installed's warnings count even if the check then fails; a failed
+    check's own are dropped. `between` runs between the two calls."""
+    out = _Opened()
+    try:
+        opened = resolve_installed(Request(spelling), platform, options)
+        if opened is None:
+            raise ArtifactMissingError(f"no installed artifact satisfies {spelling}")
+        between()
+        out.warnings.extend(opened.warnings)
+        out.warnings.extend(check_installed(opened, options))
+        out.resolved = opened
+    except (FetchError, TransportError, ValueError) as e:
+        out.failed = e
+    return out
+
+
+def _expand_texts(case: dict, expand) -> dict:
+    """The case, with the addresses that `{base}` and `{base2}` stand for in the
+    texts it expects: a message or a warning of the case or of one of its steps."""
+
+    def texts(want: dict) -> dict:
+        return {
+            **want,
+            "message_contains": want["message_contains"] and expand(want["message_contains"]),
+            "warnings": [expand(w) for w in want["warnings"]],
+        }
+
+    request = case["request"]
+    if "steps" in request:
+        steps = [{**s, "expect": texts(s["expect"])} for s in request["steps"]]
+        request = {**request, "steps": steps}
+    return {**case, "request": request, "expect": texts(case["expect"])}
+
+
+def _bad_steps(case: dict) -> str | None:
+    """What is wrong with a case's steps, or its deadline, before any call: the
+    driver makes one open for each step, so their number is the case's opens."""
+    req, kind = case["request"], _call_kind(case)
+    for timeout in ("revocation_check_s", "revocation_retry_s"):
+        if timeout in req and (kind != "open" or req[timeout] <= 0):
+            return f"request.{timeout} is {req[timeout]} on a {kind} call"
+    if "steps" in req and (kind != "open" or len(req["steps"]) != req["opens"]):
+        return (
+            f"request.steps has {len(req['steps'])} entries, and request.opens does not say so"
+            f" ({kind})"
+        )
+    return None
+
+
+@contextlib.contextmanager
+def _check_deadline(seconds: float | None) -> Iterator[None]:
+    """The installed-build check's deadline, for the case that sets its own, after
+    requiring the one it replaces to be the contract's."""
+    if seconds is None:
+        yield
+        return
+    was = _revocation_module._check_deadline_s
+    if was != C.REVOCATION_CHECK_S:
+        raise _SetupError(
+            f"the revocation check's deadline is {was:g}s before the case,"
+            f" want {C.REVOCATION_CHECK_S:g}s"
+        )
+    _revocation_module._check_deadline_s = seconds
+    try:
+        yield
+    finally:
+        _revocation_module._check_deadline_s = was
+
+
+@contextlib.contextmanager
+def _check_retry(seconds: float | None) -> Iterator[None]:
+    """How long a check that ran into its deadline is remembered, for the case that
+    sets its own, after requiring the one it replaces to be the contract's."""
+    if seconds is None:
+        yield
+        return
+    was = getattr(_revocation_module, "_check_retry_s", None)
+    if was is None:
+        raise _SetupError(
+            "request.revocation_retry_s: this binding has no timeouts.revocation_retry_s to shorten"
+        )
+    if was != C.REVOCATION_RETRY_S:
+        raise _SetupError(
+            f"a check that ran into its deadline is remembered for {was:g}s before the case,"
+            f" want {C.REVOCATION_RETRY_S:g}s"
+        )
+    _revocation_module._check_retry_s = seconds
+    try:
+        yield
+    finally:
+        _revocation_module._check_retry_s = was
+
+
+def _step_cache(tmp_path: Path, i: int) -> Path:
+    """The cache of a case's step `i`, beside the case's own."""
+    return _given_dir(tmp_path) / f"cache-of-open-{i + 1}"
+
+
+def _open_steps(
+    case: dict, options, *, fixtures_root: Path, tmp_path: Path, subroot: str, expand, served
+) -> list[_Opened]:
+    """A case's steps, opened in order. Each has a fresh copy of its cache in a
+    directory of its own, so that what an earlier open wrote on disk answers no
+    later one: only this process's memory is shared. `served` is how many requests
+    the case has made so far, and an open's are those made while it ran."""
+    made = []
+    for i, step in enumerate(case["request"]["steps"]):
+        step_options = _step_options(
+            step, options, fixtures_root=fixtures_root,
+            cache_dir=_step_cache(tmp_path, i), subroot=subroot, expand=expand,
+        )  # fmt: skip
+        time.sleep(step.get("wait_s", 0))
+        before, start = served(), time.monotonic()
+
+        def between(step: dict = step, cache_dir: Path = step_options.cache_dir) -> None:
+            if "cache_at_check" in step:
+                _replace_cache(fixtures_root, cache_dir, subroot, step["cache_at_check"])
+
+        opened = _open_once(step["spelling"], case["request"]["platform"], step_options, between)
+        opened.seconds = time.monotonic() - start
+        opened.requests = served() - before
+        made.append(opened)
+    return made
+
+
+def _replace_cache(fixtures_root: Path, cache_dir: Path, subroot: str, name: str) -> None:
+    """Makes the cache directory a copy of the named layout."""
+    layout = cache_dir / subroot if subroot else cache_dir
+    shutil.rmtree(layout, ignore_errors=True)
+    if name != "empty":
+        shutil.copytree(fixtures_root / "layouts" / name, layout)
+
+
+def _step_options(
+    step: dict, options, *, fixtures_root: Path, cache_dir: Path, subroot: str, expand
+):
+    """One step's options, over a fresh copy of its cache in `cache_dir`."""
+    _replace_cache(fixtures_root, cache_dir, subroot, step["cache"])
+    return dataclasses.replace(
+        options,
+        bases=tuple(expand(b) for b in step["bases"]),
+        cache_dir=cache_dir,
+        trusted_keys=_trusted_keys_for(step["trust"], fixtures_root),
+        allow_unsigned=step["allow_unsigned"],
+        allow_revoked=step["allow_revoked"],
+        require_revocation_check=step["require_revocation_check"],
+        token=step.get("token"),
+    )
+
+
+def _judge_steps(steps: list[dict], made: list[_Opened]) -> list[str]:
+    """Every open against its step, each that differs by its number: an open that
+    was not made is one."""
+    wrong = []
+    for i, step in enumerate(steps):
+        if i >= len(made):
+            wrong.append(f"open {i + 1} was not made")
+            continue
+        judged = _judge_step(step["expect"], made[i]) + _says_its_token(step, made[i])
+        wrong += [f"open {i + 1}: {w}" for w in judged]
+    return wrong
+
+
+def _says_its_token(step: dict, got: _Opened) -> list[str]:
+    """Each text an open gives, a warning or its error, as printed and as a debugger
+    prints it, that holds the token it was called with or that token's SHA-256."""
+    if "token" not in step:
+        return []
+    texts = list(got.warnings)
+    if got.failed is not None:
+        texts += [str(got.failed), repr(got.failed), repr(vars(got.failed))]
+    secrets = step["token"], hashlib.sha256(step["token"].encode()).hexdigest()
+    return [f"says its token: {t!r}" for t in texts if any(s in t for s in secrets)]
+
+
+def _judge_step(want: dict, got: _Opened) -> list[str]:
+    wrong = []
+    manifest = got.resolved.digests.get("manifest") if got.resolved is not None else None
+    if want["ok"]:
+        if got.failed is not None:
+            wrong.append(f"failed with {got.failed}, want the build")
+        elif manifest != want["manifest"]:
+            wrong.append(f"returned {manifest}, want {want['manifest']}")
+    elif got.failed is None:
+        wrong.append(f"returned {manifest}, want {want['code']}")
+    elif getattr(got.failed, "code", None) != want["code"]:
+        wrong.append(f"failed with {got.failed}, want {want['code']}")
+    elif want["message_contains"] not in str(got.failed):
+        wrong.append(
+            f"failed with {str(got.failed)!r},"
+            f" want a message that contains {want['message_contains']!r}"
+        )
+    if len(got.warnings) != len(want["warnings"]) or not all(
+        text in warning for text, warning in zip(want["warnings"], got.warnings, strict=True)
+    ):
+        wrong.append(f"warned {got.warnings}, want {want['warnings']}")
+    if got.requests != want["requests"]:
+        wrong.append(f"made {got.requests} requests, want {want['requests']}")
+    if want["seconds_max"] is not None and got.seconds > want["seconds_max"]:
+        wrong.append(f"took {got.seconds:.2f} s, want at most {want['seconds_max']} s")
+    return wrong
 
 
 def _call_kind(case: dict) -> str:
@@ -813,6 +1370,124 @@ def _check_expect_fits_kind(case: dict) -> str | None:
     return None
 
 
+# The streams the package's modules saw as they were loaded: pytest's own files,
+# where a stream one of them kept still writes.
+_STREAMS_AT_IMPORT = sys.stdout, sys.stderr
+
+
+class _Printed:
+    """What was written to standard output and standard error while a capture ran."""
+
+    stdout = ""
+    stderr = ""
+
+
+def _write_warning(message, category, filename, lineno, file=None, line=None) -> None:
+    """`warnings`' own output, as it is where no test framework collects it."""
+    out = file if file is not None else sys.stderr
+    out.write(warnings.formatwarning(message, category, filename, lineno, line))
+
+
+@contextlib.contextmanager
+def _as_outside_pytest() -> Iterator[None]:
+    """What a user's process does with a warning, a log record and an exception
+    nothing handles: Python prints them on standard error. pytest collects them
+    instead, so its hooks are out of the way while the block runs. The warning
+    filters are Python's own defaults."""
+    root = logging.getLogger()
+    before = root.handlers[:], threading.excepthook, sys.unraisablehook
+    with warnings.catch_warnings():
+        warnings.resetwarnings()
+        for quiet in (
+            DeprecationWarning,
+            PendingDeprecationWarning,
+            ImportWarning,
+            ResourceWarning,
+        ):
+            warnings.simplefilter("ignore", quiet)
+        warnings.showwarning = _write_warning
+        root.handlers[:] = []
+        threading.excepthook = threading.__excepthook__
+        sys.unraisablehook = sys.__unraisablehook__
+        try:
+            yield
+        finally:
+            root.handlers[:], threading.excepthook, sys.unraisablehook = before
+
+
+@contextlib.contextmanager
+def _captured_stdio() -> Iterator[_Printed]:
+    """This process's standard output and standard error while the block runs:
+    file descriptors 1 and 2 themselves, with `sys.stdout` and `sys.stderr` on
+    them, and the files under the streams the modules saw as they were loaded, so
+    what the fetch layer writes is seen however it is written. It starts
+    from no setting warned about in this process, as a new process would. pytest
+    runs one test at a time in a process and the runner itself writes nothing
+    while a call runs, so all of it is the fetch layer's. The result is complete
+    once the block has ended; a block that raised writes it where it belonged."""
+    printed = _Printed()
+    with _channel._warn_lock:
+        warned = set(_channel._warned)
+        _channel._warned.clear()
+    streams = sys.stdout, sys.stderr
+    for stream in (*streams, sys.__stdout__, sys.__stderr__):
+        if stream is not None:
+            stream.flush()
+    # Descriptors 1 and 2, and those under the streams a module may have kept.
+    captured = {1: "out", 2: "err"}
+    for name, stream in zip(("out", "err"), _STREAMS_AT_IMPORT, strict=True):
+        with contextlib.suppress(OSError, ValueError):
+            stream.flush()
+            captured.setdefault(stream.fileno(), name)
+    saved = {fd: os.dup(fd) for fd in captured}
+    raised = True
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        try:
+            for fd, name in captured.items():
+                os.dup2((out if name == "out" else err).fileno(), fd)
+            text = {"encoding": "utf-8", "errors": "backslashreplace", "closefd": False}
+            with open(1, "w", buffering=1, **text) as sys.stdout:  # noqa: SIM117
+                with open(2, "w", buffering=1, **text) as sys.stderr, _as_outside_pytest():
+                    yield printed
+            raised = False
+        finally:
+            sys.stdout, sys.stderr = streams
+            for stream in (sys.__stdout__, sys.__stderr__, *_STREAMS_AT_IMPORT):
+                if stream is not None and not stream.closed:
+                    stream.flush()
+            for fd, kept in saved.items():
+                os.dup2(kept, fd)
+                os.close(kept)
+            out.seek(0)
+            err.seek(0)
+            printed.stdout = out.read().decode("utf-8", "replace")
+            printed.stderr = err.read().decode("utf-8", "replace")
+            with _channel._warn_lock:
+                _channel._warned.clear()
+                _channel._warned.update(warned)
+            if raised:
+                sys.stderr.write(printed.stdout + printed.stderr)
+
+
+def _printed_lines(text: str) -> list[str]:
+    """What was printed as its lines, such that two texts give the same lines
+    only if they are the same: a carriage return stays in its line, and a last
+    line with no newline says so."""
+    lines = text.split("\n")
+    last = lines.pop()
+    return [*lines, f"{last} (with no newline at its end)"] if last else lines
+
+
+def _check_notices(expect: dict, stdout: str, stderr: str) -> str | None:
+    """What the case's calls printed against `expect.notices`: those lines on
+    standard error, whole and in order, no others, and nothing on standard
+    output, which is a program's own."""
+    got, want = _printed_lines(stderr), expect.get("notices", [])
+    if got != want:
+        return f"printed {got}, want {want}"
+    return f"printed on standard output {stdout!r}, want nothing" if stdout else None
+
+
 def _signer_text(signer: str | None) -> str:
     """A signer as the corpus writes it, null for none."""
     return "null" if signer is None else signer
@@ -854,13 +1529,19 @@ def _signer_mismatches(expect: dict, resolved: Resolved) -> list[str]:
 def _run_case(case: dict, transport: str, *, tmp_path: Path, **kwargs) -> tuple[str, str]:
     """One pair's verdict. A fixture that cannot be set up is the pair's FAIL,
     named; system directories are made writable again whatever happened, so
-    the scratch folder can be removed."""
+    the scratch folder can be removed. What the fetch layer printed is judged
+    beside everything else the pair did."""
     try:
-        return _run_case_inner(case, transport, tmp_path=tmp_path, **kwargs)
+        with _captured_stdio() as printed:
+            verdict, detail = _run_case_inner(case, transport, tmp_path=tmp_path, **kwargs)
+        notices = _check_notices(case["expect"], printed.stdout, printed.stderr)
+        if notices is None:
+            return verdict, detail
+        return "fail", "; ".join(d for d in (detail, notices) if d)
     except _SetupError as e:
         return "fail", str(e)
     finally:
-        for d in sorted(tmp_path.glob("system-dir-*")):
+        for d in sorted(_given_dir(tmp_path).glob("system-dir-*")):
             _chmod_tree(d, dir_mode=0o755, file_mode=0o644)
 
 
@@ -883,16 +1564,23 @@ def _run_case_inner(
     expect = case["expect"]
     # The corpus is judged before anything runs: a pattern that is none of the
     # four forms, and an expectation of a field the call cannot return.
-    bad = _unparseable_pattern(expect["requests"]) or _check_expect_fits_kind(case)
+    bad = (
+        _unparseable_pattern(expect["requests"])
+        or _check_expect_fits_kind(case)
+        or _bad_steps(case)
+    )
     if bad:
         return "fail", bad
+    calls = req.get("calls", 1)
+    if "calls" in req and (_call_kind(case) != "ensure" or calls < 1):
+        return "fail", f"request.calls is {calls} on a {_call_kind(case)} call"
     trusted_keys = _trusted_keys_for(req["trust"], fixtures_root)
     # A pre-install is not a call, so it has no environment of its own to read.
     preinstall_keys = trusted_keys if trusted_keys is not None else release_trusted_keys()
 
-    bases = tuple(
-        _expand_base(
-            b,
+    def expand(template: str) -> str:
+        return _expand_base(
+            template,
             transport=transport,
             fixtures_root=fixtures_root,
             tree=case["tree"],
@@ -901,10 +1589,24 @@ def _run_case_inner(
             http_port2=http_port2,
             registry_base=registry_base,
         )
-        for b in req["bases"]
-    )
 
-    cache_dir = tmp_path / "cache"
+    case = _expand_texts(case, expand)
+    req, expect = case["request"], case["expect"]
+
+    # What the registry logged, over http; a binding may record one it never
+    # sent, its deadline having passed.
+    def served() -> int:
+        if transport in ("http", "https"):
+            return len(_registry_log(http_port, case["id"]))
+        return len(request_log.entries)
+
+    bases = tuple(expand(b) for b in req["bases"])
+    # A variable that holds an address is written as one of request.bases is.
+    # `_case_environment` puts the environment back.
+    os.environ.update({n: expand(v) for n, v in case["env"].items() if "{base" in v})
+
+    cache_dir = _given_dir(tmp_path) / "cache"
+    cache_dir.parent.mkdir(parents=True)
     # An explicit cache directory is used through the contract's subroot, so
     # that is where a seeded layout lives (none for the v1 contract).
     layout_dir = cache_dir / subroot if subroot else cache_dir
@@ -921,7 +1623,7 @@ def _run_case_inner(
         else ()
     )
 
-    lock_path = tmp_path / "chtypes.lock"
+    lock_path = _given_dir(tmp_path) / "chtypes.lock"
     if setup.get("lock"):
         lock_fixture = fixtures_root / "locks" / "inputs" / f"{setup['lock']}.json"
         if lock_fixture.is_file():
@@ -966,19 +1668,28 @@ def _run_case_inner(
     # (`_case_environment`), and the public options type is the layer that reads
     # it: it is given what the case's request names, and fills the rest from the
     # variables. The fixture trust, the clock and the hook are the harness's own.
+    # Options the binding refuses are the call's own failure, judged below: a
+    # platform it knows then stands in for the harness's own checks.
+    fetch_options = FetchOptions(
+        bases=bases,
+        cache_dir=cache_dir,
+        allow_unsigned=True if req["allow_unsigned"] else None,
+        offline=req["offline"],
+        frozen=req["frozen"],
+        lock_path=lock_path if (setup.get("lock") or req.get("lock_write")) else None,
+        lock_write=req["lock_write"],
+        update=req["update"],
+        allow_revoked=req.get("allow_revoked", False),
+        require_revocation_check=req.get("require_revocation_check", False),
+    )
+    refused_options: FetchError | ValueError | None = None
+    try:
+        call_options = fetch_options._to_options(req["platform"])
+    except (FetchError, ValueError) as e:
+        refused_options = e
+        call_options = fetch_options._to_options("linux-arm64")
     options = dataclasses.replace(
-        FetchOptions(
-            bases=bases,
-            cache_dir=cache_dir,
-            allow_unsigned=True if req["allow_unsigned"] else None,
-            offline=req["offline"],
-            frozen=req["frozen"],
-            lock_path=lock_path if (setup.get("lock") or req.get("lock_write")) else None,
-            lock_write=req["lock_write"],
-            update=req["update"],
-            allow_revoked=req.get("allow_revoked", False),
-            require_revocation_check=req.get("require_revocation_check", False),
-        )._to_options(req["platform"]),
+        call_options,
         # Never None: that is the binding's default, its built-in directories, and
         # a case that names no system directory searches none.
         system_dirs=system_dirs,
@@ -992,6 +1703,7 @@ def _run_case_inner(
         return "fail", f"the call searches {searched}, want {(layout_dir, *system_dirs)}"
     opens = req.get("opens")
     open_warnings: list[str] = []
+    ensure_warnings: list[str] = []
 
     mismatches: list[str] = []
     resolved = None
@@ -1015,33 +1727,37 @@ def _run_case_inner(
     # Whether the call raised: a case that expects a failure fails when nothing
     # did, whatever the call returned.
     raised = False
+    error: BaseException | None = None  # what the call raised
+    # untouched: the cache, the system directories and the lock file's own, which
+    # hold everything the call was given, compared after it.
+    watched = [cache_dir, *system_dirs, lock_path] if expect.get("untouched") else []
+    trees_before = [_snapshot_tree(d) for d in watched]
     try:
+        _before_call(cache_dir)
+        if refused_options is not None:
+            raise refused_options
         if opens is not None:
             # The registry-open driver (docs/guides/fetch-v1.md §10): the two calls a
-            # registry makes before it loads a build, resolve_installed then
-            # check_installed, N times in one process; the last open is judged and
-            # every open's warnings are counted. A miss is CHTYPES_ARTIFACT_MISSING.
-            # An open that fails ends that open, not the loop: the last one's
-            # failure is raised to be judged, and an earlier one's is not.
-            failed: FetchError | TransportError | ValueError | None = None
-            for _ in range(opens):
-                resolved = None  # each open is judged on its own
-                failed = None
-                try:
-                    opened = resolve_installed(Request(req["spelling"]), req["platform"], options)
-                    if opened is None:
-                        raise ArtifactMissingError(
-                            f"no installed artifact satisfies {req['spelling']}"
-                        )
-                    # resolve_installed returned, so its warnings count even
-                    # if the check then fails; a failed check's own are dropped.
-                    open_warnings.extend(opened.warnings)
-                    open_warnings.extend(check_installed(opened, options))
-                    resolved = opened
-                except (FetchError, TransportError, ValueError) as e:
-                    failed = e
-            if failed is not None:
-                raise failed
+            # registry makes before it loads a build, N times in one process. The
+            # last open is judged, or each one where the case has steps, and every
+            # open's warnings are counted. An open that fails ends that open, not
+            # the loop: the last one's failure is raised to be judged below.
+            if "steps" in req:
+                with (
+                    _check_deadline(req.get("revocation_check_s")),
+                    _check_retry(req.get("revocation_retry_s")),
+                ):
+                    made = _open_steps(
+                        case, options, fixtures_root=fixtures_root, tmp_path=tmp_path,
+                        subroot=subroot, expand=expand, served=served,
+                    )  # fmt: skip
+                mismatches += _judge_steps(req["steps"], made)
+            else:
+                made = [_open_once(req["spelling"], req["platform"], options) for _ in range(opens)]
+            open_warnings = [w for o in made for w in o.warnings]
+            resolved = made[-1].resolved
+            if made[-1].failed is not None:
+                raise made[-1].failed
         elif case["id"].startswith("resolve-build-"):
             # What a request resolves to on every platform, never a layer
             # (docs/guides/fetch-v1.md §10).
@@ -1074,15 +1790,31 @@ def _run_case_inner(
             if resolved is None:
                 raise ArtifactMissingError(f"no installed artifact satisfies {req['spelling']}")
         else:
-            resolved = ensure(Request(req["spelling"]), options)
+            # request.calls: the same call again in one process. The last is
+            # judged, and the warnings of every one that returned are counted.
+            # A call that raises ends that call, not the loop.
+            ensure_failed: FetchError | TransportError | ValueError | None = None
+            for _ in range(calls):
+                resolved = None
+                ensure_failed = None
+                try:
+                    resolved = ensure(Request(req["spelling"]), options)
+                    ensure_warnings.extend(resolved.warnings)
+                except (FetchError, TransportError, ValueError) as e:
+                    ensure_failed = e
+            if ensure_failed is not None:
+                raise ensure_failed
     except (FetchError, TransportError) as e:
         raised = True
+        error = e
         # A call that raised returned no warnings, whatever the error carries.
         code = getattr(e, "code", None)
         if expect["ok"] or code != expect["code"]:
             mismatches.append(
                 f"expected ok={expect['ok']} code={expect['code']!r}, got {type(e).__name__}: {e}"
             )
+        elif expect["code"] is None:
+            mismatches.append(f"expected a usage error, got {type(e).__name__}: {e}")
         # What the failed call's error text must and must not contain (a
         # retired repository's sanitized message: docs/guides/fetch-v1.md §2).
         text = str(e)
@@ -1093,9 +1825,12 @@ def _run_case_inner(
                 mismatches.append(f"the error {text!r} contains {bad!r}")
     except ValueError as e:
         raised = True
+        error = e
         # A client-side refusal (e.g. a bad spelling) has no `code`.
         if expect["ok"] or expect["code"] is not None:
             mismatches.append(f"unexpected ValueError: {e}")
+        elif not _is_usage_error(e):
+            mismatches.append(f"expected a usage error, got {type(e).__name__}: {e}")
     finally:
         if restore_alias is not None:
             restore_alias()
@@ -1146,13 +1881,20 @@ def _run_case_inner(
     # that returned: a call that raised returned none.
     if opens is not None:
         all_warnings = list(open_warnings)
+    elif _call_kind(case) == "ensure":
+        all_warnings = list(ensure_warnings)
     elif resolved is not None:
         all_warnings = list(resolved.warnings)
     else:
         all_warnings = list(call_warnings)
+    # Of a repeated call, the last one's own warnings are what it is judged by.
+    judged = all_warnings
+    if calls > 1:
+        judged = [] if resolved is None else list(resolved.warnings)
     for keyword in expect["warnings"]:
-        if not any(keyword in w for w in all_warnings):
-            mismatches.append(f"warnings: no warning contains {keyword!r}: {all_warnings}")
+        if not any(keyword in w for w in judged):
+            mismatches.append(f"warnings: no warning contains {keyword!r}: {judged}")
+    mismatches += _content_mismatches(expect.get("content_excludes") or [], error, all_warnings)
     warnings_max = expect.get("warnings_max")
     if warnings_max is not None and len(all_warnings) > warnings_max:
         mismatches.append(
@@ -1170,6 +1912,16 @@ def _run_case_inner(
         got = "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
         if got != stored["bundle"]:
             mismatches.append(f"stored_revocations: {path} holds {got!r}, want {stored['bundle']}")
+
+    for watched_dir, before in zip(watched, trees_before, strict=True):
+        changed = _tree_difference(before, _snapshot_tree(watched_dir))
+        if changed is not None:
+            mismatches.append(f"untouched: the call changed {watched_dir.name}: {changed}")
+
+    step_caches = [_step_cache(tmp_path, i) for i in range(len(req.get("steps", [])))]
+    outside = _wrote_outside(tmp_path, [cache_dir, *step_caches, *system_dirs, lock_path])
+    if outside is not None:
+        mismatches.append(f"wrote outside the cache: {outside}")
 
     for d, snap in intact_before.items():
         after = _snapshot_install(layout_dir, d)
@@ -1200,9 +1952,14 @@ def _run_case_inner(
     requests_mismatch = _check_requests(request_log, expect["requests"])
     if requests_mismatch:
         mismatches.append(requests_mismatch)
-    if transport == "http":
+    if transport in ("http", "https"):
         if http_port is None:
-            raise RuntimeError("http transport with no fixture server")
+            raise RuntimeError(f"{transport} transport with no fixture server")
+        if "proxy" in expect:
+            seen = _ask_server(http_port, f"/_proxy/s-{case['id']}")
+            wrong = _proxy_mismatch(expect["proxy"], expect.get("content_excludes") or [], seen)
+            if wrong:
+                mismatches.append(wrong)
         registry_mismatch = _check_registry_log(http_port, case["id"], expect["requests"])
         if registry_mismatch:
             mismatches.append(registry_mismatch)
@@ -1256,11 +2013,15 @@ def test_conformance(
 
 def _not_run_from_env(corpus: _Corpus) -> dict[str, str]:
     """The transports a run leaves out, each with its reason. `file` and `http`
-    always run. `registry` is opt-in: it runs only where the corpus's own
-    registry variable names a registry to run against."""
-    if os.environ.get(corpus.registry_env):
-        return {}
-    return {"registry": f"{corpus.registry_env} is not set"}
+    always run. `https` runs on Linux, in every binding alike. `registry` is
+    opt-in: it runs only where the corpus's own registry variable names a
+    registry to run against."""
+    not_run = {}
+    if sys.platform != "linux":
+        not_run["https"] = "only Linux reads the test CA from SSL_CERT_FILE"
+    if not os.environ.get(corpus.registry_env):
+        not_run["registry"] = f"{corpus.registry_env} is not set"
+    return not_run
 
 
 def _expected_pairs(cases: list[dict], not_run: dict[str, str]) -> list[tuple[str, str]]:
@@ -1307,18 +2068,24 @@ def _record_row(results: list[dict], row: dict) -> None:
 _CASE_ENV_PREFIX = "CHTYPES_"  # every variable the fetch layer and its callers read
 
 
+def _of_a_case(name: str) -> bool:
+    """Whether a case alone sets the variable: one of that namespace, or a proxy."""
+    return name.startswith(_CASE_ENV_PREFIX) or name.lower().endswith("_proxy")
+
+
 @contextlib.contextmanager
 def _case_environment(env: dict[str, str]) -> Iterator[None]:
     """One pair's process environment: what its case names, and nothing else of
-    the CHTYPES_ namespace. Every such variable the process holds is unset, so
-    a run does not depend on the shell it was started from, and then the case's
-    `env` map is set. On the way out, whatever the pair raised, the environment
-    is put back exactly as it was. The runner translates no variable into an
+    the CHTYPES_ namespace. Every such variable the process holds is unset, and
+    every one that names a proxy, so a run does not depend on the shell it was
+    started from, and then the case's `env` map is set. On the way out, whatever
+    the pair raised, the environment is put back exactly as it was. The runner
+    translates no variable into an
     option: the binding reads them.
 
     The process environment is one per process: pytest runs one test at a time
     in one process, so no other test runs inside a pair."""
-    names = {n for n in os.environ if n.startswith(_CASE_ENV_PREFIX)} | set(env)
+    names = {n for n in os.environ if _of_a_case(n)} | set(env)
     before = {n: os.environ.get(n) for n in names}
     try:
         for name in names:
@@ -1326,7 +2093,7 @@ def _case_environment(env: dict[str, str]) -> Iterator[None]:
         os.environ.update(env)
         yield
     finally:
-        for name in names | {n for n in os.environ if n.startswith(_CASE_ENV_PREFIX)}:
+        for name in names | {n for n in os.environ if _of_a_case(n)}:
             os.environ.pop(name, None)
         os.environ.update({n: v for n, v in before.items() if v is not None})
 
@@ -1348,12 +2115,25 @@ def _run_pair(
     next pair. pytest's own skip and fail are among them (neither is an
     `Exception`): raised from inside a pair, either would end the whole corpus
     as one skipped or failed test with no row for the pairs after it."""
-    if transport == "http" and http_server.down:
+    if transport in ("http", "https") and http_server.down:
         return "fail", f"the fixture server is not running: {http_server.down}"
     # The runner's own variable, read before the pair's environment replaces it.
     registry_base = os.environ.get(registry_env)
     try:
-        with _case_environment(case["env"]):
+        # "{second-origin}" as in a script: the fixture server's second origin, for
+        # a case whose proxy is one that logs what it is asked.
+        second = f"http://127.0.0.1:{http_server.port2}"
+        env = {n: v.replace("{second-origin}", second) for n, v in case["env"].items()}
+        if any("{proxy}" in v for v in env.values()):  # the case's stand-in proxy, opened here
+            at = _ask_server(http_server.port, f"/_proxy/open/s-{case['id']}")["at"]
+            env = {n: v.replace("{proxy}", at) for n, v in env.items()}
+        if transport == "https":
+            # The test CA, for this pair alone: each request builds its own
+            # TLS context, which reads the variable then.
+            ca = tmp_path_factory.mktemp("ca") / "ca.pem"
+            ca.write_text(_secure_origin(http_server.port)[1], encoding="ascii")
+            env["SSL_CERT_FILE"] = str(ca)
+        with _case_environment(env):
             return _run_case(
                 case,
                 transport,
@@ -1391,7 +2171,7 @@ def _run_corpus(
     unknown = _check_known_keys(cases_doc)
     if unknown:
         pytest.fail("the corpus has keys this runner does not implement:\n" + "\n".join(unknown))
-    cases = cases_doc["cases"]
+    cases = [_in_this_binding(case) for case in cases_doc["cases"]]
     # Which pairs this run must produce a row for is settled before any runs:
     # the corpus, less the transports left out, each named here with its reason.
     if not_run is None:
@@ -1601,7 +2381,7 @@ def test_plant_unexpected_exception_is_a_fail_row(
     run = _planted_run(
         fixtures_root,
         _FixtureServer(down=_NOT_SELECTED),
-        {"http": _NOT_SELECTED, "registry": _NOT_SELECTED},
+        {"http": _NOT_SELECTED, "https": _NOT_SELECTED, "registry": _NOT_SELECTED},
         tmp_path,
         tmp_path_factory,
         request_log,
@@ -1653,7 +2433,7 @@ def test_plant_dropped_row_fails_the_run(
     run = _planted_run(
         fixtures_root,
         _FixtureServer(down=_NOT_SELECTED),
-        {"http": _NOT_SELECTED, "registry": _NOT_SELECTED},
+        {"http": _NOT_SELECTED, "https": _NOT_SELECTED, "registry": _NOT_SELECTED},
         tmp_path,
         tmp_path_factory,
         request_log,
@@ -1701,7 +2481,7 @@ def test_plant_fixture_server_not_found_fails_every_http_pair(
         run = _planted_run(
             moved,
             server,
-            {"registry": _NOT_SELECTED},
+            {"https": _NOT_SELECTED, "registry": _NOT_SELECTED},
             tmp_path,
             tmp_path_factory,
             request_log,
@@ -1740,7 +2520,7 @@ def test_plant_case_environment(
     verdict moves."""
     real = _repo_corpus()
     stray = {C.ENV_ALLOW_UNSIGNED_NAME: "1", C.ENV_TRUSTED_KEYS_NAME: "0" * 64}
-    own_name, own_value = C.ENV_TOKEN_NAME, "set for one pair"
+    own_name, own_value = C.ENV_TOKEN_NAME, "set-for-one-pair"
     for name, value in stray.items():
         monkeypatch.setenv(name, value)
     monkeypatch.delenv(own_name, raising=False)
@@ -1770,7 +2550,7 @@ def test_plant_case_environment(
     run = _planted_run(
         short,
         _FixtureServer(down=_NOT_SELECTED),
-        {"http": _NOT_SELECTED, "registry": _NOT_SELECTED},
+        {"http": _NOT_SELECTED, "https": _NOT_SELECTED, "registry": _NOT_SELECTED},
         tmp_path,
         tmp_path_factory,
         request_log,
@@ -1827,7 +2607,8 @@ def test_plant_failure_not_raised(
     """A call that a case expects to fail and that returns instead reads FAIL,
     naming the case. With `resolve` planted to return no resolution where it
     would have refused, each `resolve-build-` pair that expects a failure fails
-    by name, and no other verdict moves."""
+    by name, and no other verdict moves. A case whose failure has no code is a
+    refused argument: `Request` refuses it, and `resolve` is never entered."""
     fixtures_root = _repo_corpus()
     real_resolve = resolve
     swallowed: list[str] = []
@@ -1843,7 +2624,7 @@ def test_plant_failure_not_raised(
     run = _planted_run(
         fixtures_root,
         _FixtureServer(down=_NOT_SELECTED),
-        {"http": _NOT_SELECTED, "registry": _NOT_SELECTED},
+        {"http": _NOT_SELECTED, "https": _NOT_SELECTED, "registry": _NOT_SELECTED},
         tmp_path,
         tmp_path_factory,
         request_log,
@@ -1857,6 +2638,7 @@ def test_plant_failure_not_raised(
         for c in cases
         if c["id"].startswith("resolve-build-")
         and not c["expect"]["ok"]
+        and c["expect"]["code"] is not None
         and "file" in c["transports"]
     ]
     assert want, "the plant did not happen: no resolve-build- case expects a failure"
@@ -1929,7 +2711,7 @@ def test_plant_last_open_is_judged(
         run = _planted_run(
             short,
             _FixtureServer(down=_NOT_SELECTED),
-            {"http": _NOT_SELECTED, "registry": _NOT_SELECTED},
+            {"http": _NOT_SELECTED, "https": _NOT_SELECTED, "registry": _NOT_SELECTED},
             tmp_path,
             tmp_path_factory,
             request_log,
@@ -2033,11 +2815,11 @@ def _run_one_case(
     """A one-case corpus run for one transport. Returns the run and the row's
     detail ("" when the run passed)."""
     tmp_path.mkdir(parents=True, exist_ok=True)
-    others = {"file", "http", "registry"} - {transport}
+    others = {"file", "http", "https", "registry"} - {transport}
     not_run = {t: _NOT_SELECTED for t in others}
     restore = use_prod_v2_for_tests() if corpus.name == "prod-v2" else None
     try:
-        if transport == "http":
+        if transport in ("http", "https"):
             with _fixture_server(root, repo_root=real.parents[2]) as server:
                 run = _planted_run(
                     root,
@@ -2216,7 +2998,7 @@ def test_plant_unknown_key_refuses_the_corpus(
     run = _planted_run(
         short,
         _FixtureServer(down=_NOT_SELECTED),
-        {"http": _NOT_SELECTED, "registry": _NOT_SELECTED},
+        {"http": _NOT_SELECTED, "https": _NOT_SELECTED, "registry": _NOT_SELECTED},
         tmp_path,
         tmp_path_factory,
         request_log,
@@ -2244,7 +3026,10 @@ def test_known_keys_cover_the_corpora_and_refuse_the_rest() -> None:
         "id": "x",
         "request": {"prune": {"planted": 1}},
         "expect": {
-            "requests": {"redirects_followed": [{"planted": 1}]},
+            "requests": {
+                "redirects_followed": [{"planted": 1}],
+                "authorization": [{"planted": 1}],
+            },
             "resolutions": [{"planted": 1}],
             "stored_revocations": [{"planted": 1}],
             "prune": {"planted": 1},
@@ -2255,6 +3040,7 @@ def test_known_keys_cover_the_corpora_and_refuse_the_rest() -> None:
     assert [n.rsplit(" ", 1)[1] for n in named] == [
         "request.prune.planted",
         "expect.requests.redirects_followed.planted",
+        "expect.requests.authorization.planted",
         "expect.prune.planted",
         "expect.resolutions.planted",
         "expect.stored_revocations.planted",
@@ -2494,6 +3280,481 @@ def test_plant_signed_fetch_warning_counted(
         monkeypatch,
         capsys,
     )
+
+
+def test_plant_notice_not_printed(
+    tmp_path, tmp_path_factory, request_log, monkeypatch, capsys
+) -> None:
+    """A line a case expects and its call never prints fails the row."""
+
+    def plant(case: dict) -> None:
+        case["expect"]["notices"] = ["planted notice"]
+
+    _planted_pair(
+        "line-ok",
+        "file",
+        "v1",
+        plant,
+        "printed [], want ['planted notice']",
+        tmp_path,
+        tmp_path_factory,
+        request_log,
+        monkeypatch,
+        capsys,
+    )
+
+
+@pytest.mark.parametrize("case_id", ["line-ok", "no-bundle"])
+def test_plant_notice_not_expected(
+    case_id, tmp_path, tmp_path_factory, request_log, monkeypatch, capsys
+) -> None:
+    """A line the fetch layer prints and the case does not expect fails the row,
+    on a call that succeeds as on one that is refused."""
+
+    real_ensure = ensure
+
+    def warning_ensure(request, options):
+        _channel._warn_ignored("a planted setting")
+        return real_ensure(request, options)
+
+    def plant(case: dict) -> None:
+        monkeypatch.setattr(sys.modules[__name__], "ensure", warning_ensure)
+
+    _planted_pair(
+        case_id,
+        "file",
+        "v1",
+        plant,
+        "printed ['chtypes: WARNING: a planted setting is set and IGNORED",
+        tmp_path,
+        tmp_path_factory,
+        request_log,
+        monkeypatch,
+        capsys,
+    )
+
+
+def _in_a_thread(act) -> None:
+    thread = threading.Thread(target=act)
+    thread.start()
+    thread.join()
+
+
+def _raise_stray() -> None:
+    raise RuntimeError("a stray line")
+
+
+# Every way of printing that is not the fetch layer's own printer. The plants
+# here and in a process of its own (`test_plant_piped`) run each.
+_STRAYS = {
+    "line": lambda: print("a stray line", file=sys.stderr),
+    "stdout-line": lambda: print("a stray line"),
+    "no-newline": lambda: print("a stray line", end="", file=sys.stderr),
+    "carriage-return": lambda: print("a stray line", end="\r\n", file=sys.stderr),
+    "kept-stream": lambda: print("a stray line", file=_STREAMS_AT_IMPORT[1]),
+    "warnings": lambda: warnings.warn("a stray line", stacklevel=1),
+    "logging": lambda: logging.getLogger("chtypes.planted").warning("a stray line"),
+    "thread": lambda: _in_a_thread(lambda: print("a stray line", file=sys.stderr)),
+    "thread-exception": lambda: _in_a_thread(_raise_stray),
+    "child": lambda: subprocess.run(["sh", "-c", "echo a stray line >&2"], check=True),
+    "descriptor": lambda: os.write(2, b"a stray line\n"),
+}
+
+
+@pytest.mark.parametrize(
+    ("stray", "want"),
+    [
+        ("line", "printed ['a stray line'], want []"),
+        ("stdout-line", "printed on standard output 'a stray line\\n', want nothing"),
+        ("no-newline", "printed ['a stray line (with no newline at its end)'], want []"),
+        ("carriage-return", "printed ['a stray line\\r'], want []"),
+        ("kept-stream", "printed ['a stray line'], want []"),
+        ("warnings", "UserWarning: a stray line"),
+        ("logging", "printed ['a stray line'], want []"),
+        ("thread", "printed ['a stray line'], want []"),
+        ("thread-exception", "RuntimeError: a stray line"),
+        ("child", "printed ['a stray line'], want []"),
+        ("descriptor", "printed ['a stray line'], want []"),
+    ],
+)
+def test_plant_stray_print(
+    stray, want, tmp_path, tmp_path_factory, request_log, monkeypatch, capsys
+) -> None:
+    """A line that does not go through the fetch layer's own printer fails the
+    row too, whatever printed it, on standard error or standard output."""
+
+    real_ensure = ensure
+
+    def printing_ensure(request, options):
+        _STRAYS[stray]()
+        return real_ensure(request, options)
+
+    def plant(case: dict) -> None:
+        monkeypatch.setattr(sys.modules[__name__], "ensure", printing_ensure)
+
+    _planted_pair(
+        "line-ok",
+        "file",
+        "v1",
+        plant,
+        want,
+        tmp_path,
+        tmp_path_factory,
+        request_log,
+        monkeypatch,
+        capsys,
+    )
+
+
+def test_plant_calls_are_made(tmp_path, tmp_path_factory, request_log, monkeypatch, capsys) -> None:
+    """request.calls makes the call that many times and counts every call's
+    warnings: a case whose one call returns one warning returns two in two."""
+
+    def plant(case: dict) -> None:
+        case["request"]["calls"] = 2
+        case["expect"]["warnings_max"] = 1
+
+    _planted_pair(
+        "no-bundle-allow-unsigned",
+        "file",
+        "v1",
+        plant,
+        "2 warnings, want at most 1",
+        tmp_path,
+        tmp_path_factory,
+        request_log,
+        monkeypatch,
+        capsys,
+    )
+
+
+def test_plant_warning_only_once(
+    tmp_path, tmp_path_factory, request_log, monkeypatch, capsys
+) -> None:
+    """A warning the first call returns and the last does not fails the row: a
+    result says how it was taken every time, not once per process."""
+
+    real_ensure = ensure
+    warned = []
+
+    def warning_once(request, options):
+        resolved = real_ensure(request, options)
+        if warned:
+            resolved = dataclasses.replace(resolved, warnings=type(resolved.warnings)())
+        warned.append(True)
+        return resolved
+
+    def plant(case: dict) -> None:
+        case["request"]["calls"] = 2
+        case["expect"]["warnings_max"] = 2
+        monkeypatch.setattr(sys.modules[__name__], "ensure", warning_once)
+
+    _planted_pair(
+        "no-bundle-allow-unsigned",
+        "file",
+        "v1",
+        plant,
+        "': []",
+        tmp_path,
+        tmp_path_factory,
+        request_log,
+        monkeypatch,
+        capsys,
+    )
+
+
+def test_plant_calls_on_a_listing(
+    tmp_path, tmp_path_factory, request_log, monkeypatch, capsys
+) -> None:
+    """request.calls on a call the runner does not repeat is a corpus error."""
+
+    def plant(case: dict) -> None:
+        case["request"]["calls"] = 2
+
+    _planted_pair(
+        "list-tags-empty-repository",
+        "file",
+        "v1",
+        plant,
+        "request.calls is 2 on a list-tags call",
+        tmp_path,
+        tmp_path_factory,
+        request_log,
+        monkeypatch,
+        capsys,
+    )
+
+
+def _edit_step(number: int, key: str, value):
+    """A plant that edits one member of one step's expect."""
+
+    def plant(case: dict, monkeypatch) -> None:
+        case["request"]["steps"][number - 1]["expect"][key] = value
+
+    return plant
+
+
+def _plant_check_installed(monkeypatch, wrap) -> None:
+    real = check_installed
+    monkeypatch.setattr(
+        sys.modules[__name__],
+        "check_installed",
+        lambda opened, options: wrap(real, opened, options),
+    )
+
+
+def _plant_extra_warning(case: dict, monkeypatch) -> None:
+    _plant_check_installed(
+        monkeypatch, lambda real, opened, options: (*real(opened, options), "planted")
+    )
+
+
+def _plant_token_said(case: dict, monkeypatch) -> None:
+    _plant_check_installed(
+        monkeypatch,
+        lambda real, opened, options: [f"{w} {options.token}" for w in real(opened, options)],
+    )
+
+
+def _plant_refusal_expected(case: dict, monkeypatch) -> None:
+    steps = case["request"]["steps"]
+    steps[2]["expect"] = steps[1]["expect"]
+
+
+def _plant_fewer_opens(case: dict, monkeypatch) -> None:
+    case["request"]["opens"] = 2
+
+
+def _plant_slow_check(case: dict, monkeypatch) -> None:
+    def slow(real, opened, options):
+        time.sleep(0.03)
+        return real(opened, options)
+
+    _edit_step(2, "seconds_max", 0.01)(case, monkeypatch)
+    _plant_check_installed(monkeypatch, slow)
+
+
+def _plant_unreported_request(case: dict, monkeypatch) -> None:
+    def asking(real, opened, options):
+        with contextlib.suppress(OSError):
+            served = options.bases[0].replace("/s-", "/v2/s-", 1)
+            urllib.request.urlopen(served + "/planted", timeout=10)
+        return real(opened, options)
+
+    _plant_check_installed(monkeypatch, asking)
+
+
+def _plant_open_not_made(case: dict, monkeypatch) -> None:
+    real = _open_steps
+    monkeypatch.setattr(sys.modules[__name__], "_open_steps", lambda *a, **kw: real(*a, **kw)[:-1])
+
+
+def _plant_deadline_seen(case: dict, monkeypatch) -> None:
+    def seen(real, opened, options):
+        return [f"planted: the deadline is {_revocation_module._check_deadline_s:g}s"]
+
+    case["request"]["revocation_check_s"] = 1
+    _plant_check_installed(monkeypatch, seen)
+
+
+def _plant_other_deadline(case: dict, monkeypatch) -> None:
+    case["request"]["revocation_check_s"] = 1
+    monkeypatch.setattr(_revocation_module, "_check_deadline_s", 7.0)
+
+
+_KEPT, _KEPT_REVOKED = "open-kept-same-call", "open-kept-same-call-revoked"
+
+
+@pytest.mark.parametrize(
+    ("case_id", "transport", "plant", "want"),
+    [
+        (_KEPT, "file", _edit_step(2, "requests", 1), "open 2: made 0 requests, want 1"),
+        (
+            _KEPT_REVOKED,
+            "file",
+            _plant_refusal_expected,
+            "want CHTYPES_ARTIFACT_REVOKED",
+        ),
+        (
+            _KEPT_REVOKED,
+            "file",
+            _edit_step(2, "code", "CHTYPES_SOURCE_UNREACHABLE"),
+            "want CHTYPES_SOURCE_UNREACHABLE",
+        ),
+        (
+            _KEPT_REVOKED,
+            "file",
+            _edit_step(2, "message_contains", "planted text"),
+            "want a message that contains 'planted text'",
+        ),
+        (
+            _KEPT,
+            "file",
+            _edit_step(2, "warnings", ["planted"]),
+            "open 2: warned [], want ['planted']",
+        ),
+        (_KEPT, "file", _plant_extra_warning, "open 2: warned ['planted'], want []"),
+        ("open-unread-token-refused", "http", _plant_token_said, "open 1: says its token: "),
+        (_KEPT, "file", _plant_slow_check, "s, want at most 0.01 s"),
+        (_KEPT, "file", _plant_open_not_made, "open 3 was not made"),
+        (
+            _KEPT,
+            "file",
+            _plant_fewer_opens,
+            "request.steps has 3 entries, and request.opens does not say so (open)",
+        ),
+        (
+            _KEPT,
+            "file",
+            _edit_step(2, "planted_unknown", True),
+            "unknown field request.steps.expect.planted_unknown",
+        ),
+        (_KEPT, "http", _plant_unreported_request, "open 2: made 1 requests, want 0"),
+        (_KEPT, "file", _plant_deadline_seen, "planted: the deadline is 1s"),
+        (_KEPT, "file", _plant_other_deadline, "deadline is 7s before the case, want 5s"),
+    ],
+)
+def test_plant_steps(
+    case_id, transport, plant, want, tmp_path, tmp_path_factory, request_log, monkeypatch, capsys
+) -> None:
+    """request.steps: every open is made, and judged against its own step."""
+    _planted_pair(
+        case_id,
+        transport,
+        "prod-v2",
+        lambda case: plant(case, monkeypatch),
+        want,
+        tmp_path,
+        tmp_path_factory,
+        request_log,
+        monkeypatch,
+        capsys,
+    )
+
+
+def test_plant_touched(tmp_path, tmp_path_factory, request_log, monkeypatch, capsys) -> None:
+    """A call that writes fails a case that asks it to leave everything as it
+    was."""
+
+    def plant(case: dict) -> None:
+        case["expect"]["untouched"] = True
+
+    _planted_pair(
+        "line-ok",
+        "file",
+        "v1",
+        plant,
+        "untouched: the call changed cache: ",
+        tmp_path,
+        tmp_path_factory,
+        request_log,
+        monkeypatch,
+        capsys,
+    )
+
+
+def test_plant_wrote_outside(tmp_path, tmp_path_factory, request_log, monkeypatch, capsys) -> None:
+    """A call that makes a directory two folders above its cache fails a case
+    that asks nothing about it."""
+
+    def outside(cache_dir: Path) -> None:
+        (cache_dir.parent.parent / "checked-names-outside").mkdir()
+
+    real = _repo_corpus()
+    for name, planted in {"clean": False, "planted": True}.items():
+        with monkeypatch.context() as m:
+            if planted:
+                m.setattr(sys.modules[__name__], "_before_call", outside)
+            run, detail = _run_one_case(
+                _one_case_corpus(tmp_path, real, "line-ok", name=name),
+                real,
+                "line-ok",
+                "file",
+                tmp_path / f"run-{name}",
+                tmp_path_factory,
+                request_log,
+                m,
+                capsys,
+            )
+        if not planted:
+            assert run.failure is None, f"the unplanted run fails: {run.failure}"
+            continue
+        assert run.failure is not None, "NOT CAUGHT: a directory made outside the cache"
+        assert "wrote outside the cache: a/checked-names-outside" in detail, detail
+
+
+def test_plant_touched_names_each_change(tmp_path) -> None:
+    """A name, a content, a mode, a link's target and an entry that goes are each
+    seen, and an unchanged tree has no difference."""
+    file, link = tmp_path / "file", tmp_path / "link"
+    file.write_text("a")
+    link.symlink_to("file")
+    before = _snapshot_tree(tmp_path)
+    assert _tree_difference(before, _snapshot_tree(tmp_path)) is None
+    steps = {
+        "content": lambda: file.write_text("b"),
+        "mode": lambda: file.chmod(0o400),
+        "new entry": lambda: (tmp_path / "new").mkdir(),
+        "link": lambda: (link.unlink(), link.symlink_to("new")),
+        "entry gone": link.unlink,
+    }
+    for name, step in steps.items():
+        step()
+        after = _snapshot_tree(tmp_path)
+        assert _tree_difference(before, after) is not None, f"NOT CAUGHT: {name}"
+        before = after
+
+
+def test_plant_not_a_usage_error(
+    tmp_path, tmp_path_factory, request_log, monkeypatch, capsys
+) -> None:
+    """A failure that carries a code, and one that is no refusal, are not what
+    `code: null` asks for."""
+
+    def plant(case: dict) -> None:
+        case["expect"]["code"] = None
+
+    _planted_pair(
+        "tampered-layer",
+        "file",
+        "v1",
+        plant,
+        "expected ok=False code=None, got WrongBytesError",
+        tmp_path,
+        tmp_path_factory,
+        request_log,
+        monkeypatch,
+        capsys,
+    )
+
+    def raises(error: Exception):
+        def call(*_args):
+            raise error
+
+        return call
+
+    for name, error in {
+        "a transport error": TransportError("planted"),
+        "a text that does not encode": UnicodeEncodeError("ascii", "x", 0, 1, "planted"),
+        "another ValueError": ValueError("embedded null byte"),
+    }.items():
+        with monkeypatch.context() as m:
+            m.setattr(sys.modules[__name__], "ensure", raises(error))
+            run, detail = _run_one_case(
+                _one_case_corpus(
+                    tmp_path, _repo_corpus(), "tampered-layer", name=name[:12], edit_case=plant
+                ),
+                _repo_corpus(),
+                "tampered-layer",
+                "file",
+                tmp_path / name[:12],
+                tmp_path_factory,
+                request_log,
+                m,
+                capsys,
+            )
+        assert run.failure is not None, f"NOT CAUGHT: {name}"
+        assert "expected a usage error, got " in detail, detail
 
 
 def test_plant_failed_check_warnings_are_not_counted(
@@ -2776,3 +4037,381 @@ def test_plant_failed_opens_resolve_warnings_are_counted(
     assert run.failure is None, (
         f"a failed open's resolve_installed warning was not counted: {run.failure}"
     )
+
+
+@pytest.mark.parametrize(
+    ("case_id", "edit", "want"),
+    [
+        ("https-proxy", lambda c: None, ""),
+        (
+            "line-ok",
+            lambda c: c.update(expect_in={"python": {"reason": "planted", "expect": c["expect"]}}),
+            "case line-ok: expect_in has an entry for python,"
+            " which is not on the list of decided exceptions",
+        ),
+        (
+            "https-proxy",
+            lambda c: c.pop("expect_in"),
+            "case https-proxy: it is on the list of decided exceptions for python"
+            " and has no expect_in entry for it",
+        ),
+        (
+            "https-proxy",
+            lambda c: c["expect_in"]["python"].update(reason=" "),
+            "case https-proxy: expect_in for python gives no reason",
+        ),
+        (
+            "https-proxy",
+            lambda c: c["expect_in"]["python"].update(expect=c["expect"]),
+            "case https-proxy: expect_in for python is the same as expect",
+        ),
+    ],
+    ids=["unplanted", "not on the list", "missing", "no reason", "no difference"],
+)
+def test_plant_exceptions(case_id, edit, want) -> None:
+    """A corpus that lets a difference pass that nobody decided is refused, and so
+    is one that has lost a decided one."""
+    doc = json.loads((_repo_corpus("fetch-v1") / "cases.json").read_bytes())
+    [case] = [c for c in doc["cases"] if c["id"] == case_id]
+    edit(case)
+    assert _check_known_keys({**doc, "cases": [case]}) == ([f"cases.json: {want}"] if want else [])
+
+
+def test_plant_proxy_seen() -> None:
+    """Each thing a stand-in proxy can have seen, against each a case can expect."""
+    over = {"tls": True, "first": "\x16\x03\x01", "sent": 0}
+    clear = {"tls": False, "first": "CONNECT registry.invalid:443 HTTP/1.1\r\n\r\n", "sent": 0}
+    told = {"tls": False, "first": "Proxy-Authorization: Basic planted", "sent": 0}
+    for want, listening, connections, found in (
+        ("unasked", True, [], ""),
+        ("tls", True, [over, over], ""),
+        ("plain", True, [clear], ""),
+        ("unasked", False, [], "proxy: the stand-in proxy was not listening"),
+        (
+            "unasked",
+            True,
+            [{"tls": False, "first": "", "sent": 0}],
+            "proxy: 1 connection(s), want none",
+        ),
+        ("tls", True, [], "proxy: no connection, want tls"),
+        (
+            "tls",
+            True,
+            [over, clear],
+            "proxy: a connection began in the clear, want a TLS handshake",
+        ),
+        (
+            "plain",
+            True,
+            [over],
+            "proxy: a connection began with a TLS handshake, want one in the clear",
+        ),
+        ("plain", True, [told], "proxy: the first bytes of a connection contain 'planted'"),
+        ("untrusted", True, [over], ""),
+        (
+            "untrusted",
+            True,
+            [clear],
+            "proxy: a connection began in the clear, want a TLS handshake",
+        ),
+        (
+            "untrusted",
+            True,
+            [{**over, "sent": 9}],
+            "proxy: 9 byte(s) sent to a proxy whose certificate does not verify",
+        ),
+        ("", True, [], "proxy: expect.proxy is '', not unasked, tls, plain or untrusted"),
+    ):
+        seen = {"listening": listening, "connections": connections}
+        assert _proxy_mismatch(want, ["planted"], seen) == found, (want, seen)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the https pairs run on Linux only")
+@pytest.mark.parametrize(
+    ("edit", "want"),
+    [
+        (
+            lambda c: c["expect"].update(proxy="tls"),
+            "proxy: a connection began in the clear, want a TLS handshake",
+        ),
+        (
+            lambda c: c["env"].update(HTTPS_PROXY="http://proxyuser:Zq7Marker@{proxy}"),
+            "proxy: the first bytes of a connection contain",
+        ),
+        (lambda c: c["expect"].update(proxy="unasked"), "connection(s), want none"),
+    ],
+    ids=["in the clear", "a password in the clear", "asked at all"],
+)
+def test_plant_proxy(
+    edit, want, tmp_path, tmp_path_factory, request_log, monkeypatch, capsys
+) -> None:
+    """The same with a call and a stand-in proxy."""
+    _planted_pair(
+        "https-proxy-other-variable",
+        "https",
+        "v1",
+        edit,
+        want,
+        tmp_path,
+        tmp_path_factory,
+        request_log,
+        monkeypatch,
+        capsys,
+    )
+
+
+def _plant_authorization(path: str):
+    def plant(case: dict) -> None:
+        case["expect"]["requests"]["authorization"] = [
+            {"origin": "primary", "path": path, "value": None}
+        ]
+
+    return plant
+
+
+@pytest.mark.parametrize(
+    ("ref", "want"),
+    [
+        ("26.12", "carried ['Bearer test-static-token'], want None"),
+        ("never", "authorization: no request logged on the primary origin for"),
+    ],
+)
+def test_plant_authorization(
+    ref, want, tmp_path, tmp_path_factory, request_log, monkeypatch, capsys
+) -> None:
+    """A request that carries another Authorization header than the case names
+    fails the row, and so does a place nothing was requested from."""
+    _planted_pair(
+        "download-token-sent",
+        "http",
+        "v1",
+        _plant_authorization(f"/v2/s-download-token-sent/chtypes/v1/manifests/{ref}"),
+        want,
+        tmp_path,
+        tmp_path_factory,
+        request_log,
+        monkeypatch,
+        capsys,
+    )
+
+
+@pytest.mark.parametrize(
+    ("case_id", "text", "want"),
+    [
+        (
+            "unsigned-config-wrong-version",
+            "26.7.1.1",
+            "content_excludes: the error message contains '26.7.1.1'",
+        ),
+        (
+            "config-unknown-member-allow-unsigned",
+            "unsigned",
+            "content_excludes: a warning contains 'unsigned'",
+        ),
+    ],
+)
+def test_plant_content_in_text(
+    case_id, text, want, tmp_path, tmp_path_factory, request_log, monkeypatch, capsys
+) -> None:
+    """Text a case excludes is looked for in the message of a call that failed
+    and in the warnings of one that returned."""
+
+    def plant(case: dict) -> None:
+        case["expect"]["content_excludes"] = [text]
+
+    _planted_pair(
+        case_id,
+        "file",
+        "v1",
+        plant,
+        want,
+        tmp_path,
+        tmp_path_factory,
+        request_log,
+        monkeypatch,
+        capsys,
+    )
+
+
+def test_plant_content_in_the_error_object() -> None:
+    """Text only the error object holds is found: in an attribute, in the error
+    it was raised from, and in what a decoder's error keeps."""
+
+    def raised_from(cause: Exception, **fields: object) -> FetchError:
+        try:
+            try:
+                raise cause
+            except Exception as e:
+                raise FetchError("corrupt") from e
+        except FetchError as e:
+            for name, value in fields.items():
+                setattr(e, name, value)
+            return e
+
+    clean = raised_from(ValueError("the cause"), body=b"nothing")
+    assert _content_mismatches(["planted"], clean, []) == []
+    want = ["content_excludes: the error object contains 'planted'"]
+    held = json.JSONDecodeError("bad", '{"planted"', 3)
+    undecodable = UnicodeDecodeError("utf-8", b"planted \xff", 8, 9, "bad")
+    for planted in (
+        raised_from(ValueError("the cause"), body=b"a planted body"),
+        raised_from(ValueError("a planted cause")),
+        raised_from(held),
+        raised_from(undecodable),
+    ):
+        assert _content_mismatches(["planted"], planted, []) == want, planted
+
+
+# ------------------------------------------------- cases in a process of their own
+#
+# A few cases whose calls run with nothing between them and the process's
+# standard output and standard error: no pytest, both streams on pipes, compared
+# byte for byte (docs/guides/fetch-v1.md §10, item 13). Every binding's runner
+# has the same cases and the same plants. The capture above judges every case;
+# this judges that the shipped printer writes where a user reads it, and what a
+# capture inside a process could miss.
+
+_PIPED_CASES = [
+    ("fetch-v1", "line-ok"),
+    ("fetch-v1", "spelling-refused"),
+    ("fetch-v1", "variable-1-signed-two-calls"),
+    ("fetch-v2", "line-ok"),
+    ("fetch-v2", "open-revoked-record"),
+    ("fetch-v2", "variable-1-signed-two-calls"),
+]
+
+
+def _print_notice() -> None:
+    _channel._warn_ignored("a planted setting")
+
+
+def _print_notice_on_stdout() -> None:
+    with contextlib.redirect_stderr(sys.stdout):
+        _print_notice()
+
+
+_PIPED_PLANTS = {
+    **_STRAYS,
+    "printer": _print_notice,
+    "printer-silent": lambda: None,
+    "printer-stdout": _print_notice_on_stdout,
+}
+
+
+def _piped_child(spec: dict) -> None:
+    """In the process of its own: one case, its verdict written to a file and
+    nothing of the runner's own to a stream."""
+    verdict = "fail", "no such case"
+    corpus = CORPORA["v1" if spec["corpus"] == "fetch-v1" else "prod-v2"]
+    try:
+        (use_fetch_v1_for_tests if corpus.name == "v1" else use_prod_v2_for_tests)()
+        monkeypatch = pytest.MonkeyPatch()
+        request_log = _record_requests(monkeypatch)
+        if spec["plant"]:
+            real_ensure = ensure
+
+            def planted(request, options):
+                _PIPED_PLANTS[spec["plant"]]()
+                return real_ensure(request, options)
+
+            monkeypatch.setitem(globals(), "ensure", planted)
+        for case in json.loads((Path(spec["dir"]) / "cases.json").read_text())["cases"]:
+            if case["id"] == spec["case"]:
+                with _case_environment(case["env"]):
+                    verdict = _run_case_inner(
+                        case,
+                        "file",
+                        fixtures_root=Path(spec["dir"]),
+                        tmp_path=Path(tempfile.mkdtemp(dir=Path(spec["verdict"]).parent)),
+                        http_port=None,
+                        http_port2=None,
+                        request_log=request_log,
+                        subroot=corpus.subroot,
+                        registry_base=None,
+                    )
+    except Exception as e:
+        verdict = "fail", f"the runner raised {type(e).__name__}: {e}"
+    Path(spec["verdict"]).write_text(json.dumps(verdict))
+
+
+def _run_piped(corpus: str, case_id: str, plant: str, want_stderr: str, tmp_path: Path) -> str:
+    """One case in a process of its own, and what is wrong with it, empty for
+    nothing: its verdict, and both its streams, byte for byte."""
+    verdict_file = tmp_path / "verdict.json"
+    spec = {
+        "corpus": corpus,
+        "dir": str(_repo_corpus(corpus)),
+        "case": case_id,
+        "plant": plant,
+        "verdict": str(verdict_file),
+    }
+    env = {n: v for n, v in os.environ.items() if not n.startswith(("PYTHON", "PYTEST_"))}
+    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1])
+    ran = subprocess.run(
+        [sys.executable, "-m", "ocifetch.test_conformance", json.dumps(spec)],
+        capture_output=True,
+        env=env,
+        timeout=60,
+        check=False,
+    )
+    problems = []
+    if ran.returncode != 0:
+        problems.append(f"the process ended with status {ran.returncode}")
+    if not verdict_file.is_file():
+        problems.append("the process wrote no verdict")
+    else:
+        verdict, detail = json.loads(verdict_file.read_text())
+        if verdict != "pass":
+            problems.append(f"verdict {verdict}: {detail}")
+    if ran.stderr != want_stderr.encode():
+        problems.append(f"standard error {ran.stderr!r}, want {want_stderr.encode()!r}")
+    if ran.stdout:
+        problems.append(f"standard output {ran.stdout!r}, want b''")
+    return "; ".join(problems)
+
+
+@pytest.mark.parametrize(("corpus_name", "case_id"), _PIPED_CASES)
+def test_piped(corpus_name, case_id, tmp_path) -> None:
+    doc = json.loads((_repo_corpus(corpus_name) / "cases.json").read_text())
+    case = next(c for c in doc["cases"] if c["id"] == case_id)
+    want = "".join(line + "\n" for line in case["expect"].get("notices", []))
+    problem = _run_piped(corpus_name, case_id, "", want, tmp_path)
+    assert not problem, problem
+
+
+@pytest.mark.parametrize(
+    ("plant", "notice", "caught"),
+    [
+        ("printer", True, ""),
+        ("printer-silent", True, "standard error b'', want b'chtypes: WARNING"),
+        ("printer-stdout", True, "standard output b'chtypes: WARNING"),
+        ("line", False, "standard error b'a stray line\\n', want b''"),
+        ("stdout-line", False, "standard output b'a stray line\\n', want b''"),
+        ("warnings", False, "UserWarning: a stray line"),
+        ("logging", False, "standard error b'a stray line\\n', want b''"),
+        ("thread", False, "standard error b'a stray line\\n', want b''"),
+        ("thread-exception", False, "RuntimeError: a stray line"),
+        ("child", False, "standard error b'a stray line\\n', want b''"),
+        ("descriptor", False, "standard error b'a stray line\\n', want b''"),
+    ],
+)
+def test_plant_piped(plant, notice, caught, tmp_path) -> None:
+    """The shipped printer's line is on standard error, whole and alone; and
+    every other way to print, or a printer that prints nothing or elsewhere, is
+    caught."""
+    want = ""
+    if notice:
+        with _captured_stdio() as printed:
+            _print_notice()
+        want = printed.stderr
+        assert want.startswith("chtypes: WARNING"), want
+    problem = _run_piped("fetch-v1", "line-ok", plant, want, tmp_path)
+    if caught:
+        assert caught in problem, f"NOT CAUGHT: {plant}: {problem}"
+        print(f"caught: {plant}: {problem}")
+    else:
+        assert not problem, problem
+
+
+if __name__ == "__main__":
+    _piped_child(json.loads(sys.argv[1]))

@@ -1,25 +1,39 @@
-//! The HTTP transport (plan §1.1.1, §3.2 "HTTP rules", §4 "Lane Rust / HTTP").
+//! The HTTP transport: one request with its redirects, its credentials and its
+//! retries (docs/guides/fetch-v1.md §2, "Redirects and credentials", §7 and §8).
+//! `url.rs` decides where a request may go.
 //!
 //! One blocking client, built once per [`crate::ocifetch::ensure`] call:
 //! `ureq`'s rustls provider with the platform certificate-verifier plugged in
 //! as the root-cert source (the system CA store, honoring `SSL_CERT_FILE`/
 //! `SSL_CERT_DIR` the way the platform verifier itself does), proxy settings
 //! read from the environment by `ureq` itself (`ALL_PROXY`, `HTTPS_PROXY`,
-//! `NO_PROXY`), and no automatic redirect following — this module follows
-//! redirects itself so it can drop `Authorization` on a cross-origin hop.
+//! `NO_PROXY`), and no automatic redirect following: this module follows
+//! redirects itself, and says where a credential goes.
+//!
+//! The HTTP stack's own error is read for its class ([`Class`]) and dropped: it
+//! can hold a URL with its query, a proxy's address or a line the server sent.
 //!
 //! No tokio: every call in this module blocks the calling thread.
 
+use std::io::Read as _;
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
+use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
+
+use super::challenge;
+use super::checked;
 use super::constants;
 use super::error::{Error, Result};
+use super::json;
 use super::retired;
-use super::url::Url;
+use super::url::{self, Refused, Url};
 
-// The request log the conformance runner reads, which `raw_request` here and
-// the `file://` branch of `oci::get_from_base` write: compiled only under
-// `cfg(test)`, from a file under tests/unit/ outside the published crate.
+// The request log the conformance runner reads, which `Client::send` and
+// `read_file` write: compiled only under `cfg(test)`, from a file under
+// tests/unit/ outside the published crate.
 #[cfg(test)]
 #[path = "../../tests/unit/request_log_support.rs"]
 pub mod request_log;
@@ -62,35 +76,175 @@ pub struct Budget {
     pub deadline: Option<Instant>,
 }
 
-/// One HTTP response, reduced to what this module acts on.
-pub struct HttpResponse {
-    /// The numeric status code.
-    pub status: u16,
-    /// Header name/value pairs, in response order. Names keep their
-    /// original case; look them up with [`HttpResponse::header`].
-    pub headers: Vec<(String, String)>,
-    /// The body, already capped at the caller's `max_bytes`.
-    pub body: Vec<u8>,
-}
-
-impl HttpResponse {
-    /// The first header matching `name`, case-insensitively.
-    pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(name))
-            .map(|(_, v)| v.as_str())
+impl Budget {
+    /// Whether the deadline has passed. A failure after it is the deadline's, and
+    /// says nothing of what was asked for.
+    pub fn passed(&self) -> bool {
+        self.deadline.is_some_and(|d| Instant::now() >= d)
     }
 }
 
+/// What went wrong with a request that got no whole answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Class {
+    Dns,
+    Refused,
+    ConnectTimeout,
+    Tls,
+    Certificate,
+    ReadTimeout,
+    Reset,
+    Protocol,
+    Proxy,
+    Other,
+}
+
+impl Class {
+    /// The class's name in the shared constants.
+    pub fn name(self) -> &'static str {
+        match self {
+            Class::Dns => "dns",
+            Class::Refused => "refused",
+            Class::ConnectTimeout => "connect-timeout",
+            Class::Tls => "tls",
+            Class::Certificate => "certificate",
+            Class::ReadTimeout => "read-timeout",
+            Class::Reset => "reset",
+            Class::Protocol => "protocol",
+            Class::Proxy => "proxy",
+            Class::Other => "other",
+        }
+    }
+
+    /// Whether the same base is asked again after the retry table's wait. A
+    /// host that does not resolve is `oci::over_bases`'s to try again.
+    fn retried(self) -> bool {
+        self != Class::Dns && constants::RETRIED_TRANSPORT_CLASSES.contains(&self.name())
+    }
+
+    fn text(self) -> &'static str {
+        match self {
+            Class::Dns => "the host could not be resolved",
+            Class::Refused => "the connection was refused",
+            Class::ConnectTimeout => "no connection was made in time",
+            Class::Tls => "the TLS handshake failed",
+            Class::Certificate => "the server's certificate does not verify",
+            Class::ReadTimeout => "the answer did not arrive in time",
+            Class::Reset => "the connection was closed before the answer was complete",
+            Class::Protocol => "the answer is not HTTP",
+            Class::Proxy => "the proxy refused the request or could not be reached",
+            Class::Other => "the request failed",
+        }
+    }
+}
+
+/// A request that gave no answer to act on: the error, and its class when no
+/// whole answer arrived. A redirect that is not followed, a body over its limit
+/// and a 410 have none: the base answered.
+#[derive(Clone, Debug)]
+pub struct Fault {
+    pub error: Error,
+    pub class: Option<Class>,
+}
+
+impl From<Fault> for Error {
+    fn from(fault: Fault) -> Error {
+        fault.error
+    }
+}
+
+impl Fault {
+    /// Whether no other base is asked after it: a 410, or an address or a file the
+    /// call may not use.
+    pub fn ends_call(&self) -> bool {
+        self.error.is_gone() || matches!(self.error, Error::SourceIncompatible(_))
+    }
+
+    /// The failure of a base that answered.
+    pub fn answered(error: Error) -> Fault {
+        Fault { error, class: None }
+    }
+}
+
+/// One answer of any status. Only a 200's body is read.
+#[derive(Debug)]
+pub struct Answer {
+    pub status: u16,
+    pub body: Vec<u8>,
+    /// The URL the request started at, as a message shows it.
+    pub url: String,
+    /// What a 401 stands for beside its status: that the challenge, or the
+    /// token server's answer to it, could not be read.
+    pub why: Option<&'static str>,
+}
+
+/// What an error of a 401 says beside its status.
+const CHALLENGE_UNREAD: &str = "the login challenge could not be read";
+const TOKEN_UNREAD: &str = "the token server's answer could not be read";
+
+/// What one request asks for beside its URL.
+#[derive(Clone, Copy)]
+pub struct Ask<'a> {
+    /// Sent on every request of the chain. None is a credential.
+    pub headers: &'a [(String, String)],
+    pub auth: &'a AuthConfig,
+    /// The most of a 200's body that is read; one byte more is
+    /// `CHTYPES_ARTIFACT_CORRUPT`.
+    pub max_bytes: u64,
+    pub budget: Budget,
+    /// Retry a 404 like a 503: a listed digest on the last base.
+    pub retry_404: bool,
+}
+
 /// A bearer token sent with every request to the configured bases, per
-/// `CHTYPES_DOWNLOAD_TOKEN` (plan §1.1.1, A8). Never forwarded across a
-/// redirect to a different origin, and never confused with the anonymous
-/// registry token the 401/`WWW-Authenticate` flow obtains for mirrors.
+/// `CHTYPES_DOWNLOAD_TOKEN`. Never sent to an origin other than the one a
+/// request starts at, and never confused with the anonymous registry token the
+/// 401/`WWW-Authenticate` flow obtains for mirrors.
 #[derive(Clone, Default)]
 pub struct AuthConfig {
     /// The static bearer token from `CHTYPES_DOWNLOAD_TOKEN`, if set.
     pub static_token: Option<String>,
+}
+
+impl AuthConfig {
+    /// The download token of one call: `option`, else
+    /// `$CHTYPES_DOWNLOAD_TOKEN`, an empty one being not set. It is checked
+    /// here, with `bases`, for every call, whatever the call then does: a token
+    /// of another form, a base that is no registry's address
+    /// ([`checked::address`]), and a token beside a plain http base that is not
+    /// loopback are each `CHTYPES_SOURCE_INCOMPATIBLE` before any request. No
+    /// message holds the token.
+    ///
+    /// The second value is `bases` as every later step uses them.
+    pub fn configured(option: Option<&str>, bases: &[String]) -> Result<(AuthConfig, Vec<String>)> {
+        let env = constants::ENV_TOKEN_NAME;
+        let (token, setting) = match option.filter(|t| !t.is_empty()) {
+            Some(token) => (Some(token.to_string()), "the token option"),
+            None => match std::env::var_os(env).filter(|t| !t.is_empty()) {
+                Some(token) => {
+                    let token = token.into_string().map_err(|_| url::token_refused(env))?;
+                    (Some(token), env)
+                }
+                None => (None, env),
+            },
+        };
+        if let Some(token) = &token {
+            url::check_token(token, setting)?;
+        }
+        // Every base by itself first: one that is no base may be a piece of the
+        // one before it, cut at a comma, and that one's text is not to be shown.
+        let addresses = checked::addresses(bases)?;
+        let bases: Vec<String> = addresses.into_iter().map(|a| a.text).collect();
+        if token.is_some() {
+            bases
+                .iter()
+                .try_for_each(|base| url::check_token_base(base))?;
+        }
+        let auth = AuthConfig {
+            static_token: token,
+        };
+        Ok((auth, bases))
+    }
 }
 
 /// Stands in for the package version when none is available; the header is
@@ -111,12 +265,118 @@ pub fn user_agent() -> String {
     format!("chtypes-rust/{v}")
 }
 
-/// The blocking HTTP client used by every `https`/`http` request this module
-/// makes. `file://` bases never reach this type; see `oci.rs`'s source
-/// dispatch.
+/// `ureq`'s own resolver, whose failure is always
+/// [`ureq::Error::HostNotFound`]: an I/O error of a name lookup is otherwise
+/// like any other.
+#[derive(Debug)]
+struct NamedResolver<R>(R);
+
+impl<R: Resolver> Resolver for NamedResolver<R> {
+    fn resolve(
+        &self,
+        uri: &ureq::http::Uri,
+        config: &ureq::config::Config,
+        timeout: NextTimeout,
+    ) -> std::result::Result<ResolvedSocketAddrs, ureq::Error> {
+        self.0
+            .resolve(uri, config, timeout)
+            .map_err(|_| ureq::Error::HostNotFound)
+    }
+}
+
+/// What a call's requests have to say or to share.
+#[derive(Default)]
+struct CallState {
+    warnings: Vec<String>,
+    /// When a host first did not resolve, and the waits spent on that since.
+    dns_failed: Option<SystemTime>,
+    dns_waits: u32,
+}
+
+/// The blocking HTTP client of one call, for every request the call makes.
 pub struct Client {
     agent: ureq::Agent,
     clock: Box<dyn Clock>,
+    state: Mutex<CallState>,
+    /// The URL of every request sent, for the unit tests.
+    #[cfg(test)]
+    pub sent: Mutex<Vec<String>>,
+}
+
+/// One request's result on the wire.
+struct Received {
+    response: ureq::http::Response<ureq::Body>,
+    proxied: bool,
+}
+
+/// How long a `Retry-After` asks to wait.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Wait {
+    Seconds(f64),
+    /// A number of seconds too large to hold, which is over any budget.
+    TooLong,
+}
+
+/// What a chain ended on.
+struct Landed {
+    status: u16,
+    /// A 200's, and a 410's from the origin asked.
+    body: Vec<u8>,
+    /// What a `Retry-After` asks for, on a status that honors one.
+    retry_after: Option<Wait>,
+    /// The answer came from another origin than the chain started at.
+    elsewhere: bool,
+    /// For a 401 that may be answered with a token: the URL that sent it, and
+    /// its `WWW-Authenticate` fields. The chain never left its first origin,
+    /// and that is https or loopback.
+    challenge: Option<(Url, Vec<String>)>,
+}
+
+/// Why a chain ended with no answer.
+enum Broken {
+    /// The request to `at` failed. `left` says whether that is another origin
+    /// than the chain's first.
+    Transport { class: Class, at: Url, left: bool },
+    /// A redirect that is not followed, and why; `None` for one too many.
+    Redirect(Option<Refused>),
+    /// A body longer than its limit.
+    TooLarge,
+    /// A file of a `file://` base that lies outside the base's folder.
+    Outside,
+}
+
+impl Broken {
+    fn class(&self) -> Option<Class> {
+        match self {
+            Broken::Transport { class, .. } => Some(*class),
+            _ => None,
+        }
+    }
+
+    /// What happened, holding no text a server sent: a transport failure is a
+    /// class, with the host that did not resolve or the origin a redirect led
+    /// to.
+    fn text(&self, max_bytes: u64) -> String {
+        match self {
+            Broken::Transport {
+                class: Class::Dns,
+                at,
+                ..
+            } => format!("the host {} could not be resolved", at.shown_host()),
+            Broken::Transport {
+                class,
+                at,
+                left: true,
+            } => format!("{} (after a redirect to {})", class.text(), at.origin()),
+            Broken::Transport { class, .. } => class.text().to_string(),
+            Broken::Redirect(Some(why)) => format!("a redirect was not followed: {why}"),
+            Broken::Redirect(None) => {
+                format!("more than {} redirects", constants::MAX_REDIRECTS)
+            }
+            Broken::TooLarge => format!("the body is over its limit of {max_bytes} bytes"),
+            Broken::Outside => "a link leads out of the registry's folder".to_string(),
+        }
+    }
 }
 
 impl Client {
@@ -130,302 +390,462 @@ impl Client {
 
     /// Build a client with an injected [`Clock`], for the conformance suite.
     pub fn with_clock(clock: Box<dyn Clock>) -> Self {
+        Self::with_resolver(clock, DefaultResolver::default())
+    }
+
+    fn with_resolver(clock: Box<dyn Clock>, resolver: impl Resolver) -> Self {
         let tls = ureq::tls::TlsConfig::builder()
             .root_certs(ureq::tls::RootCerts::PlatformVerifier)
             .build();
+        let connect = Duration::from_secs_f64(constants::CONNECT_TIMEOUT_S);
+        let read = Duration::from_secs_f64(constants::IDLE_READ_TIMEOUT_S);
         let config = ureq::Agent::config_builder()
             .tls_config(tls)
             .http_status_as_error(false)
             .max_redirects(0)
             .user_agent(user_agent())
-            .timeout_connect(Some(Duration::from_secs_f64(constants::CONNECT_TIMEOUT_S)))
-            .timeout_recv_response(Some(Duration::from_secs_f64(
-                constants::IDLE_READ_TIMEOUT_S,
-            )))
+            .timeout_resolve(Some(connect))
+            .timeout_connect(Some(connect))
+            .timeout_recv_response(Some(read))
+            .timeout_per_read(Some(read))
             .build();
         Client {
-            agent: ureq::Agent::new_with_config(config),
+            agent: ureq::Agent::with_parts(
+                config,
+                DefaultConnector::default(),
+                NamedResolver(resolver),
+            ),
             clock,
+            state: Mutex::default(),
+            #[cfg(test)]
+            sent: Mutex::default(),
         }
     }
 
-    /// `now()`/`sleep()` from this client's clock.
-    pub fn clock(&self) -> &dyn Clock {
-        self.clock.as_ref()
+    fn state(&self) -> MutexGuard<'_, CallState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// `GET url`, following redirects (dropping `Authorization` cross-origin,
-    /// up to `constants::MAX_REDIRECTS` hops) and retrying per
-    /// `constants::RETRY_*` on a transient status or transport error.
-    /// `extra_headers` are sent on the first hop and every same-origin hop
-    /// after it; `auth` supplies `CHTYPES_DOWNLOAD_TOKEN` the same way.
+    /// Adds `text` to what the call's result says, once.
+    pub fn warn(&self, text: String) {
+        let mut state = self.state();
+        if !state.warnings.contains(&text) {
+            state.warnings.push(text);
+        }
+    }
+
+    /// What the call's requests have to say in its result, once: a second call
+    /// returns only what was added since.
+    pub fn take_warnings(&self) -> Vec<String> {
+        std::mem::take(&mut self.state().warnings)
+    }
+
+    /// Notes that a host did not resolve: the call's time for that starts at
+    /// the first.
+    pub fn note_unresolved(&self) {
+        let now = self.clock.now();
+        self.state().dns_failed.get_or_insert(now);
+    }
+
+    /// Waits before the hosts that did not resolve are tried again, or reports
+    /// that the call has spent its time on that: `constants::DNS_TOTAL_S` from
+    /// the first failure, and as many waits as they hold.
+    pub fn wait_for_dns(&self) -> bool {
+        let now = self.clock.now();
+        {
+            let mut state = self.state();
+            let spent = state
+                .dns_failed
+                .and_then(|first| now.duration_since(first).ok())
+                .unwrap_or_default();
+            let most = (constants::DNS_TOTAL_S / constants::DNS_WAIT_S) as u32;
+            if state.dns_waits >= most || spent.as_secs_f64() >= constants::DNS_TOTAL_S {
+                return false;
+            }
+            state.dns_waits += 1;
+        }
+        self.clock.sleep(constants::DNS_WAIT_S);
+        true
+    }
+
+    /// [`Client::ask`] with the retry table and nothing else.
     pub fn get(
         &self,
         url: &str,
-        extra_headers: &[(String, String)],
+        headers: &[(String, String)],
         auth: &AuthConfig,
         max_bytes: u64,
-    ) -> Result<HttpResponse> {
-        self.get_with(url, extra_headers, auth, max_bytes, Budget::default())
+    ) -> Result<Answer> {
+        let ask = Ask {
+            headers,
+            auth,
+            max_bytes,
+            budget: Budget::default(),
+            retry_404: false,
+        };
+        Ok(self.ask(url, &ask)?)
     }
 
-    /// [`Client::get`] under `budget`: with `budget.single`, one attempt and no
-    /// sleep, whatever the status or the transport said.
-    pub fn get_with(
+    /// One logical `GET` of `url`: its redirects, its retries
+    /// (`constants::RETRY_*`), its `Retry-After` and its credentials. It
+    /// returns the answer whatever its status, the last one when the retries
+    /// ran out on it. A retry starts a new chain at `url`, with a new count and
+    /// the credentials of a first request. With `ask.budget.single` it makes
+    /// one attempt and never sleeps.
+    ///
+    /// `url` is one this client built from a configured base.
+    pub fn ask(&self, url: &str, ask: &Ask<'_>) -> std::result::Result<Answer, Fault> {
+        let first = Url::parse(url).map_err(|why| {
+            Fault::answered(Error::SourceIncompatible(format!(
+                "{} was not requested: {why}",
+                url::shown(url)
+            )))
+        })?;
+        self.attempts(url, ask, |anonymous| self.chain(&first, anonymous, ask))
+    }
+
+    /// [`Client::ask`] for `suffix` of the repository in `folder`, a `file://`
+    /// base's, by the same rules: a file that is not there is a 404, as a registry
+    /// answers. `url` names it in messages. No `Location` and no realm leads here.
+    pub fn read(
         &self,
         url: &str,
-        extra_headers: &[(String, String)],
-        auth: &AuthConfig,
-        max_bytes: u64,
-        budget: Budget,
-    ) -> Result<HttpResponse> {
-        let start_url = Url::parse(url)
-            .map_err(|e| Error::SourceIncompatible(format!("bad URL {url}: {e}")))?;
-        let attempts = if budget.single {
+        folder: &Path,
+        suffix: &str,
+        ask: &Ask<'_>,
+    ) -> std::result::Result<Answer, Fault> {
+        let read = |_: Option<&str>| read_file(url, folder, suffix, ask.max_bytes);
+        self.attempts(url, ask, read)
+    }
+
+    /// The retry table over `once`, which takes the anonymous token to send.
+    fn attempts(
+        &self,
+        url: &str,
+        ask: &Ask<'_>,
+        once: impl Fn(Option<&str>) -> std::result::Result<Landed, Broken>,
+    ) -> std::result::Result<Answer, Fault> {
+        let shown = url::shown(url);
+        let unreachable = |text: String, class: Option<Class>| Fault {
+            error: Error::SourceUnreachable(text),
+            class,
+        };
+        let attempts = if ask.budget.single {
             1
         } else {
             constants::RETRY_ATTEMPTS
         };
+        // The anonymous token, once a 401 was answered with a request for one,
+        // and what could not be read of that.
+        let mut anonymous: Option<String> = None;
+        let mut exchanged = false;
+        let mut why: Option<&'static str> = None;
         let mut attempt = 0u32;
         loop {
             attempt += 1;
-            let outcome = self.one_attempt(&start_url, extra_headers, auth, max_bytes, budget);
-            match outcome {
-                Ok(resp) => {
-                    if !is_retry_status(resp.status) || attempt >= attempts {
-                        return Ok(resp);
+            let wait = match once(anonymous.as_deref()) {
+                Ok(landed) => {
+                    // Permanent: never retried, and every base loop ends on it.
+                    // Only the origin that was asked can say so.
+                    if retired::is_retired_status(landed.status) && !landed.elsewhere {
+                        return Err(Fault::answered(super::revocation::gone_error(
+                            &shown,
+                            landed.status,
+                            &landed.body,
+                            super::channel::active().revocation,
+                        )));
                     }
-                    let wait = retry_after_wait(&resp, self.clock.now())?
-                        .unwrap_or_else(|| backoff_wait(attempt));
-                    self.clock.sleep(wait);
+                    if let (Some((from, fields)), false) = (&landed.challenge, exchanged) {
+                        exchanged = true;
+                        (anonymous, why) = self.anonymous_token(from, fields, ask.budget);
+                        if anonymous.is_some() {
+                            attempt -= 1;
+                            continue;
+                        }
+                        // A token that did not come in time is the deadline's
+                        // doing, not an answer of 401.
+                        if ask.budget.deadline.is_some_and(|d| Instant::now() >= d) {
+                            let class = Class::ReadTimeout;
+                            let text = format!("fetching {shown}: {}", class.text());
+                            return Err(unreachable(text, Some(class)));
+                        }
+                    }
+                    let retry = constants::RETRY_STATUSES.contains(&landed.status)
+                        || (ask.retry_404 && landed.status == 404);
+                    if !retry || attempt >= attempts {
+                        return Ok(Answer {
+                            status: landed.status,
+                            body: landed.body,
+                            url: shown,
+                            why,
+                        });
+                    }
+                    match landed.retry_after {
+                        Some(Wait::Seconds(seconds)) if seconds <= retry_budget() => seconds,
+                        Some(over) => {
+                            let asked = match over {
+                                Wait::Seconds(seconds) => format!(" of {seconds}s"),
+                                Wait::TooLong => String::new(),
+                            };
+                            return Err(unreachable(
+                                format!(
+                                    "refusing the Retry-After{asked} for {shown}: it exceeds the {}s retry budget",
+                                    retry_budget()
+                                ),
+                                None,
+                            ));
+                        }
+                        None => backoff_wait(attempt),
+                    }
                 }
-                Err(TransportOutcome::Retryable(e)) => {
+                Err(broken) => {
+                    let text = broken.text(ask.max_bytes);
+                    let class = broken.class();
+                    if matches!(broken, Broken::Outside) {
+                        return Err(Fault::answered(Error::SourceIncompatible(format!(
+                            "{shown} was not read: {text}"
+                        ))));
+                    }
+                    if matches!(broken, Broken::TooLarge) {
+                        return Err(Fault::answered(Error::ArtifactCorrupt(format!(
+                            "fetching {shown}: {text}"
+                        ))));
+                    }
+                    if !class.is_some_and(Class::retried) {
+                        return Err(unreachable(format!("fetching {shown}: {text}"), class));
+                    }
                     if attempt >= attempts {
-                        return Err(e);
+                        let text = if attempts == 1 {
+                            format!("fetching {shown}: {text}")
+                        } else {
+                            format!("exhausted {attempts} attempts fetching {shown}: {text}")
+                        };
+                        return Err(unreachable(text, class));
                     }
-                    self.clock.sleep(backoff_wait(attempt));
+                    backoff_wait(attempt)
                 }
-                Err(TransportOutcome::Fatal(e)) => return Err(e),
-            }
+            };
+            self.clock.sleep(wait);
         }
     }
 
-    /// One full hop chain (the initial request plus up to
-    /// `constants::MAX_REDIRECTS` redirects, plus the anonymous Bearer-token
-    /// flow on a 401), with no retry of transient statuses — that is the
-    /// caller's job.
-    fn one_attempt(
+    /// One attempt at `first`: the request and the redirects that follow it, at
+    /// most `constants::MAX_REDIRECTS` of them. A credential, the download token
+    /// or an anonymous one, goes only to the origin the chain started at, and
+    /// never again once a redirect has left it.
+    fn chain(
         &self,
-        start: &Url,
-        extra_headers: &[(String, String)],
-        auth: &AuthConfig,
-        max_bytes: u64,
-        budget: Budget,
-    ) -> std::result::Result<HttpResponse, TransportOutcome> {
-        let mut url = start.clone();
-        let mut same_origin_as_start = true;
-        let mut bearer: Option<String> = None;
-        let mut redirects = 0u32;
+        first: &Url,
+        anonymous: Option<&str>,
+        ask: &Ask<'_>,
+    ) -> std::result::Result<Landed, Broken> {
+        let credential = anonymous.or(ask.auth.static_token.as_deref());
+        let mut current = first.clone();
+        let mut left = false;
+        let mut followed = 0;
         loop {
-            let mut headers: Vec<(String, String)> = extra_headers.to_vec();
-            if same_origin_as_start {
-                if let Some(token) = &auth.static_token {
-                    headers.push(("Authorization".into(), format!("Bearer {token}")));
+            let elsewhere = !first.same_origin(&current);
+            let failed = |class: Class| Broken::Transport {
+                class,
+                at: current.clone(),
+                left: elsewhere,
+            };
+            let credential = credential.filter(|_| !left);
+            let received = self
+                .send(&current, credential, ask.headers, ask.budget)
+                .map_err(failed)?;
+            let status = received.response.status().as_u16();
+            if is_redirect(status) {
+                if followed == constants::MAX_REDIRECTS {
+                    return Err(Broken::Redirect(None));
                 }
-            }
-            if let Some(b) = &bearer {
-                headers.retain(|(k, _)| !k.eq_ignore_ascii_case("authorization"));
-                headers.push(("Authorization".into(), format!("Bearer {b}")));
-            }
-            let resp = self.raw_request(&url, &headers, max_bytes, budget)?;
-
-            // A 410 (docs/guides/fetch-v1.md §2): permanent, so Fatal, which
-            // `get` returns without a retry and every base loop returns at
-            // once. Under generation 2 one whose body says the tag is revoked
-            // is CHTYPES_ARTIFACT_REVOKED, else a retired repository's.
-            if retired::is_retired_status(resp.status) {
-                return Err(TransportOutcome::Fatal(super::revocation::gone_error(
-                    &url.to_string(),
-                    resp.status,
-                    &resp.body,
-                    super::channel::active().revocation,
-                )));
-            }
-
-            if resp.status == 401 && bearer.is_none() {
-                if let Some(challenge) = resp.header("WWW-Authenticate") {
-                    if let Some(token) = self.anonymous_token(challenge, max_bytes, budget)? {
-                        bearer = Some(token);
-                        continue;
-                    }
-                }
-                return Ok(resp);
-            }
-
-            if (300..400).contains(&resp.status) {
-                let Some(location) = resp.header("Location").map(str::to_string) else {
-                    return Ok(resp);
-                };
-                redirects += 1;
-                if redirects > constants::MAX_REDIRECTS {
-                    return Err(TransportOutcome::Fatal(Error::SourceUnreachable(format!(
-                        "more than {} redirects following {start}",
-                        constants::MAX_REDIRECTS
-                    ))));
-                }
-                let next = url.resolve(&location).map_err(|e| {
-                    TransportOutcome::Fatal(Error::SourceUnreachable(format!(
-                        "redirect Location {location:?} from {url}: {e}"
-                    )))
-                })?;
-                same_origin_as_start = same_origin_as_start && next.same_origin(start);
-                url = next;
+                let next = the_location(received.response.headers())
+                    .ok_or(Refused::Unparsable)
+                    .and_then(|location| current.next_hop(location))
+                    .map_err(|why| Broken::Redirect(Some(why)))?;
+                followed += 1;
+                left |= !first.same_origin(&next);
+                current = next;
                 continue;
             }
-
-            return Ok(resp);
+            let mut landed = Landed {
+                status,
+                body: Vec::new(),
+                retry_after: None,
+                elsewhere,
+                challenge: None,
+            };
+            let headers = received.response.headers();
+            if status == 200 {
+                landed.body = match received.read(ask.max_bytes) {
+                    Ok(body) => body.ok_or(Broken::TooLarge)?,
+                    Err(class) => return Err(failed(class)),
+                };
+            } else if retired::is_retired_status(status) && !elsewhere {
+                // Only the registry's message is wanted: at most
+                // RETIRED_BODY_MAX_BYTES of it, and a body that fails part way
+                // is no body.
+                landed.body = received.read_some(constants::RETIRED_BODY_MAX_BYTES);
+            } else if status == 401
+                && !left
+                && ask.auth.static_token.is_none()
+                && current.may_exchange()
+            {
+                let fields = headers
+                    .get_all("WWW-Authenticate")
+                    .iter()
+                    .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned())
+                    .collect();
+                landed.challenge = Some((current, fields));
+            } else if constants::RETRY_AFTER_STATUSES.contains(&status) {
+                let text = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+                landed.retry_after = text("Retry-After")
+                    .and_then(|value| retry_after(value, text("Date"), self.clock.now()));
+            }
+            return Ok(landed);
         }
     }
 
-    /// The anonymous Bearer-token flow for mirrors (plan §1.1.1): a 401
-    /// carrying `WWW-Authenticate: Bearer realm="...",service="...",scope="..."`
-    /// is answered by a plain `GET` of the realm (with `service`/`scope` as
-    /// query parameters) returning `{"token": "..."}` or
-    /// `{"access_token": "..."}`.
+    /// Asks a 401's realm for an anonymous token (`WWW-Authenticate: Bearer
+    /// realm="...",service="...",scope="..."`), `None` when there is none to be
+    /// had: the challenge names no realm that may be asked, or the answer is no
+    /// token. It is one plain request that carries no credential, and nothing it
+    /// answers is followed, retried or answered. The second value is what could
+    /// not be read: the challenge, or an answer of 200, and that whole, with no
+    /// token that can be used, for whatever reason. The latter is also one
+    /// warning in a call.
     fn anonymous_token(
         &self,
-        challenge: &str,
-        max_bytes: u64,
+        from: &Url,
+        fields: &[String],
         budget: Budget,
-    ) -> std::result::Result<Option<String>, TransportOutcome> {
-        let Some(params) = parse_bearer_challenge(challenge) else {
-            return Ok(None);
+    ) -> (Option<String>, Option<&'static str>) {
+        let Ok(params) = challenge::bearer(fields) else {
+            return (None, Some(CHALLENGE_UNREAD));
         };
-        let Some(realm) = params.get("realm") else {
-            return Ok(None);
+        let params = params.unwrap_or_default();
+        let realm = params.get("realm").map_or("", String::as_str);
+        let Ok(mut realm) = from.realm(realm) else {
+            return (None, None);
         };
-        let mut token_url = realm.clone();
-        let mut sep = if token_url.contains('?') { '&' } else { '?' };
-        for key in ["service", "scope"] {
-            if let Some(v) = params.get(key) {
-                token_url.push(sep);
-                token_url.push_str(key);
-                token_url.push('=');
-                token_url.push_str(&urlencode(v));
-                sep = '&';
+        for name in ["service", "scope"] {
+            if let Some(value) = params.get(name).filter(|v| !v.is_empty()) {
+                let sep = if realm.path.contains('?') { '&' } else { '?' };
+                realm.path = format!("{}{sep}{name}={}", realm.path, urlencode(value));
             }
         }
-        let parsed = Url::parse(&token_url).map_err(|e| {
-            TransportOutcome::Fatal(Error::SourceUnreachable(format!(
-                "WWW-Authenticate realm {realm:?}: {e}"
-            )))
-        })?;
-        let resp = self.raw_request(&parsed, &[], max_bytes, budget)?;
-        if resp.status != 200 {
-            return Ok(None);
+        let whole =
+            Duration::from_secs_f64(constants::CONNECT_TIMEOUT_S + constants::IDLE_READ_TIMEOUT_S);
+        let budget = Budget {
+            deadline: Some(match budget.deadline {
+                Some(deadline) => deadline.min(Instant::now() + whole),
+                None => Instant::now() + whole,
+            }),
+            ..budget
+        };
+        let Ok(received) = self.send(&realm, None, &[], budget) else {
+            return (None, None);
+        };
+        if received.response.status().as_u16() != 200 {
+            return (None, None);
         }
-        let value: serde_json::Value = serde_json::from_slice(&resp.body).map_err(|e| {
-            TransportOutcome::Fatal(Error::SourceUnreachable(format!(
-                "token endpoint {realm:?} returned non-JSON: {e}"
-            )))
-        })?;
-        let token = value
-            .get("token")
-            .or_else(|| value.get("access_token"))
-            .and_then(|v| v.as_str())
-            .map(str::to_string);
-        Ok(token)
+        let Ok(body) = received.read(constants::BUNDLE_MAX_BYTES) else {
+            return (None, None);
+        };
+        let token = body.as_deref().and_then(token_in);
+        if token.is_none() {
+            let origin = realm.origin();
+            // One a call, whichever token server it is.
+            let mut state = self.state();
+            if !state.warnings.iter().any(|w| w.starts_with(TOKEN_WARNING)) {
+                state.warnings.push(format!(
+                    "{TOKEN_WARNING}{origin} sent an answer that could not be read; the request goes on without a token"
+                ));
+            }
+            return (None, Some(TOKEN_UNREAD));
+        }
+        (token, None)
     }
 
-    /// One request, no redirect or retry handling: a single round trip.
-    fn raw_request(
+    /// One request to `url`, which `url.rs` accepted. It follows nothing and
+    /// retries nothing. Every request this module makes to a host is made here,
+    /// so this is the one place the agent is set, replacing any caller-supplied
+    /// one.
+    fn send(
         &self,
         url: &Url,
+        credential: Option<&str>,
         headers: &[(String, String)],
-        max_bytes: u64,
         budget: Budget,
-    ) -> std::result::Result<HttpResponse, TransportOutcome> {
-        // The one place a request is built: manifests, blobs, referrers, tag
-        // lists, token exchanges and every redirect hop all pass through
-        // here, so the agent is set here (replacing any caller-supplied one)
-        // and the agent config above only backs it up.
-        let mut builder = self.agent.get(url.to_string());
-        for (k, v) in headers {
-            if k.eq_ignore_ascii_case("user-agent") {
-                continue;
+    ) -> std::result::Result<Received, Class> {
+        let text = url.to_string();
+        let mut builder = self.agent.get(&text);
+        for (name, value) in headers {
+            if !name.eq_ignore_ascii_case("user-agent") {
+                builder = builder.header(name.as_str(), value.as_str());
             }
-            builder = builder.header(k.as_str(), v.as_str());
         }
         builder = builder.header("User-Agent", user_agent());
+        let uri: ureq::http::Uri = text.parse().map_err(|_| Class::Other)?;
+        let mut proxied = self
+            .agent
+            .config()
+            .proxy()
+            .is_some_and(|proxy| !proxy.is_no_proxy(&uri));
+        if let Some(token) = credential {
+            builder = builder.header("Authorization", format!("Bearer {token}"));
+        }
+        // Whatever the settings say, a request to loopback goes to its host
+        // itself, and so does a credential over http.
+        if url.is_loopback() || (credential.is_some() && url.scheme == "http") {
+            builder = builder.config().proxy(None).build();
+            proxied = false;
+        }
         // The installed-build revocation check's one deadline: no request starts
         // after it, and one in flight is cut at it.
         if let Some(deadline) = budget.deadline {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                return Err(TransportOutcome::Fatal(Error::SourceUnreachable(format!(
-                    "{url}: the deadline passed before the request was made"
-                ))));
+                return Err(Class::ReadTimeout);
             }
             builder = builder.config().timeout_global(Some(left)).build();
         }
         #[cfg(test)]
-        request_log::record("GET", &url.to_string());
-        match builder.call() {
-            Ok(mut resp) => {
-                let status = resp.status().as_u16();
-                let headers = resp
-                    .headers()
-                    .iter()
-                    .filter_map(|(name, value)| {
-                        value
-                            .to_str()
-                            .ok()
-                            .map(|v| (name.as_str().to_string(), v.to_string()))
-                    })
-                    .collect();
-                let body = if retired::is_retired_status(status) {
-                    // Only the registry's message is wanted from a retired
-                    // repository's answer: at most RETIRED_BODY_MAX_BYTES of
-                    // it, and a body that fails part way is no body.
-                    use std::io::Read;
-                    let mut buf = Vec::new();
-                    match resp
-                        .body_mut()
-                        .as_reader()
-                        .take(constants::RETIRED_BODY_MAX_BYTES)
-                        .read_to_end(&mut buf)
-                    {
-                        Ok(_) => buf,
-                        Err(_) => Vec::new(),
-                    }
-                } else {
-                    resp.body_mut()
-                        .with_config()
-                        .limit(max_bytes)
-                        .read_to_vec()
-                        .map_err(|e| match e {
-                            // Only an oversize body is corrupt, and it is never
-                            // retried. Keyed on the error variant, not its text.
-                            ureq::Error::BodyExceedsLimit(_) => {
-                                TransportOutcome::Fatal(Error::ArtifactCorrupt(format!(
-                                    "response body from {url} exceeded {max_bytes} bytes"
-                                )))
-                            }
-                            // Any other failure while reading the body (a body
-                            // shorter than its Content-Length, a reset, a TLS
-                            // close) is a transport failure: retried like a 5xx,
-                            // then CHTYPES_SOURCE_UNREACHABLE.
-                            other => classify_transport_error(url, other),
-                        })?
-                };
-                Ok(HttpResponse {
-                    status,
-                    headers,
-                    body,
-                })
-            }
-            Err(e) => Err(classify_transport_error(url, e)),
+        {
+            request_log::record("GET", &text);
+            self.sent.lock().unwrap().push(text.clone());
         }
+        match builder.call() {
+            Ok(response) => Ok(Received { response, proxied }),
+            Err(e) => Err(class_of(&e, proxied)),
+        }
+    }
+}
+
+impl Received {
+    /// The whole body, `None` when it is longer than `max_bytes`: it is read one
+    /// byte past them and no further.
+    fn read(mut self, max_bytes: u64) -> std::result::Result<Option<Vec<u8>>, Class> {
+        let mut body = Vec::new();
+        self.response
+            .body_mut()
+            .as_reader()
+            .take(max_bytes.saturating_add(1))
+            .read_to_end(&mut body)
+            .map_err(|e| class_of(&ureq::Error::from(e), self.proxied))?;
+        Ok((body.len() as u64 <= max_bytes).then_some(body))
+    }
+
+    /// The first `max_bytes` of the body, or none of it when it fails part way.
+    fn read_some(mut self, max_bytes: u64) -> Vec<u8> {
+        let mut body = Vec::new();
+        let read = self
+            .response
+            .body_mut()
+            .as_reader()
+            .take(max_bytes)
+            .read_to_end(&mut body);
+        if read.is_ok() { body } else { Vec::new() }
     }
 }
 
@@ -435,36 +855,117 @@ impl Default for Client {
     }
 }
 
-/// How a single hop chain failed: a transient transport problem the caller's
-/// retry loop should retry, or a fatal one it should not.
-enum TransportOutcome {
-    Retryable(Error),
-    Fatal(Error),
-}
+/// What the warning of a token server's answer that is no token begins with.
+const TOKEN_WARNING: &str = "chtypes: the token server at ";
 
-fn classify_transport_error(url: &Url, e: ureq::Error) -> TransportOutcome {
-    use ureq::Error as E;
-    match e {
-        // A connection refused (nothing is listening) will never be fixed by
-        // retrying the SAME base: it fails this base at once, consuming none
-        // of the retry schedule, so the caller moves to the next base
-        // without a sleep — the same rule Go's `permanentTransportError`
-        // applies (`connection-refused-then-next-base`).
-        E::ConnectionFailed => {
-            TransportOutcome::Fatal(Error::SourceUnreachable(format!("{url}: {e}")))
+/// One object of a `file://` base, answered as a registry would. Its real path,
+/// every link followed, lies in the real path of `folder`, and that is the path
+/// that is read; a link that leads to nothing is a missing file.
+fn read_file(
+    url: &str,
+    folder: &Path,
+    suffix: &str,
+    max_bytes: u64,
+) -> std::result::Result<Landed, Broken> {
+    #[cfg(test)]
+    request_log::record("GET", url);
+    let _ = url;
+    let answer = |status: u16, body: Vec<u8>| Landed {
+        status,
+        body,
+        retry_after: None,
+        elsewhere: false,
+        challenge: None,
+    };
+    let mut body = Vec::new();
+    let read = folder.canonicalize().and_then(|folder| {
+        let real = folder.join(suffix).canonicalize()?;
+        let inside = real.starts_with(&folder);
+        if inside {
+            let mut file = std::fs::File::open(real)?.take(max_bytes.saturating_add(1));
+            file.read_to_end(&mut body)?;
         }
-        E::Io(ref io) if io.kind() == std::io::ErrorKind::ConnectionRefused => {
-            TransportOutcome::Fatal(Error::SourceUnreachable(format!("{url}: {e}")))
-        }
-        E::Timeout(_) | E::Io(_) | E::HostNotFound => {
-            TransportOutcome::Retryable(Error::SourceUnreachable(format!("{url}: {e}")))
-        }
-        other => TransportOutcome::Fatal(Error::SourceUnreachable(format!("{url}: {other}"))),
+        Ok(inside)
+    });
+    use std::io::ErrorKind as K;
+    match read.map_err(|e| e.kind()) {
+        Ok(false) => Err(Broken::Outside),
+        Ok(_) if body.len() as u64 > max_bytes => Err(Broken::TooLarge),
+        Ok(_) => Ok(answer(200, body)),
+        Err(K::NotFound | K::NotADirectory | K::IsADirectory) => Ok(answer(404, Vec::new())),
+        Err(K::PermissionDenied) => Ok(answer(403, Vec::new())),
+        Err(_) => Ok(answer(500, Vec::new())),
     }
 }
 
-fn is_retry_status(status: u16) -> bool {
-    constants::RETRY_STATUSES.contains(&status)
+/// Whether `status` sends a request elsewhere. Any other 3xx is an unexpected
+/// status.
+fn is_redirect(status: u16) -> bool {
+    matches!(status, 301 | 302 | 303 | 307 | 308)
+}
+
+/// A redirect's one `Location`, or `None` when it has none or several: neither
+/// names a place to go.
+fn the_location(headers: &ureq::http::HeaderMap) -> Option<&str> {
+    let mut all = headers.get_all("Location").iter();
+    match (all.next(), all.next()) {
+        (Some(one), None) => std::str::from_utf8(one.as_bytes()).ok(),
+        _ => None,
+    }
+}
+
+/// The token in a realm's answer: the string under `token`, or under
+/// `access_token` in an answer that has no key `token` (the distribution spec
+/// allows both), each key exactly. `None` when that is none that can be sent.
+fn token_in(body: &[u8]) -> Option<String> {
+    let doc: serde_json::Map<String, serde_json::Value> = json::strict(body).ok()?;
+    let token = doc
+        .get("token")
+        .or_else(|| doc.get("access_token"))?
+        .as_str()?;
+    url::is_anonymous_token(token).then(|| token.to_string())
+}
+
+/// What `e` was, from the request or from reading its answer. `proxied` says
+/// that it went through a proxy.
+fn class_of(e: &ureq::Error, proxied: bool) -> Class {
+    use std::io::ErrorKind as K;
+    use ureq::Error as E;
+    use ureq::Timeout as T;
+    match e {
+        E::ConnectProxyFailed(_) | E::InvalidProxyUrl => Class::Proxy,
+        E::HostNotFound if proxied => Class::Proxy,
+        E::HostNotFound | E::Timeout(T::Resolve) => Class::Dns,
+        E::Timeout(T::Connect) => Class::ConnectTimeout,
+        E::Timeout(_) => Class::ReadTimeout,
+        E::Rustls(e) => tls_class(e),
+        E::Tls(_) | E::TlsRequired | E::Pem(_) => Class::Tls,
+        E::Protocol(_) | E::Http(_) | E::BadUri(_) | E::LargeResponseHeader(..) => Class::Protocol,
+        E::Io(io) => match io.get_ref().and_then(|e| e.downcast_ref::<rustls::Error>()) {
+            Some(e) => tls_class(e),
+            None => match io.kind() {
+                K::ConnectionRefused if proxied => Class::Proxy,
+                K::ConnectionRefused => Class::Refused,
+                K::TimedOut => Class::ConnectTimeout,
+                K::ConnectionReset
+                | K::ConnectionAborted
+                | K::BrokenPipe
+                | K::NotConnected
+                | K::UnexpectedEof => Class::Reset,
+                _ => Class::Other,
+            },
+        },
+        _ => Class::Other,
+    }
+}
+
+fn tls_class(e: &rustls::Error) -> Class {
+    match e {
+        rustls::Error::InvalidCertificate(_) | rustls::Error::NoCertificatesPresented => {
+            Class::Certificate
+        }
+        _ => Class::Tls,
+    }
 }
 
 /// `2^(attempt-1) * RETRY_FIRST_WAIT_S`: 4, 8, 16, 32 for attempts 1-4.
@@ -472,63 +973,28 @@ fn backoff_wait(attempt: u32) -> f64 {
     constants::RETRY_FIRST_WAIT_S * constants::RETRY_MULTIPLIER.powi((attempt - 1) as i32)
 }
 
-/// `Retry-After`, honored only on the statuses `constants::RETRY_AFTER_STATUSES`
-/// names. Returns `Ok(None)` when absent or the status does not use it,
-/// `Err` when present but it would exceed the remaining retry budget
-/// (`retry_after_over_budget: "refuse"`, plan §3.1 A6).
-fn retry_after_wait(resp: &HttpResponse, now: SystemTime) -> Result<Option<f64>> {
-    if !constants::RETRY_AFTER_STATUSES.contains(&resp.status) {
-        return Ok(None);
-    }
-    let Some(raw) = resp.header("Retry-After") else {
-        return Ok(None);
-    };
-    let seconds = if let Ok(secs) = raw.trim().parse::<f64>() {
-        secs
-    } else if let Some(when) = parse_http_date(raw.trim()) {
-        let base = resp
-            .header("Date")
-            .and_then(|d| parse_http_date(d.trim()))
-            .unwrap_or(now);
-        when.duration_since(base)
-            .map(|d| d.as_secs_f64())
-            .unwrap_or(0.0)
-    } else {
-        return Ok(None);
-    };
-    // The retry budget left after this attempt: the sum of the backoff waits
-    // the remaining attempts would otherwise take. A generous, simple bound:
-    // refuse anything past the single largest remaining backoff step times
-    // the number of attempts left, which is always >= the real schedule.
-    let max_reasonable = constants::RETRY_FIRST_WAIT_S
-        * constants::RETRY_MULTIPLIER.powi((constants::RETRY_ATTEMPTS.max(1) - 1) as i32)
-        * constants::RETRY_ATTEMPTS as f64;
-    if seconds > max_reasonable || seconds < 0.0 {
-        return Err(Error::SourceUnreachable(format!(
-            "Retry-After {raw:?} ({seconds}s) exceeds the retry budget; refusing rather than sleeping a shortened time"
-        )));
-    }
-    Ok(Some(seconds))
+/// The sum of every wait the retry table has: a `Retry-After` past it is
+/// refused rather than shortened.
+fn retry_budget() -> f64 {
+    (1..constants::RETRY_ATTEMPTS).map(backoff_wait).sum()
 }
 
-/// Parse `realm="...",service="...",scope="..."` from a `WWW-Authenticate:
-/// Bearer ...` challenge (RFC 6750 §3), tolerant of the exact quoting and
-/// spacing registries use.
-fn parse_bearer_challenge(value: &str) -> Option<std::collections::HashMap<String, String>> {
-    let rest = value.trim();
-    let rest = rest
-        .strip_prefix("Bearer")
-        .or_else(|| rest.strip_prefix("bearer"))?;
-    let mut map = std::collections::HashMap::new();
-    for part in rest.split(',') {
-        let part = part.trim();
-        let Some((k, v)) = part.split_once('=') else {
-            continue;
-        };
-        let v = v.trim().trim_matches('"');
-        map.insert(k.trim().to_ascii_lowercase(), v.to_string());
+/// What a `Retry-After` asks for: digits alone, or a date, against the answer's
+/// own `Date` when it has one, where a date that has passed asks for no wait.
+/// Anything else is `None`, and the retry table's own wait is used.
+fn retry_after(value: &str, date: Option<&str>, now: SystemTime) -> Option<Wait> {
+    let value = value.trim();
+    if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) {
+        let seconds = value.parse::<u32>().map(f64::from);
+        return Some(seconds.map_or(Wait::TooLong, Wait::Seconds));
     }
-    if map.is_empty() { None } else { Some(map) }
+    let when = parse_http_date(value)?;
+    let base = date.and_then(|d| parse_http_date(d.trim()));
+    let base = base.unwrap_or_else(|| match now.duration_since(UNIX_EPOCH) {
+        Ok(after) => after.as_secs_f64(),
+        Err(before) => -before.duration().as_secs_f64(),
+    });
+    Some(Wait::Seconds((when - base).max(0.0)))
 }
 
 fn urlencode(s: &str) -> String {
@@ -545,39 +1011,47 @@ fn urlencode(s: &str) -> String {
 }
 
 /// Parse an RFC 1123 HTTP-date (`Sun, 06 Nov 1994 08:49:37 GMT`), the only
-/// form `Date`/`Retry-After` use on these hosts.
-fn parse_http_date(s: &str) -> Option<SystemTime> {
-    let parts: Vec<&str> = s.split_whitespace().collect();
-    if parts.len() != 6 || parts[5] != "GMT" {
-        return None;
-    }
-    let day: u32 = parts[1].parse().ok()?;
-    let month = match parts[2] {
-        "Jan" => 1,
-        "Feb" => 2,
-        "Mar" => 3,
-        "Apr" => 4,
-        "May" => 5,
-        "Jun" => 6,
-        "Jul" => 7,
-        "Aug" => 8,
-        "Sep" => 9,
-        "Oct" => 10,
-        "Nov" => 11,
-        "Dec" => 12,
-        _ => return None,
+/// form `Date`/`Retry-After` use on these hosts. `None` for anything that is not
+/// one, a day or an hour that does not exist and a year without four digits
+/// included.
+///
+/// The date is in seconds from the Unix epoch, below zero before it.
+fn parse_http_date(s: &str) -> Option<f64> {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    // A number of exactly `digits` digits, no more than `most`.
+    let number = |text: &str, digits: usize, most: u32| {
+        let whole = text.len() == digits && text.bytes().all(|b| b.is_ascii_digit());
+        let n: u32 = text.parse().ok().filter(|_| whole)?;
+        (n <= most).then_some(n)
     };
-    let year: i64 = parts[3].parse().ok()?;
-    let mut hms = parts[4].split(':');
-    let hour: u64 = hms.next()?.parse().ok()?;
-    let minute: u64 = hms.next()?.parse().ok()?;
-    let second: u64 = hms.next()?.parse().ok()?;
-    let days = days_from_civil(year, month, day);
-    let secs = days * 86_400 + (hour * 3600 + minute * 60 + second) as i64;
-    if secs < 0 {
+    let parts: Vec<&str> = s.split_whitespace().collect();
+    let [_, day, month, year, time, "GMT"] = parts[..] else {
         return None;
-    }
-    Some(UNIX_EPOCH + Duration::from_secs(secs as u64))
+    };
+    let time: Vec<&str> = time.split(':').collect();
+    let [hour, minute, second] = time[..] else {
+        return None;
+    };
+    let month = MONTHS.iter().position(|m| *m == month)? as u32 + 1;
+    let year = number(year, 4, 9999)?;
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days_in_month = match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    let day = number(day, 2, days_in_month).filter(|d| *d >= 1)?;
+    let (hour, minute, second) = (
+        number(hour, 2, 23)?,
+        number(minute, 2, 59)?,
+        number(second, 2, 59)?,
+    );
+    let days = days_from_civil(i64::from(year), month, day);
+    let seconds = days * 86_400 + i64::from(hour * 3600 + minute * 60 + second);
+    Some(seconds as f64)
 }
 
 /// Days since the Unix epoch for a (year, month, day) civil date.
@@ -593,6 +1067,10 @@ fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
 }
 
 #[cfg(test)]
+#[path = "../../tests/unit/transport_tests.rs"]
+mod transport_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -600,19 +1078,7 @@ mod tests {
     fn http_date_round_trips_known_value() {
         // RFC 7231's own example.
         let t = parse_http_date("Sun, 06 Nov 1994 08:49:37 GMT").unwrap();
-        let secs = t.duration_since(UNIX_EPOCH).unwrap().as_secs();
-        assert_eq!(secs, 784_111_777);
-    }
-
-    #[test]
-    fn bearer_challenge_parses_quoted_params() {
-        let m = parse_bearer_challenge(
-            r#"Bearer realm="https://auth.example/token",service="registry.example",scope="repository:x:pull""#,
-        )
-        .unwrap();
-        assert_eq!(m.get("realm").unwrap(), "https://auth.example/token");
-        assert_eq!(m.get("service").unwrap(), "registry.example");
-        assert_eq!(m.get("scope").unwrap(), "repository:x:pull");
+        assert_eq!(t, 784_111_777.0);
     }
 
     #[test]
@@ -717,8 +1183,7 @@ mod tests {
         let url = format!("http://127.0.0.1:{port}/v2/chtypes/v1/manifests/26.9");
         let err = client
             .get(&url, &[], &AuthConfig::default(), 16)
-            .err()
-            .expect("a 410 is an error");
+            .expect_err("a 410 is an error");
         handle.join().unwrap();
         let Error::SourceRetired(message) = &err else {
             panic!("want SourceRetired, got {err:?}");
@@ -729,7 +1194,7 @@ mod tests {
                 "{url} answered 410 Gone: the repository is retired; the registry says: chtypes/v1 is retired: use chtypes/v2"
             )
         );
-        assert_eq!(err.code(), "CHTYPES_SOURCE_RETIRED");
+        assert_eq!(err.code(), Some("CHTYPES_SOURCE_RETIRED"));
         assert_eq!(err.exit_code(), Some(10));
         assert!(sleeps.lock().unwrap().is_empty(), "a 410 was retried");
     }

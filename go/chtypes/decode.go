@@ -678,13 +678,18 @@ func (r *reader) header(v any, path string) *Header {
 // whole document as a tree, read field by field. decodeBatch (decode_batch.go)
 // answers first and falls back here for any document it will not judge.
 func decodeBatchGeneric(raw []byte, payload []byte) (BatchResult, error) {
+	res, _, err := readBatchGeneric(raw, payload)
+	return res, err
+}
+
+func readBatchGeneric(raw, payload []byte) (res BatchResult, counted bool, err error) {
 	v, err := parseDocument("batch", raw)
 	if err != nil {
-		return BatchResult{}, err
+		return BatchResult{}, false, err
 	}
 	r := &reader{doc: "batch"}
 	m := r.object(v, "$")
-	res := BatchResult{
+	res = BatchResult{
 		Outcome:              parseBatchOutcome(r.text(m, "outcome", "$")),
 		ErrCode:              r.i32(m, "code", "$"),
 		ErrMsg:               r.bytes(m, "err", "$"),
@@ -759,7 +764,8 @@ func decodeBatchGeneric(raw []byte, payload []byte) (BatchResult, error) {
 	if res.ExportDeclined != "" {
 		res.Payload, res.Spans, res.RowPositions, res.ExportColumns = nil, nil, nil, nil
 	}
-	return res, r.err
+	counted = r.field(m, "rows_passed") != nil && r.field(m, "rows_cut") != nil
+	return res, counted, r.err
 }
 
 // framing reads the framing member of a batch or insert_result document; nil

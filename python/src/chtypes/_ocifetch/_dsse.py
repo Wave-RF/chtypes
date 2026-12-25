@@ -19,15 +19,16 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import json
 import os
 from collections.abc import Sequence
 from dataclasses import dataclass
 
 from chtypes import _ed25519
 from chtypes._ocifetch import _constants as C
+from chtypes._ocifetch import _strict_json
 from chtypes._ocifetch._composite import small_order_key
-from chtypes._ocifetch._errors import ArtifactCorruptError
+from chtypes._ocifetch._errors import ArtifactCorruptError, RepeatedKeyError
+from chtypes._ocifetch._printed import signed_value
 
 __all__ = [
     "SkippedReferrers",
@@ -164,29 +165,17 @@ def pae_encode(payload_type: str, payload: bytes) -> bytes:
     )
 
 
-def loads_no_duplicate_keys(data: bytes, what: str = "a signed statement") -> dict:
-    """`json.loads` that refuses a duplicate key anywhere in the document
-    (recursively, since `object_pairs_hook` runs for every nested object).
-    PLAN "Lane Python": the predicate's own fields are covered by the same
-    pass, because `predicate` is a nested object of the statement. `what`
-    names the document in the error."""
-
-    def no_duplicate_keys(pairs: list[tuple[str, object]]) -> dict:
-        seen: set[str] = set()
-        out: dict = {}
-        for key, value in pairs:
-            if key in seen:
-                raise ArtifactCorruptError(f"duplicate JSON key {key!r} in {what}")
-            seen.add(key)
-            out[key] = value
-        return out
-
+def loads_no_duplicate_keys(data: bytes, what: str = "a signed statement") -> object:
+    """`data` read as JSON with no key repeated anywhere in it
+    (`_strict_json.loads`). `what` names the document in the error, which holds
+    nothing of its text: `RepeatedKeyError`, or `ArtifactCorruptError`."""
     try:
-        return json.loads(data.decode("utf-8"), object_pairs_hook=no_duplicate_keys)
-    except UnicodeDecodeError as e:
-        raise ArtifactCorruptError(f"{what} was not valid UTF-8: {e}") from e
-    except json.JSONDecodeError as e:
-        raise ArtifactCorruptError(f"{what} was not valid JSON: {e}") from e
+        return _strict_json.loads(data)
+    except _strict_json.NotJsonError as e:
+        problem = str(e)
+    if problem == _strict_json.DUPLICATE_KEY:
+        raise RepeatedKeyError(f"{what}: {problem}")
+    raise ArtifactCorruptError(f"{what} was {problem}")
 
 
 def _parse_statement(payload: bytes) -> Statement:
@@ -199,15 +188,17 @@ def _parse_statement(payload: bytes) -> Statement:
     predicate = doc.get("predicate")
     if statement_type != C.STATEMENT_TYPE:
         raise ArtifactCorruptError(
-            f"a signed statement's _type was {statement_type!r}, want {C.STATEMENT_TYPE!r}"
+            f"a signed statement's _type was {signed_value('_type', statement_type)}, "
+            f"want {C.STATEMENT_TYPE!r}"
         )
     if not isinstance(subject, list) or not subject:
         raise ArtifactCorruptError("a signed statement's subject was missing or empty")
     digests = []
     for entry in subject:
-        if not isinstance(entry, dict) or "sha256" not in entry.get("digest", {}):
+        digest = entry.get("digest") if isinstance(entry, dict) else None
+        if not isinstance(digest, dict) or not isinstance(digest.get("sha256"), str):
             raise ArtifactCorruptError("a signed statement's subject entry had no sha256 digest")
-        digests.append(entry["digest"]["sha256"])
+        digests.append(digest["sha256"])
     if not isinstance(predicate_type, str):
         raise ArtifactCorruptError("a signed statement had no string predicateType")
     if not isinstance(predicate, dict):
@@ -247,7 +238,7 @@ def check_bundle(
     signatures = envelope.get("signatures")
     if payload_type != C.DSSE_PAYLOAD_TYPE:
         return UnreadableBundle(
-            f"a signature bundle's payloadType was {payload_type!r}, want {C.DSSE_PAYLOAD_TYPE!r}"
+            f"a signature bundle's payloadType was another than {C.DSSE_PAYLOAD_TYPE!r}"
         )
     if not isinstance(payload_b64, str):
         return UnreadableBundle("a signature bundle's DSSE payload was not a string")
@@ -260,8 +251,8 @@ def check_bundle(
         )
     try:
         payload = base64.b64decode(payload_b64, validate=True)
-    except ValueError as e:  # binascii.Error is a ValueError subclass
-        return UnreadableBundle(f"a signature bundle's DSSE payload was not base64: {e}")
+    except ValueError:  # binascii.Error is a ValueError subclass
+        return UnreadableBundle("a signature bundle's DSSE payload was not base64")
 
     pae = pae_encode(payload_type, payload)
     for sig_entry in signatures:
@@ -290,8 +281,6 @@ def check_bundle_bytes(
         bundle = loads_no_duplicate_keys(data, "a signature bundle")
     except ArtifactCorruptError as e:
         return UnreadableBundle(str(e))
-    except RecursionError as e:
-        return UnreadableBundle(f"a signature bundle was not readable JSON: {e}")
     return check_bundle(bundle, trusted_keys)
 
 

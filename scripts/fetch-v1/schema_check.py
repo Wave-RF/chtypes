@@ -34,11 +34,15 @@ records are not checked here: lock3.schema.json and verified.schema.json pin
 generation 1 (`abi` 1, `schema` 1), and the fetch-v2 runners refuse anything
 else themselves.
 
-The locks named in INVALID_LOCKS (locks/inputs/invalid-schema-2.json and
-invalid-abi-2.json) are DELIBERATELY held to the opposite. Those fixtures
-exist to prove a wrong-schema or wrong-ABI lock is refused (frozen-lock-abi-2,
-lock-schema-2-refused), so each must exist, be strict JSON, and FAIL
-lock3.schema.json. The exemption is by exact name: any other file under
+The locks named in INVALID_LOCKS (locks/inputs/invalid-schema-2.json,
+invalid-abi-2.json and the invalid-checked-* ones) are DELIBERATELY held to
+the opposite. Those fixtures exist to prove that a wrong-schema or wrong-ABI
+lock, or one that holds a malformed name, is refused (frozen-lock-abi-2,
+lock-schema-2-refused, checked-lock-*), so each must exist, be strict JSON, and FAIL
+lock3.schema.json. The locks named in REPEATED_KEY_LOCKS prove that a lock which
+repeats a key is refused, so each must exist, be refused here for a repeated
+key alone, and match lock3.schema.json when the last value is taken. Both
+exemptions are by exact name: any other file under
 locks/inputs/, `invalid-*` or not, is checked to pass, same as locks/expected/.
 
 A covered folder that is missing or holds no file is a failure, never a pass
@@ -63,7 +67,8 @@ them (as a float, a big integer, the last value, or a surrogate code point).
 
 SUPPORTED SUBSET of JSON Schema (draft 2020-12), exactly what the schema files
 in spec/fetch-v1/schema/ use — not a general-purpose validator: type, const,
-enum, pattern, required, properties, additionalProperties (bool or schema),
+enum, pattern, required, properties, propertyNames (one schema),
+additionalProperties (bool or schema),
 items (one schema), minItems, maxItems, uniqueItems, minLength, maxLength,
 minimum, maximum, exclusiveMinimum, $ref (to #/$defs/<name> only, with no
 sibling but annotations and $defs), oneOf (with no sibling but annotations and
@@ -117,7 +122,30 @@ CANONICAL_LAYOUT = "cache-record-canonical"
 # a fixture renamed out of the first set or into the second would otherwise
 # leave the check.
 CANONICAL_LAYOUTS = frozenset({"cache-record-canonical", "cache-record-canonical-predicate-unknown-member"})
-INVALID_LOCKS = frozenset({"invalid-schema-2.json", "invalid-abi-2.json"})
+INVALID_LOCKS = frozenset({"invalid-schema-2.json", "invalid-abi-2.json"}) | frozenset({
+    # each with one malformed name, platform or digest (genfixtures/checkednamescases.go)
+    "invalid-checked-bundle-line-break.json", "invalid-checked-bundle-parent.json",
+    "invalid-checked-index-empty.json", "invalid-checked-index-line-break.json",
+    "invalid-checked-index-parent.json",
+    "invalid-checked-layer-line-break.json", "invalid-checked-layer-parent.json",
+    "invalid-checked-manifest-capitals.json", "invalid-checked-manifest-line-break.json",
+    "invalid-checked-manifest-long.json", "invalid-checked-manifest-parent.json", "invalid-checked-manifest-sha512.json",
+    "invalid-checked-manifest-short.json", "invalid-checked-manifest-suffix.json",
+    "invalid-checked-name-digest.json", "invalid-checked-name-empty.json",
+    "invalid-checked-name-line-break-last.json", "invalid-checked-name-parent.json",
+    "invalid-checked-name-percent.json", "invalid-checked-name-plus.json",
+    "invalid-checked-other-platform-manifest-short.json",
+    "invalid-checked-other-request-layer-parent.json",
+    "invalid-checked-other-request-manifest-capitals.json",
+    "invalid-checked-pin-platform-characters-65.json",
+    "invalid-checked-pin-platform-five-parts.json", "invalid-checked-pin-platform-line-break-last.json",
+    "invalid-checked-pin-platform-parent.json", "invalid-checked-platforms-characters-65.json",
+    "invalid-checked-platforms-empty.json", "invalid-checked-platforms-five-parts.json",
+    "invalid-checked-platforms-line-break-last.json",
+    "invalid-checked-platforms-parent.json",
+    "invalid-checked-unknown-platform-layer-parent.json", "invalid-checked-unknown-platform-manifest-short.json",
+})
+REPEATED_KEY_LOCKS = frozenset({"invalid-frozen-lock-repeated-key.json", "invalid-frozen-lock-repeated-key-nested.json"})
 HEX64 = re.compile(r"[0-9a-f]{64}")
 KINDS = ("constants", "cases", "http-script", "lock3", "verified")
 # Everything run_checks reads, each checked for a symbolic link at every path
@@ -149,11 +177,15 @@ class JSONRefused(ValueError):
     script accepts."""
 
 
+class RepeatedKey(JSONRefused):
+    """A document with one key twice in one object."""
+
+
 def _object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for key, value in pairs:
         if key in out:
-            raise JSONRefused(f"the key {key!r} appears twice in one object")
+            raise RepeatedKey(f"the key {key!r} appears twice in one object")
         out[key] = value
     return out
 
@@ -507,6 +539,8 @@ def _validate(instance: Any, schema: dict[str, Any], root_schema: dict[str, Any]
 
         props = schema.get("properties", {})
         for key, value in instance.items():
+            if "propertyNames" in schema:
+                _validate(key, schema["propertyNames"], root_schema, f"{path}, the name {key!r}", as_2020_12)
             if key in props:
                 _validate(value, props[key], root_schema, f"{path}.{key}", as_2020_12)
             else:
@@ -545,8 +579,8 @@ def _is_type(instance: Any, t: str, as_2020_12: bool = False) -> bool:
 # The keywords validate() implements, the annotations it may ignore, and the
 # keys whose value is a map of NAMES to subschemas (not keywords).
 SUPPORTED_KEYWORDS = {
-    "type", "const", "enum", "pattern", "required", "properties", "additionalProperties",
-    "items", "minItems", "maxItems", "uniqueItems", "minLength", "maxLength",
+    "type", "const", "enum", "pattern", "required", "properties", "propertyNames",
+    "additionalProperties", "items", "minItems", "maxItems", "uniqueItems", "minLength", "maxLength",
     "minimum", "maximum", "exclusiveMinimum", "$ref", "oneOf", "$defs",
 }
 ANNOTATIONS = {"$schema", "$id", "title", "description", "format", "$comment", "examples", "default"}
@@ -577,6 +611,7 @@ VALUE_SHAPES: dict[str, tuple[Any, str]] = {
                    "an object of schemas"),
     "$defs": (lambda v: isinstance(v, dict) and all(isinstance(s, dict) for s in v.values()), "an object of schemas"),
     "additionalProperties": (lambda v: isinstance(v, (bool, dict)), "a boolean or a schema"),
+    "propertyNames": (lambda v: isinstance(v, dict), "one schema"),
     "items": (lambda v: isinstance(v, dict), "one schema"),
     "oneOf": (lambda v: isinstance(v, list) and bool(v) and all(isinstance(s, dict) for s in v),
               "a non-empty list of schemas"),
@@ -633,7 +668,7 @@ def unsupported_keywords(schema: Any, where: str = "#", root: Any = None) -> lis
         elif key in ("properties", "$defs"):
             for name, sub in value.items():
                 found += unsupported_keywords(sub, f"{where}/{key}/{name}", root)
-        elif key in ("items", "additionalProperties") and isinstance(value, dict):
+        elif key in ("items", "additionalProperties", "propertyNames") and isinstance(value, dict):
             found += unsupported_keywords(value, f"{where}/{key}", root)
         elif key == "oneOf":
             for i, sub in enumerate(value):
@@ -722,6 +757,7 @@ def run_checks(root: Path = ROOT) -> tuple[list[str], dict[str, int]]:
     problems: list[str] = []
     counts = {kind: 0 for kind in KINDS}
     counts["exempt invalid-* locks lock3 refuses"] = 0
+    counts["locks refused for a repeated key alone"] = 0
 
     def check(path: Path, schema: dict[str, Any], kind: str) -> None:
         problems.extend(validate_file(path, schema, root))
@@ -779,12 +815,26 @@ def run_checks(root: Path = ROOT) -> tuple[list[str], dict[str, int]]:
             else:
                 problems.append(f"{_rel(p, root)}: an exempt invalid-* lock that lock3.schema.json accepts, "
                                 "so it no longer proves a refusal")
+        elif parts[0] == "inputs" and len(parts) == 2 and p.name in REPEATED_KEY_LOCKS:
+            try:
+                read_json(p)
+            except RepeatedKey:
+                try:
+                    validate(json.loads(p.read_text(encoding="utf-8")), lock_schema, lock_schema)
+                except (OSError, ValueError, SchemaError) as e:
+                    problems.append(f"{_rel(p, root)}: a repeated-key lock with another fault: {e}")
+                else:
+                    counts["locks refused for a repeated key alone"] += 1
+            except (OSError, ValueError) as e:
+                problems.append(f"{_rel(p, root)}: a repeated-key lock refused for another reason: {e}")
+            else:
+                problems.append(f"{_rel(p, root)}: a repeated-key lock that repeats no key")
         else:
             check(p, lock_schema, "lock3")
     if locks_dir.is_dir() and not locks_dir.is_symlink():
         for sub in ("inputs", "expected"):
             _plain_files(locks_dir / sub, f"lock in locks/{sub}/", root, problems)
-        for name in sorted(INVALID_LOCKS):
+        for name in sorted(INVALID_LOCKS | REPEATED_KEY_LOCKS):
             if not (locks_dir / "inputs" / name).is_file():
                 problems.append(f"{_rel(locks_dir / 'inputs' / name, root)}: an exempt invalid-* lock is missing")
 
@@ -1042,6 +1092,10 @@ def selftest() -> int:
            "#/properties/x: multipleOf")
     expect("an unknown keyword under $defs", walk({"$defs": {"d": {"not": {}}}}), "#/$defs/d: not")
     expect("an unknown keyword under items", walk({"items": {"contains": {}}}), "#/items: contains")
+    expect("a name that propertyNames refuses",
+           _validate_refusals({"x": 1, "y\n": 2}, {"propertyNames": {"pattern": "^[a-z]$"}}), "the name 'y\\n'")
+    expect("an unknown keyword under propertyNames", walk({"propertyNames": {"minProperties": 1}}),
+           "#/propertyNames: minProperties")
     expect("an unknown keyword under additionalProperties", walk({"additionalProperties": {"minProperties": 1}}),
            "#/additionalProperties: minProperties")
     expect("an unknown keyword under oneOf", walk({"oneOf": [{"dependentRequired": {}}]}),
@@ -1067,7 +1121,7 @@ def selftest() -> int:
     expect("a schema document that is not an object", walk([1]), "#: a schema here is list, not an object")
     wrong_shapes = {
         "type": "decimal", "enum": "abc", "pattern": 5, "required": "id", "properties": [], "$defs": {"x": 1},
-        "additionalProperties": "false", "items": [], "oneOf": [], "$ref": 5, "uniqueItems": "true", "minItems": -1,
+        "additionalProperties": "false", "propertyNames": [], "items": [], "oneOf": [], "$ref": 5, "uniqueItems": "true", "minItems": -1,
         "maxItems": 1.5, "minLength": True, "maxLength": "1", "minimum": "0", "maximum": None, "exclusiveMinimum": False,
     }
     if set(wrong_shapes) != set(VALUE_SHAPES):
@@ -1257,6 +1311,8 @@ def selftest() -> int:
             ("a lock digest with a final newline",
              rewrite(lock, lambda t: re.sub(r'("manifest": "sha256:[0-9a-f]{64})"', r'\1\\n"', t, count=1)),
              "does not match pattern '^sha256:[0-9a-f]{64}$'", lock),
+            ("a lock request that is no tag",
+             rewrite(lock, lambda t: re.sub(r'("requests": \{\s*")', r"\1../", t, count=1)), "the name '../", lock),
             ("cases.json removed", lambda d: (d / v2 / "cases.json").unlink(), "does not exist", f"{v2}/cases.json"),
             ("the http folder removed", remove(f"{v1}/http"), "does not exist as a folder", f"{v1}/http"),
             ("the generation-2 http folder emptied", empty(f"{v2}/http"), "holds no file", f"{v2}/http"),

@@ -16,6 +16,7 @@ import {
   NULL_EXTERNAL,
   openUnverified as loadUnverified,
   type SchemaHandle,
+  type ServerHandle,
   wrapHandle,
 } from './abi2/index.js';
 import { SYMBOL } from './abi2/decls.gen.js';
@@ -30,7 +31,9 @@ import {
 import type { Resolved } from './ocifetch/index.js';
 import { Schema, type CompileOptions } from './schema.js';
 import { commitSetup, latchSetup, settleFailedOpen, setupGeneration } from './setup.js';
-import { Server, serverHandleOf } from './server.js';
+import { asRejection } from './objects.js';
+import { checkOptions, checkRequiredOptions, OPTIONS } from './options.js';
+import { Server, servers } from './server.js';
 import { type BytesIn, bytesIn, encodeSchemaOptions, encodeServerProfile, encodeSettings, type ServerProfile } from './settings.js';
 
 export class Library {
@@ -119,19 +122,19 @@ export class Library {
    * defined yet, so the options document is empty.
    */
   newServer(profile: ServerProfile): Server {
+    checkRequiredOptions(profile, OPTIONS.newServer);
     return new Server(this.#calls.serverCreate(encodeServerProfile(profile), Buffer.alloc(0)));
   }
 
   /** Compile exactly one `CREATE TABLE` statement, on `options.server` or on the image's own server. */
   compileTable(createTable: BytesIn, options: CompileOptions = {}): Schema {
-    // The server, or NULL: with none, the schema is on the image's own server,
-    // exactly as before the server profile existed. A closed server is refused
-    // before the call by its handle's guard (its `ptr` raises a UsageError),
-    // because a freed handle would cross as NULL and the library would compile
-    // on the image's server instead of refusing. The schema options document
-    // is built from the members set (`posture`, and any other as JSON text);
-    // with none set it is length 0, which the library reads as `{}`.
-    const server = options.server === undefined || options.server === null ? null : serverHandleOf(options.server);
+    checkOptions(options, OPTIONS.compileTable);
+    // The server, or NULL: with none, the schema is on the image's own server.
+    // One that can't be used is refused before the call, never sent as NULL. The
+    // schema options document is built from the members set (`posture`, and any
+    // other as JSON text); with none set it is length 0, which the library
+    // reads as `{}`.
+    const server = serverOf(options.server);
     return new Schema(
       this.#calls,
       this.#calls.schemaCreate(server, bytesIn(createTable, 'the CREATE TABLE statement'), encodeSettings(options.settings, options.sessionTimezone), encodeSchemaOptions(options)),
@@ -144,19 +147,29 @@ export class Library {
    * returned. The server, if any, is leased for the call: closing it meanwhile defers its free.
    */
   compileTableAsync(createTable: BytesIn, options: CompileOptions & AsyncOptions = {}): Promise<Schema> {
-    const server = options.server === undefined || options.server === null ? null : serverHandleOf(options.server);
-    return callAsync(this.#calls, options.signal, {
-      name: SYMBOL.SCHEMA_CREATE,
-      handles: [server],
-      args: ([srv], cancelId) => [
-        srv ?? NULL_EXTERNAL,
-        asBuffer(bytesIn(createTable, 'the CREATE TABLE statement')),
-        encodeSettings(options.settings, options.sessionTimezone),
-        encodeSchemaOptions(options, cancelId),
-      ],
-      decode: (outs) => new Schema(this.#calls, wrapHandle(this.#calls.raw, outs.out as HandleRef) as SchemaHandle),
+    return asRejection(() => {
+      checkOptions(options, OPTIONS.compileTableAsync);
+      return callAsync(this.#calls, options.signal, {
+        name: SYMBOL.SCHEMA_CREATE,
+        handles: [serverOf(options.server)],
+        args: ([srv], cancelId) => [
+          srv ?? NULL_EXTERNAL,
+          asBuffer(bytesIn(createTable, 'the CREATE TABLE statement')),
+          encodeSettings(options.settings, options.sessionTimezone),
+          encodeSchemaOptions(options, cancelId),
+        ],
+        decode: (outs) => new Schema(this.#calls, wrapHandle(this.#calls.raw, outs.out as HandleRef) as SchemaHandle),
+      });
     });
   }
+}
+
+/**
+ * The handle of a `server` option, `null` for none. Only `undefined` is the option left out, as with `rowFilter`:
+ * a `newServer` that failed throws, and leaves no `undefined` behind.
+ */
+function serverOf(server: Server | undefined): ServerHandle | null {
+  return server === undefined ? null : servers.of(server);
 }
 
 const libraries = new Map<LoadedImage, Library>();
@@ -180,6 +193,7 @@ export function libraryOf(image: LoadedImage, resolved: Resolved | undefined): L
  * no `resolved`, unless a registry had already opened the same image.
  */
 export function openUnverified(path: string, options: { readonly allow: boolean }): Library {
+  checkRequiredOptions(options, OPTIONS.openUnverified);
   // The caller's two opt-ins are checked before anything is attempted: misuse, which unlocks nothing.
   checkUnverifiedAllowed(path, options.allow);
   const began = setupGeneration();

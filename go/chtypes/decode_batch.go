@@ -47,12 +47,19 @@ import (
 var errDeclined = errors.New("chtypes: batch fast path declined")
 
 func decodeBatch(raw []byte, payload []byte) (BatchResult, error) {
+	res, _, err := readBatch(raw, payload)
+	return res, err
+}
+
+// readBatch is decodeBatch that also says whether the document carries both
+// rows_passed and rows_cut, which the result reads as 0 when they are absent.
+func readBatch(raw, payload []byte) (res BatchResult, counted bool, err error) {
 	if isDocumentText(raw) {
-		if res, ok := decodeBatchFast(raw, payload); ok {
-			return res, nil
+		if res, counted, ok := readBatchFast(raw, payload); ok {
+			return res, counted, nil
 		}
 	}
-	return decodeBatchGeneric(raw, payload)
+	return readBatchGeneric(raw, payload)
 }
 
 // ---- field types. Each refuses a second value for its key (a duplicate) and
@@ -1088,10 +1095,15 @@ const (
 // decodeBatchFast reads a batch document; ok is false when the generic reader
 // must judge it.
 func decodeBatchFast(raw, payload []byte) (res BatchResult, ok bool) {
+	res, _, ok = readBatchFast(raw, payload)
+	return res, ok
+}
+
+func readBatchFast(raw, payload []byte) (res BatchResult, counted, ok bool) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
-		return res, false
+		return res, false, false
 	}
 
 	// Every field below is decoded through a pointer the decoder keeps, so
@@ -1129,11 +1141,11 @@ func decodeBatchFast(raw, payload []byte) (res BatchResult, ok bool) {
 	for dec.More() {
 		kt, err := dec.Token()
 		if err != nil {
-			return res, false
+			return res, false, false
 		}
 		key, isStr := kt.(string)
 		if !isStr {
-			return res, false
+			return res, false, false
 		}
 		var bit uint32
 		switch key {
@@ -1199,42 +1211,42 @@ func decodeBatchFast(raw, payload []byte) (res BatchResult, ok bool) {
 			}
 			rows, rowsPresent, err = decodeBatchRows(dec, hint)
 		default:
-			return res, false
+			return res, false, false
 		}
 		if err != nil || seen&bit != 0 {
-			return res, false
+			return res, false, false
 		}
 		seen |= bit
 	}
 	if t, err := dec.Token(); err != nil || t != json.Delim('}') {
-		return res, false
+		return res, false, false
 	}
 	if _, err := dec.Token(); err != io.EOF {
-		return res, false
+		return res, false, false
 	}
 
 	var good bool
 	res.Outcome = parseBatchOutcome(top.outcome.s)
 	res.ErrCode = top.code.v
 	if res.ErrMsg, good = bytesOf(&top.errText, &top.errB64); !good {
-		return res, false
+		return res, false, false
 	}
 	res.Reason, res.RefusedAt = top.reason.s, RefusalSite(top.refusedAt.s)
 	res.RefusedRow = optU64Of(&top.refusedRow)
 	res.ExportDeclinedReason = top.exportDeclinedReason.s
 	res.RowsRead, res.RowsSkipped = top.rowsRead.v, top.rowsSkipped.v
 	if res.Transformed, good = transformsOf(top.transformed, top.transformed != nil); !good {
-		return res, false
+		return res, false, false
 	}
 	if res.ExportDeclined, good = bytesOf(&top.exportDeclined, &top.exportDeclinedB64); !good {
-		return res, false
+		return res, false, false
 	}
 	// A declined export has no payload, no row map and no columns, whatever the call
 	// returned: the library returns a NULL out_export for it (builds up to
 	// 20261011.105019 returned a zero-length buffer), and the document's
 	// export_declined decides, never the buffer.
 	if res.ExportColumns, good = namesOf(&top.exportColumns); !good {
-		return res, false
+		return res, false, false
 	}
 	if res.ExportDeclined == "" {
 		res.Payload = payload
@@ -1243,12 +1255,13 @@ func decodeBatchFast(raw, payload []byte) (res BatchResult, ok bool) {
 		res.ExportColumns = nil
 	}
 	res.RowsPassed, res.RowsCut = top.rowsPassed.v, top.rowsCut.v
+	counted = top.rowsPassed.seen && !top.rowsPassed.null && top.rowsCut.seen && !top.rowsCut.null
 	res.Unconsumed = top.unconsumed
 	if res.UnsupportedSettings, good = namesOf(&top.unsupportedSettings); !good {
-		return res, false
+		return res, false, false
 	}
 	if res.AtMerge, good = atMergeOf(top.atMerge, top.atMerge != nil); !good {
-		return res, false
+		return res, false, false
 	}
 	if rowsPresent {
 		res.Rows = rows
@@ -1265,20 +1278,20 @@ func decodeBatchFast(raw, payload []byte) (res BatchResult, ok bool) {
 		res.EngineRows = make([][]EngineCell, 0, len(top.engineRows))
 		for _, cells := range top.engineRows {
 			if cells == nil {
-				return res, false // a null row
+				return res, false, false // a null row
 			}
 			out := make([]EngineCell, 0, len(cells))
 			for i := range cells {
 				c := &cells[i]
 				if !c.Null.seen || c.Null.null {
-					return res, false
+					return res, false, false
 				}
 				var cell EngineCell
 				if cell.Column, good = nameOf(&c.Name.fString, &c.NameB64); !good {
-					return res, false
+					return res, false, false
 				}
 				if cell.Text, good = bytesOf(&c.Stored, &c.StoredB64); !good {
-					return res, false
+					return res, false, false
 				}
 				cell.Null = c.Null.v
 				cell.Value = rawValueOf(&c.ValueB64, &cellSlab)
@@ -1306,7 +1319,7 @@ func decodeBatchFast(raw, payload []byte) (res BatchResult, ok bool) {
 				for i := range h.Names.v {
 					s, good := nameOf(&h.Names.v[i].Name.fString, &h.Names.v[i].NameB64)
 					if !good {
-						return res, false
+						return res, false, false
 					}
 					hd.Names = append(hd.Names, s)
 				}
@@ -1315,7 +1328,7 @@ func decodeBatchFast(raw, payload []byte) (res BatchResult, ok bool) {
 		}
 		res.Framing = f
 	}
-	return res, true
+	return res, counted, true
 }
 
 // decodeBatchRows streams the rows array of the document, one row at a time

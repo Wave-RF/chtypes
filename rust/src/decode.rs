@@ -540,6 +540,12 @@ pub(crate) fn row(bytes: &[u8]) -> Result<RowResult> {
 
 /// Decode one `batch` document and the export buffer the call returned.
 pub(crate) fn batch(bytes: &[u8], payload: Option<Vec<u8>>) -> Result<BatchResult> {
+    read_batch(bytes, payload).map(|(result, _)| result)
+}
+
+/// A batch, and whether the document carries both `rows_passed` and `rows_cut`,
+/// which the result reads as 0 when they are absent.
+pub(crate) fn read_batch(bytes: &[u8], payload: Option<Vec<u8>>) -> Result<(BatchResult, bool)> {
     let json = parse("batch", bytes)?;
     let o = Obj::of("batch", "", &json)?;
     let mut rows = Vec::new();
@@ -612,7 +618,8 @@ pub(crate) fn batch(bytes: &[u8], payload: Option<Vec<u8>>) -> Result<BatchResul
         } else {
             (None, None, None, None)
         };
-    Ok(BatchResult {
+    let counted = o.opt_uint64("rows_passed")?.is_some() && o.opt_uint64("rows_cut")?.is_some();
+    let result = BatchResult {
         outcome: Outcome::from_wire(&o.string("outcome")?),
         err_code: o.int32("code")?,
         err_msg: o.bytes("err")?,
@@ -639,7 +646,8 @@ pub(crate) fn batch(bytes: &[u8], payload: Option<Vec<u8>>) -> Result<BatchResul
         partition_count: o.opt_uint64("partition_count")?,
         unconsumed: spans(&o, "unconsumed")?,
         framing,
-    })
+    };
+    Ok((result, counted))
 }
 
 /// Decode one `insert_result` document and the output buffer the call returned.

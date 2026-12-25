@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from chtypes._ocifetch._errors import SourceIncompatibleError
 from chtypes._ocifetch._http import (
     USER_AGENT,
     Clock,
@@ -22,7 +23,6 @@ from chtypes._ocifetch._http import (
     RetryPolicy,
     UnauthorizedHttpError,
     UnreachableHttpError,
-    _parse_bearer_challenge,
     _parse_retry_after,
     fetch_from_bases,
 )
@@ -42,7 +42,7 @@ class FakeClock(Clock):
 
 
 # ---------------------------------------------------------------------------
-# Pure-function tests: retry math, Retry-After parsing, bearer challenges.
+# Pure-function tests: retry math, Retry-After parsing.
 # ---------------------------------------------------------------------------
 
 
@@ -85,24 +85,6 @@ def test_parse_retry_after_missing_header_returns_none() -> None:
     assert _parse_retry_after({}, FakeClock()) is None
 
 
-def test_parse_bearer_challenge() -> None:
-    header = 'Bearer realm="https://auth.example/token",service="registry",scope="repo:pull"'
-    params = _parse_bearer_challenge(header)
-    assert params == {
-        "realm": "https://auth.example/token",
-        "service": "registry",
-        "scope": "repo:pull",
-    }
-
-
-def test_parse_bearer_challenge_rejects_non_bearer() -> None:
-    assert _parse_bearer_challenge('Basic realm="x"') is None
-
-
-def test_parse_bearer_challenge_requires_realm() -> None:
-    assert _parse_bearer_challenge('Bearer service="registry"') is None
-
-
 # ---------------------------------------------------------------------------
 # file:// transport, no server needed.
 # ---------------------------------------------------------------------------
@@ -136,7 +118,7 @@ def test_fetch_from_bases_file_scheme_missing_is_not_found(tmp_path: Path) -> No
 
 def test_fetch_from_bases_rejects_disallowed_scheme() -> None:
     policy = FetchPolicy(clock=FakeClock())
-    with pytest.raises(UnreachableHttpError, match="scheme"):
+    with pytest.raises(SourceIncompatibleError, match="scheme"):
         fetch_from_bases(
             ("ftp://example.com",),
             "/x",
@@ -156,6 +138,9 @@ def test_fetch_from_bases_no_bases_is_unreachable() -> None:
 # ---------------------------------------------------------------------------
 
 
+_REPOSITORY = "/chtypes"
+
+
 class _Server:
     """A minimal scripted HTTP server: `routes[path]` is a list of response
     callables, consumed in order (the last repeats), each returning
@@ -171,7 +156,7 @@ class _Server:
     @property
     def base_url(self) -> str:
         host, port = self._httpd.server_address[:2]
-        return f"http://{host}:{port}"
+        return f"http://{host}:{port}{_REPOSITORY}"
 
     def _make_handler(self):
         server = self
@@ -188,8 +173,9 @@ class _Server:
                 # §10); route keys below are repository-relative, so strip it
                 # here. A request with no `/v2` prefix is a client bug and
                 # correctly 404s, same as an unmatched route.
-                if route_path.startswith("/v2/") or route_path == "/v2":
-                    route_path = route_path[len("/v2") :]
+                route_path = route_path.replace(f"/v2{_REPOSITORY}/", "/", 1)
+                # The realm and the redirects of the tests below stay beside the base.
+                route_path = route_path.replace(f"{_REPOSITORY}/", "/", 1)
                 responses = server.routes.get(route_path)
                 if not responses:
                     self.send_response(404)
@@ -333,7 +319,7 @@ def test_http_no_retry_on_400(server: _Server) -> None:
     server.routes["/manifests/26.8"] = [lambda: (400, {}, b"")]
     clock = FakeClock()
     policy = FetchPolicy(clock=clock)
-    with pytest.raises(UnreachableHttpError, match="not retryable"):
+    with pytest.raises(UnreachableHttpError, match="unexpected status 400"):
         fetch_from_bases(
             (server.base_url,),
             "/manifests/26.8",

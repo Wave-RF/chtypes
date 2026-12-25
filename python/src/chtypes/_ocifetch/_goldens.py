@@ -19,6 +19,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from chtypes._ocifetch._errors import ArtifactCorruptError
+from chtypes._ocifetch._printed import json_kind
 
 __all__ = ["MAX_GOLDENS_REVISION", "GoldensCandidate", "select_goldens", "statement_revision"]
 
@@ -26,7 +27,7 @@ __all__ = ["MAX_GOLDENS_REVISION", "GoldensCandidate", "select_goldens", "statem
 # JavaScript number holds exactly (2**53 - 1).
 MAX_GOLDENS_REVISION = 2**53 - 1
 
-_CANONICAL_INT = re.compile(r"^(0|[1-9][0-9]*)$")
+_CANONICAL_INT = re.compile(r"0|[1-9][0-9]*")
 
 
 class _RawInt(int):
@@ -64,22 +65,22 @@ def statement_revision(payload: bytes) -> int:
     an exponent, a sign or a leading zero: a missing key, a boolean, a
     string, null, a float such as 1.0 and anything above
     `MAX_GOLDENS_REVISION` raise `ArtifactCorruptError`."""
+    doc = None
     try:
         doc = json.loads(payload.decode("utf-8"), parse_int=_parse_int, parse_float=_RawFloat)
-    except (UnicodeDecodeError, json.JSONDecodeError) as e:
-        raise ArtifactCorruptError(f"a signed statement was not valid JSON: {e}") from e
+    except (ValueError, RecursionError):  # not raised here: the error holds the document
+        pass
     predicate = doc.get("predicate") if isinstance(doc, dict) else None
     if not isinstance(predicate, dict) or "revision" not in predicate:
         raise ArtifactCorruptError('a goldens predicate carries no "revision"')
     value = predicate["revision"]
-    if type(value) is not _RawInt or not _CANONICAL_INT.match(value.raw):
+    if type(value) is not _RawInt or not _CANONICAL_INT.fullmatch(value.raw):
         raise ArtifactCorruptError(
-            f'a goldens predicate "revision" is {json.dumps(value)}, '
-            "not a non-negative JSON integer"
+            f'a goldens predicate "revision" is {json_kind(value)}, not a non-negative JSON integer'
         )
     if int(value) > MAX_GOLDENS_REVISION:
         raise ArtifactCorruptError(
-            f'a goldens predicate "revision" {value.raw} is larger than {MAX_GOLDENS_REVISION}'
+            f'a goldens predicate "revision" is larger than {MAX_GOLDENS_REVISION}'
         )
     return int(value)
 
