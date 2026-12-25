@@ -114,7 +114,13 @@ func buildCacheCases(fs *FileSet) []Case {
 	monoCase.Expect.Build = strp(artMonoInstalled.Predicate.Build)
 	monoCase.Expect.LibrarySHA256 = strp(artMonoInstalled.Predicate.LibrarySHA256)
 	monoCase.Expect.SignedBy = signedBy(testKey)
-	monoCase.Expect.Warnings = []string{"monotonic"}
+	monoCase.Expect.Warnings, monoCase.Expect.WarningsMax = []string{"monotonic"}, intp(1)
+	if revocationCorpus() {
+		// Two warnings: the kept install's, which alone names the build that was
+		// offered, and the check's, because this tree's listing names no signature.
+		monoCase.Expect.Warnings = []string{"monotonic", artMonoLive.Predicate.Build, notCheckedWarning(artMonoInstalled.ManifestDesc.Digest)}
+		monoCase.Expect.WarningsMax = intp(2)
+	}
 	cases = append(cases, monoCase)
 	_ = artMonoLive
 
@@ -373,7 +379,7 @@ func buildCacheCases(fs *FileSet) []Case {
 		c.Expect.LibrarySHA256 = strp(r.want.Predicate.LibrarySHA256)
 		c.Expect.SignedBy = signedBy(testKey)
 		if r.warning != "" {
-			c.Expect.Warnings = []string{r.warning}
+			c.Expect.Warnings, c.Expect.WarningsMax = []string{r.warning}, intp(1)
 		}
 		cases = append(cases, c)
 	}

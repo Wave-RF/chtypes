@@ -221,6 +221,11 @@ func buildLockCases(fs *FileSet) []Case {
 	frozenMirror.Expect.Manifest = strp(mirrorArt.ManifestDesc.Digest)
 	frozenMirror.Expect.LibrarySHA256 = strp(mirrorArt.Predicate.LibrarySHA256)
 	frozenMirror.Expect.SignedBy = signedBy(testKey)
+	if revocationCorpus() {
+		// Neither base has a listing that names a signature: the one warning.
+		frozenMirror.Expect.Warnings = []string{notCheckedWarning(mirrorArt.ManifestDesc.Digest)}
+		frozenMirror.Expect.WarningsMax = intp(1)
+	}
 	cases = append(cases, frozenMirror)
 
 	// --- offline-frozen: a valid lock plus a cache holding exactly its

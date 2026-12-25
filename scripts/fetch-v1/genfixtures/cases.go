@@ -49,21 +49,36 @@ func buildAll() *FileSet {
 	cases = append(cases, buildSignerCases(fs)...)
 	cases = append(cases, buildLockCases(fs)...)
 	cases = append(cases, buildHTTPCases(fs)...)
+	cases = append(cases, buildRetryAfterCases(fs)...)
+	cases = append(cases, buildRedirectCases(fs)...)
+	cases = append(cases, buildErrorTextCases(fs)...)
+	cases = append(cases, buildRepeatedKeyCases(fs)...)
+	cases = append(cases, buildByteLimitCases(fs)...)
+	cases = append(cases, buildDNSCases(fs)...)
+	cases = append(cases, buildBaseCases(fs)...)
 	cases = append(cases, buildGenericCases(fs)...)
 	cases = append(cases, buildAliasCases(fs)...)
 	cases = append(cases, buildRetiredCases(fs)...)
 	cases = append(cases, buildResolveBuildCases(fs)...)
 	cases = append(cases, buildPruneCases(fs)...)
 	cases = append(cases, buildRevocationCases(fs)...)
+	cases = append(cases, buildKeptCases(fs)...)
+	cases = append(cases, buildSkippedCases(fs)...)
 	cases = append(cases, buildRevocationRepeatedKeyCases(fs)...)
+	cases = append(cases, buildKindCases(fs)...)
+	cases = append(cases, buildCheckedNamesCases(fs)...)
 
+	excludeTokens(cases, fs)
 	checkUniqueIDs(cases)
 	checkOnlineTagsExist(cases)
 	checkCacheLayoutsExist(cases, fs)
+	checkBasesAreNamed(cases)
 	checkBase2ScriptsCanSucceed(cases, fs)
 	checkRedirectsNamed(cases, fs)
 	checkRequestPatterns(cases)
+	checkAddresses(cases, loadCheckedNames(repoRoot()), fs)
 	checkExpectFitsKind(cases)
+	checkExceptions(cases)
 
 	cf := CasesFile{
 		Schema: 1,
@@ -75,6 +90,20 @@ func buildAll() *FileSet {
 	}
 	fs.Put("cases.json", canonicalJSON(cf))
 	return fs
+}
+
+// excludeTokens holds guide §2 rule 8 and §8 in every case that has a token: the
+// download token, and what a realm answered, are in no error, warning or line.
+func excludeTokens(cases []Case, fs *FileSet) {
+	for i := range cases {
+		c := &cases[i]
+		if token := c.Env["CHTYPES_DOWNLOAD_TOKEN"]; token != "" {
+			c.Expect.ContentExcludes = append(c.Expect.ContentExcludes, token)
+		}
+		if c.HTTPScript != nil && strings.Contains(string(fs.files["http/"+*c.HTTPScript+".json"]), anonToken) {
+			c.Expect.ContentExcludes = append(c.Expect.ContentExcludes, anonToken)
+		}
+	}
 }
 
 func checkUniqueIDs(cases []Case) {
@@ -192,6 +221,16 @@ func checkCacheLayoutsExist(cases []Case, fs *FileSet) {
 				"nor declared in excludedFromManagement (main.go) — a conformance runner would look for a "+
 				"directory that will never exist",
 			c.ID, name, name))
+	}
+}
+
+// checkBasesAreNamed refuses a case that names no base, neither in its request
+// nor in its environment: its runner would ask the published registry.
+func checkBasesAreNamed(cases []Case) {
+	for _, c := range cases {
+		if len(c.Request.Bases) == 0 && strings.Trim(c.Env[C.Registry.EnvBases], " ,") == "" {
+			panic(fmt.Sprintf("genfixtures: case %q names no base, and its env sets no %s", c.ID, C.Registry.EnvBases))
+		}
 	}
 }
 

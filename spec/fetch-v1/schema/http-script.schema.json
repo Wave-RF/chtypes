@@ -15,6 +15,16 @@
       "type": "array",
       "items": {"$ref": "#/$defs/route"},
       "description": "Routes served on the server's second origin (the port after LISTENING's second number), for cross-origin redirect cases."
+    },
+    "secure_origin_routes": {
+      "type": "array",
+      "minItems": 1,
+      "items": {"$ref": "#/$defs/route"},
+      "description": "Routes served on the server's https origin (GET /_secure names it). Absent where the script has none."
+    },
+    "proxy_certificate": {
+      "enum": ["unknown-ca", "wrong-name", "expired"],
+      "description": "What is wrong with the certificate of the case's stand-in proxy: another CA than the test CA signed it, it is for another host, or its time is over. Absent, nothing is."
     }
   },
   "$defs": {
@@ -25,6 +35,11 @@
       "properties": {
         "method": {"type": "string", "enum": ["GET", "HEAD"]},
         "path": {"type": "string", "pattern": "^/"},
+        "authorization": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The route answers only a request whose Authorization header is exactly this. Any other goes on to the routes after it, then to the tree."
+        },
         "responses": {
           "type": "array",
           "minItems": 1,
@@ -59,6 +74,30 @@
         {
           "type": "object",
           "additionalProperties": false,
+          "required": ["raw_head"],
+          "properties": {"raw_head": {"type": "string", "minLength": 1}},
+          "description": "Send this text's UTF-8 bytes in place of a status line, headers and a body, then close the connection: an answer that is not HTTP, or header lines the `headers` map cannot hold."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["not_http"],
+          "properties": {"not_http": {"const": true}},
+          "description": "Send one line that is no HTTP response, then close the connection."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["slow", "from_tree"],
+          "properties": {
+            "slow": {"type": "string", "enum": ["head", "body"]},
+            "from_tree": {"const": true}
+          },
+          "description": "Serve the named route tree's bytes for this path as a whole, correct 200, one byte every tenth of a second: from its first byte (`head`), or from the first byte of its body, after the head at once (`body`). The connection is never idle for longer than that."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
           "required": ["truncate", "from_tree"],
           "properties": {
             "truncate": {"type": "integer", "minimum": 0},
@@ -66,6 +105,16 @@
             "chunked": {"const": true}
           },
           "description": "Serve the named route tree's bytes for this path as a 200 that declares their full Content-Length, send only the first `truncate` bytes (fewer than the body's length), then close the connection: a body cut off part way. With `chunked`, send `Transfer-Encoding: chunked` and no Content-Length instead, the first `truncate` bytes as one complete chunk, then close without the terminating zero-length chunk: a chunked body cut off before its last chunk."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["overrun", "from_tree"],
+          "properties": {
+            "overrun": {"type": "integer", "minimum": 1},
+            "from_tree": {"const": true}
+          },
+          "description": "Serve the named route tree's bytes for this path as a chunked 200 with no Content-Length, then `overrun` zero bytes more, then close the connection without the terminating zero-length chunk: a body that goes on past its size."
         },
         {
           "type": "object",

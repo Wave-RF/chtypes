@@ -3,7 +3,9 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -18,15 +20,21 @@ import (
 // next hop and the path that server logs.
 func scriptedRedirects(script HTTPScript) []RedirectTarget {
 	var out []RedirectTarget
-	for _, routes := range [][]httpRoute{script.Routes, script.SecondOriginRoutes} {
+	for _, routes := range [][]httpRoute{script.Routes, script.SecondOriginRoutes, script.SecureOriginRoutes} {
 		for _, route := range routes {
 			for _, resp := range route.Responses {
 				if resp.Status == nil || *resp.Status < 300 || *resp.Status > 399 {
 					continue
 				}
-				loc := resp.Headers["Location"]
+				// A redirect target is an origin and a path; the server's log is
+				// compared without the query.
+				loc, _, _ := strings.Cut(resp.Headers["Location"], "?")
 				if rest, ok := strings.CutPrefix(loc, "{second-origin}"); ok {
 					out = append(out, RedirectTarget{Origin: "second", Path: rest})
+				} else if rest, ok := strings.CutPrefix(loc, "{secure-origin}"); ok {
+					out = append(out, RedirectTarget{Origin: "secure", Path: rest})
+				} else if rest, ok := strings.CutPrefix(loc, "https://"+proxiedHost); ok {
+					out = append(out, RedirectTarget{Origin: "secure", Path: rest}) // where the stand-in proxy leads
 				} else if rest, ok := strings.CutPrefix(loc, "{origin}"); ok {
 					out = append(out, RedirectTarget{Origin: "primary", Path: rest})
 				}
@@ -43,7 +51,7 @@ func redirectProblem(c Case, script *HTTPScript) string {
 	var first string
 	if script != nil {
 		scripted = scriptedRedirects(*script)
-		for _, routes := range [][]httpRoute{script.Routes, script.SecondOriginRoutes} {
+		for _, routes := range [][]httpRoute{script.Routes, script.SecondOriginRoutes, script.SecureOriginRoutes} {
 			for _, route := range routes {
 				for _, resp := range route.Responses {
 					if first == "" && resp.Status != nil && *resp.Status >= 300 && *resp.Status <= 399 {
@@ -63,8 +71,8 @@ func redirectProblem(c Case, script *HTTPScript) string {
 	if len(named) == 0 {
 		return fmt.Sprintf("case %s: its http script redirects (%s) but expect.requests.redirects_followed is empty", c.ID, first)
 	}
-	if len(c.Transports) != 1 || c.Transports[0] != "http" {
-		return fmt.Sprintf("case %s: its http script redirects, so its transports must be [http] only", c.ID)
+	if len(c.Transports) != 1 || (c.Transports[0] != "http" && c.Transports[0] != "https") {
+		return fmt.Sprintf("case %s: its http script redirects, so its transports must be [http] or [https] only", c.ID)
 	}
 	for _, n := range named {
 		found := false
@@ -181,6 +189,8 @@ var expectFields = []expectField{
 	{"resolutions", func(e Expect) bool { return e.Resolutions != nil }},
 	{"prune", func(e Expect) bool { return e.Prune != nil }},
 	{"stored_revocations", func(e Expect) bool { return len(e.StoredRevocations) > 0 }},
+	{"content_excludes", func(e Expect) bool { return len(e.ContentExcludes) > 0 }},
+	{"untouched", func(e Expect) bool { return e.Untouched }},
 }
 
 // What each call returns:
@@ -202,23 +212,23 @@ var expectFields = []expectField{
 // a kind that sends requests may carry sleeps (resolve-installed sends none).
 var expectFieldsByKind = map[string][]string{
 	"ensure": {"version", "build", "manifest", "library_sha256", "signed_by", "record_signed_by", "code", "sleeps", "warnings",
-		"warnings_max", "lock_after", "records_intact", "message_contains", "message_excludes", "stored_revocations"},
+		"warnings_max", "lock_after", "records_intact", "message_contains", "message_excludes", "content_excludes", "stored_revocations"},
 	"open": {"version", "build", "manifest", "library_sha256", "signed_by", "record_signed_by", "code", "sleeps", "warnings",
-		"warnings_max", "records_intact", "message_contains", "message_excludes", "stored_revocations"},
+		"warnings_max", "records_intact", "message_contains", "message_excludes", "content_excludes", "stored_revocations"},
 	"resolve-installed": {"version", "build", "manifest", "library_sha256", "signed_by", "record_signed_by", "code", "warnings",
-		"warnings_max", "records_intact", "message_contains", "message_excludes"},
-	"resolve-build": {"code", "sleeps", "warnings", "warnings_max", "message_contains", "message_excludes", "resolutions"},
-	"prune":         {"code", "records_intact", "message_contains", "message_excludes", "prune"},
-	"list-tags":     {"code", "sleeps", "message_contains", "message_excludes", "tags"},
+		"warnings_max", "records_intact", "message_contains", "message_excludes", "content_excludes"},
+	"resolve-build": {"code", "sleeps", "warnings", "warnings_max", "message_contains", "message_excludes", "content_excludes", "resolutions"},
+	"prune":         {"code", "records_intact", "message_contains", "message_excludes", "content_excludes", "prune"},
+	"list-tags":     {"code", "sleeps", "message_contains", "message_excludes", "content_excludes", "tags"},
 	"goldens": {"manifest", "library_sha256", "code", "sleeps", "warnings", "warnings_max",
-		"message_contains", "message_excludes"},
+		"message_contains", "message_excludes", "content_excludes"},
 	"fixtures": {"manifest", "library_sha256", "code", "sleeps", "warnings", "warnings_max",
-		"message_contains", "message_excludes"},
+		"message_contains", "message_excludes", "content_excludes"},
 }
 
 func expectFitsKindProblem(c Case) string {
 	kind := callKind(c)
-	allowed := map[string]bool{}
+	allowed := map[string]bool{"untouched": true} // any call can leave everything as it was
 	for _, f := range expectFieldsByKind[kind] {
 		allowed[f] = true
 	}
@@ -268,7 +278,8 @@ func signerText(s *string) string {
 	return *s
 }
 
-// callShapeProblem refuses two shapes the four runners would read differently:
+// callShapeProblem refuses request.calls on a call no runner repeats, and two
+// shapes the four runners would read differently:
 // request.opens on a case whose id does not say it opens (a runner that tests
 // the id prefixes first would take another call), and an auth_on_second_origin
 // of true on a case that also runs on a transport other than http (only the
@@ -276,6 +287,17 @@ func signerText(s *string) string {
 func callShapeProblem(c Case) string {
 	if c.Request.Opens != nil && !strings.HasPrefix(c.ID, "open-") {
 		return fmt.Sprintf("case %s: request.opens is set on a case whose id does not start with open-", c.ID)
+	}
+	if c.Request.Calls != nil {
+		if kind := callKind(c); kind != "ensure" {
+			return fmt.Sprintf("case %s: request.calls is set on a %s call", c.ID, kind)
+		}
+		if *c.Request.Calls < 2 {
+			return fmt.Sprintf("case %s: request.calls is %d; a case that makes one call leaves it out", c.ID, *c.Request.Calls)
+		}
+	}
+	if p := stepsProblem(c); p != "" {
+		return p
 	}
 	if c.Expect.Requests.AuthOnSecondOrigin {
 		for _, t := range c.Transports {
@@ -287,6 +309,183 @@ func callShapeProblem(c Case) string {
 	return ""
 }
 
+// authorizationProblem refuses an authorization entry no server log can answer:
+// only the http and https transports have one, and a case has one entry for a
+// place.
+func authorizationProblem(c Case) string {
+	seen := map[string]bool{}
+	for _, a := range c.Expect.Requests.Authorization {
+		at := a.Origin + " " + a.Path
+		if seen[at] {
+			return fmt.Sprintf("case %s: expect.requests.authorization names %s twice", c.ID, at)
+		}
+		seen[at] = true
+		if want := "/v2/s-" + c.ID + "/"; !strings.HasPrefix(a.Path, want) {
+			return fmt.Sprintf("case %s: expect.requests.authorization path %s is not under %s", c.ID, a.Path, want)
+		}
+		if a.Value != nil && *a.Value == "" {
+			return fmt.Sprintf("case %s: expect.requests.authorization has an empty value for %s (null is a request with no header)", c.ID, at)
+		}
+	}
+	if len(seen) > 0 {
+		for _, t := range c.Transports {
+			if t != "http" && t != "https" {
+				return fmt.Sprintf("case %s: expect.requests.authorization is set on a case that also runs on %s, which has no server log", c.ID, t)
+			}
+		}
+	}
+	return ""
+}
+
+// stepsProblem holds request.steps to what a runner makes of it: one entry for
+// each of the opens, the last of them the case's own request, and the case's
+// warnings the steps' sum. A runner that made fewer opens, or asked in another
+// way than the steps say, would otherwise have two texts to choose from.
+func stepsProblem(c Case) string {
+	steps := c.Request.Steps
+	if steps == nil {
+		if c.Request.RevocationCheckS != nil && c.Request.Opens == nil {
+			return fmt.Sprintf("case %s: request.revocation_check_s is set on a case that opens nothing", c.ID)
+		}
+		if c.Request.RevocationRetryS != nil {
+			return fmt.Sprintf("case %s: request.revocation_retry_s is set on a case with no open that waits", c.ID)
+		}
+		return ""
+	}
+	if c.Request.Opens == nil || *c.Request.Opens != len(steps) {
+		return fmt.Sprintf("case %s: request.steps has %d opens and request.opens does not say so", c.ID, len(steps))
+	}
+	if len(steps) < 2 {
+		return fmt.Sprintf("case %s: request.steps has one open, which the case's own request already says", c.ID)
+	}
+	if waits := slices.ContainsFunc(steps, func(s OpenStep) bool { return s.WaitS > 0 }); waits != (c.Request.RevocationRetryS != nil) {
+		return fmt.Sprintf("case %s: request.revocation_retry_s and an open that waits come together", c.ID)
+	}
+	warnings := 0
+	for i, s := range steps {
+		warnings += len(s.Expect.Warnings)
+		switch {
+		case s.Expect.OK && (s.Expect.Manifest == nil || s.Expect.Code != nil || s.Expect.MessageContains != nil):
+			return fmt.Sprintf("case %s: open %d succeeds, so it names a manifest and neither a code nor a message", c.ID, i+1)
+		case !s.Expect.OK && (s.Expect.Manifest != nil || s.Expect.Code == nil || s.Expect.MessageContains == nil):
+			return fmt.Sprintf("case %s: open %d fails, so it names a code and a message and no manifest", c.ID, i+1)
+		}
+	}
+	last, r, e := steps[len(steps)-1], c.Request, c.Expect
+	if r.Spelling != last.Spelling || c.Setup.Cache != last.Cache || !slices.Equal(r.Bases, last.Bases) || r.Trust != last.Trust ||
+		r.AllowUnsigned != last.AllowUnsigned || r.AllowRevoked != last.AllowRevoked || r.RequireRevocationCheck != last.RequireRevocationCheck {
+		return fmt.Sprintf("case %s: its request is not its last open's", c.ID)
+	}
+	if e.OK != last.Expect.OK || signerText(e.Code) != signerText(last.Expect.Code) || signerText(e.Manifest) != signerText(last.Expect.Manifest) ||
+		signerText(e.MessageContains) != signerText(last.Expect.MessageContains) {
+		return fmt.Sprintf("case %s: its expect is not its last open's", c.ID)
+	}
+	if e.Requests.Max != nil {
+		return fmt.Sprintf("case %s: each of its opens says how many requests it makes, so expect.requests.max says nothing", c.ID)
+	}
+	if e.WarningsMax == nil || *e.WarningsMax != warnings {
+		return fmt.Sprintf("case %s: its opens give %d warnings, and expect.warnings_max does not say so", c.ID, warnings)
+	}
+	return ""
+}
+
+// proxyProblem holds expect.proxy to the cases that have a stand-in proxy: those
+// whose env names it, on a transport that has the fixture server.
+func proxyProblem(c Case) string {
+	named := false
+	for _, v := range c.Env {
+		named = named || strings.Contains(v, "{proxy}")
+	}
+	switch p := c.Expect.Proxy; {
+	case named && p == "":
+		return fmt.Sprintf("case %s: its env names {proxy} and expect.proxy is missing", c.ID)
+	case !named && p != "":
+		return fmt.Sprintf("case %s: expect.proxy is set and its env does not name {proxy}", c.ID)
+	case p != "" && p != "unasked" && p != "tls" && p != "plain" && p != "untrusted":
+		return fmt.Sprintf("case %s: expect.proxy is %q, not unasked, tls, plain or untrusted", c.ID, p)
+	}
+	for _, t := range c.Transports {
+		if named && t != "http" && t != "https" {
+			return fmt.Sprintf("case %s: its env names {proxy} on %s, which has no fixture server", c.ID, t)
+		}
+	}
+	return ""
+}
+
+// decidedExceptions names every case in which one binding answers otherwise than
+// the rest, with the binding. The four give one answer: a case comes on this list
+// when the exception has been decided, never to let a difference pass, and every
+// runner holds the same list.
+var decidedExceptions = map[string][]string{
+	"https-proxy":                                  {"python"},
+	"https-proxy-certificate-expired":              {"python"},
+	"https-proxy-certificate-next-base":            {"python"},
+	"https-proxy-certificate-unknown-ca":           {"python"},
+	"https-proxy-certificate-wrong-name":           {"python"},
+	"https-proxy-http-base":                        {"python"},
+	"https-proxy-http-base-certificate-expired":    {"python"},
+	"https-proxy-http-base-certificate-unknown-ca": {"python"},
+	"https-proxy-http-base-certificate-wrong-name": {"python"},
+	"https-proxy-http-variable-alone":              {"python"},
+	"https-proxy-https-variable-alone":             {"python"},
+	"https-proxy-password":                         {"python"},
+	"https-proxy-realm":                            {"python"},
+	"https-proxy-redirect-http-to-https":           {"python"},
+	"https-proxy-redirect-past-no-proxy":           {"python"},
+	"https-proxy-redirect-target":                  {"python"},
+}
+
+// exceptionProblem holds expect_in to that list, both ways, and an exception to
+// one that says why and that differs.
+func exceptionProblem(c Case) string {
+	for binding := range c.ExpectIn {
+		if !slices.Contains(decidedExceptions[c.ID], binding) {
+			return fmt.Sprintf("case %s: expect_in has an entry for %s, which is not on the list of decided exceptions", c.ID, binding)
+		}
+	}
+	for _, binding := range decidedExceptions[c.ID] {
+		e, held := c.ExpectIn[binding]
+		if !held {
+			return fmt.Sprintf("case %s: it is on the list of decided exceptions for %s and has no expect_in entry for it", c.ID, binding)
+		}
+		if strings.TrimSpace(e.Reason) == "" {
+			return fmt.Sprintf("case %s: expect_in for %s gives no reason", c.ID, binding)
+		}
+		if reflect.DeepEqual(e.Expect, c.Expect) {
+			return fmt.Sprintf("case %s: expect_in for %s is the same as expect", c.ID, binding)
+		}
+	}
+	return ""
+}
+
+// checkExceptions checks the list against the corpus, and what each exception
+// expects as if it were the case's own.
+func checkExceptions(cases []Case) {
+	ids := map[string]bool{}
+	for _, c := range cases {
+		ids[c.ID] = true
+		for _, p := range []string{exceptionProblem(c), proxyProblem(c)} {
+			if p != "" {
+				panic("genfixtures: " + p)
+			}
+		}
+		for _, e := range c.ExpectIn {
+			c := c
+			c.Expect, c.ExpectIn = e.Expect, nil
+			checkExpectFitsKind([]Case{c})
+			checkRequestPatterns([]Case{c})
+			if p := proxyProblem(c); p != "" {
+				panic("genfixtures: " + p)
+			}
+		}
+	}
+	for id := range decidedExceptions {
+		if !ids[id] {
+			panic("genfixtures: the list of decided exceptions names " + id + ", which is no case")
+		}
+	}
+}
+
 func checkExpectFitsKind(cases []Case) {
 	for _, c := range cases {
 		if p := expectFitsKindProblem(c); p != "" {
@@ -296,6 +495,9 @@ func checkExpectFitsKind(cases []Case) {
 			panic("genfixtures: " + p)
 		}
 		if p := callShapeProblem(c); p != "" {
+			panic("genfixtures: " + p)
+		}
+		if p := authorizationProblem(c); p != "" {
 			panic("genfixtures: " + p)
 		}
 	}

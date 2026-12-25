@@ -155,9 +155,23 @@ func buildGenericCases(fs *FileSet) []Case {
 	allowCase.Expect.OK = true
 	allowCase.Expect.Manifest = strp(gAllow.Digest)
 	allowCase.Expect.LibrarySHA256 = strp(sha256Hex(mustGetBlob(tree, goldensOnlyLayerDigest(tree, gAllow))))
-	allowCase.Expect.Warnings = []string{warnUnsignedSigned}
+	allowCase.Expect.Warnings = []string{C.Texts.WarningUnsigned}
 	allowCase.Expect.WarningsMax = intp(1)
 	cases = append(cases, allowCase)
+
+	// --- goldens-allow-unsigned-variable-only: the same document in a call
+	// where only the variable is set. It allows nothing: refused, and the call
+	// says that the variable is ignored. --------------------------------------
+	variableOnly := func(id, treeName, subject string) {
+		c := newCase(id, treeName, "file", "http")
+		c.Request.Spelling = subject
+		c.Env[C.Env.AllowUnsigned] = "1"
+		c.refuses("CHTYPES_ARTIFACT_UNTRUSTED", "")
+		c.Expect.MessageExcludes = []string{C.Env.AllowUnsigned}
+		c.Expect.Notices = []string{variableNotRead()}
+		cases = append(cases, c)
+	}
+	variableOnly("goldens-allow-unsigned-variable-only", "generic", subjAllow.ManifestDesc.Digest)
 
 	// --- goldens-allow-unsigned-two-documents: two unsigned documents have no
 	// revision to choose by, so none can be chosen: CORRUPT, not a guess. ----
@@ -267,9 +281,10 @@ func buildGenericCases(fs *FileSet) []Case {
 	fixturesAllow.Expect.OK = true
 	fixturesAllow.Expect.Manifest = strp(unsignedManifest.Digest)
 	fixturesAllow.Expect.LibrarySHA256 = strp(sha256Hex(unsignedContent))
-	fixturesAllow.Expect.Warnings = []string{warnUnsignedSigned}
+	fixturesAllow.Expect.Warnings = []string{C.Texts.WarningUnsigned}
 	fixturesAllow.Expect.WarningsMax = intp(1)
 	cases = append(cases, fixturesAllow)
+	variableOnly("fixtures-allow-unsigned-variable-only", "fixtures-allow-unsigned", unsignedManifest.Digest)
 
 	fixturesAllowSigned := newCase("fixtures-allow-unsigned-signed", "fixtures-allow-unsigned", "file", "http")
 	fixturesAllowSigned.Request.Spelling = signedManifest.Digest

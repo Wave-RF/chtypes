@@ -20,21 +20,6 @@ import (
 // type (buildTrustLayerTypeCases). "trust-repeated-key" holds the cases of a
 // bundle whose JSON carries one key twice (buildTrustRepeatedKeyCases).
 
-// The warnings an allow-unsigned call returns, exactly as every binding words
-// them. The runners match an expected warning by substring, so a case also
-// pins the count with warnings_max.
-const (
-	// warnUnsignedReferrer: a platform manifest with no verified signature
-	// (ensure, and one per platform for resolve).
-	warnUnsignedReferrer = "chtypes: no referrer signature verified under a trusted key; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned"
-	// warnUnsignedLocked: the bundle a lock pins does not verify (--frozen,
-	// or an ensure that follows a lock).
-	warnUnsignedLocked = "chtypes: the locked bundle is unsigned or untrusted; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned"
-	// warnUnsignedSigned: a signed fetch (goldens, fixtures) with no verified
-	// signature.
-	warnUnsignedSigned = "chtypes: no signature found; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned"
-)
-
 func buildTrustCases(fs *FileSet) []Case {
 	var cases []Case
 	tree := NewTree("trust")
@@ -167,6 +152,7 @@ func buildTrustCases(fs *FileSet) []Case {
 	noBundle.Request.Spelling = "t-no-bundle"
 	noBundle.Expect.OK = false
 	noBundle.Expect.Code = strp("CHTYPES_ARTIFACT_UNTRUSTED")
+	noBundle.Expect.MessageContains = strp("(" + C.Texts.HintAllowUnsigned + ")")
 	cases = append(cases, noBundle)
 
 	art12, _ := mk("12")
@@ -180,9 +166,17 @@ func buildTrustCases(fs *FileSet) []Case {
 	noBundleAllow.Expect.Manifest = strp(art12.ManifestDesc.Digest)
 	noBundleAllow.Expect.LibrarySHA256 = strp(art12.Predicate.LibrarySHA256)
 	noBundleAllow.Expect.SignedBy = noSigner()
-	noBundleAllow.Expect.Warnings = []string{warnUnsignedReferrer}
-	noBundleAllow.Expect.WarningsMax = intp(1)
+	noBundleAllow.Expect.Warnings = statusUnread(art12, C.Texts.WarningUnsigned)
+	noBundleAllow.Expect.WarningsMax = intp(len(noBundleAllow.Expect.Warnings))
 	cases = append(cases, noBundleAllow)
+
+	// no-bundle-allow-unsigned-two-calls: the same call twice in one process.
+	// Each result says that it is unsigned, not the first alone.
+	twoCalls := noBundleAllow
+	twoCalls.ID = "no-bundle-allow-unsigned-two-calls"
+	twoCalls.Request.Calls = intp(2)
+	twoCalls.Expect.WarningsMax = intp(2 * len(twoCalls.Expect.Warnings))
+	cases = append(cases, twoCalls)
 
 	// no-referrers-api-uses-fallback-tag: referrers/<digest> 404s; the
 	// fallback tag carries the same (valid) referrer list.
@@ -265,8 +259,8 @@ func buildTrustCases(fs *FileSet) []Case {
 	configUnknown.Expect.Manifest = strp(art19.ManifestDesc.Digest)
 	configUnknown.Expect.LibrarySHA256 = strp(art19.Predicate.LibrarySHA256)
 	configUnknown.Expect.SignedBy = noSigner()
-	configUnknown.Expect.Warnings = []string{warnUnsignedReferrer}
-	configUnknown.Expect.WarningsMax = intp(1)
+	configUnknown.Expect.Warnings = statusUnread(art19, C.Texts.WarningUnsigned)
+	configUnknown.Expect.WarningsMax = intp(len(configUnknown.Expect.Warnings))
 	cases = append(cases, configUnknown)
 
 	flushTrees(fs, tree)
@@ -319,6 +313,15 @@ func buildTrustReferrerCases(fs *FileSet) []Case {
 		c.Expect.LibrarySHA256 = strp(art.Predicate.LibrarySHA256)
 		c.Expect.SignedBy = signedBy(testKey)
 		cases = append(cases, c)
+	}
+	// A referrer named by something that is no digest is passed over and never
+	// asked for: here the name would lead to another path of the registry.
+	{
+		art, statement := mk(90)
+		tree.AddReferrer(art.ManifestDesc.Digest, Descriptor{MediaType: ociManifestMediaType, Digest: "sha256:../tags/list", Size: 2, ArtifactType: C.MediaTypes.Bundle})
+		attach(art.ManifestDesc, C.MediaTypes.Bundle, C.MediaTypes.Bundle, signBundle(testKey.KeyID, testKey.Private, statement))
+		addCase("multiple-referrers-one-digest-malformed-first", "t-one-digest-malformed-first", art)
+		cases[len(cases)-1].Expect.Requests.NoneMatching = []string{"GET .*/tags/list$"}
 	}
 
 	// referrers-unknown-artifact-type-ignored: two referrers, in this order:
@@ -476,26 +479,18 @@ func buildTrustReferrerRefusedCases(fs *FileSet) []Case {
 	frozen.Request.Spelling = art.Predicate.ClickHouseVersion
 	frozen.Request.Frozen = true
 	frozen.Setup.Lock = strp(frozenID)
-	frozen.Expect.OK = false
-	frozen.Expect.Code = strp("CHTYPES_ARTIFACT_UNTRUSTED")
+	pinnedRefusal(&frozen, art)
 	cases = append(cases, frozen)
 
 	// frozen-locked-bundle-unreadable-allow-unsigned: the same lock and
-	// manifest with allow_unsigned. The pinned bundle verifies under no key,
-	// so the install goes on from the manifest's own config blob and says so.
+	// manifest with allow_unsigned, which never applies to a pin: refused the
+	// same way.
 	frozenAllow := newCase(frozenID+"-allow-unsigned", tree.Name, "file", "http")
 	frozenAllow.Request.Spelling = art.Predicate.ClickHouseVersion
 	frozenAllow.Request.Frozen = true
 	frozenAllow.Request.AllowUnsigned = true
 	frozenAllow.Setup.Lock = strp(frozenID)
-	frozenAllow.Expect.OK = true
-	frozenAllow.Expect.Version = strp(art.Predicate.ClickHouseVersion)
-	frozenAllow.Expect.Build = strp(art.Predicate.Build)
-	frozenAllow.Expect.Manifest = strp(art.ManifestDesc.Digest)
-	frozenAllow.Expect.LibrarySHA256 = strp(art.Predicate.LibrarySHA256)
-	frozenAllow.Expect.SignedBy = noSigner()
-	frozenAllow.Expect.Warnings = []string{warnUnsignedLocked}
-	frozenAllow.Expect.WarningsMax = intp(1)
+	pinnedRefusal(&frozenAllow, art)
 	cases = append(cases, frozenAllow)
 
 	flushTrees(fs, tree)
@@ -880,7 +875,7 @@ func buildUnsignedConfigCases(fs *FileSet) []Case {
 			c.Expect.Requests.NoneMatching = []string{"GET .*/blobs/" + art.LayerDesc.Digest}
 		}
 	}
-	ok := func(c *Case, art PlatformArtifact, warning string) {
+	ok := func(c *Case, art PlatformArtifact) {
 		c.Request.AllowUnsigned = true
 		c.Expect.OK = true
 		c.Expect.Version = strp(art.Predicate.ClickHouseVersion)
@@ -888,8 +883,8 @@ func buildUnsignedConfigCases(fs *FileSet) []Case {
 		c.Expect.Manifest = strp(art.ManifestDesc.Digest)
 		c.Expect.LibrarySHA256 = strp(art.Predicate.LibrarySHA256)
 		c.Expect.SignedBy = noSigner()
-		c.Expect.Warnings = []string{warning}
-		c.Expect.WarningsMax = intp(1)
+		c.Expect.Warnings = statusUnread(art, C.Texts.WarningUnsigned)
+		c.Expect.WarningsMax = intp(len(c.Expect.Warnings))
 	}
 
 	// Floating: tagged under its version and requested by it.
@@ -911,63 +906,8 @@ func buildUnsignedConfigCases(fs *FileSet) []Case {
 	tree.PutManifest("26.9.1", ociManifestMediaType, artifactIndexBytes(tree, art))
 	okCase := newCase("unsigned-config-ok", tree.Name, "file", "http")
 	okCase.Request.Spelling = "26.9.1"
-	ok(&okCase, art, warnUnsignedReferrer)
+	ok(&okCase, art)
 	cases = append(cases, okCase)
-
-	// Frozen: each case has its own input lock, whose pin is the artifact's
-	// own version and build, and whose bundle is a blob no key signed.
-	lockedBundle := tree.PutBlob(C.MediaTypes.Bundle, otherShapeBundle())
-	frozen := func(id string, art PlatformArtifact, spelling string, pin LockPin) Case {
-		putInputLock(fs, id, Lock3{Schema: 3, ABI: fixtureABI, Platforms: []string{art.PlatformKey},
-			Requests: map[string]map[string]LockPin{spelling: {art.PlatformKey: pin}}})
-		c := newCase(id, tree.Name, "file", "http")
-		c.Request.Spelling = spelling
-		c.Request.Frozen = true
-		c.Setup.Lock = strp(id)
-		return c
-	}
-	for _, v := range unsignedConfigVariants() {
-		switch v.name {
-		case "missing", "not-json", "array", "library-sha256-mismatch", "library-bytes-mismatch",
-			"wrong-abi", "wrong-os", "wrong-version", "no-build":
-		default:
-			continue
-		}
-		art := mk(2, v.n, v.opts)
-		c := frozen("frozen-unsigned-config-"+v.name, art, art.Predicate.ClickHouseVersion, pinFor(art, lockedBundle.Digest, ""))
-		refused(&c, "CHTYPES_ARTIFACT_CORRUPT", v.message(art), v, art)
-		cases = append(cases, c)
-	}
-
-	// A config that agrees with the request but not with the lock's pin: the
-	// version and build are the config's, never the pin's, and the pin that
-	// disagrees is refused as pinned.
-	art = mk(2, 20, ArtifactOptions{})
-	pin := pinFor(art, lockedBundle.Digest, "")
-	pin.Version, pin.Build = "26.9.2.19", "20260902.000019"
-	pinned := frozen("frozen-unsigned-config-version-not-the-pins", art, "26.9.2", pin)
-	pinned.Request.AllowUnsigned = true
-	pinned.Expect.OK = false
-	pinned.Expect.Code = strp("CHTYPES_ARTIFACT_PINNED")
-	pinned.Expect.MessageContains = strp("the config blob's version/build 26.9.2.20/20260902.000020 disagreed with the lock's 26.9.2.19/20260902.000019")
-	pinned.Expect.Requests.NoneMatching = []string{"GET .*/blobs/" + art.LayerDesc.Digest}
-	cases = append(cases, pinned)
-
-	// A build carrying a terminal escape is printed as its length and
-	// checksum, never as itself.
-	hostileBuild := "20260902.000021\x1b[31m"
-	art = mk(2, 21, ArtifactOptions{ConfigEdit: func(d map[string]any) { d["build"] = hostileBuild }})
-	pin = pinFor(art, lockedBundle.Digest, "")
-	pin.Build = "20260902.000099"
-	escape := frozen("frozen-unsigned-config-build-escape", art, art.Predicate.ClickHouseVersion, pin)
-	escape.Request.AllowUnsigned = true
-	escape.Expect.OK = false
-	escape.Expect.Code = strp("CHTYPES_ARTIFACT_PINNED")
-	escape.Expect.MessageContains = strp(fmt.Sprintf("the config blob's version/build %s/%s disagreed with the lock's %s/%s",
-		art.Predicate.ClickHouseVersion, printedServerValue(hostileBuild), pin.Version, pin.Build))
-	escape.Expect.MessageExcludes = []string{"\x1b"}
-	escape.Expect.Requests.NoneMatching = []string{"GET .*/blobs/" + art.LayerDesc.Digest}
-	cases = append(cases, escape)
 
 	// Resolve: the same refusals, before any layer.
 	for _, v := range unsignedConfigVariants() {
@@ -1014,6 +954,33 @@ func buildPinPredicateCases(fs *FileSet) []Case {
 	frozen.Expect.MessageContains = strp("the signed predicate's version/build 26.9.4.1/20260904.000001 disagreed with the lock's 26.9.4.0/20260904.000000")
 	frozen.Expect.Requests.NoneMatching = []string{"GET .*/blobs/" + art.LayerDesc.Digest, "GET .*/referrers/"}
 	cases = append(cases, frozen)
+
+	// frozen-pin-build-escape: a signed build whose predicate, and whose config
+	// blob, name a build carrying a terminal escape. It is printed as its length
+	// and checksum, never as itself.
+	const hostileBuild = "20260904.000005\x1b[31m"
+	setBuild := func(d map[string]any) { d["build"] = hostileBuild }
+	escapeArt := buildPlatformArtifact(tree, testKey, "linux-arm64", "26.9.4.5", "20260904.000005", "lts",
+		ArtifactOptions{SkipSigning: true, LibraryContentSeed: "pin-predicate-5", ConfigEdit: setBuild})
+	escapeDoc := predicateAsMap(escapeArt.Predicate)
+	setBuild(escapeDoc)
+	escapeBundle := attachSignatureReferrer(tree, escapeArt.ManifestDesc, signBundle(testKey.KeyID, testKey.Private,
+		buildStatement(libraryNameFor(escapeArt.PlatformKey)+"-"+escapeArt.PlatformKey+".tar.zst",
+			digestHexPart(escapeArt.LayerDesc.Digest), C.PredicateTypes.Artifact, escapeDoc)))
+	escapePin := pinFor(escapeArt, escapeBundle, "")
+	escapePin.Build = "20260904.000099"
+	const escapeID = "frozen-pin-build-escape"
+	putInputLock(fs, escapeID, Lock3{Schema: 3, ABI: fixtureABI, Platforms: []string{escapeArt.PlatformKey},
+		Requests: map[string]map[string]LockPin{escapeArt.Predicate.ClickHouseVersion: {escapeArt.PlatformKey: escapePin}}})
+	escape := newCase(escapeID, tree.Name, "file", "http")
+	escape.Request.Spelling = escapeArt.Predicate.ClickHouseVersion
+	escape.Request.Frozen = true
+	escape.Setup.Lock = strp(escapeID)
+	escape.refuses("CHTYPES_ARTIFACT_PINNED", fmt.Sprintf("the signed predicate's version/build %s/%s disagreed with the lock's %s/%s",
+		escapeArt.Predicate.ClickHouseVersion, printedServerValue(hostileBuild), escapePin.Version, escapePin.Build))
+	escape.Expect.MessageExcludes = []string{"\x1b"}
+	escape.Expect.Requests.NoneMatching = []string{"GET .*/blobs/" + escapeArt.LayerDesc.Digest, "GET .*/referrers/"}
+	cases = append(cases, escape)
 
 	// frozen-cached-install-pin-disagrees: the cache holds this build
 	// installed under its first signature bundle, X. The build carries a

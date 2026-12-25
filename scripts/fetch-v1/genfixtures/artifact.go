@@ -75,7 +75,8 @@ type PlatformArtifact struct {
 type ArtifactOptions struct {
 	TarMode            string // "" (plain) | "multiframe" | "oversizewindow" | "bomb" | bad tar kinds below
 	BadTarKind         *badTarKind
-	LibraryContentSeed string // defaults to platform+version+build when empty
+	EntryNames         []string // more regular entries of these names, beside the library
+	LibraryContentSeed string   // defaults to platform+version+build when empty
 	// LibraryBytesOverride forces the PREDICATE's library_sha256/library_bytes
 	// to those of a DIFFERENT (unused) content, while the tarball still
 	// carries the real library — library-hash-mismatch's whole point.
@@ -134,6 +135,8 @@ func buildPlatformArtifact(tree *Tree, key SigningKey, platformKey, version, bui
 	switch {
 	case opts.BadTarKind != nil:
 		tarBytes = buildBadTar(libName, libContent, *opts.BadTarKind)
+	case len(opts.EntryNames) > 0:
+		tarBytes = buildTarWithEntries(libName, libContent, opts.EntryNames...)
 	default:
 		tarBytes = buildPlainTar(libName, libContent)
 	}

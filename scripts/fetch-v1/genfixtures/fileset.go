@@ -13,12 +13,16 @@ import (
 // tests/fixtures/fetch-v1/ keeps every builder (tree, layout, http-script,
 // lock, cases.json) oblivious to whether it is ultimately written or merely
 // compared.
+//
+// links holds the symbolic links among them, by their targets: always relative,
+// so that a corpus works wherever it is checked out.
 type FileSet struct {
 	files map[string][]byte
+	links map[string]string
 }
 
 func NewFileSet() *FileSet {
-	return &FileSet{files: map[string][]byte{}}
+	return &FileSet{files: map[string][]byte{}, links: map[string]string{}}
 }
 
 // Put adds a file. It panics on a path collision with different content:
@@ -34,9 +38,25 @@ func (fs *FileSet) Put(relPath string, content []byte) {
 	fs.files[relPath] = content
 }
 
+// Link adds a symbolic link to target, a path relative to the link's own
+// directory.
+func (fs *FileSet) Link(relPath, target string) {
+	if filepath.IsAbs(target) {
+		panic(fmt.Sprintf("genfixtures: the link %s has an absolute target %s", relPath, target))
+	}
+	if _, ok := fs.files[relPath]; ok || fs.links[relPath] != "" {
+		panic(fmt.Sprintf("genfixtures: %s was written twice", relPath))
+	}
+	fs.links[relPath] = target
+}
+
+// Paths is every path of the set, the links' included, sorted.
 func (fs *FileSet) Paths() []string {
-	out := make([]string, 0, len(fs.files))
+	out := make([]string, 0, len(fs.files)+len(fs.links))
 	for p := range fs.files {
+		out = append(out, p)
+	}
+	for p := range fs.links {
 		out = append(out, p)
 	}
 	sort.Strings(out)
@@ -57,6 +77,12 @@ func (fs *FileSet) WriteTo(root string) error {
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 			return err
 		}
+		if target, ok := fs.links[p]; ok {
+			if err := os.Symlink(filepath.FromSlash(target), full); err != nil {
+				return err
+			}
+			continue
+		}
 		if err := os.WriteFile(full, fs.files[p], 0o644); err != nil {
 			return err
 		}
@@ -74,6 +100,7 @@ func (fs *FileSet) Diff(root string, managedPrefixes []string, excludeDirs ...st
 	var problems []string
 
 	onDisk := map[string][]byte{}
+	linkOnDisk := map[string]string{} // a link's target, "" for a file
 	for _, prefix := range managedPrefixes {
 		base := filepath.Join(root, prefix)
 		_ = filepath.Walk(base, func(path string, info os.FileInfo, err error) error {
@@ -99,6 +126,11 @@ func (fs *FileSet) Diff(root string, managedPrefixes []string, excludeDirs ...st
 			if info.IsDir() {
 				return nil
 			}
+			if info.Mode()&os.ModeSymlink != 0 {
+				target, rerr := os.Readlink(path)
+				onDisk[rel], linkOnDisk[rel] = nil, filepath.ToSlash(target)
+				return rerr
+			}
 			b, rerr := os.ReadFile(path)
 			if rerr != nil {
 				return rerr
@@ -114,7 +146,9 @@ func (fs *FileSet) Diff(root string, managedPrefixes []string, excludeDirs ...st
 			problems = append(problems, fmt.Sprintf("missing on disk: %s", p))
 			continue
 		}
-		if string(diskBytes) != string(fs.files[p]) {
+		if linkOnDisk[p] != fs.links[p] {
+			problems = append(problems, fmt.Sprintf("link differs: %s", p))
+		} else if string(diskBytes) != string(fs.files[p]) {
 			problems = append(problems, fmt.Sprintf("content differs: %s", p))
 		}
 		delete(onDisk, p)

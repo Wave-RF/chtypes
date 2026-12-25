@@ -108,6 +108,24 @@ func buildHTTPCases(fs *FileSet) []Case {
 	}, nil)
 	cases = append(cases, addCase("retry-after-over-budget", []float64{}, false, "CHTYPES_SOURCE_UNREACHABLE"))
 
+	// --- The form of Retry-After (guide §7): digits alone, or a date. A number
+	// no integer holds is past the budget; a sign makes it neither, and the
+	// table's own wait is used.
+	putScript("retry-after-too-large", []httpRoute{
+		{Method: "GET", Path: manifestPath, Responses: []httpResponse{
+			{Status: intp(429), Headers: map[string]string{"Retry-After": strings.Repeat("9", 30)}}, {FromTree: true},
+		}},
+	}, nil)
+	cases = append(cases, addCase("retry-after-too-large", []float64{}, false, "CHTYPES_SOURCE_UNREACHABLE"))
+	for _, v := range []struct{ id, value string }{{"retry-after-signed", "+5"}, {"retry-after-negative", "-5"}} {
+		putScript(v.id, []httpRoute{
+			{Method: "GET", Path: manifestPath, Responses: []httpResponse{
+				{Status: intp(503), Headers: map[string]string{"Retry-After": v.value}}, {FromTree: true},
+			}},
+		}, nil)
+		cases = append(cases, addCase(v.id, []float64{4}, true, ""))
+	}
+
 	// --- retry-exhausted: every one of retry.attempts attempts fails;
 	// sleeps [4,8,16,32] (one fewer than attempts), then give up.
 	putScript("retry-exhausted", []httpRoute{
@@ -286,17 +304,32 @@ func buildHTTPCases(fs *FileSet) []Case {
 	cases = append(cases, noFailover)
 
 	// --- connection-refused-then-next-base: base[0] is a port nothing
-	// listens on; base[1] is the real server.
+	// listens on; base[1] is the real server. In generation 2 the fetch itself
+	// says that the first one's listing could not be read.
 	refused := newCase("connection-refused-then-next-base", "http-basic", "http")
 	refused.Request.Spelling = "26.12"
 	refused.Request.Bases = []string{"http://127.0.0.1:1/chtypes/v1", "{base}"}
+	refused.Expect.WarningsMax = intp(0)
 	refused.Expect.OK = true
 	refused.Expect.Version = strp(live.Predicate.ClickHouseVersion)
 	refused.Expect.Build = strp(live.Predicate.Build)
 	refused.Expect.Manifest = strp(live.ManifestDesc.Digest)
 	refused.Expect.LibrarySHA256 = strp(live.Predicate.LibrarySHA256)
 	refused.Expect.SignedBy = signedBy(testKey)
+	strict := refused
+	refused.pastSkipped(live, refused.Request.Bases[0], "{base}")
 	cases = append(cases, refused)
+	if revocationCorpus() {
+		// Where the check is required, the build is refused before its layer is
+		// requested.
+		strict.ID += "-check-required"
+		strict.Request.RequireRevocationCheck = true
+		strict.Expect = newCase(strict.ID, strict.Tree).Expect
+		strict.refuses("CHTYPES_SOURCE_UNREACHABLE", refused.Expect.Warnings[0])
+		strict.Expect.WarningsMax = intp(0)
+		strict.Expect.Requests.NoneMatching = []string{"GET .*/blobs/" + live.LayerDesc.Digest}
+		cases = append(cases, strict)
+	}
 
 	// --- stall-timeout-retried: the first attempt hangs past the
 	// test-only idle timeout; the retry succeeds.
@@ -381,7 +414,7 @@ func validateLocationHeaders(scriptID string, routes []httpRoute) {
 			if !ok {
 				continue
 			}
-			if strings.Contains(loc, "://{origin}") || strings.Contains(loc, "://{second-origin}") {
+			if strings.Contains(loc, "://{origin}") || strings.Contains(loc, "://{second-origin}") || strings.Contains(loc, "://{secure-origin}") {
 				panic(fmt.Sprintf(
 					"genfixtures: script %q's Location header %q has a literal scheme pasted in front of "+
 						"{origin}/{second-origin}, which already expands to a full http://host:port — "+
@@ -390,6 +423,9 @@ func validateLocationHeaders(scriptID string, routes []httpRoute) {
 			rest, found := strings.CutPrefix(loc, "{origin}")
 			if !found {
 				rest, found = strings.CutPrefix(loc, "{second-origin}")
+			}
+			if !found {
+				rest, found = strings.CutPrefix(loc, "{secure-origin}")
 			}
 			if !found {
 				continue // not a templated redirect target
