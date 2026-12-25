@@ -12,6 +12,7 @@ import { withEnvironment } from '../src/env.js';
 import { RELEASE_KEYS } from '../src/ocifetch/constants.gen.js';
 import type { FetchV1Options } from '../src/ocifetch/index.js';
 import { useDevChannelForTests, useFetchV1ForTests, useProdV2ForTests } from './support/active.js';
+import { ed25519Entry } from './support/keys.js';
 
 // This file tests the v1 fetch contract that the ABI v2 dev channel narrows
 // (src/ocifetch/channel.ts): its fixtures name their own registry and key, and
@@ -65,7 +66,7 @@ describe('withEnvironment', () => {
     const release = RELEASE_KEYS[0];
     vi.stubEnv('CHTYPES_TRUSTED_KEYS', ` ${release.ed25519Hex.toUpperCase()} , `);
     const out = withEnvironment<FetchV1Options>({});
-    expect(out.trustedKeys).toEqual([{ keyid: release.keyid, ed25519Hex: release.ed25519Hex }]);
+    expect(out.trustedKeys).toEqual([ed25519Entry(release)]);
     const derived = createHash('sha256').update(Buffer.from(release.ed25519Hex, 'hex')).digest('hex').slice(0, 16);
     expect(derived).toBe(release.keyid);
   });

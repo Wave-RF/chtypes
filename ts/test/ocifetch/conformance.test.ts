@@ -35,21 +35,21 @@ import { Worker } from 'node:worker_threads';
 import { pathToFileURL } from 'node:url';
 import { inspect } from 'node:util';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { withEnvironment } from '../../src/env.js';
+import { trustedKeysOfHex, withEnvironment } from '../../src/env.js';
 import { checkInstalled, ensure, fetchSigned, listTags, resolveInstalled } from '../../src/ocifetch/ensure.js';
 import { onRequestForTests, readFileUrl, requestBuffered, USER_AGENT } from '../../src/ocifetch/http.js';
-import { CACHE_VERIFIED_RECORD, FIXTURES_REPO_SUFFIX, PREDICATE_TYPE_FIXTURES, PREDICATE_TYPE_GOLDENS, RELEASE_KEYS, REVOCATION_CHECK_S, REVOCATION_RETRY_S } from '../../src/ocifetch/constants.gen.js';
-import { TEST_KEYS } from '../support/fixture-keys.gen.js';
+import { CACHE_VERIFIED_RECORD, FIXTURES_REPO_SUFFIX, PREDICATE_TYPE_FIXTURES, PREDICATE_TYPE_GOLDENS, REVOCATION_CHECK_S, REVOCATION_RETRY_S, TEXT_TRUST_LIST_OPTION, TEXT_TRUST_NO_DEFAULT, TEXT_WARNING_TRUST_REPLACED } from '../../src/ocifetch/constants.gen.js';
 import { piped } from '../support/piped.js';
-import { ArtifactMissingError, type FetchV1ErrorCode } from '../../src/ocifetch/errors.js';
+import { ArtifactMissingError, ArtifactUntrustedError, type FetchV1ErrorCode } from '../../src/ocifetch/errors.js';
 import { hold } from '../../src/ocifetch/hold.js';
 import { readIndexEntries } from '../../src/ocifetch/layout.js';
 import { verifyAndInstallFromLocalBlobs } from '../../src/ocifetch/localverify.js';
 import { readLock, type LockFile } from '../../src/ocifetch/lock.js';
 import { SpellingRefusedError } from '../../src/ocifetch/oci.js';
 import { prune, type Superseded } from '../../src/ocifetch/prune.js';
-import { captureIgnoredForTests, resetRevocationMemoForTests, setRevocationCheckDeadlineForTests, setRevocationCheckRetryForTests, useFetchV1ForTests, useOwnFingerprintForTests, useProdV2ForTests } from '../support/active.js';
+import { captureIgnoredForTests, resetRevocationMemoForTests, setRevocationCheckDeadlineForTests, setRevocationCheckRetryForTests, useFetchV1ForTests, useOwnFingerprintForTests, useProdV2ForTests, useSignatureAlgorithmForTests } from '../support/active.js';
 import { resolveBuilds } from '../../src/ocifetch/resolve.js';
+import { requireAlgorithm } from '../../src/ocifetch/trust.js';
 import { type Clock, isPlatformKey, type PlatformKey, type TrustedKey } from '../../src/ocifetch/types.js';
 import { activeChannel, channelName, warnIgnored } from '../../src/ocifetch/channel.js';
 
@@ -163,8 +163,8 @@ interface AuthorizationExpect {
 
 type Transport = 'file' | 'http' | 'https' | 'registry';
 
-/** The trust list a call is handed (`request.trust`): the fixture test key, that and the fixtures' other key, or none. */
-type Trust = 'release' | 'test' | 'test-and-other';
+/** The trust list a call is handed (`request.trust`): the fixture test key, that and the fixtures' other key, `request.trusted_keys`, or none. */
+type Trust = 'release' | 'test' | 'test-and-other' | 'listed';
 
 /** One of a case's opens (guide §10, "The registry-open driver"): its request, in the case's own terms, and what it must do. */
 interface OpenStep {
@@ -215,6 +215,10 @@ interface ConformanceCase {
     readonly update: boolean;
     readonly allow_unsigned: boolean;
     readonly trust: Trust;
+    /** The trust list of `listed`, for the option word for word. */
+    readonly trusted_keys?: readonly string[];
+    /** When set, the algorithm the channel verifies for this case. */
+    readonly signature_algorithm?: string;
     readonly bases: readonly string[];
     /** The dev channel's alias step under this fixture fingerprint (guide §3); null runs the v1 contract as it is. */
     readonly own_fingerprint: string | null;
@@ -374,6 +378,8 @@ const CASE_KEYS = {
       update: 'value',
       allow_unsigned: 'value',
       trust: 'value',
+      trusted_keys: 'value',
+      signature_algorithm: 'value',
       bases: 'value',
       own_fingerprint: 'value',
       prune: { object: { line: 'value', keep: 'value', dry_run: 'value' } satisfies KeysOf<NonNullable<ConformanceCase['request']['prune']>> },
@@ -1179,6 +1185,7 @@ async function preInstall(layoutDir: string, what: string, requestPlatform: Plat
   const installed = doc !== null && typeof doc === 'object' ? (doc as { installed?: unknown }).installed : undefined;
   if (!Array.isArray(installed) || !installed.every((d) => typeof d === 'string')) return failed('"installed" is not a list of digests');
   try {
+    await requireAlgorithm(activeChannel().signatureAlgorithm); // as every call does before it reads a signature
     // Each digest for the platform its own index.json entry names, as Go's
     // pre-install reads it (a prune layout holds builds of two platforms);
     // the request's when the entry names none.
@@ -1291,7 +1298,8 @@ async function runOne(c: ConformanceCase, transport: Transport, env: PairEnv): P
     release();
   }
   // A pair that fails for another reason says what was wrongly printed too.
-  return [detail, noticesDetail(c, printed)].filter((part) => part !== '').join('; ');
+  const trusts = [c.request.trust, ...(c.request.steps ?? []).map((s) => s.trust)];
+  return [detail, noticesDetail(c, printed, await ownTrustLines(channelName(), trusts, env.dir))].filter((part) => part !== '').join('; ');
 }
 
 /** What a pair printed on each stream. */
@@ -1368,22 +1376,42 @@ function printedLines(text: string): string[] {
 /**
  * What the case's calls printed against `expect.notices`: those lines on
  * standard error, whole and in order, no others, and nothing on standard
- * output, which is a program's own.
+ * output, which is a program's own. `own` are lines about the harness's own
+ * trust list, which no case names (ownTrustLines).
  */
-function noticesDetail(c: ConformanceCase, printed: Printed): string {
-  const got = JSON.stringify(printedLines(printed.stderr));
+function noticesDetail(c: ConformanceCase, printed: Printed, own: readonly string[]): string {
+  const got = JSON.stringify(printedLines(printed.stderr).filter((line) => !own.includes(line)));
   const want = JSON.stringify(c.expect.notices ?? []);
   if (got !== want) return `printed ${got}, want ${want}`;
   return printed.stdout === '' ? '' : `printed on standard output ${JSON.stringify(printed.stdout)}, want nothing`;
 }
 
-/** The trust list `trust` names, or undefined for `release`: the call then resolves its own. */
+/** The corpus's own keys that `trust` names, from its files: the test key, and the other key for `test-and-other`. */
+async function corpusKeys(trust: 'test' | 'test-and-other', dir: string): Promise<string[]> {
+  const names = trust === 'test' ? ['test-key'] : ['test-key', 'other-key'];
+  return Promise.all(names.map(async (name) => (await readFile(path.join(dir, name, 'public.hex'), 'utf8')).trim()));
+}
+
+/** The harness's own trust list for `trust`, or undefined where the call brings its own (`listed`) or resolves one (`release`). */
 async function trustedKeysFor(trust: Trust, dir: string): Promise<readonly TrustedKey[] | undefined> {
-  if (trust === 'release') return undefined;
-  const test: TrustedKey = { keyid: TEST_KEYS[0]!.keyid, ed25519Hex: TEST_KEYS[0]!.ed25519Hex };
-  if (trust === 'test') return [test];
-  const other = (await readFile(path.join(dir, 'other-key', 'public.hex'), 'utf8')).trim();
-  return [test, { keyid: createHash('sha256').update(Buffer.from(other, 'hex')).digest('hex').slice(0, 16), ed25519Hex: other }];
+  if (trust === 'release' || trust === 'listed') return undefined;
+  return trustedKeysOfHex(await corpusKeys(trust, dir), 'the corpus');
+}
+
+/**
+ * On a channel that says which keys a call trusts instead of the default ones,
+ * that line for each list of the harness's own in `trusts`: not what a case is
+ * about, so not in its `expect.notices`.
+ */
+async function ownTrustLines(channel: string, trusts: readonly Trust[], dir: string): Promise<string[]> {
+  if (channel === 'v1') return [];
+  const lines: string[] = [];
+  for (const trust of trusts) {
+    if (trust === 'release' || trust === 'listed') continue;
+    const ids = (await corpusKeys(trust, dir)).map((k) => createHash('sha256').update(Buffer.from(k, 'hex')).digest('hex').slice(0, 16));
+    lines.push(TEXT_WARNING_TRUST_REPLACED.replace('{n}', String(ids.length)).replace('{source}', TEXT_TRUST_LIST_OPTION).replace('{keyids}', ids.join(', ')));
+  }
+  return lines;
 }
 
 async function runPairCalls(given: ConformanceCase, transport: Transport, env: PairEnv): Promise<string> {
@@ -1422,9 +1450,10 @@ async function runPairCalls(given: ConformanceCase, transport: Transport, env: P
 
     // The call is handed the fixture key for `test`, and no key for `release`: it
     // then resolves its own trust list, from the case's environment or the
-    // default. A pre-install is not a call, so there it is handed the default.
+    // default. What is installed before the call is no part of it, and is
+    // verified against the corpus's own keys.
     const trustedKeys = await trustedKeysFor(c.request.trust, env.dir);
-    const preInstallKeys = trustedKeys ?? RELEASE_KEYS.map((k) => ({ keyid: k.keyid, ed25519Hex: k.ed25519Hex }));
+    const preInstallKeys = trustedKeys ?? (await trustedKeysFor('test-and-other', env.dir))!;
 
     const cacheInstalled = await preInstall(layoutDir, 'the cache', c.request.platform, preInstallKeys);
     if (cacheInstalled !== '') return cacheInstalled;
@@ -1482,11 +1511,17 @@ async function runPairCalls(given: ConformanceCase, transport: Transport, env: P
       ...(c.request.require_revocation_check === true ? { requireRevocationCheck: true } : {}),
       ...(beforeIndexRename !== undefined ? { beforeIndexRename } : {}),
     };
+    // Each entry is read as the case's channel reads it.
+    const restoreReading = c.request.signature_algorithm === undefined ? undefined : useSignatureAlgorithmForTests(c.request.signature_algorithm);
     try {
-      baseOptions = withEnvironment(givenOptions);
+      // The option takes strings, and each entry is read inside the call.
+      const listed = c.request.trust === 'listed' ? { trustedKeys: trustedKeysOfHex(c.request.trusted_keys ?? [], TEXT_TRUST_LIST_OPTION) } : {};
+      baseOptions = withEnvironment({ ...givenOptions, ...listed });
     } catch (err) {
       // Options the binding refuses are the call's own failure, judged below.
       refusedOptions = err;
+    } finally {
+      restoreReading?.();
     }
 
     // records_intact: each named install's directory, as the pre-install left
@@ -1510,6 +1545,7 @@ async function runPairCalls(given: ConformanceCase, transport: Transport, env: P
     // The dev channel's alias step (guide §3), under the case's fixture
     // fingerprint; a null one leaves the v1 contract as it is.
     const restoreAlias = c.request.own_fingerprint === null ? undefined : useOwnFingerprintForTests(c.request.own_fingerprint);
+    const restoreAlgorithm = c.request.signature_algorithm === undefined ? undefined : useSignatureAlgorithmForTests(c.request.signature_algorithm);
     // The client log: every request the binding makes during the call, as
     // `METHOD <absolute URL>`, on every transport (a file base's reads are
     // GETs of file URLs). The observer watches the channel the call runs
@@ -1564,6 +1600,7 @@ async function runPairCalls(given: ConformanceCase, transport: Transport, env: P
       }
     } finally {
       onRequestForTests(channel, undefined);
+      restoreAlgorithm?.();
       restoreAlias?.();
       if (c.request.revocation_check_s !== undefined) setRevocationCheckDeadlineForTests(undefined);
       if (c.request.revocation_retry_s !== undefined) setRevocationCheckRetryForTests(undefined);
@@ -1684,9 +1721,23 @@ async function signerDetail(c: ConformanceCase, resolved: Pick<Awaited<ReturnTyp
 /** Whether `err` refuses what the caller asked for, which is what `code: null` asks of a failed call: a SpellingRefusedError. */
 const isUsageError = (err: unknown): boolean => err instanceof SpellingRefusedError;
 
+/**
+ * Whether `err` refuses the call's trust list as the case says it must: its
+ * whole text is the case's own, and it carries no code. The type of that error
+ * is each binding's own.
+ */
+const isTrustListError = (err: unknown, want: string): boolean =>
+  err instanceof Error && !(err as { code?: string }).code?.startsWith('CHTYPES_') && err.message === want;
+
+/** Whether a case's message is one of the shared texts about the trusted-keys option or an empty default list. */
+const isTrustListText = (want: string | null): want is string =>
+  want !== null && (want === TEXT_TRUST_NO_DEFAULT || want.startsWith(`chtypes: ${TEXT_TRUST_LIST_OPTION}: `));
+
 /** `expect.code` against a failed call's error: that code, or, where it is null, a usage error and no other failure. */
 function codeDetail(c: ConformanceCase, err: unknown): string {
   const text = err instanceof Error ? err.message : String(err);
+  const want = c.expect.message_contains;
+  if (c.expect.code === null && isTrustListText(want)) return isTrustListError(err, want) ? '' : `expected the trust list refused with exactly ${JSON.stringify(want)}, got ${err instanceof Error ? err.name : typeof err}: ${text}`;
   if (c.expect.code === null) return isUsageError(err) ? '' : `expected a usage error, got ${err instanceof Error ? err.name : typeof err}: ${text}`;
   const code = (err as { code?: string }).code;
   return code === c.expect.code ? '' : `code ${code} != expected ${c.expect.code} (${text})`;
@@ -3160,6 +3211,22 @@ describe.skipIf(!corpusPresent)('the conformance runner, planted, one pair at a 
     );
   }, 120_000);
 
+  it('P12: the line about the harness\'s own trust list alone is left out, and a refused list is taken only by its whole text', async () => {
+    const dir = REPO_CORPORA['fetch-v2'];
+    const own = await ownTrustLines('v2', ['listed', 'release', 'test'], dir);
+    expect(own).toHaveLength(1);
+    expect(await ownTrustLines('v1', ['test'], dir)).toEqual([]);
+    const c = { expect: {} } as ConformanceCase;
+    expect(noticesDetail(c, { stdout: '', stderr: `${own[0]}\n` }, own)).toBe('');
+    expect(noticesDetail(c, { stdout: '', stderr: `${own[0]} more\n` }, own)).not.toBe('');
+    const want = TEXT_TRUST_NO_DEFAULT;
+    expect([want, 'a spelling is refused', null].map(isTrustListText)).toEqual([true, false, false]);
+    expect(isTrustListError(new Error(want), want)).toBe(true);
+    for (const err of [new Error(`${want} more`), new Error(`fetch: ${want}`), new ArtifactUntrustedError(want), new Error(`chtypes: ${TEXT_TRUST_LIST_OPTION}: entry 1: planted`), want]) {
+      expect(isTrustListError(err, want)).toBe(false);
+    }
+  });
+
   it('P8c: expect.version on a listing is a corpus error', async () => {
     await expectCaught(
       'P8c',
@@ -3178,7 +3245,9 @@ describe.skipIf(!corpusPresent)('the conformance runner, planted, one pair at a 
 
   // A key id no key has.
   const PLANTED_SIGNER = '0'.repeat(16);
-  const FIXTURE_SIGNER = TEST_KEYS[0]!.keyid;
+  const corpusSigner = (corpus: CorpusName): string =>
+    createHash('sha256').update(Buffer.from(readFileSync(path.join(REPO_CORPORA[corpus], 'test-key', 'public.hex'), 'utf8').trim(), 'hex')).digest('hex').slice(0, 16);
+  const FIXTURE_SIGNER = corpusSigner('fetch-v1');
 
   it('P9a: a case whose call returns a build and that does not say who signed it fails by name, for each call that returns one', async () => {
     for (const [corpus, id] of [
@@ -3210,7 +3279,7 @@ describe.skipIf(!corpusPresent)('the conformance runner, planted, one pair at a 
       ['fetch-v1', 'line-ok', PLANTED_SIGNER, FIXTURE_SIGNER],
       ['fetch-v1', 'line-ok', null, FIXTURE_SIGNER],
       ['fetch-v1', 'resolve-installed-cache-record-canonical', null, FIXTURE_SIGNER],
-      ['fetch-v2', 'open-warm-offline-zero', null, FIXTURE_SIGNER],
+      ['fetch-v2', 'open-warm-offline-zero', null, corpusSigner('fetch-v2')],
       ['fetch-v1', 'no-bundle-allow-unsigned', FIXTURE_SIGNER, null],
     ] as const) {
       await expectCaught(
@@ -3823,7 +3892,7 @@ async function runPipedCase(spec: PipedSpec): Promise<void> {
 }
 piped.runCase = (spec) => runPipedCase(JSON.parse(spec) as PipedSpec);
 
-/** Runs one case in a process of its own: what is wrong with its verdict and with both its streams, byte for byte, or empty. */
+/** Runs one case in a process of its own: what is wrong with its verdict and with both its streams, byte for byte but for the lines about the harness's own trust list (ownTrustLines), or empty. */
 async function runPiped(corpus: CorpusName, id: string, plant: string, wantStderr: string, on?: PipedSpec['on']): Promise<string> {
   const work = await mkdtemp(path.join(tmpdir(), 'ocifetch-piped-'));
   try {
@@ -3836,7 +3905,9 @@ async function runPiped(corpus: CorpusName, id: string, plant: string, wantStder
     const verdict = await readFile(spec.verdict, 'utf8').catch(() => undefined);
     if (verdict === undefined) problems.push('the process wrote no verdict');
     else if (JSON.parse(verdict) !== '') problems.push(`verdict fail: ${String(JSON.parse(verdict))}`);
-    if (!ran.stderr.equals(Buffer.from(wantStderr))) problems.push(`standard error ${JSON.stringify(ran.stderr.toString())}, want ${JSON.stringify(wantStderr)}`);
+    const own = await ownTrustLines(corpus === 'fetch-v1' ? 'v1' : 'v2', ['test', 'test-and-other'], (on ?? { dir: REPO_CORPORA[corpus] }).dir);
+    const printed = ran.stderr.toString().split(/(?<=\n)/).filter((line) => !own.some((o) => line === `${o}\n`)).join('');
+    if (printed !== wantStderr) problems.push(`standard error ${JSON.stringify(printed)}, want ${JSON.stringify(wantStderr)}`);
     if (ran.stdout.length > 0) problems.push(`standard output ${JSON.stringify(ran.stdout.toString())}, want ""`);
     return problems.join('; ');
   } finally {

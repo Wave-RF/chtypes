@@ -15,7 +15,8 @@ import { ERROR_EXIT_CODES } from '../src/ocifetch/constants.gen.js';
 import { printed } from '../src/printed.js';
 import { TEST_KEYS } from './support/fixture-keys.gen.js';
 import { listTags } from '../src/ocifetch/index.js';
-import { useFetchV1ForTests, useProdV2ForTests } from './support/active.js';
+import { useFetchV1ForTests, useProdV2TrustingForTests } from './support/active.js';
+import { ANY_KEY } from './support/keys.js';
 
 // This file tests the v1 fetch contract that the ABI v2 dev channel narrows
 // (src/ocifetch/channel.ts): its fixtures name their own registry and key, and
@@ -334,7 +335,7 @@ describe('resolve and prune', () => {
 
 describe('a base with user information', () => {
   it.each([[['resolve', '--json', '26.8']], [['resolve', '26.8']], [['fetch', '26.8']]])('is refused by %j with nothing on stdout, and is not shown', async (argv) => {
-    const restore = useProdV2ForTests();
+    const restore = useProdV2TrustingForTests(ANY_KEY);
     try {
       vi.stubEnv('CHTYPES_ARTIFACTS_URL', 'http://Zq7Marker:Zq7Marker@127.0.0.1:1/chtypes/v2');
       const got = await run(...argv, '--cache', cache);

@@ -56,6 +56,7 @@ import {
   STATEMENT_TYPE,
 } from '../../src/ocifetch/constants.gen.js';
 import { TEST_KEYS } from '../support/fixture-keys.gen.js';
+import { ed25519Entry } from '../support/keys.js';
 import { allowOverridesForTests } from '../support/active.js';
 import { hold, hostPlatformKey, prune, resolveInstalled } from '../../src/ocifetch/index.js';
 import { onFetchWaitForTests } from '../../src/registry.js';
@@ -489,7 +490,7 @@ describe.skipIf(HOST === undefined)('registry.fetch, the fetch-only call (public
     expect(() => setup({ timezone: 'Europe/Berlin' })).not.toThrow();
     resetSetupForTests();
     // The installed lookup an open makes now answers, with no request.
-    const options = { cacheDir: cache, systemDirs: [], trustedKeys: [{ keyid: TEST_KEY.keyid, ed25519Hex: TEST_KEY.ed25519Hex }] };
+    const options = { cacheDir: cache, systemDirs: [], trustedKeys: [ed25519Entry(TEST_KEY)] };
     expect((await resolveInstalled('26.8', HOST as NonNullable<typeof HOST>, options))?.digests.manifest).toBe(res.digests.manifest);
     // One build of the line: a prune supersedes nothing, and the build is held.
     expect(await prune(options, { keep: 1 })).toEqual([]);

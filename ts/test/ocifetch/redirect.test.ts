@@ -20,7 +20,8 @@ import { checkBases, checkToken, type HttpAddress, isBearerToken, nextHop, origi
 import { resolveBuilds } from '../../src/ocifetch/resolve.js';
 import type { FetchV1Options, Resolved } from '../../src/ocifetch/types.js';
 import { cacheRoot, Registry, searchDirs } from '../../src/registry.js';
-import { useProdV2ForTests } from '../support/active.js';
+import { useProdV2TrustingForTests } from '../support/active.js';
+import { ANY_KEY } from '../support/keys.js';
 import { answerRequests, recordingClock, type Reply, type Sent } from '../support/wire.js';
 
 interface Named {
@@ -91,7 +92,7 @@ describe('the shared table', () => {
   });
 
   it.each(table.base_settings)('base_settings: $name', ({ setting, bases }) => {
-    const restore = useProdV2ForTests();
+    const restore = useProdV2TrustingForTests(ANY_KEY);
     try {
       vi.stubEnv('CHTYPES_ARTIFACTS_URL', setting);
       expect(configuredBases({})).toEqual(bases.length > 0 ? bases : PROD_V2_BASES);
@@ -312,7 +313,7 @@ describe('a chain', () => {
 
 describe('the next page of a tag list', () => {
   it('is asked for only on the origin of the page that names it', async () => {
-    const restore = useProdV2ForTests();
+    const restore = useProdV2TrustingForTests(ANY_KEY);
     try {
       for (const [next, asked] of [
         ['/v2/r/tags/list?last=1', 'https://a.test/v2/r/tags/list?last=1'],
@@ -416,7 +417,7 @@ describe('a base with user information', () => {
   let tmp: string;
   let restore: () => void;
   beforeEach(async () => {
-    restore = useProdV2ForTests();
+    restore = useProdV2TrustingForTests(ANY_KEY);
     tmp = await mkdtemp(path.join(os.tmpdir(), 'userinfo-'));
   });
   afterEach(async () => {

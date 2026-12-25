@@ -6,7 +6,7 @@
 
 import type * as NodeCrypto from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
-import { verifyEd25519 } from '../../src/ocifetch/dsse.js';
+import { verifyEd25519 } from '../../src/ocifetch/ed25519.js';
 
 const crypto = vi.hoisted(() => ({ refuseKey: false, throwOnVerify: false }));
 vi.mock('node:crypto', async (original) => {

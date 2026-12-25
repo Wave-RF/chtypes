@@ -20,7 +20,7 @@ import {
   MLDSA65_ED25519_SHA512_PREFIX,
   SIGNATURE_ALGORITHM_MLDSA65_ED25519_SHA512,
 } from '../../src/ocifetch/constants.gen.js';
-import { verifyEd25519 } from '../../src/ocifetch/dsse.js';
+import { verifyEd25519 } from '../../src/ocifetch/ed25519.js';
 
 interface RfcFile {
   readonly m: string;
