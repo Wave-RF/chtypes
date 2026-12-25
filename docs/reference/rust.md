@@ -55,7 +55,7 @@ The crate ships a `chtypes` binary over the fetch layer (`cargo install chtypes`
 | `chtypes resolve <spelling> [--json] [--offline]`                                         | what the spelling resolves to on every platform the registry offers, each verified, nothing installed; `--json` prints one JSON array (#493) |
 | `chtypes prune [--line L] [--keep N] [--dry-run]`                                         | remove each line's superseded builds, keeping the newest `N` (default 1) and any build a running process holds (#494)                        |
 
-`--lock F` writes the lock after a fetch, `--frozen` fetches exactly what the lock pins (default file `chtypes.lock`) with no discovery, `--offline` reads the cache only, and `--update` re-resolves and rewrites the lock. The environment variables are `CHTYPES_ARTIFACTS_URL`, `CHTYPES_CACHE`, `CHTYPES_DOWNLOAD_TOKEN`, `CHTYPES_TRUSTED_KEYS` and `CHTYPES_ALLOW_UNSIGNED`.
+`--lock F` writes the lock after a fetch, `--frozen` fetches exactly what the lock pins (default file `chtypes.lock`) with no discovery, `--offline` reads the cache only, and `--update` re-resolves and rewrites the lock. The environment variables are `CHTYPES_ARTIFACTS_URL`, `CHTYPES_CACHE`, `CHTYPES_DOWNLOAD_TOKEN` and `CHTYPES_TRUSTED_KEYS`; `CHTYPES_ALLOW_UNSIGNED` allows nothing.
 
 `chtypes --help` and `-h` print the usage to stdout and exit 0 wherever they appear; a usage error prints to stderr and exits 2. `chtypes --version` prints `chtypes <version>` and a newline (`0.0.0-dev` for an untagged build). `list` prints one flat line per entry, with no header: first `installed <version> <platform> <dir>` for each installed build, then, unless `--offline`, `published <line> support unknown` for each published line (a two-part tag of the registry's `tags/list`, in numeric order). `--platform` belongs to `fetch` alone; on `verify`, `list` or `where` it is a usage error. `scripts/check-cli-parity.sh` holds all four bindings' commands to these rules.
 
@@ -68,6 +68,8 @@ The crate ships a `chtypes` binary over the fetch layer (`cargo install chtypes`
 Every option struct has public fields and `Default`, and is built as `RowOptions { session_timezone: Some(z), ..Default::default() }`. Settings and query parameters are `Vec<(String, RawText)>`: a value is any bytes and is never rewritten. `setting(name, value)` and `param(name, value)` add one, and take text (`&str`, `String`, `&String`) or bytes (`&[u8]`, `&[u8; N]`, `Vec<u8>`) as they are (`FilterOptions::default().param("p", "1")`); in a literal, `vec![("p".into(), "1".into())]`. `SetupOptions::default_setting` and `ServerProfile::setting` do the same. A name given twice is `Error::Usage` at the call that takes the options. The per-call zone is the `session_timezone` key of the settings; passing the option and a settings key of the same name is `Error::Usage`.
 
 A filter's zone is its own, fixed when it is compiled (`FilterOptions::session_timezone`); an evaluation's settings (`EvalOptions`, or a block's `RowOptions`) are the body's INSERT settings: they govern its parse and the expressions the INSERT evaluates, never the WHERE.
+
+A filter is attached with `filter: Some(filter)` and left out with `None`; a `Filter` always has a live handle. When you pass a filter, check that every row of the batch has a `verdict`, and treat a missing one (`None`) as "no": show a row only when its verdict is `Verdict::True`.
 
 ## Cancellation
 

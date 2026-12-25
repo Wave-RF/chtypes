@@ -53,7 +53,13 @@ Go's names for the operations in [`bindings-v1.md` §2](bindings-v1.md#2-the-ope
 | `Filter.{Rows, Eval, Close}`, `Block.Close`                                       | evaluate over a body or a block; release                                                                                                                                                            |
 | `Verdict.Answered()`                                                              | true for `VerdictTrue` and `VerdictFalse` only: **fail closed on the other two**, and on every verdict unless the outcome is `ok` (a filter) or `accepted` (a batch)                                |
 
+Printing a `FetchOptions` shows no token ([`fetch-v1.md`, "What a printed object shows"](../guides/fetch-v1.md#what-a-printed-object-shows)). The limit is Go's: `fmt` prints an unexported field of your own struct without calling a method, so a `FetchOptions` in one is shown with its token. Keep it in an exported field, or give your struct a `Format` method. A struct that embeds a `FetchOptions` takes on its `Format` and `MarshalJSON`, so it prints as the options alone: hold it in a named field.
+
 A string or byte-string input is a Go `string`, and a body is `[]byte`. A `Value`'s optional raw bytes (`Value.Value`, and the same field on `Computed` and `EngineCell`) are a `*string`, nil where the document carries none, so an absent value differs from an empty one; an export payload is `[]byte`. Settings and query parameters are `map[string]string`, serialized verbatim.
+
+A filter that can't be used is an error; leave the option out for no filter. `WithRowFilter` with a nil filter, a closed one or a zero value is a `*UsageError` before any call, and so is `OnServer` with such a server: a compile that failed returns nil beside its error, so nil never means "left out". Every method of a nil, closed or zero-value `Schema`, `Filter`, `Block` or `Server` that returns an error returns a `*UsageError`; `Close` on a nil or a closed one does nothing. A copy of the struct shares the original's handle and closes with it, and `go vet` reports the copy.
+
+When you pass a filter, check that every row of the batch has a `Verdict`, and treat a missing one (nil) as "no": show a row only when its verdict is `VerdictTrue`.
 
 `Row` is sugar for a call site that semantically expects one row. On a multi-row body it returns the first and ignores the rest, so it is the wrong call for anything wire-facing; see [batches](../guides/batches.md).
 
@@ -83,7 +89,7 @@ go run github.com/wave-rf/chtypes/go/cmd/chtypes@latest fetch 26.8
 
 Exit statuses: 0 for success, 2 for a usage error (an unknown command or flag, a refused spelling, `--all` with an argument), and for a failure the status of its error code in the table above (1 for the four verification failures, 3 unreachable, 4 unpublished, 5 unauthorized, 6 forbidden, 7 incompatible source, 8 incompatible artifact).
 
-Environment: `CHTYPES_ARTIFACTS_URL` (the bases, comma separated), `CHTYPES_CACHE`, `CHTYPES_TRUSTED_KEYS` (replaces the embedded release key), `CHTYPES_ALLOW_UNSIGNED=1` (use a build no trusted signature covers, loudly), `CHTYPES_DOWNLOAD_TOKEN`, `CHTYPES_TARGET`.
+Environment: `CHTYPES_ARTIFACTS_URL` (the bases, comma separated), `CHTYPES_CACHE`, `CHTYPES_TRUSTED_KEYS` (replaces the embedded release key), `CHTYPES_DOWNLOAD_TOKEN`, `CHTYPES_TARGET`. `CHTYPES_ALLOW_UNSIGNED` is not read: a call allows an unsigned artifact with `--allow-unsigned` (`fetch`, `resolve`) or `FetchOptions.AllowUnsigned`.
 
 `chtypes --help` and `-h` print the usage to stdout and exit 0 wherever they appear; a usage error prints to stderr and exits 2. `chtypes --version` prints `chtypes <version>` and a newline (`0.0.0-dev` for an untagged build). `list` prints one flat line per entry, with no header: first `installed <version> <platform> <dir>` for each installed build, then, unless `--offline`, `published <line> support unknown` for each published line (a two-part tag of the registry's `tags/list`, in numeric order). `--platform` belongs to `fetch` alone; on `verify`, `list` or `where` it is a usage error. `scripts/check-cli-parity.sh` holds all four bindings' commands to these rules.
 
