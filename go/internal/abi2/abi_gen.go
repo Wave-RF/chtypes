@@ -403,6 +403,13 @@ func makeCallError(t *Table, status int32, err *ErrorHandle) *CallError {
 	return ce
 }
 
+// noHandle is the refusal of an optional handle that was given but holds no
+// pointer (closed, or never made). Only a nil object is an absent one: NULL has a
+// meaning of its own there, so such a handle never crosses as NULL.
+func noHandle(what string) *CallError {
+	return &CallError{Status: "CHS_INVALID_ARGUMENT", Message: "the " + what + " was given without a live handle"}
+}
+
 // Buf wraps a live chs_buf. Close() (and the finalizer backing it)
 // call BufFree; D2 makes any free order safe.
 type Buf struct {
@@ -907,6 +914,9 @@ func (t *Table) ServerFree(server *Server) {
 
 // SchemaCreate is the generated call wrapper for chs_schema_create.
 func (t *Table) SchemaCreate(server *Server, createTable []byte, settings []byte, options []byte) (*Schema, *CallError) {
+	if server != nil && server.ptr == nil {
+		return nil, noHandle("server")
+	}
 	createTablePtr, createTableLen := bytesPtr(createTable)
 	settingsPtr, settingsLen := bytesPtr(settings)
 	optionsPtr, optionsLen := bytesPtr(options)
@@ -943,6 +953,9 @@ func (t *Table) PreviewRow(schema *Schema, format int32, body []byte, settings [
 
 // PreviewBatch is the generated call wrapper for chs_preview_batch.
 func (t *Table) PreviewBatch(schema *Schema, format int32, body []byte, settings []byte, columns []byte, filter *Filter, exportFormat int32, docFlags uint32, options []byte) (*Buf, *Buf, *CallError) {
+	if filter != nil && filter.ptr == nil {
+		return nil, nil, noHandle("filter")
+	}
 	bodyPtr, bodyLen := bytesPtr(body)
 	settingsPtr, settingsLen := bytesPtr(settings)
 	columnsPtr, columnsLen := bytesPtr(columns)
@@ -956,6 +969,9 @@ func (t *Table) PreviewBatch(schema *Schema, format int32, body []byte, settings
 
 // PreviewInsert is the generated call wrapper for chs_preview_insert.
 func (t *Table) PreviewInsert(schema *Schema, format int32, body []byte, settings []byte, columns []byte, filter *Filter, outputFormat int32, options []byte) (*Buf, *Buf, *CallError) {
+	if filter != nil && filter.ptr == nil {
+		return nil, nil, noHandle("filter")
+	}
 	bodyPtr, bodyLen := bytesPtr(body)
 	settingsPtr, settingsLen := bytesPtr(settings)
 	columnsPtr, columnsLen := bytesPtr(columns)

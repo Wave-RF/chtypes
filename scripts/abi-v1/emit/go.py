@@ -698,6 +698,13 @@ def render_helpers(model) -> str:
             f"{TAB}}}",
             f"{TAB}return ce",
             "}",
+            "",
+            "// noHandle is the refusal of an optional handle that was given but holds no",
+            "// pointer (closed, or never made). Only a nil object is an absent one: NULL has a",
+            "// meaning of its own there, so such a handle never crosses as NULL.",
+            "func noHandle(what string) *CallError {",
+            f'{TAB}return &CallError{{Status: "CHS_INVALID_ARGUMENT", Message: "the " + what + " was given without a live handle"}}',
+            "}",
         ]
     )
 
@@ -812,6 +819,7 @@ def render_wrapper(model, fn) -> str:
         legend = ", ".join(fn.provisional)
         lines.append(f"// PROVISIONAL, waiting on {legend}.")
     lines.append(f"func (t *Table) {name}({param_list}){ret_sig} {{")
+    signature_end = len(lines)
     body = TAB
 
     c_args = ["&t.tbl"]
@@ -846,6 +854,15 @@ def render_wrapper(model, fn) -> str:
 
     call = f"C.{_trampoline_name(fn)}({', '.join(c_args)})"
     if fn.returns.kind == "status":
+        # First, so nothing is prepared for a call that is not made.
+        guards = []
+        for p in ins:
+            if p.kind == "handle" and p.nullable:
+                n = go_param_name(p.name)
+                guards.append(f"{body}if {n} != nil && {n}.ptr == nil {{")
+                guards.append(f"{body}{TAB}return {'nil, ' * len(outs)}noHandle(\"{p.name}\")")
+                guards.append(f"{body}}}")
+        lines[signature_end:signature_end] = guards
         lines.append(f"{body}status := {call}")
         ret_vals = []
         for p, v in out_vars:

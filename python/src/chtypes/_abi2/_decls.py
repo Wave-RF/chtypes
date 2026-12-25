@@ -571,6 +571,20 @@ def resolve_build_info(lib: ctypes.CDLL) -> Callable[..., object]:
     return fn
 
 
+def _given(what: str, handle: Handle | None) -> int | None:
+    """The pointer of an optional handle: None (NULL) only for None, the handle that
+    was left out. One that was given but holds no pointer (closed, or never made) is
+    a UsageError: NULL has a meaning of its own there, so it never crosses as NULL."""
+    if handle is None:
+        return None
+    value = handle.value
+    if not value:
+        name = "CHS_INVALID_ARGUMENT"
+        message = f"the {what} was given without a live handle".encode()
+        raise _errmap.call_error_class(name)(STATUS_BY_NAME[name], 0, "", message, b"")
+    return value
+
+
 class Api:
     """Every described symbol, resolved and signature-typed, step 6
     (plan section 3.2). Constructed ONLY by resolve_all(): the constructor
@@ -821,7 +835,7 @@ class Api:
         out = ctypes.c_void_p()
         err = ctypes.c_void_p()
         status = self._raw["chs_schema_create"](
-            None if server is None else server.value,
+            _given("server", server),
             *_bytes_in(create_table),
             *_bytes_in(settings),
             *_bytes_in(options),
@@ -899,7 +913,7 @@ class Api:
             *_bytes_in(body),
             *_bytes_in(settings),
             *_bytes_in(columns),
-            None if filter is None else filter.value,
+            _given("filter", filter),
             int(export_format),
             int(doc_flags),
             *_bytes_in(options),
@@ -936,7 +950,7 @@ class Api:
             *_bytes_in(body),
             *_bytes_in(settings),
             *_bytes_in(columns),
-            None if filter is None else filter.value,
+            _given("filter", filter),
             int(output_format),
             *_bytes_in(options),
             ctypes.byref(out),

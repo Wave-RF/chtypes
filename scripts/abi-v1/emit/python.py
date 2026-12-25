@@ -358,7 +358,7 @@ def _typed_wrappers(model: Model) -> str:
                 call_args.append(f"*_bytes_in({p.name})")
             elif p.kind == "handle":
                 if p.nullable:
-                    call_args.append(f"None if {p.name} is None else {p.name}.value")
+                    call_args.append(f'_given("{p.name}", {p.name})')
                 else:
                     call_args.append(f"{p.name}.value")
             elif p.kind == "out_handle":
@@ -639,6 +639,20 @@ def resolve_build_info(lib: ctypes.CDLL) -> Callable[..., object]:
         raise MissingSymbol("chs_build_info") from None
     _set_signature(fn, FUNCTIONS["chs_build_info"])
     return fn
+
+
+def _given(what: str, handle: Handle | None) -> int | None:
+    """The pointer of an optional handle: None (NULL) only for None, the handle that
+    was left out. One that was given but holds no pointer (closed, or never made) is
+    a UsageError: NULL has a meaning of its own there, so it never crosses as NULL."""
+    if handle is None:
+        return None
+    value = handle.value
+    if not value:
+        name = "CHS_INVALID_ARGUMENT"
+        message = f"the {{what}} was given without a live handle".encode()
+        raise _errmap.call_error_class(name)(STATUS_BY_NAME[name], 0, "", message, b"")
+    return value
 
 
 class Api:
