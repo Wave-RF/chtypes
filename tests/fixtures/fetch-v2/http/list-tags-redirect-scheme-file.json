@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "id": "list-tags-redirect-scheme-file",
+  "tree": "redirect-kinds",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/tags/list",
+      "responses": [
+        {
+          "status": 302,
+          "headers": {
+            "Location": "{origin}/v2/s-list-tags-redirect-scheme-file/chtypes/v1/tags/hop1"
+          }
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/tags/hop1",
+      "responses": [
+        {
+          "status": 302,
+          "headers": {
+            "Location": "file:///etc/hosts"
+          }
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": []
+}

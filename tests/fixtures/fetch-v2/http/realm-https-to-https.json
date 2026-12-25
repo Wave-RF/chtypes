@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "id": "realm-https-to-https",
+  "tree": "http-redirect",
+  "routes": [],
+  "second_origin_routes": [],
+  "secure_origin_routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/26.12",
+      "responses": [
+        {
+          "status": 401,
+          "headers": {
+            "WWW-Authenticate": "Bearer realm=\"{secure-origin}/v2/s-realm-https-to-https/chtypes/v1/token\""
+          }
+        },
+        {
+          "from_tree": true
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/token",
+      "responses": [
+        {
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          },
+          "body": "{\"token\":\"fixture-anonymous-token\"}"
+        }
+      ]
+    }
+  ]
+}

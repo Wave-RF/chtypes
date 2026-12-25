@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "id": "goldens-layer-redirect-scheme-file",
+  "tree": "redirect-kinds",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/blobs/sha256:9a170c0e0d691fe504bebfb1a8ac018d10a2e9466e5c6e1181bba2f039121d76",
+      "responses": [
+        {
+          "status": 302,
+          "headers": {
+            "Location": "{origin}/v2/s-goldens-layer-redirect-scheme-file/chtypes/v1/blobs/hop1"
+          }
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/blobs/hop1",
+      "responses": [
+        {
+          "status": 302,
+          "headers": {
+            "Location": "file:///etc/hosts"
+          }
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": []
+}

@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "id": "open-not-skipped-signature-entry-unreadable-check-required",
+  "tree": "revocation-kept",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/referrers/sha256:ab58cfee97711f38707748e1f2519bcea9a3a36db071996603b382d2fe97ad4d",
+      "responses": [
+        {
+          "status": 200,
+          "body": "{\"schemaVersion\":2,\"mediaType\":\"application/vnd.oci.image.index.v1+json\",\"manifests\":[{\"mediaType\":\"application/vnd.oci.image.manifest.v1+json\",\"digest\":\"sha512:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\",\"size\":512,\"artifactType\":\"application/vnd.dev.sigstore.bundle.v0.3+json\"}]}\n"
+        },
+        {
+          "status": 200,
+          "body": "{\"schemaVersion\":2,\"mediaType\":\"application/vnd.oci.image.index.v1+json\",\"manifests\":[{\"mediaType\":\"application/vnd.oci.image.manifest.v1+json\",\"digest\":\"sha512:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\",\"size\":512,\"artifactType\":\"application/vnd.dev.sigstore.bundle.v0.3+json\"}]}\n"
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/referrers/sha256:ab58cfee97711f38707748e1f2519bcea9a3a36db071996603b382d2fe97ad4d",
+      "responses": [
+        {
+          "status": 200,
+          "body": "{\n  \"schemaVersion\": 2,\n  \"mediaType\": \"application/vnd.oci.image.index.v1+json\",\n  \"manifests\": [\n    {\n      \"mediaType\": \"application/vnd.oci.image.manifest.v1+json\",\n      \"digest\": \"sha256:45eaf347143d5ad4128db3e455632d9d8c4d958b425602c7d9d573b824c7830d\",\n      \"size\": 746,\n      \"artifactType\": \"application/vnd.dev.sigstore.bundle.v0.3+json\"\n    }\n  ]\n}\n"
+        }
+      ]
+    }
+  ]
+}

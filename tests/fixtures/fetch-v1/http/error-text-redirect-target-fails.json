@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "id": "error-text-redirect-target-fails",
+  "tree": "http-redirect",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/26.12",
+      "responses": [
+        {
+          "status": 302,
+          "headers": {
+            "Location": "{origin}/v2/s-error-text-redirect-target-fails/chtypes/v1/manifests/26.12-hop1"
+          }
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/26.12-hop1",
+      "responses": [
+        {
+          "status": 302,
+          "headers": {
+            "Location": "http://127.0.0.1:1/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/x?sig=Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker"
+          }
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": []
+}

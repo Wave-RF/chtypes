@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "id": "https-proxy-certificate-next-base",
+  "tree": "http-redirect",
+  "routes": [],
+  "second_origin_routes": [],
+  "proxy_certificate": "unknown-ca"
+}

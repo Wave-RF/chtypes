@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "id": "fixtures-body-one-byte-over",
+  "tree": "fixtures-byte-limits",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/sdk-fetch-fixtures/blobs/sha256:acb78501a92a9080ac64fe70d556a081624444a20c697b91b7133bd47918a85e",
+      "responses": [
+        {
+          "from_tree": true,
+          "overrun": 1
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": []
+}

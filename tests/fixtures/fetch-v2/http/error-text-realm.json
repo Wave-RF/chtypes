@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "id": "error-text-realm",
+  "tree": "http-redirect",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/26.12",
+      "responses": [
+        {
+          "status": 401,
+          "headers": {
+            "WWW-Authenticate": "Bearer realm=\"http://127.0.0.1:99999999/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker\""
+          }
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": []
+}

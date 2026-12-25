@@ -1,6 +1,7 @@
 {
   "name": "chtypes/v1",
   "tags": [
+    "t-one-digest-malformed-first",
     "t-unknown-artifact-type",
     "t-unknown-artifact-type-fallback",
     "t-not-json-first",

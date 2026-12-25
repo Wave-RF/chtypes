@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "id": "open-skipped-server-error-revoked",
+  "tree": "revocation-kept",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/referrers/sha256:938625294ff221fe53586e9071abeeb2402634e9575d83925f58b15e8654bdac",
+      "responses": [
+        {
+          "status": 503
+        },
+        {
+          "from_tree": true
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/referrers/sha256:938625294ff221fe53586e9071abeeb2402634e9575d83925f58b15e8654bdac",
+      "responses": [
+        {
+          "status": 200,
+          "body": "{\n  \"schemaVersion\": 2,\n  \"mediaType\": \"application/vnd.oci.image.index.v1+json\",\n  \"manifests\": [\n    {\n      \"mediaType\": \"application/vnd.oci.image.manifest.v1+json\",\n      \"digest\": \"sha256:6afce022bc822c2330226e7f06291f45a75eb93d8951fe0c1779af49230b0cea\",\n      \"size\": 746,\n      \"artifactType\": \"application/vnd.dev.sigstore.bundle.v0.3+json\"\n    },\n    {\n      \"mediaType\": \"application/vnd.oci.image.manifest.v1+json\",\n      \"digest\": \"sha256:c8a1a4181e5a1a604ed22479336320e4e389f3ef9c6f1a61743a479e5cfce794\",\n      \"size\": 748,\n      \"artifactType\": \"application/vnd.wavehouse.chtypes.revocation.v1\"\n    }\n  ]\n}\n"
+        }
+      ]
+    }
+  ]
+}

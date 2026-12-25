@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "id": "base-refuses-index-401",
+  "tree": "base-order",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/26.16",
+      "responses": [
+        {
+          "status": 401
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/26.16",
+      "responses": [
+        {
+          "from_tree": true
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/sha256:e861067a330b6b09c747b0c985fc1a0e511ebab3ab858085f341fe496659c34f",
+      "responses": [
+        {
+          "from_tree": true
+        }
+      ]
+    }
+  ]
+}

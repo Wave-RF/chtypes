@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "id": "open-timeout-ended-by-a-failed-check",
+  "tree": "revocation-kept",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/referrers/sha256:938625294ff221fe53586e9071abeeb2402634e9575d83925f58b15e8654bdac",
+      "responses": [
+        {
+          "stall": true
+        },
+        {
+          "status": 503
+        },
+        {
+          "from_tree": true
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/sha256-938625294ff221fe53586e9071abeeb2402634e9575d83925f58b15e8654bdac",
+      "responses": [
+        {
+          "status": 503
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": []
+}

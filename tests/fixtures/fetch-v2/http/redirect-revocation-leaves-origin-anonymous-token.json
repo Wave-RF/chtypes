@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "id": "redirect-revocation-leaves-origin-anonymous-token",
+  "tree": "redirect-revocation",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/sha256:54e1f5f5f59fc8a77541cf6e5bc00dc4bef4568355c3bb3df8c7522b51fbd537",
+      "responses": [
+        {
+          "status": 401,
+          "headers": {
+            "WWW-Authenticate": "Bearer realm=\"{origin}/v2/s-redirect-revocation-leaves-origin-anonymous-token/chtypes/v1/token?service=Zq7Marker\""
+          }
+        },
+        {
+          "status": 302,
+          "headers": {
+            "Location": "{second-origin}/v2/s-redirect-revocation-leaves-origin-anonymous-token/chtypes/v1/manifests/sha256:54e1f5f5f59fc8a77541cf6e5bc00dc4bef4568355c3bb3df8c7522b51fbd537"
+          }
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/blobs/sha256:42a2281e607c52be9cd73fa0d63b6fe9cf3add302f1a304798dd34e07cfd1a35",
+      "responses": [
+        {
+          "status": 401,
+          "headers": {
+            "WWW-Authenticate": "Bearer realm=\"{origin}/v2/s-redirect-revocation-leaves-origin-anonymous-token/chtypes/v1/token?service=Zq7Marker\""
+          }
+        },
+        {
+          "status": 302,
+          "headers": {
+            "Location": "{second-origin}/v2/s-redirect-revocation-leaves-origin-anonymous-token/chtypes/v1/blobs/sha256:42a2281e607c52be9cd73fa0d63b6fe9cf3add302f1a304798dd34e07cfd1a35"
+          }
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/token",
+      "responses": [
+        {
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          },
+          "body": "{\"token\":\"fixture-anonymous-token\"}"
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/sha256:54e1f5f5f59fc8a77541cf6e5bc00dc4bef4568355c3bb3df8c7522b51fbd537",
+      "responses": [
+        {
+          "from_tree": true
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/blobs/sha256:42a2281e607c52be9cd73fa0d63b6fe9cf3add302f1a304798dd34e07cfd1a35",
+      "responses": [
+        {
+          "from_tree": true
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "id": "redirect-revocation-bundle-scheme-file",
+  "tree": "redirect-revocation",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/blobs/sha256:42a2281e607c52be9cd73fa0d63b6fe9cf3add302f1a304798dd34e07cfd1a35",
+      "responses": [
+        {
+          "status": 302,
+          "headers": {
+            "Location": "{origin}/v2/s-redirect-revocation-bundle-scheme-file/chtypes/v1/blobs/hop1"
+          }
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/blobs/hop1",
+      "responses": [
+        {
+          "status": 302,
+          "headers": {
+            "Location": "file:///etc/hosts"
+          }
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": []
+}

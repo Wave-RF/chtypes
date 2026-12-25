@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "id": "redirect-manifest-https-to-http",
+  "tree": "redirect-kinds",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/hop2",
+      "responses": [
+        {
+          "status": 400
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": [],
+  "secure_origin_routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/sha256:c02ea2a46913208366fcd82778eabe9407286c61197dbc34ad33f378c6484a83",
+      "responses": [
+        {
+          "status": 302,
+          "headers": {
+            "Location": "{secure-origin}/v2/s-redirect-manifest-https-to-http/chtypes/v1/manifests/hop1"
+          }
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/hop1",
+      "responses": [
+        {
+          "status": 302,
+          "headers": {
+            "Location": "{origin}/v2/s-redirect-manifest-https-to-http/chtypes/v1/manifests/hop2"
+          }
+        }
+      ]
+    }
+  ]
+}

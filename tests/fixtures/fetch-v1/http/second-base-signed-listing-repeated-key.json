@@ -1,0 +1,49 @@
+{
+  "schema": 1,
+  "id": "second-base-signed-listing-repeated-key",
+  "tree": "repeated-key",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/referrers/sha256:d7c3b764468b2b113472f0da96e292e6abbf2d4a69909c5dbf20b2f6c2485751",
+      "responses": [
+        {
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/vnd.oci.image.index.v1+json"
+          },
+          "body": "{\n  \"schemaVersion\": 2,\n  \"mediaType\": \"application/vnd.oci.image.index.v1+json\",\n  \"manifests\":[],\"manifests\": [\n    {\n      \"mediaType\": \"application/vnd.oci.image.manifest.v1+json\",\n      \"digest\": \"sha256:036655021df993fde2f112a62aa4aed79e346090cbec4cb9d0e1789d74490202\",\n      \"size\": 746,\n      \"artifactType\": \"application/vnd.dev.sigstore.bundle.v0.3+json\"\n    }\n  ]\n}\n"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/sha256-d7c3b764468b2b113472f0da96e292e6abbf2d4a69909c5dbf20b2f6c2485751",
+      "responses": [
+        {
+          "status": 404
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/referrers/sha256:d7c3b764468b2b113472f0da96e292e6abbf2d4a69909c5dbf20b2f6c2485751",
+      "responses": [
+        {
+          "from_tree": true
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/sha256-d7c3b764468b2b113472f0da96e292e6abbf2d4a69909c5dbf20b2f6c2485751",
+      "responses": [
+        {
+          "status": 404
+        }
+      ]
+    }
+  ]
+}

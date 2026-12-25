@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "id": "layer-body-one-byte-over",
+  "tree": "byte-limits",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/blobs/sha256:5bc425cf374c08a90eb0772fb26d88c0ea94290e0b9aae52dc4c729125b4a3a2",
+      "responses": [
+        {
+          "from_tree": true,
+          "overrun": 1
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": []
+}

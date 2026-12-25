@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 2,
+  "mediaType": "application/vnd.oci.image.manifest.v1+json",
+  "artifactType": "application/vnd.wavehouse.chtypes.artifact.v1",
+  "config": {
+    "mediaType": "application/vnd.wavehouse.chtypes.config.v1+json",
+    "digest": "sha256:bffe8c2d2cc95665f993636e6301465db20c0c662fb1f16f91fe9dfe40cde207",
+    "size": 646
+  },
+  "layers": [
+    {
+      "mediaType": "application/vnd.oci.image.layer.v1.tar+zstd",
+      "digest": "sha256:289660ccc46d104bfaea3ce06aa0d4fc3b3c0e18969e723ad63880943270a9a6",
+      "size": 198
+    }
+  ]
+}

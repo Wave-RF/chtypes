@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "id": "goldens-body-one-byte-over",
+  "tree": "byte-limits",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/blobs/sha256:796bc5a6a62d79b16a80fa1c1ff0edce291a787d8e0c3b2e6fa67fec97c9bb23",
+      "responses": [
+        {
+          "from_tree": true,
+          "overrun": 1
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": []
+}

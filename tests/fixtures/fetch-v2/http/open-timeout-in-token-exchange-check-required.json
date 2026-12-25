@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "id": "open-timeout-in-token-exchange-check-required",
+  "tree": "revocation-kept",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/referrers/sha256:938625294ff221fe53586e9071abeeb2402634e9575d83925f58b15e8654bdac",
+      "responses": [
+        {
+          "status": 401,
+          "headers": {
+            "WWW-Authenticate": "Bearer realm=\"{origin}/v2/s-open-timeout-in-token-exchange-check-required/chtypes/v1/token\""
+          }
+        },
+        {
+          "from_tree": true
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/token",
+      "responses": [
+        {
+          "stall": true
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": []
+}

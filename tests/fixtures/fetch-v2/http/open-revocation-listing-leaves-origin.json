@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "id": "open-revocation-listing-leaves-origin",
+  "tree": "redirect-kinds",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/referrers/sha256:92f85e87e83cd70542c29263553498f368e2b771a0dc99c7b2e45c71c886944b",
+      "responses": [
+        {
+          "status": 302,
+          "headers": {
+            "Location": "{second-origin}/v2/s-open-revocation-listing-leaves-origin/chtypes/v1/referrers/sha256:92f85e87e83cd70542c29263553498f368e2b771a0dc99c7b2e45c71c886944b"
+          }
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/referrers/sha256:92f85e87e83cd70542c29263553498f368e2b771a0dc99c7b2e45c71c886944b",
+      "responses": [
+        {
+          "from_tree": true
+        }
+      ]
+    }
+  ]
+}

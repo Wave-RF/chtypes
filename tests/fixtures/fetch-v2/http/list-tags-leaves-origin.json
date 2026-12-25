@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "id": "list-tags-leaves-origin",
+  "tree": "redirect-kinds",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/tags/list",
+      "responses": [
+        {
+          "status": 302,
+          "headers": {
+            "Location": "{second-origin}/v2/s-list-tags-leaves-origin/chtypes/v1/tags/list"
+          }
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/tags/list",
+      "responses": [
+        {
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          },
+          "body": "{\"name\":\"chtypes/v1\",\"tags\":[\"26.21\"]}"
+        }
+      ]
+    }
+  ]
+}

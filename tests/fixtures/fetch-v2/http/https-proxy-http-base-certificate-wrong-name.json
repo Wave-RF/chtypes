@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "id": "https-proxy-http-base-certificate-wrong-name",
+  "tree": "http-redirect",
+  "routes": [],
+  "second_origin_routes": [],
+  "proxy_certificate": "wrong-name"
+}

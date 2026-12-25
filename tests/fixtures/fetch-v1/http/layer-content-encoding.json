@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "id": "layer-content-encoding",
+  "tree": "byte-limits",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/blobs/sha256:b46f3261b0778ef64a044ffc7a3ba22349c0f1db2faa29b2e2d17819746a6790",
+      "responses": [
+        {
+          "status": 200,
+          "headers": {
+            "Content-Encoding": "gzip"
+          },
+          "body_from_tree": true
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": []
+}

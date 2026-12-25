@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "id": "retry-after-beside-date-text-and-seconds",
+  "tree": "retry-after",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/26.12",
+      "responses": [
+        {
+          "raw_head": "HTTP/1.1 503 Service Unavailable\r\nDate: soon\r\nRetry-After: 2\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        },
+        {
+          "from_tree": true
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": []
+}

@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "id": "redirect-manifest-scheme-file",
+  "tree": "redirect-kinds",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/sha256:c02ea2a46913208366fcd82778eabe9407286c61197dbc34ad33f378c6484a83",
+      "responses": [
+        {
+          "status": 302,
+          "headers": {
+            "Location": "{origin}/v2/s-redirect-manifest-scheme-file/chtypes/v1/manifests/hop1"
+          }
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/hop1",
+      "responses": [
+        {
+          "status": 302,
+          "headers": {
+            "Location": "file:///etc/hosts"
+          }
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": []
+}

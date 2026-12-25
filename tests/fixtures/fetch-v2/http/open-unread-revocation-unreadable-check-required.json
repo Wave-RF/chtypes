@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "id": "open-unread-revocation-unreadable-check-required",
+  "tree": "revocation-kept",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/sha256:c8a1a4181e5a1a604ed22479336320e4e389f3ef9c6f1a61743a479e5cfce794",
+      "responses": [
+        {
+          "status": 503
+        },
+        {
+          "status": 503
+        },
+        {
+          "status": 503
+        },
+        {
+          "from_tree": true
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": []
+}

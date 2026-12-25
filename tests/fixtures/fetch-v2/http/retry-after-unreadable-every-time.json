@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "id": "retry-after-unreadable-every-time",
+  "tree": "retry-after",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/26.12",
+      "responses": [
+        {
+          "status": 503,
+          "headers": {
+            "Retry-After": "Fri, 31 Dec 999999999999 23:59:59 GMT"
+          }
+        },
+        {
+          "status": 503,
+          "headers": {
+            "Retry-After": "Wed, 21 Oct 2037 18446744073709551615:28:00 GMT"
+          }
+        },
+        {
+          "status": 503,
+          "headers": {
+            "Retry-After": "Fri, 99 Jan 2037 00:00:00 GMT"
+          }
+        },
+        {
+          "status": 503,
+          "headers": {
+            "Retry-After": "Thu, 01 Jan 2037 99:99:99 GMT"
+          }
+        },
+        {
+          "status": 503,
+          "headers": {
+            "Retry-After": "soon"
+          }
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": []
+}

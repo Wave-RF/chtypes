@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "id": "revocation-not-skipped-404-check-required",
+  "tree": "revocation-skipped",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/referrers/sha256:e1acfc04fdd8df8d4cafb0a62ce039cfa16897b7bf85bb92c2dc956b98d03845",
+      "responses": [
+        {
+          "status": 404
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/referrers/sha256:e1acfc04fdd8df8d4cafb0a62ce039cfa16897b7bf85bb92c2dc956b98d03845",
+      "responses": [
+        {
+          "status": 200,
+          "body": "{\n  \"schemaVersion\": 2,\n  \"mediaType\": \"application/vnd.oci.image.index.v1+json\",\n  \"manifests\": [\n    {\n      \"mediaType\": \"application/vnd.oci.image.manifest.v1+json\",\n      \"digest\": \"sha256:b52744491e2715474b3bccc6e1f165ef8cddcacd3fe87d357ff1f7cc8e5cb71a\",\n      \"size\": 746,\n      \"artifactType\": \"application/vnd.dev.sigstore.bundle.v0.3+json\"\n    }\n  ]\n}\n"
+        }
+      ]
+    }
+  ]
+}

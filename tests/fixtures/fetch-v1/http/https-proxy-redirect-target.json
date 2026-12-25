@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "id": "https-proxy-redirect-target",
+  "tree": "http-redirect",
+  "routes": [],
+  "second_origin_routes": [],
+  "secure_origin_routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/26.12",
+      "responses": [
+        {
+          "status": 302,
+          "headers": {
+            "Location": "https://registry.invalid/v2/s-https-proxy-redirect-target/chtypes/v1/manifests/26.12.1"
+          }
+        }
+      ]
+    }
+  ]
+}

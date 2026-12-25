@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "id": "redirect-layer-scheme-file",
+  "tree": "http-redirect",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/blobs/sha256:c930f836e9b6f6a30f847287b55d9fc039d03eb8d7592f0cc505c7f710c7c76a",
+      "responses": [
+        {
+          "status": 302,
+          "headers": {
+            "Location": "{origin}/v2/s-redirect-layer-scheme-file/chtypes/v1/blobs/hop1"
+          }
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/blobs/hop1",
+      "responses": [
+        {
+          "status": 302,
+          "headers": {
+            "Location": "file:///etc/hosts"
+          }
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": []
+}

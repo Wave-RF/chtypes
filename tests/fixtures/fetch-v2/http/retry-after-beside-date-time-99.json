@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "id": "retry-after-beside-date-time-99",
+  "tree": "retry-after",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/manifests/26.12",
+      "responses": [
+        {
+          "raw_head": "HTTP/1.1 503 Service Unavailable\r\nDate: Thu, 01 Jan 2037 99:99:99 GMT\r\nRetry-After: Mon, 05 Jan 2037 04:40:39 GMT\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": []
+}

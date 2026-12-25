@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "id": "list-tags-error-text",
+  "tree": "http-redirect",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/v2/chtypes/v1/tags/list",
+      "responses": [
+        {
+          "status": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          },
+          "body": "Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker/Zq7Marker"
+        }
+      ]
+    }
+  ],
+  "second_origin_routes": []
+}
