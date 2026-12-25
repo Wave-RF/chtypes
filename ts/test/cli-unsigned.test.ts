@@ -13,13 +13,14 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EXIT_OK, EXIT_USAGE, runCli } from '../src/cli.js';
-import { ERROR_EXIT_CODES, TEXT_HINT_ALLOW_UNSIGNED, TEXT_WARNING_UNSIGNED, TEXT_WARNING_VARIABLE_NOT_READ } from '../src/ocifetch/constants.gen.js';
-import { captureIgnoredForTests, resetRevocationMemoForTests, useProdV2ForTests } from './support/active.js';
-import { TEST_KEYS } from './support/fixture-keys.gen.js';
+import { ERROR_EXIT_CODES, PROD_V2_SIGNATURE_ALGORITHM, TEXT_HINT_ALLOW_UNSIGNED, TEXT_WARNING_UNSIGNED, TEXT_WARNING_VARIABLE_NOT_READ } from '../src/ocifetch/constants.gen.js';
+import { captureIgnoredForTests, resetRevocationMemoForTests, useProdV2TrustingForTests } from './support/active.js';
+import { corpusKey } from './support/keys.js';
 
 const SPELLING = 't-no-bundle-allow-unsigned';
 const VARIABLE = 'CHTYPES_ALLOW_UNSIGNED';
-const TREE = path.resolve(import.meta.dirname, '../../tests/fixtures/fetch-v2/trees/trust/v2/chtypes/v1');
+const CORPUS = path.resolve(import.meta.dirname, '../../tests/fixtures/fetch-v2');
+const TREE = path.join(CORPUS, 'trees/trust/v2/chtypes/v1');
 const missing = !existsSync(TREE);
 
 /** The unsigned warning as the command prints it, whole. */
@@ -36,7 +37,7 @@ beforeEach(() => {
   tmp = mkdtempSync(path.join(tmpdir(), 'cli-unsigned-'));
   err = '';
   undo = [
-    useProdV2ForTests(),
+    useProdV2TrustingForTests([corpusKey(CORPUS, 'test-key', PROD_V2_SIGNATURE_ALGORITHM)]),
     captureIgnoredForTests((text) => {
       err += text;
     }),
@@ -44,7 +45,7 @@ beforeEach(() => {
   resetRevocationMemoForTests();
   for (const k of ['CHTYPES_CACHE_STRICT', 'CHTYPES_OFFLINE', 'CHTYPES_DOWNLOAD_TOKEN', VARIABLE]) vi.stubEnv(k, '');
   vi.stubEnv('CHTYPES_ARTIFACTS_URL', pathToFileURL(TREE).href);
-  vi.stubEnv('CHTYPES_TRUSTED_KEYS', TEST_KEYS[0].ed25519Hex);
+  vi.stubEnv('CHTYPES_TRUSTED_KEYS', '');
   vi.stubEnv('CHTYPES_CACHE', tmp);
   vi.stubEnv('CHTYPES_TARGET', 'linux-arm64');
 });
@@ -119,6 +120,6 @@ describe.skipIf(missing)(`--allow-unsigned on the production channel${missing ? 
 
   it('is in the usage of the two commands that take it', async () => {
     const got = await run('--help');
-    expect(got.out.match(/--allow-unsigned/g)).toHaveLength(3); // fetch, resolve, and what it does
+    expect(got.out.match(/--allow-unsigned/g)).toHaveLength(4); // fetch, resolve, what it does, and that the dev channel ignores it
   });
 });

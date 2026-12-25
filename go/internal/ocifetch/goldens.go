@@ -161,6 +161,9 @@ func (s *session) fetchGoldens(ctx context.Context, ro resolvedOptions, bases []
 				continue
 			}
 			vr, verr := verifyBundle(bundleBody, ro.trustedKeys)
+			if cannotVerify(verr) {
+				return nil, verr
+			}
 			if verr != nil {
 				mismatch(newError(CodeArtifactCorrupt, ref, "", "", verr, "signed statement is corrupt: %v", verr))
 				continue

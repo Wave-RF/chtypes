@@ -35,7 +35,7 @@ use sha2::{Digest, Sha256};
 use super::channel;
 use super::checked;
 use super::constants;
-use super::dsse::{self, BundleCheck, TrustedKey, VerifiedStatement};
+use super::dsse::{self, BundleCheck, CheckError, VerifiedStatement};
 use super::ensure::{Resolved, Resources};
 use super::error::{Error, Result};
 use super::http::Budget;
@@ -44,6 +44,7 @@ use super::oci::{Descriptor, Search, Source};
 use super::printed::{self, Members};
 use super::referrers::{self, Listing};
 use super::retired;
+use super::trust::TrustedKey;
 use super::url::{self, Url};
 
 /// One advisory a revocation names, every string made safe to print (the
@@ -382,6 +383,9 @@ pub struct NotVerified {
     /// key. What such a revocation says depends on the reader, so it is not
     /// ignored: it is the call's error (docs/guides/fetch-v1.md §4).
     pub repeats_key: bool,
+    /// The error of a build that cannot check the signature, which is the
+    /// call's error too.
+    pub cannot_verify: Option<Box<Error>>,
 }
 
 impl fmt::Display for NotVerified {
@@ -395,6 +399,7 @@ impl From<String> for NotVerified {
         NotVerified {
             reason,
             repeats_key: false,
+            cannot_verify: None,
         }
     }
 }
@@ -403,6 +408,9 @@ impl NotVerified {
     /// The call's error for a revocation no call goes past, named by where it
     /// was read.
     fn corrupt(&self, name: &str, sub: &Subject) -> Option<Error> {
+        if self.cannot_verify.is_some() {
+            return self.cannot_verify.as_deref().cloned();
+        }
         self.repeats_key.then(|| {
             Error::ArtifactCorrupt(format!(
                 "revocation {name} for manifest {}: {}",
@@ -433,10 +441,18 @@ pub fn verify_revocation(
         Ok(BundleCheck::Unreadable(_)) => {
             return Err("its bundle could not be read".to_string().into());
         }
-        Err(bad) => {
+        Err(CheckError::Statement(bad)) => {
             return Err(NotVerified {
                 reason: bad.detail,
                 repeats_key: bad.repeats_key,
+                cannot_verify: None,
+            });
+        }
+        Err(CheckError::CannotVerify(e)) => {
+            return Err(NotVerified {
+                reason: "this build cannot check its signature".to_string(),
+                repeats_key: false,
+                cannot_verify: Some(Box::new(e)),
             });
         }
     };
@@ -896,7 +912,8 @@ pub(super) fn check_stored(res: &Resources, sub: &Subject) -> Result<(Vec<String
 /// revocation of it verifies, or one that `listing`, already read, names: that is
 /// the more important thing to know of it. Whatever else is found, or cannot be,
 /// changes nothing for a call that is refused either way, except that a failure
-/// after the source's deadline is returned as itself.
+/// after the source's deadline is returned as itself, and so is a signature this
+/// build cannot check.
 pub(super) fn refuse_if_revoked(
     res: &Resources,
     source: &Source<'_>,
@@ -906,7 +923,11 @@ pub(super) fn refuse_if_revoked(
     if !channel::active().revocation {
         return Ok(());
     }
-    let stored = stored_revocation(res, sub).ok().and_then(|s| s.found);
+    let stored = match stored_revocation(res, sub) {
+        Ok(stored) => stored.found,
+        Err(e) if e.is_cannot_verify() => return Err(e),
+        Err(_) => None,
+    };
     let found = match stored {
         Some(found) => Some(found),
         None => match check_candidates(source, &listing.revocations, sub, &res.trust) {
@@ -915,7 +936,7 @@ pub(super) fn refuse_if_revoked(
                 unread: Some(unread),
                 ..
             }) if source.budget.passed() => return Err(Error::SourceUnreachable(unread.cause)),
-            Err(e) if source.budget.passed() => return Err(e),
+            Err(e) if source.budget.passed() || e.is_cannot_verify() => return Err(e),
             _ => None,
         },
     };
@@ -1057,6 +1078,7 @@ impl MemoKey {
         }
         key.count(res.trust.len());
         for trusted in &res.trust {
+            key.part(Some(trusted.algorithm.name.as_bytes()));
             key.part(Some(trusted.keyid.as_bytes()));
             key.part(Some(&trusted.key));
         }

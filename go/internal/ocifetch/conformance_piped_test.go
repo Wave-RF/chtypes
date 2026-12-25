@@ -118,7 +118,8 @@ func runPipedChild(raw string) int {
 }
 
 // runPiped runs one case in a process of its own and returns what is wrong with
-// it, empty for nothing: its verdict, and both its streams, byte for byte.
+// it, empty for nothing: its verdict, and both its streams, byte for byte, but for
+// the lines about the harness's own trust list (ownTrustLines).
 func runPiped(t *testing.T, corpus, id, plant, wantStderr string) string {
 	t.Helper()
 	return runPipedSpec(t, pipedSpec{Corpus: corpus, Dir: repoCorpusOf(t, corpus), Case: id, Plant: plant, Verdict: filepath.Join(t.TempDir(), "verdict.json")}, wantStderr)
@@ -151,8 +152,13 @@ func runPipedSpec(t confT, spec pipedSpec, wantStderr string) string {
 	} else if err := json.Unmarshal(out, &row); err != nil || row.Verdict != "pass" {
 		problems = append(problems, fmt.Sprintf("verdict %q: %s", row.Verdict, row.Detail))
 	}
-	if stderr.String() != wantStderr {
-		problems = append(problems, fmt.Sprintf("standard error %q, want %q", stderr.String(), wantStderr))
+	channel := ProdV2Name
+	if spec.Corpus == "fetch-v1" {
+		channel = "v1"
+	}
+	printed := withoutLines(stderr.String(), ownTrustLines(t, channel, spec.Dir, "test", "test-and-other"))
+	if printed != wantStderr {
+		problems = append(problems, fmt.Sprintf("standard error %q, want %q", printed, wantStderr))
 	}
 	if stdout.Len() != 0 {
 		problems = append(problems, fmt.Sprintf("standard output %q, want \"\"", stdout.String()))

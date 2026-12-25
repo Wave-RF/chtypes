@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -456,20 +458,46 @@ func TestRevokedBuildExitsEleven(t *testing.T) {
 	if err := copyTree(layout, filepath.Join(cache, ocifetch.ProdV2CacheDir)); err != nil {
 		t.Fatalf("seeding the cache from %s: %v", layout, err)
 	}
-	env := map[string]string{"CHTYPES_TRUSTED_KEYS": strings.TrimSpace(string(key))}
+	trust := trustFile(t, strings.TrimSpace(string(key)))
 
-	code, _, errText := runCLI(t, env, "verify", "--cache", cache)
+	code, _, errText := runCLI(t, nil, "verify", "--trusted-keys", trust, "--cache", cache)
 	if code != 11 || !strings.Contains(errText, "REVOKED 26.13.2.1 linux-arm64 ") || !strings.Contains(errText, "GHSA-fx01-test-0102") {
 		t.Fatalf("verify = %d, stderr %q; want 11, a REVOKED line naming the advisory", code, errText)
 	}
-	code, out, errText := runCLI(t, env, "fetch", "26.13.2.1", "--offline", "--platform", "linux-arm64", "--cache", cache)
+	code, out, errText := runCLI(t, nil, "fetch", "26.13.2.1", "--offline", "--trusted-keys", trust, "--platform", "linux-arm64", "--cache", cache)
 	if code != 11 || out != "" || !strings.Contains(errText, "is revoked: GHSA-fx01-test-0102") || !strings.Contains(errText, "[CHTYPES_ARTIFACT_REVOKED]") {
 		t.Fatalf("fetch --offline = %d, stdout %q, stderr %q; want 11 naming the advisory", code, out, errText)
 	}
-	code, out, errText = runCLI(t, env, "fetch", "26.13.2.1", "--offline", "--allow-revoked", "--platform", "linux-arm64", "--cache", cache)
+	code, out, errText = runCLI(t, nil, "fetch", "26.13.2.1", "--offline", "--allow-revoked", "--trusted-keys", trust, "--platform", "linux-arm64", "--cache", cache)
 	if code != 0 || strings.TrimSpace(out) == "" || !strings.Contains(errText, "allowing a revoked build: 26.13.2.1 linux-arm64") {
 		t.Fatalf("fetch --offline --allow-revoked = %d, stdout %q, stderr %q; want 0 and the warning", code, out, errText)
 	}
+}
+
+// trustFile writes the --trusted-keys file that lists the production channel's
+// keys given, and returns its path.
+func trustFile(t *testing.T, publicKeysHex ...string) string {
+	t.Helper()
+	entries := []map[string]string{}
+	for _, k := range publicKeysHex {
+		raw, err := hex.DecodeString(k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := sha256.Sum256(raw)
+		entries = append(entries, map[string]string{
+			"keyid": hex.EncodeToString(id[:8]), "algorithm": ocifetch.ProdV2SignatureAlgorithm, "public_key_hex": k,
+		})
+	}
+	body, err := json.Marshal(map[string]any{"schema": 1, "keys": entries})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "trusted-keys.json")
+	if err := os.WriteFile(path, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 func copyTree(src, dst string) error {

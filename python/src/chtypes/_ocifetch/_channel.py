@@ -18,6 +18,9 @@ five ways:
   used through its subroot `<cache>/v2-dev`, never as a whole layout;
 - a signed predicate must say abi 2.
 
+Each channel verifies one signature algorithm, `Channel.signature_algorithm`, and
+its default keys are of that one.
+
 It also resolves one tag the v1 contract never asks for: a version request
 fetches `<tag>--fp-<its own fingerprint>` first, the newest dev build of the ABI
 this binding speaks, and falls back to `<tag>` only when no base has that alias
@@ -82,10 +85,10 @@ __all__ = [
 # The dev channel's registry and key (spec/abi-v2/docs.md, rule r6).
 DEV_CHANNEL_BASE: Final = "https://registry-staging.wavehouse.dev/chtypes/v2-dev"
 # The staging key's id: sha256-first16hex (constants: KEYID_ALGORITHM) over DEV_KEY_HEX.
-DEV_KEY_ID: Final = "824345f9bcf8e5bf"
-# The staging key, the only key a 2.0.0-dev SDK trusts: an ed25519 public key,
-# raw 32 bytes as lowercase hex.
-DEV_KEY_HEX: Final = "5cd30c53c65a1ebc2d85836a41deb06661bb0ae7b658adb9eb116ec2db8e9b1c"
+DEV_KEY_ID: Final = C.DEV_V2_KEYS[0]["keyid"]
+# The staging key, the only key a 2.0.0-dev SDK trusts: the raw public key as
+# lowercase hex.
+DEV_KEY_HEX: Final = C.DEV_V2_KEYS[0]["public_key_hex"]
 # The dev channel's cache directory name: the default root's last element and
 # an explicit cache's subroot (rule r5).
 # The environment twin of the offline option (public issue #528): CHTYPES_OFFLINE=1
@@ -122,7 +125,9 @@ class Channel:
     subroot: str  # an explicit cache is used as <cache>/<subroot>; "" uses it whole
     system_dirs: tuple[str, ...]  # the read-only system cache dirs searched after the cache
     bases: tuple[str, ...]  # the default bases
-    keys: tuple[dict[str, str], ...]  # {"keyid", "ed25519_hex"}: the default trust
+    # The default trust: {"keyid", "algorithm", "public_key_hex"}, or the v1
+    # contract's {"keyid", "ed25519_hex"}.
+    keys: tuple[dict[str, str], ...]
     overridable: bool  # the base, trust and unsigned overrides are honored
     pinnable: bool  # lock, frozen and update are honored
     # The fingerprint, 64 lowercase hex, this contract's SDK speaks: a version
@@ -134,6 +139,11 @@ class Channel:
     # revocation"): generation 2, the dev channel and the production one. The v1
     # contract has none of it.
     revocation: bool = False
+    # The one algorithm whose signatures this contract accepts, and its keys have.
+    signature_algorithm: str = C.TRUST_SIGNATURE_ALGORITHM
+    # The v1 contract alone: CHTYPES_TRUSTED_KEYS replaces the default trust, and a
+    # call that replaces it says nothing of it.
+    reads_trust_variable: bool = False
 
 
 # What a 2.0.0-dev SDK speaks: the contract `active()` returns.
@@ -145,17 +155,18 @@ DEV_CHANNEL: Final = Channel(
     subroot=DEV_CACHE_DIR,
     system_dirs=(f"/usr/local/share/chtypes/{DEV_CACHE_DIR}", f"/opt/chtypes/{DEV_CACHE_DIR}"),
     bases=(DEV_CHANNEL_BASE,),
-    keys=({"keyid": DEV_KEY_ID, "ed25519_hex": DEV_KEY_HEX},),
+    keys=C.DEV_V2_KEYS,
     overridable=False,
     pinnable=False,
     own_fingerprint=CHS_ABI_FINGERPRINT.removeprefix("sha256:"),
     revocation=True,
+    signature_algorithm=C.DEV_V2_SIGNATURE_ALGORITHM,
 )
 
 # The production generation-2 channel a 2.0.0 SDK speaks after the lock: the v1
 # contract with v2 values, from the generated constants (docs/guides/fetch-v1.md,
-# "Generation 2 after the lock"). It trusts the release key, honors every
-# override and pin, and has no alias step. NOT the default: nothing in this
+# "Generation 2 after the lock"). It trusts the production keys, honors every
+# overriding option and every pin, and has no alias step. NOT the default: nothing in this
 # package selects it until the lock change makes it active()'s fallback.
 PROD_V2_CHANNEL: Final = Channel(
     name=C.PROD_V2_NAME,
@@ -165,10 +176,11 @@ PROD_V2_CHANNEL: Final = Channel(
     subroot=C.PROD_V2_CACHE_DIR,
     system_dirs=C.PROD_V2_SYSTEM_DIRS,
     bases=C.PROD_V2_BASES,
-    keys=C.RELEASE_KEYS,
+    keys=C.PROD_V2_KEYS,
     overridable=True,
     pinnable=True,
     revocation=True,
+    signature_algorithm=C.PROD_V2_SIGNATURE_ALGORITHM,
 )
 
 
@@ -284,15 +296,27 @@ def _ahead_message(own: str, predicate: object) -> str:
 
 def trusted_keys(channel: Channel | None = None) -> tuple[TrustedKey, ...]:
     """The contract's default trust list: the staging key alone on the dev
-    channel, the release key(s) under the v1 contract and the production one."""
+    channel, the release key(s) under the v1 contract, the production key(s), if
+    any yet, on the production one."""
     channel = channel or active()
     return tuple(
-        TrustedKey(keyid=k["keyid"], public_key=bytes.fromhex(k["ed25519_hex"]))
+        TrustedKey(
+            keyid=k["keyid"],
+            public_key=bytes.fromhex(k["public_key_hex"] if "algorithm" in k else k["ed25519_hex"]),
+            algorithm=k.get("algorithm", C.SIGNATURE_ALGORITHM_ED25519),
+        )
         for k in channel.keys
     )
 
 
 # ----------------------------------------------------------- ignored settings
+
+
+def say(text: str) -> None:
+    """One line on standard error."""
+    sys.stderr.write(text + "\n")
+    sys.stderr.flush()
+
 
 _warn_lock = threading.Lock()
 _warned: set[str] = set()
@@ -304,8 +328,7 @@ def _warn_once(setting: str, text: str) -> None:
         if setting in _warned:
             return
         _warned.add(setting)
-    sys.stderr.write(text + "\n")
-    sys.stderr.flush()
+    say(text)
 
 
 def _warn_ignored(setting: str) -> None:
@@ -377,14 +400,17 @@ def enforce(options: _OverrideOptions) -> None:
     network above all: the dev channel refuses every pinning request, and names
     each override it ignores, once, loudly (rule r6). A channel that honors the
     overrides (the v1 contract, the production channel) does neither, but no
-    channel reads CHTYPES_ALLOW_UNSIGNED: any non-empty value, a space included,
-    is named, once. Every entry point of the fetch layer calls this first."""
+    channel reads CHTYPES_ALLOW_UNSIGNED, and only the v1 contract reads
+    CHTYPES_TRUSTED_KEYS: any non-empty value, a space included, is named, once.
+    Every entry point of the fetch layer calls this first."""
     channel = active()
     if not channel.pinnable:
         requested = pinning_requested(options)
         if requested:
             raise PinningRefusedError(requested)
     if channel.overridable:
+        if not channel.reads_trust_variable and os.environ.get(C.ENV_TRUSTED_KEYS_NAME, "") != "":
+            _warn_not_read(C.ENV_TRUSTED_KEYS_NAME)
         if os.environ.get(C.ENV_ALLOW_UNSIGNED_NAME, "") != "":
             _warn_not_read(C.ENV_ALLOW_UNSIGNED_NAME)
         return

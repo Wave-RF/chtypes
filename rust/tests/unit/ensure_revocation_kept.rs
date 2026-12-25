@@ -13,7 +13,6 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 
-use super::super::dsse::TrustedKey;
 use super::super::goldens::fetch_goldens;
 use super::super::http::{AuthConfig, Budget, Client};
 use super::super::oci::Source;
@@ -22,6 +21,7 @@ use super::super::revocation::{
     self, CheckDeadline, CheckRetry, ForgetDeadlines, MEMO_TEST_LOCK,
     remembers_a_deadline_for_tests, use_check_deadline_for_tests, use_check_retry_for_tests,
 };
+use super::super::trust::TrustedKey;
 use super::entry_trust_support::{Build, Key, Loopback, PLATFORM, Scratch, Site, digest};
 use super::*;
 

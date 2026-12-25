@@ -2,8 +2,8 @@
   "build": "20260207.000008",
   "channel": "lts",
   "digests": {
-    "bundle": "sha256:e524c39e307add2ed754abb01048e5e3c8c2eae2c54925a80727370edb9f436f",
-    "bundle_manifest": "sha256:bee9645fe0d94652bea5c9c37e72143371655f3530d8575f40df0c254d040ba5",
+    "bundle": "sha256:00ca77e0d45bee444e4444f5c7c5b5c5669740371f5271fff95591ded221a583",
+    "bundle_manifest": "sha256:b03d419418b0a0cf579cbc0cfc8acbeb8dcfd4f9e52781d13eb52a1e11625ce5",
     "index": null,
     "layer": "sha256:46187fdbb1dfbc29d39bbccd50d96166c24b88a38106e7bb15907bdb9449fa0d",
     "manifest": "sha256:93ee6530a75026c29c0de3efe2e330291041e42dbfa22f0ac333f7ad987fd85f"
@@ -31,6 +31,6 @@
     "unknown_future_member": "2e9393b577d831a0fa5175bd75fbf7424423101f596c51074feef26410816c33"
   },
   "schema": 2,
-  "signed_by": "6c3468e4ec653ac0",
+  "signed_by": "7b6952bd79f3c7ae",
   "version": "26.2.7.8"
 }

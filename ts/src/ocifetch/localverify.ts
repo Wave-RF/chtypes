@@ -28,7 +28,7 @@ import { MANIFEST_MAX_BYTES, MEDIA_TYPE_BUNDLE, PREDICATE_TYPE_ARTIFACT } from '
 import { visibleToChannel } from './channel.js';
 import { checkArtifactStatement, parseStatement, verifyBundleSignature } from './dsse.js';
 import { EntryPolicy } from './entrypolicy.js';
-import { ArtifactCorruptError } from './errors.js';
+import { ArtifactCorruptError, TrustConfigurationError } from './errors.js';
 import { installUntilUsable } from './installstep.js';
 import {
   buildRecord,
@@ -59,9 +59,10 @@ import { measureLibrary, verifyAndUnpackLayerBytes, verifyInstalledLibrary } fro
  * without touching `blobsSourceDir` again. Any other entry there is replaced
  * once the local signature verifies. What it returns is the record on disk
  * after the install step, which may be another process's. Returns `undefined`
- * (never throws) when this specific entry cannot be locally verified — a bad
+ * when this specific entry cannot be locally verified — a bad
  * or incomplete pre-seeded blob is "not usable", not a hard failure for
- * whatever broader scan is trying several candidates. The caller decides whether the
+ * whatever broader scan is trying several candidates. Only a check of a
+ * signature that itself fails is thrown (`TrustConfigurationError`). The caller decides whether the
  * resulting predicate's own `clickhouse_version` fits whatever request
  * prompted the scan — this function verifies the entry on its own terms,
  * not against any one request.
@@ -134,7 +135,9 @@ export async function verifyAndInstallFromLocalBlobs(
       stage,
     );
     return placed.onDisk;
-  } catch {
+  } catch (err) {
+    // A check that itself failed says nothing of this candidate.
+    if (err instanceof TrustConfigurationError) throw err;
     // Any failure anywhere in this local-only verification (malformed
     // blob, bad signature, wrong subject) just means this candidate is not
     // usable — never a hard error, since a scan may have other candidates

@@ -18,7 +18,6 @@ import pytest
 from chtypes import FetchOptions, Registry, search_dirs
 from chtypes import errors as public_errors
 from chtypes._ocifetch import _constants as C
-from chtypes._ocifetch._dsse import TrustedKey
 from chtypes._ocifetch._ensure import (
     Options,
     Request,
@@ -32,6 +31,7 @@ from chtypes._ocifetch._errors import ArtifactMissingError
 from chtypes._ocifetch._layout import VerifiedRecord
 
 from ._registry_support import build_tree
+from ._sign_support import trusted_key
 
 HINT_TAIL = (
     "holds a 0.x registry (26.1/manifest.json); chtypes 1.x uses an OCI layout at "
@@ -51,7 +51,7 @@ def test_install_modes_follow_the_umask(tmp_path: Path, umask: int) -> None:
         cache_dir=cache,
         system_dirs=(),
         platform="linux-arm64",
-        trusted_keys=(TrustedKey(keyid=tree.keyid, public_key=tree.public_key),),
+        trusted_keys=(trusted_key(tree.keyid, tree.public_key),),
     )
     old = os.umask(umask)
     try:

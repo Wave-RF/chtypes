@@ -40,6 +40,10 @@ where-strict where --strict --cache @CACHE@
 where-all where --all --cache @CACHE@
 resolve-offline-empty resolve 26.8 --offline --cache @EMPTY@
 resolve-offline-empty-json resolve --json 26.8 --offline --cache @EMPTY@
+fetch-trusted-keys fetch 26.8 --trusted-keys keys.json --offline --cache @EMPTY@
+resolve-trusted-keys resolve 26.8 --trusted-keys keys.json --offline --cache @EMPTY@
+verify-trusted-keys verify --trusted-keys keys.json --cache @EMPTY@
+verify-trusted-keys-twice verify --trusted-keys keys.json --trusted-keys other.json --cache @EMPTY@
 prune-empty prune --cache @EMPTY@
 prune-dry-run-empty prune --dry-run --keep 2 --line 26.8 --cache @EMPTY@
 usage-no-arguments
@@ -49,6 +53,10 @@ usage-base-flag fetch --base x 26.8
 usage-list-platform list --platform x
 usage-verify-platform verify --platform linux-arm64
 usage-where-platform where --platform linux-arm64
+usage-list-trusted-keys list --trusted-keys keys.json --offline --cache @EMPTY@
+usage-where-trusted-keys where --trusted-keys keys.json --cache @CACHE@
+usage-prune-trusted-keys prune --trusted-keys keys.json --cache @EMPTY@
+usage-verify-trusted-keys-no-file verify --cache @EMPTY@ --trusted-keys
 usage-fetch-needs-a-version fetch
 usage-update-needs-lock fetch --update
 usage-update-frozen fetch --update --lock f --frozen
@@ -205,7 +213,7 @@ case "$1" in
     while [ $# -gt 0 ]; do
       case "$1" in
         --update) update=1 ;; --lock) lock=1; shift ;; --frozen) frozen=1 ;; --offline) offline=1 ;;
-        --cache) shift ;;
+        --cache | --trusted-keys) shift ;;
         --platform) name "$2" "a-z0-9-"; shift ;;
         --) name "$2" "A-Za-z0-9._-"; n=$((n + 1)); shift ;;
         --base) shift; bad ;;
@@ -224,6 +232,7 @@ case "$1" in
     while [ $# -gt 0 ]; do
       case "$1" in
         --cache) cache="$2"; shift ;;
+        --trusted-keys) [ $# -gt 1 ] || bad; [ "$cmd" = verify ] || [ "$brk" = trusted-keys-everywhere ] || bad; shift ;;
         --strict) strict=1 ;;
         --offline) [ "$cmd" = list ] || bad ;;
         --all) [ "$cmd" = where ] || bad; all=1 ;;
@@ -250,7 +259,7 @@ case "$1" in
     n=0; offline=0
     while [ $# -gt 0 ]; do
       case "$1" in
-        --json | --strict) ;; --offline) offline=1 ;; --cache) shift ;;
+        --json | --strict) ;; --offline) offline=1 ;; --cache | --trusted-keys) shift ;;
         -*) bad ;;
         *) name "$1" "A-Za-z0-9._-"; n=$((n + 1)) ;;
       esac
@@ -287,7 +296,7 @@ selftest() {
   # would prove nothing.
   FAKE_BREAK="" compare fake "$scratch" >/dev/null || { echo "check-cli-parity --selftest: the conforming fake CLI does not match the expectation" >&2; cat "$scratch/diff-fake.txt" >&2; exit 1; }
   local brk
-  for brk in help-stderr version-bare list-header platform-accepted where-all-root-only keep-zero-accepted name-unchecked; do
+  for brk in help-stderr version-bare list-header platform-accepted where-all-root-only keep-zero-accepted name-unchecked trusted-keys-everywhere; do
     if FAKE_BREAK="$brk" compare fake "$scratch" >/dev/null 2>&1; then
       echo "check-cli-parity --selftest: the planted mismatch '$brk' was NOT caught" >&2
       exit 1

@@ -68,7 +68,14 @@ type constantsFile struct {
 		// SignatureAlgorithm is what the production channel verifies, and so
 		// what the generation-2 corpus is signed with (corpusAlgorithm).
 		SignatureAlgorithm string `json:"signature_algorithm"`
+		// Keys is the channel's default trust list.
+		Keys []struct {
+			KeyID string `json:"keyid"`
+		} `json:"keys"`
 	} `json:"prod_v2"`
+	TrustedKeysFile struct {
+		MaxBytes int `json:"max_bytes"`
+	} `json:"trusted_keys_file"`
 	TestKeys []testKeyEntry `json:"test_keys"`
 	DSSE     struct {
 		// MaxSignatures is the most signatures an envelope may carry.
@@ -101,6 +108,7 @@ type constantsFile struct {
 	} `json:"cache"`
 	Env struct {
 		AllowUnsigned string `json:"allow_unsigned"`
+		TrustedKeys   string `json:"trusted_keys"`
 	} `json:"env"`
 	Texts struct {
 		WarningUnsigned         string `json:"warning_unsigned"`
@@ -111,6 +119,21 @@ type constantsFile struct {
 		EntryUnknownSigner      string `json:"entry_unknown_signer"`
 		EntryBothSigners        string `json:"entry_both_signers"`
 		EntryNotUsed            string `json:"entry_not_used"`
+		TrustListOption         string `json:"trust_list_option"`
+		TrustListFile           string `json:"trust_list_file"`
+		TrustUnknownAlgorithm   string `json:"trust_unknown_algorithm"`
+		TrustWrongAlgorithm     string `json:"trust_wrong_algorithm"`
+		TrustNotHex             string `json:"trust_not_hex"`
+		TrustWrongLength        string `json:"trust_wrong_length"`
+		TrustSmallOrder         string `json:"trust_small_order"`
+		TrustWrongKeyID         string `json:"trust_wrong_keyid"`
+		TrustFileUnreadable     string `json:"trust_file_unreadable"`
+		TrustFileTooLarge       string `json:"trust_file_too_large"`
+		TrustFileMalformed      string `json:"trust_file_malformed"`
+		TrustFileWrongShape     string `json:"trust_file_wrong_shape"`
+		TrustFileNoKeys         string `json:"trust_file_no_keys"`
+		TrustNoDefault          string `json:"trust_no_default"`
+		WarningTrustReplaced    string `json:"warning_trust_replaced"`
 	} `json:"texts"`
 }
 

@@ -11,12 +11,13 @@
 //! [`select`] are the pure halves, unit-tested with no registry.
 
 use super::constants;
-use super::dsse::{self, BundleCheck, TrustedKey};
+use super::dsse::{self, BundleCheck, CheckError};
 use super::ensure::{Digests, SignedArtifact};
 use super::error::{Error, Result};
 use super::oci::{self, Miss, Search, Source};
 use super::printed::{signed, signed_text};
 use super::referrers;
+use super::trust::TrustedKey;
 
 /// The largest revision every binding accepts: the largest integer a
 /// JavaScript number holds exactly (2^53 - 1).
@@ -193,6 +194,7 @@ pub fn fetch_goldens(
                     )));
                     continue;
                 }
+                Err(CheckError::CannotVerify(e)) => return Err(e),
                 // Verified, over a payload that is not a statement.
                 Err(e) => {
                     mismatch.get_or_insert(e.into());

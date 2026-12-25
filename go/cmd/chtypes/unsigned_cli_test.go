@@ -44,9 +44,9 @@ func linesEqual(text, line string) int {
 	return n
 }
 
-// unsignedTree is the production channel's fixture tree and its test key; the
-// spelling names a build with no signature.
-func unsignedTree(t *testing.T) (env map[string]string, spelling string) {
+// unsignedTree is the production channel's fixture tree and the --trusted-keys
+// file of its test key; the spelling names a build with no signature.
+func unsignedTree(t *testing.T) (env map[string]string, spelling, trust string) {
 	t.Helper()
 	root, err := filepath.Abs("../../../tests/fixtures/fetch-v2")
 	if err != nil {
@@ -58,14 +58,14 @@ func unsignedTree(t *testing.T) (env map[string]string, spelling string) {
 	}
 	return map[string]string{
 		"CHTYPES_ARTIFACTS_URL": "file://" + filepath.Join(root, "trees", "trust", "v2", "chtypes", "v1"),
-		"CHTYPES_TRUSTED_KEYS":  strings.TrimSpace(string(key)), "CHTYPES_CACHE": t.TempDir(), "CHTYPES_TARGET": "linux-arm64",
-	}, "t-no-bundle-allow-unsigned"
+		"CHTYPES_CACHE":         t.TempDir(), "CHTYPES_TARGET": "linux-arm64",
+	}, "t-no-bundle-allow-unsigned", trustFile(t, strings.TrimSpace(string(key)))
 }
 
 func TestAllowUnsignedFlagOnTheProductionChannel(t *testing.T) {
 	for _, command := range []string{"fetch", "resolve"} {
 		t.Run(command, func(t *testing.T) {
-			env, spelling := unsignedTree(t)
+			env, spelling, trust := unsignedTree(t)
 			refused := func(what string, code int, out, errText string) {
 				t.Helper()
 				if code != 1 || out != "" || !strings.Contains(errText, "CHTYPES_ARTIFACT_UNTRUSTED") || strings.Count(errText, unsignedHint) != 1 {
@@ -75,21 +75,21 @@ func TestAllowUnsignedFlagOnTheProductionChannel(t *testing.T) {
 					t.Errorf("%s says the build is used unsigned: %q", what, errText)
 				}
 			}
-			code, out, errText := runOn(t, ocifetch.UseProdV2ForTests, env, command, spelling)
+			code, out, errText := runOn(t, ocifetch.UseProdV2ForTests, env, command, spelling, "--trusted-keys", trust)
 			refused("without the flag", code, out, errText)
 			if strings.Contains(errText, "CHTYPES_ALLOW_UNSIGNED") {
 				t.Errorf("without the flag, stderr names the variable: %q", errText)
 			}
 
 			env["CHTYPES_ALLOW_UNSIGNED"] = "1"
-			code, out, errText = runOn(t, ocifetch.UseProdV2ForTests, env, command, spelling)
+			code, out, errText = runOn(t, ocifetch.UseProdV2ForTests, env, command, spelling, "--trusted-keys", trust)
 			refused("with the variable alone", code, out, errText)
 			if n := linesEqual(errText, notReadLine); n != 1 || strings.Count(errText, "CHTYPES_ALLOW_UNSIGNED") != 1 {
 				t.Errorf("with the variable alone, stderr says %d times that it is not read: %q", n, errText)
 			}
 
 			delete(env, "CHTYPES_ALLOW_UNSIGNED")
-			for _, args := range [][]string{{command, spelling, "--allow-unsigned"}, {command, "--allow-unsigned", spelling}} {
+			for _, args := range [][]string{{command, spelling, "--allow-unsigned", "--trusted-keys", trust}, {command, "--allow-unsigned", "--trusted-keys", trust, spelling}} {
 				env["CHTYPES_CACHE"] = t.TempDir()
 				code, out, errText = runOn(t, ocifetch.UseProdV2ForTests, env, args...)
 				if code != 0 || strings.TrimSpace(out) == "" || linesEqual(errText, unsignedLine) != 1 || strings.Contains(errText, "ALLOW_UNSIGNED") {
@@ -105,16 +105,34 @@ func TestAllowUnsignedFlagOnTheProductionChannel(t *testing.T) {
 func TestOtherCommandsRefuseAllowUnsigned(t *testing.T) {
 	// `list` asks its base: one of this machine that no server listens on.
 	env := map[string]string{"CHTYPES_ARTIFACTS_URL": "http://127.0.0.1:1/chtypes/v2"}
+	trust := trustFile(t, strings.Repeat("5a", publicKeyBytes(t)))
 	for _, command := range []string{"list", "verify", "where", "prune"} {
 		cache := t.TempDir()
-		if code, _, errText := runOn(t, ocifetch.UseProdV2ForTests, env, command, "--cache", cache); command != "list" && code != 0 {
-			t.Errorf("positive control: %s = %d %q, want 0", command, code, errText)
+		control, want := []string{command, "--cache", cache}, 0
+		switch command {
+		case "verify":
+			control = append(control, "--trusted-keys", trust)
+		case "prune":
+			want = 2 // it judges the stored records, and this build has no key to do it with
+		}
+		if code, _, errText := runOn(t, ocifetch.UseProdV2ForTests, env, control...); command != "list" && code != want {
+			t.Errorf("positive control: %s = %d %q, want %d", command, code, errText, want)
 		}
 		code, out, errText := runOn(t, ocifetch.UseProdV2ForTests, env, command, "--cache", cache, "--allow-unsigned")
 		if code != 2 || out != "" || !strings.Contains(errText, "allow-unsigned") {
 			t.Errorf("%s --allow-unsigned = %d %q %q, want exit 2 naming the flag", command, code, out, errText)
 		}
 	}
+}
+
+// publicKeyBytes is the length of a public key of the production channel.
+func publicKeyBytes(t *testing.T) int {
+	t.Helper()
+	key, err := ocifetch.NewSignerForTest(ocifetch.ProdV2SignatureAlgorithm, "test key")
+	if err != nil {
+		t.Skipf("SKIPPED: this build has no crypto/mldsa (%v)", err)
+	}
+	return len(key.PublicKey())
 }
 
 // The dev channel ignores the flag as it ignores the option, in its own words.

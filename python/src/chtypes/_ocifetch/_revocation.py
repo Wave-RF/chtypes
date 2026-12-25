@@ -83,6 +83,7 @@ from chtypes._ocifetch._printed import options_repr, printable_digest, signed_va
 from chtypes._ocifetch._referrers import ReferrerListing, read_listing
 from chtypes._ocifetch._retired import sanitize
 from chtypes._ocifetch._urls import printable_url
+from chtypes.errors import UsageError
 
 __all__ = [
     "Context",
@@ -128,7 +129,7 @@ class Context:
     bases: tuple[Address, ...] = field(repr=False)
     policy: FetchPolicy
     retry: RetryPolicy
-    trusted_keys: tuple[TrustedKey, ...]
+    trusted_keys: tuple[TrustedKey, ...] = field(repr=False)
     allow_revoked: bool
     require_check: bool
     offline: bool
@@ -659,7 +660,7 @@ class _MemoEntry:
         self.done = threading.Event()
         self.ends = time.monotonic() + _check_deadline_s
         self.out: Outcome | None = None
-        self.error: GoneHttpError | ArtifactCorruptError | None = None
+        self.error: GoneHttpError | ArtifactCorruptError | UsageError | None = None
 
 
 _memo_lock = threading.Lock()
@@ -700,7 +701,7 @@ def _build_key(ctx: Context, sub: Subject) -> _Key:
     if sub.predicate is not None:
         names = ("abi", "abi_fingerprint", "os", "arch", "clickhouse_version", "build")
         facts = [_fact(sub.predicate, name) for name in names]
-    keys = [[key.keyid, key.public_key.hex()] for key in ctx.trusted_keys]
+    keys = [[key.keyid, key.algorithm, key.public_key.hex()] for key in ctx.trusted_keys]
     return _Key(
         "build", sub.manifest, sub.layer, facts, _texts(ctx), keys, ctx.policy.token or None
     )
@@ -732,7 +733,7 @@ def _end(
     key: _Key,
     entry: _MemoEntry,
     out: Outcome | None,
-    error: GoneHttpError | ArtifactCorruptError | None = None,
+    error: GoneHttpError | ArtifactCorruptError | UsageError | None = None,
     *,
     crashed: bool = False,
 ) -> None:
@@ -769,8 +770,8 @@ def _run_check(ctx: Context, sub: Subject, key: _Key, entry: _MemoEntry) -> None
     try:
         out = _check_by(replace(ctx, policy=replace(ctx.policy, call=call)), sub, entry.ends)
         out.said = tuple(call.warnings)
-    except (GoneHttpError, ArtifactCorruptError) as exc:
-        error = exc
+    except (GoneHttpError, ArtifactCorruptError, UsageError) as exc:
+        error = exc  # a signature that cannot be checked at all is no unread status
     except BaseException as exc:  # noqa: BLE001 - nothing may leave a call waiting
         _crash(ctx, key, entry, exc)
         return
@@ -794,8 +795,9 @@ def check_installed_once(ctx: Context, res, warnings: list[str]) -> None:  # noq
     goes on with the warning and no request.
 
     Raises the refusal, or in strict mode the transport's error; a 410 is raised as
-    `GoneHttpError`, and a signed statement that repeats a key as
-    `ArtifactCorruptError`, for every call that waited."""
+    `GoneHttpError`, a signed statement that repeats a key as
+    `ArtifactCorruptError`, and signatures this installation cannot check as the
+    `UsageError`, for every call that waited."""
     if not ctx.enabled or res is None:
         return
     sub = subject_of(ctx, res)

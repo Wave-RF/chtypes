@@ -6,14 +6,26 @@ package ocifetch
 // TestConformanceProdV2; these are the pins the cases do not reach.
 
 import (
-	"encoding/hex"
 	"path/filepath"
 	"testing"
 )
 
+// prodV2ForTest puts this test on the production channel, with none of its
+// variables set, and gives the channel one default key: the "test key" of the
+// algorithm it verifies. The channel's own list is UseProdV2ForTests's.
 func prodV2ForTest(t *testing.T) {
 	t.Helper()
-	t.Cleanup(UseProdV2ForTests())
+	prodV2Verifying(t, prodV2Channel.algorithm)
+}
+
+// prodV2Verifying is prodV2ForTest for one algorithm, whichever the constants name.
+func prodV2Verifying(t *testing.T, algorithm string) {
+	t.Helper()
+	key := testSignerOf(t, algorithm, "test key")
+	c := prodV2Channel
+	c.algorithm = algorithm
+	c.keys = []TrustEntry{{KeyID: key.KeyID(), Algorithm: algorithm, PublicKeyHex: hexString(key.PublicKey())}}
+	t.Cleanup(use(&c))
 	for _, k := range []string{EnvBasesName, EnvTrustedKeysName, EnvAllowUnsignedName, EnvCacheName, EnvCacheStrictName, EnvOfflineName} {
 		t.Setenv(k, "")
 	}
@@ -31,33 +43,18 @@ func TestProdV2ChannelValues(t *testing.T) {
 	if ProdV2Bases[0] != "https://registry.wavehouse.dev/chtypes/v2" || len(ProdV2Bases) != 1 {
 		t.Errorf("ProdV2Bases = %v", ProdV2Bases)
 	}
-	ro, err := resolveOptions(nil)
-	if err != nil {
-		t.Fatal(err)
+	if ro, err := resolveSettings(nil); err != nil || len(ro.bases) != 1 || ro.bases[0] != ProdV2Bases[0] {
+		t.Errorf("default bases = %v, %v", ro.bases, err)
 	}
-	if len(ro.bases) != 1 || ro.bases[0] != ProdV2Bases[0] {
-		t.Errorf("default bases = %v", ro.bases)
-	}
-	if len(ro.trustedKeys) != len(ReleaseKeys) {
-		t.Fatalf("default trust = %d key(s), want the release keys (%d)", len(ro.trustedKeys), len(ReleaseKeys))
-	}
-	for i, k := range ro.trustedKeys {
-		if hex.EncodeToString(k) != ReleaseKeys[i].Ed25519Hex {
-			t.Errorf("trusted key %d is not release key %s", i, ReleaseKeys[i].KeyID)
-		}
-		if hex.EncodeToString(k) == DevKeyHex {
-			t.Error("the staging key is in the production-v2 trust list")
-		}
-	}
-	if ReleaseKeys[0].KeyID != "deb275922dbff76e" {
-		t.Errorf("release key id = %s", ReleaseKeys[0].KeyID)
+	if c.algorithm != ProdV2SignatureAlgorithm || c.readsTrustVariable {
+		t.Errorf("algorithm %q, reads the trust variable %v", c.algorithm, c.readsTrustVariable)
 	}
 }
 
 func TestProdV2ChannelHonorsOverridesAndPins(t *testing.T) {
 	prodV2ForTest(t)
 	t.Setenv(EnvBasesName, "https://mirror.example/chtypes/v2")
-	ro, err := resolveOptions(&Options{Frozen: true})
+	ro, err := resolveSettings(&Options{Frozen: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +69,7 @@ func TestProdV2ChannelHonorsOverridesAndPins(t *testing.T) {
 func TestProdV2ChannelCacheRoots(t *testing.T) {
 	prodV2ForTest(t)
 	dir := t.TempDir()
-	ro, err := resolveOptions(&Options{CacheDir: dir})
+	ro, err := resolveSettings(&Options{CacheDir: dir})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +77,7 @@ func TestProdV2ChannelCacheRoots(t *testing.T) {
 		t.Errorf("explicit cache used as %s, want %s", ro.cacheDir, want)
 	}
 	t.Setenv("XDG_CACHE_HOME", dir)
-	ro, err = resolveOptions(nil)
+	ro, err = resolveSettings(nil)
 	if err != nil {
 		t.Fatal(err)
 	}

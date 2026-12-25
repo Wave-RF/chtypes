@@ -203,7 +203,7 @@ func probeRoots(ro resolvedOptions) ([]string, error) {
 // opts asks for: the default mode's warnings, or strict mode's error (public
 // issue #486). `chtypes where --strict` is this check.
 func ProbeCache(opts *Options) ([]string, error) {
-	ro, err := resolveOptions(opts)
+	ro, err := resolveSettings(opts)
 	if err != nil {
 		return nil, err
 	}

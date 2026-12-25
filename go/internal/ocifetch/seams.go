@@ -32,9 +32,21 @@ var fetchV1Channel = channel{
 	subroot:      "",
 	systemDirs:   SystemCacheDirs,
 	bases:        DefaultBases,
-	keys:         ReleaseKeys,
+	algorithm:    TrustSignatureAlgorithm,
+	keys:         releaseEntries(),
 	overridable:  true,
 	pinnable:     true,
+
+	readsTrustVariable: true,
+}
+
+// releaseEntries is the v1 contract's default trust list as entries.
+func releaseEntries() []TrustEntry {
+	var out []TrustEntry
+	for _, k := range ReleaseKeys {
+		out = append(out, TrustEntry{KeyID: k.KeyID, Algorithm: TrustSignatureAlgorithm, PublicKeyHex: k.Ed25519Hex})
+	}
+	return out
 }
 
 var current atomic.Pointer[channel]
@@ -89,7 +101,7 @@ func UseProdV2ForTests() (restore func()) {
 func AllowOverridesForTests() (restore func()) {
 	testOnly("AllowOverridesForTests")
 	c := devChannel
-	c.overridable = true
+	c.overridable, c.readsTrustVariable = true, true
 	return use(&c)
 }
 
@@ -108,6 +120,20 @@ func UseOwnFingerprintForTests(fingerprint string) (restore func()) {
 	}
 	c := *active()
 	c.ownFingerprint = fingerprint
+	return use(&c)
+}
+
+// UseSignatureAlgorithmForTests makes this TEST binary's active contract verify
+// signatures of the named algorithm, as a channel of that algorithm does.
+// Everything else stays the active contract's. It returns the restore function,
+// and panics outside a test binary or on an algorithm no channel can have.
+func UseSignatureAlgorithmForTests(algorithm string) (restore func()) {
+	testOnly("UseSignatureAlgorithmForTests")
+	if publicKeyBytes(algorithm) == 0 {
+		panic("ocifetch: UseSignatureAlgorithmForTests: no channel verifies " + strconv.Quote(algorithm))
+	}
+	c := *active()
+	c.algorithm = algorithm
 	return use(&c)
 }
 

@@ -15,9 +15,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { resetRevocationMemoForTests, useProdV2ForTests } from '../support/active.js';
+import { resetRevocationMemoForTests, useProdV2TrustingForTests } from '../support/active.js';
 import { MEDIA_TYPE_BUNDLE, MEDIA_TYPE_INDEX, MEDIA_TYPE_MANIFEST, REVOCATION_ARTIFACT_TYPE } from '../../src/ocifetch/constants.gen.js';
-import { keyIdOfRawKey } from '../../src/ocifetch/dsse.js';
+import { keyIdOfRawKey } from '../../src/ocifetch/ed25519.js';
+import { ed25519Entry } from '../support/keys.js';
 import { checkInstalled } from '../../src/ocifetch/ensure.js';
 import { ArtifactRevokedError } from '../../src/ocifetch/errors.js';
 import type { Advisory } from '../../src/ocifetch/errors.js';
@@ -58,7 +59,7 @@ const build = present
   ? (JSON.parse(readFileSync(path.join(DIR, 'build.predicate.json'), 'utf8')) as { manifest: string; layer: string; predicate: Record<string, unknown> })
   : { manifest: '', layer: '', predicate: {} };
 const keyHex = present ? readFileSync(path.join(DIR, 'key.pub.hex'), 'utf8').trim() : '';
-const keys = [{ keyid: present ? keyIdOfRawKey(keyHex) : '', ed25519Hex: keyHex }];
+const keys = [ed25519Entry({ keyid: present ? keyIdOfRawKey(keyHex) : '', ed25519Hex: keyHex })];
 
 const sha = (b: Buffer | string): string => `sha256:${createHash('sha256').update(b).digest('hex')}`;
 const wire = (a: Advisory): WireAdvisory => ({ id: a.id, url: a.url, class: a.class, summary: a.summary, superseded_by: a.supersededBy, revoked_at: a.revokedAt });
@@ -165,7 +166,7 @@ describe.skipIf(!present)('the shared revocation-statement table: listings throu
   let restore: () => void;
   let cache: string;
   beforeEach(() => {
-    restore = useProdV2ForTests();
+    restore = useProdV2TrustingForTests(keys);
     resetRevocationMemoForTests();
     cache = mkdtempSync(path.join(tmpdir(), 'ts-revstmt-'));
   });

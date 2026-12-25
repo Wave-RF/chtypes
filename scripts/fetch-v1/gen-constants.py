@@ -72,9 +72,18 @@ WHAT THE CHECKS ARE FOR. They catch accidents:
   - a renderer bug that writes a wrong key into a table, or a value into a
     comment;
   - a constants value that would change the meaning of the generated code;
-  - a release key added or changed without the independent pins changing too:
-    PINNED_RELEASE_KEY_IDS below, and each binding's own run-time test of the
-    trust its fetch layer uses by default.
+  - a key of any default trust list (DEFAULT_LISTS: the v1 contract's and one
+    per generation-2 channel) added or changed without the independent pins
+    changing too: PINNED_RELEASE_KEY_IDS and its two siblings below, and each
+    binding's own run-time test of the trust its fetch layer uses by default;
+  - a key of another algorithm than its channel's, or of another length than
+    its algorithm's, or named by another id than its own, or of small order;
+  - the composite known answer's public key, its ML-DSA half, its Ed25519 half
+    or the id of one of them in a default trust list, in a binding's channel
+    file, or anywhere in a generated file but on the known answer's own lines:
+    its private key is published, so anyone can sign for it. A committed
+    composite fixture key is looked for by the same parts;
+  - a key in a binding's channel file that dev_v2.keys does not list.
 
 Not covered:
 
@@ -91,12 +100,10 @@ Not covered:
   - a fixture key in an encoding other than hex (base64, a byte array) in a
     generated file: the built-package check reads those; the renderers here
     write keys as hex only;
-  - the composite signature algorithm's known answer, which stays in the
-    shipped outputs (KNOWN_ANSWER_LINES, KNOWN_ANSWER_BLOCKS) until the hybrid
-    wiring gives it a class of its own: a FIXTURE_KEYS class and the
-    known-answer tables re-keyed to the test-only outputs, a table edit, since
-    every rule here is length-generic. A dev-channel key moving into the
-    constants would likewise be a shipped table beside TRUST_TABLES.
+  - a trust list the bindings build at run time out of the known answer's key,
+    which ships because each binding checks itself against it: the rule for it
+    (published_key_problems) reads the files, and each binding's run-time test
+    of its default trust does the rest.
 
 VALIDATION. The source is read strictly with scripts/fetch-v1/schema_check.py's
 reader (bytes that are not UTF-8, a byte order mark, a raw control character in
@@ -130,17 +137,21 @@ comments carry constant names or fixed text.
 
 INVARIANTS. Beyond the schema, this script also asserts a structural invariant
 no JSON Schema keyword expresses: no
-`test_keys` entry's key id may ever appear in `trust.release_keys` — a test
-key must never be part of the default trust list a production build ships
-with. Every key must be exactly 64 lowercase hex digits and every key id the
-first 16 hex of sha256 over the key's bytes (`trust.keyid_algorithm`,
-sha256-first16hex), and no key id and no key, compared as bytes, may appear
-twice, within a list or across both, so a test key cannot reach the default
-trust list under another id or another spelling. The key ids derived from
-`trust.release_keys`' keys must also be exactly PINNED_RELEASE_KEY_IDS, in
-order: a pin kept here, not in the source, so a release key added, removed or
-changed in the source alone is refused by name. That check runs on every
-`--write` and `--check`, not only on the selftest's own fabricated violation.
+`test_keys` entry's key id may ever appear in a default trust list
+(DEFAULT_LISTS: `trust.release_keys`, `dev_v2.keys`, `prod_v2.keys`) — a test
+key must never be part of the trust a build ships with. Each channel names its
+one signature algorithm, and every key it trusts by default is of that
+algorithm and exactly as long as its public keys, in lowercase hex. Every key
+id is the first 16 hex of sha256 over the key's bytes (`trust.keyid_algorithm`,
+sha256-first16hex), and no key id, no key and no half of a composite key,
+compared as bytes, may appear twice, within a list or across all of them, so a
+test key cannot reach a default trust list under another id, another spelling
+or inside a composite key. The key ids derived from each default list's keys
+must also be exactly its pin (PINNED_RELEASE_KEY_IDS, PINNED_DEV_V2_KEY_IDS,
+PINNED_PROD_V2_KEY_IDS), in order: a pin kept here, not in the source, so a key
+added, removed or changed in the source alone is refused by name. That check
+runs on every `--write` and `--check`, not only on the selftest's own
+fabricated violation.
 
 So does the signature algorithm table's own arithmetic (`signature_algorithms`,
 docs/guides/fetch-v1.md §4): the table is closed (an algorithm or a
@@ -174,9 +185,9 @@ read in its own place), and a file or symbolic link under tests/ whose name says
 private key (`private*` or `*.pem`, in either case; never opened) beside no
 public key it names. Most of their private keys are committed beside them, so
 none of them, compared as bytes, may be anywhere in the source outside
-`test_keys`: not in `trust.release_keys`, which the production channels trust
-too, nor in any other member; nor in the four files that hand-write the dev
-channel's key (CHANNEL_RELPATHS), read as every hex digit in the file in order,
+`test_keys`: not in a default trust list nor in any other member, and not as a
+half of a composite key there; nor in the four hand-written channel files
+(CHANNEL_RELPATHS), read as every hex digit in the file in order,
 so a key inside a longer run, split over adjacent string literals or over lines
 is found too. `test_keys` lists exactly
 the keys FIXTURE_KEYS names as test keys, and never an untrusted one (the key
@@ -185,12 +196,14 @@ table's).
 
 The generated files are read back as well: each default trust table a
 generated file carries (ReleaseKeys or RELEASE_KEYS in each binding, the
-default trust table in the guide) is sliced from its exact opener to its exact
-closer, and must hold exactly the source's release keys, entry by entry, and
+default trust table in the guide; and the two generation-2 channels' lists in
+each binding, CHANNEL_TABLES) is sliced from its exact opener to its exact
+closer, and must hold exactly the source's keys, entry by entry (an empty list
+is one exact line), and
 each test-only output's test-key table, sliced the same way, exactly
 `test_keys`. So that nothing outside those tables adds trust, each generated
-file (the guide: its block) names the default trust list, in either case, on
-its fixed lines only (RELEASE_LIST_LINES); runs nothing at init (Go: no `func
+file (the guide: its block) names a default trust list, in either case, on
+its fixed lines only (RELEASE_LIST_LINES, CHANNEL_TABLES); runs nothing at init (Go: no `func
 init`) and binds each constant once, from literals (Python). Then by class.
 A shipped output (the six above and the guide's block) holds no fixture key
 of any class, nor its key id, anywhere: every hex digit in it is read in
@@ -649,18 +662,23 @@ def validate(data: dict[str, Any], root: Path) -> list[str]:
     test_keys = [k for k in data.get("test_keys", []) if isinstance(k, dict)]
     trust = data.get("trust") if isinstance(data.get("trust"), dict) else {}
     test_keyids = {k.get("keyid") for k in test_keys}
-    release_keyids = {k.get("keyid") for k in trust.get("release_keys", []) if isinstance(k, dict)}
-    overlap = sorted(test_keyids & release_keyids)
-    if overlap:
-        problems.append(
-            f"test key id(s) {overlap} appear in trust.release_keys — a test key must never be "
-            "in the default trust list"
-        )
+    for path, _ in DEFAULT_LISTS:
+        overlap = sorted(test_keyids & {k.get("keyid") for k in _entries(data, path) if isinstance(k, dict)})
+        if overlap:
+            problems.append(
+                f"test key id(s) {overlap} appear in {path} — a test key must never be "
+                "in the default trust list"
+            )
     for k in test_keys:
         if k.get("trusted_by_default") is not False:
             problems.append(f"test key {k.get('keyid')!r} does not have trusted_by_default: false")
+        digits = 2 * PUBLISHED[COMPOSITE]["public_key_bytes"][0]
+        if "algorithm" in k and (k["algorithm"] != COMPOSITE or len(str(k.get("public_key_hex"))) != digits):
+            problems.append(f"test key {k.get('keyid')!r} names an algorithm and is no {COMPOSITE} key: an Ed25519 test "
+                            "key is an entry with ed25519_hex")
     problems.extend(validate_key_ids(data, trust))
-    problems.extend(pinned_release_key_problems(trust))
+    problems.extend(validate_algorithms(data))
+    problems.extend(pinned_key_problems(data))
     problems.extend(validate_fixture_keys(data, root))
     problems.extend(validate_signature_algorithms(data, root))
     problems.extend(validate_texts(data))
@@ -685,78 +703,196 @@ def validate_texts(data: dict[str, Any]) -> list[str]:
         problems.append("texts.pinned_bundle_not_verified says `unsigned`: nothing allows an unsigned pinned install")
     if "--allow-unsigned" not in str(texts.get("hint_allow_unsigned", "")):
         problems.append("texts.hint_allow_unsigned does not name --allow-unsigned")
+    unknown = str(texts.get("trust_unknown_algorithm", ""))
+    if not unknown.endswith(f" {', '.join(SIGNATURE_ALGORITHM_MEMBERS)}"):
+        problems.append("texts.trust_unknown_algorithm does not end with every signature algorithm's name, in order")
+    for member in ("trust_list_file", "trust_no_default"):
+        if "--trusted-keys" not in str(texts.get(member, "")):
+            problems.append(f"texts.{member} does not name --trusted-keys")
     return problems
 
 
 KEYID_ALGORITHM = "sha256-first16hex"
 
-# The release keys' ids, pinned here and not in the source: the ids derived from
-# trust.release_keys' keys must be exactly these, in this order. A release key
-# added, removed or changed in the source alone is refused; changing one is a
-# change to this pin too, and to each binding's run-time test of the trust its
-# fetch layer uses by default, which pins the same ids by hand.
+# The default trust lists, and the member of an entry that holds its key: the v1
+# contract's, and one per generation-2 channel. test_keys is no default list.
+DEFAULT_LISTS: tuple[tuple[str, str], ...] = (
+    ("trust.release_keys", "ed25519_hex"), ("dev_v2.keys", "public_key_hex"), ("prod_v2.keys", "public_key_hex"),
+)
+# Their keys' ids, pinned here and not in the source: the ids derived from each
+# list's keys must be exactly these, in this order. A key added, removed or
+# changed in the source alone is refused; changing one is a change to this pin
+# too, and to each binding's run-time test of the trust its fetch layer uses by
+# default, which pins the same ids by hand.
 PINNED_RELEASE_KEY_IDS: tuple[str, ...] = ("deb275922dbff76e",)
+PINNED_DEV_V2_KEY_IDS: tuple[str, ...] = ("824345f9bcf8e5bf",)
+PINNED_PROD_V2_KEY_IDS: tuple[str, ...] = ()
 
 
-def pinned_release_key_problems(trust: dict[str, Any]) -> list[str]:
-    """trust.release_keys against PINNED_RELEASE_KEY_IDS: [] or the one
-    refusal. Each id is derived from its key's bytes, never read from the
-    entry's own keyid; a key that is not 64 hex digits derives no id."""
-    entries = trust.get("release_keys")
-    derived: list[str] = []
-    for entry in entries if isinstance(entries, list) else []:
-        key = entry.get("ed25519_hex") if isinstance(entry, dict) else None
-        if isinstance(key, str) and ANY_CASE_KEY_HEX.fullmatch(key):
-            derived.append(hashlib.sha256(bytes.fromhex(key)).hexdigest()[:16])
-        else:
-            derived.append("(no key)")
-    if tuple(derived) == PINNED_RELEASE_KEY_IDS:
-        return []
-    return [f"trust.release_keys' key ids, derived from their keys, are {derived}, not PINNED_RELEASE_KEY_IDS "
-            f"{list(PINNED_RELEASE_KEY_IDS)}: a release key is added, removed or changed only with this script's pin "
-            "and each binding's run-time test of its default trust changed with it"]
+def key_id(key: bytes) -> str:
+    """KEYID_ALGORITHM: the first 16 hex of sha256 over the raw key."""
+    return hashlib.sha256(key).hexdigest()[:16]
+
+
+def key_parts(key: bytes) -> list[tuple[str, bytes]]:
+    """(what it is, its bytes) for a raw public key and, if it is as long as a
+    composite one, for its two halves: a key is refused, and searched for, by
+    each of them."""
+    parts = [("", key)]
+    if len(key) == PUBLISHED[COMPOSITE]["public_key_bytes"][0]:
+        cut = PUBLISHED[COMPOSITE]["mldsa_public_key_bytes"][0]
+        parts += [("the ML-DSA half of ", key[:cut]), ("the Ed25519 half of ", key[cut:])]
+    return parts
+
+
+def _raw_key(value: Any) -> bytes | None:
+    """The bytes of a public key of either algorithm written as hex, in either
+    case, or None."""
+    if isinstance(value, str) and ANY_CASE_PUBLIC_KEY_HEX.fullmatch(value):
+        return bytes.fromhex(value)
+    return None
+
+
+def known_answer_key(data: Any) -> bytes | None:
+    """The composite known answer's public key: its private key is published
+    beside it (RFC 10073), so anyone can sign for it."""
+    try:
+        return _raw_key(data["signature_algorithms"][COMPOSITE]["known_answer"]["public_key_hex"])
+    except (KeyError, TypeError):
+        return None
+
+
+def _entries(data: Any, path: str) -> list[Any]:
+    """The list at `path`, or [] where the source has none."""
+    node = data
+    for part in path.split("."):
+        node = node.get(part) if isinstance(node, dict) else None
+    return node if isinstance(node, list) else []
+
+
+def pinned_key_problems(data: dict[str, Any]) -> list[str]:
+    """Each default trust list against its pin: [] or one refusal per list.
+    Each id is derived from its key's bytes, never read from the entry's own
+    keyid; a value that is no key derives no id."""
+    problems: list[str] = []
+    pins = (("PINNED_RELEASE_KEY_IDS", PINNED_RELEASE_KEY_IDS), ("PINNED_DEV_V2_KEY_IDS", PINNED_DEV_V2_KEY_IDS),
+            ("PINNED_PROD_V2_KEY_IDS", PINNED_PROD_V2_KEY_IDS))
+    for (path, member), (pin, pinned) in zip(DEFAULT_LISTS, pins, strict=True):
+        keys = [_raw_key(entry.get(member) if isinstance(entry, dict) else None) for entry in _entries(data, path)]
+        derived = [key_id(key) if key is not None else "(no key)" for key in keys]
+        if tuple(derived) != pinned:
+            problems.append(f"{path}' key ids, derived from their keys, are {derived}, not {pin} {list(pinned)}: a key "
+                            "of a default trust list is added, removed or changed only with this script's pin and each "
+                            "binding's run-time test of its default trust changed with it")
+    return problems
+
+
+def validate_algorithms(data: dict[str, Any]) -> list[str]:
+    """One signature algorithm per default trust list. The v1 contract's is
+    Ed25519. A generation-2 channel names its own, and each key its channel
+    trusts is of that algorithm and of that algorithm's length."""
+    problems: list[str] = []
+    trust = data.get("trust")
+    v1 = trust.get("signature_algorithm") if isinstance(trust, dict) else None
+    if v1 != ED25519:
+        problems.append(f"trust.signature_algorithm is {_short(v1)}; the v1 contract verifies {ED25519!r}")
+    for channel in ("dev_v2", "prod_v2"):
+        section = data.get(channel)
+        if not isinstance(section, dict):
+            continue  # the schema refuses it
+        algorithm = section.get("signature_algorithm")
+        if algorithm not in SIGNATURE_ALGORITHM_MEMBERS:
+            problems.append(f"{channel}.signature_algorithm is {_short(algorithm)}, not one of "
+                            f"{list(SIGNATURE_ALGORITHM_MEMBERS)}")
+            continue
+        size = PUBLISHED[algorithm]["public_key_bytes"][0]
+        for i, entry in enumerate(_entries(data, f"{channel}.keys")):
+            if not isinstance(entry, dict):
+                continue
+            at = f"{channel}.keys[{i}]"
+            if entry.get("algorithm") != algorithm:
+                problems.append(f"{at}.algorithm is {_short(entry.get('algorithm'))}, not {algorithm!r}, the one "
+                                f"algorithm {channel} verifies")
+            key = entry.get("public_key_hex")
+            if not (isinstance(key, str) and re.fullmatch(r"[0-9a-f]*", key) and len(key) == 2 * size):
+                problems.append(f"{at}.public_key_hex is {_short(key)}, not exactly {2 * size} lowercase hex digits "
+                                f"({size} raw bytes, an {algorithm} public key)")
+    return problems
+
+
+def test_key_member(entry: dict[str, Any]) -> str:
+    """The member of a `test_keys` entry that holds its key: `ed25519_hex`, or
+    `public_key_hex` in an entry that names its algorithm."""
+    return "public_key_hex" if "algorithm" in entry else "ed25519_hex"
+
+
+def ed25519_test_keys(data: dict[str, Any]) -> list[dict[str, Any]]:
+    """The `test_keys` entries the test-only outputs hold: the Ed25519 ones. A
+    composite test key is read from its corpus's own test-key/public.hex."""
+    return [k for k in data["test_keys"] if test_key_member(k) == "ed25519_hex"]
 
 
 def validate_key_ids(data: dict[str, Any], trust: dict[str, Any]) -> list[str]:
-    """Every release key and test key is named by the first 16 hex of sha256
-    over its raw key, and no key id and no key appears twice, within one list or
-    across both: a test key must not reach the default trust list under another
-    id, nor a release key be listed again under one."""
+    """Every key of a default trust list and every test key is named by the
+    first 16 hex of sha256 over its raw key, and no key id, no key and no half
+    of a composite key appears twice, within one list or across all of them: a
+    test key must not reach a default trust list under another id, a channel's
+    key not another channel's, and no key be listed again under a second id.
+    Nor is any of them the composite known answer's key, by its bytes, by
+    either half or by its id."""
     problems: list[str] = []
     algorithm = trust.get("keyid_algorithm")
     if algorithm != KEYID_ALGORITHM:
         problems.append(f"trust.keyid_algorithm is {_short(algorithm)}; this script derives key ids as {KEYID_ALGORITHM!r}")
+    answer = known_answer_key(data)
+    published = {part: what for what, part in key_parts(answer)} if answer is not None else {}
+    published_ids = {key_id(part): what for part, what in published.items()}
     ids: dict[str, str] = {}
     keys: dict[bytes, str] = {}
-    for where, entries in (("trust.release_keys", trust.get("release_keys")), ("test_keys", data.get("test_keys"))):
-        for i, entry in enumerate(entries if isinstance(entries, list) else []):
+    for where, member in (*DEFAULT_LISTS, ("test_keys", "")):
+        for i, entry in enumerate(_entries(data, where)):
             if not isinstance(entry, dict):
                 continue  # the schema refuses it
+            if where == "test_keys":
+                member = test_key_member(entry)
             at = f"{where}[{i}]"
-            keyid, key = entry.get("keyid"), entry.get("ed25519_hex")
+            keyid, key = entry.get("keyid"), entry.get(member)
             # Whatever the schema in this tree says: a key is exactly 64
             # lowercase hex digits, and it is compared, and named, by its bytes.
-            if not (isinstance(key, str) and KEY_HEX.fullmatch(key)):
-                problems.append(f"{at}.ed25519_hex is {_short(key)}, not exactly 64 lowercase hex digits (32 raw bytes)")
-            key_bytes = bytes.fromhex(key) if isinstance(key, str) and ANY_CASE_KEY_HEX.fullmatch(key) else None
+            # A generation-2 channel's key has its own algorithm's length
+            # (validate_algorithms).
+            if member == "ed25519_hex" and not (isinstance(key, str) and KEY_HEX.fullmatch(key)):
+                problems.append(f"{at}.{member} is {_short(key)}, not exactly 64 lowercase hex digits (32 raw bytes)")
+            key_bytes = _raw_key(key)
             if key_bytes is not None:
-                if key_bytes.hex() in SMALL_ORDER_KEYS:
-                    problems.append(f"{at}.ed25519_hex is a key of small order: anyone can sign for it")
-                want = hashlib.sha256(key_bytes).hexdigest()[:16]
+                if key_bytes[-32:].hex() in SMALL_ORDER_KEYS:
+                    problems.append(f"{at}.{member} is a key of small order: anyone can sign for it")
+                want = key_id(key_bytes)
                 if keyid != want:
                     problems.append(f"{at}.keyid is {_short(keyid)}, not {want!r}, the first 16 hex of sha256 over its key")
-                if key_bytes in keys:
-                    problems.append(f"{at}.ed25519_hex is also {keys[key_bytes]}'s key")
-                keys.setdefault(key_bytes, at)
+                parts = key_parts(key_bytes)
+                for what, part in parts:
+                    if part in keys and keys[part] != at:
+                        problems.append(f"{at}.{member} is also {keys[part]}'s key" if not what else
+                                        f"{what}{at}.{member} is also in {keys[part]}")
+                    if part in published:
+                        problems.append(f"{what}{at}.{member} is {published[part]}the known answer's public key, whose "
+                                        "private key is published: anyone can sign for it")
+                for _, part in parts:
+                    keys.setdefault(part, at)
             if isinstance(keyid, str):
                 if keyid in ids:
                     problems.append(f"{at}.keyid {keyid!r} is also {ids[keyid]}'s")
+                if keyid in published_ids:
+                    problems.append(f"{at}.keyid {keyid!r} is the id of {published_ids[keyid]}the known answer's public "
+                                    "key, whose private key is published")
                 ids.setdefault(keyid, at)
     return problems
 
 
 KEY_HEX = re.compile(r"[0-9a-f]{64}")
 ANY_CASE_KEY_HEX = re.compile(r"[0-9a-fA-F]{64}")
+ANY_CASE_PUBLIC_KEY_HEX = re.compile(r"[0-9a-fA-F]{64}|[0-9a-fA-F]{3968}")
 
 # The committed fixture keys. Each one signs fixtures, and for most the
 # private half is committed beside it (this script never opens a private key
@@ -785,13 +921,15 @@ FIXTURE_KEYS: dict[str, str] = {
     "tests/fixtures/fetch-v2/other-key/public.hex": UNTRUSTED_KEY,
     "tests/fixtures/revocation-statement/key.pub.hex": UNTRUSTED_KEY,
 }
-FIXTURE_KEY_TEXT = re.compile(r"[0-9a-f]{64}\n?")
-# A key in a file's bytes: exactly 64 hex digits, in either case, inside no longer run.
-KEY_IN_BYTES = re.compile(rb"(?<![0-9a-fA-F])[0-9a-fA-F]{64}(?![0-9a-fA-F])")
+FIXTURE_KEY_TEXT = re.compile(r"(?:[0-9a-f]{64}|[0-9a-f]{3968})\n?")
+# A key in a file's bytes: exactly 64 hex digits, or a composite key's 3968, in
+# either case, inside no longer run.
+KEY_IN_BYTES = re.compile(rb"(?<![0-9a-fA-F])(?:[0-9a-fA-F]{64}|[0-9a-fA-F]{3968})(?![0-9a-fA-F])")
 
-# The dev channel's trusted key is written by hand, once per binding, outside
-# the constants: each file is read, and no fixture key may be among its hex
-# digits read in order (hex_digits).
+# Each binding's channel table is written by hand, outside the constants: each
+# file is read, no fixture key, no part of the known answer's public key and no
+# id of either may be among its hex digits read in order (hex_digits), and the
+# only keys it may spell out are dev_v2.keys'.
 CHANNEL_RELPATHS = (
     "go/internal/ocifetch/channel.go",
     "python/src/chtypes/_ocifetch/_channel.py",
@@ -858,7 +996,8 @@ def read_fixture_keys(root: Path) -> tuple[dict[str, bytes], list[str]]:
     is a problem, and so is one that cannot be read, a symbolic link under
     FIXTURE_ROOT that does not stay there (_stays_in_fixtures), a private key file (by its name) beside no named public key,
     and a named file that is not there, is not a regular file, cannot be read,
-    or is not one line of exactly 64 lowercase hex digits."""
+    or is not one line of exactly 64 lowercase hex digits, or 3968 for a
+    composite key."""
     problems: list[str] = []
     files, links = _walk(root, PRIVATE_KEY_ROOT)
     key_folders = {Path(relpath).parent.as_posix() for relpath in FIXTURE_KEYS}
@@ -910,7 +1049,8 @@ def read_fixture_keys(root: Path) -> tuple[dict[str, bytes], list[str]]:
             problems.append(f"{relpath} cannot be read: {type(exc).__name__}: {exc}: a failure, never a skip")
             continue
         if not FIXTURE_KEY_TEXT.fullmatch(raw.decode("ascii", "replace")):
-            problems.append(f"{relpath} is not one line of exactly 64 lowercase hex digits: a failure, never a skip")
+            problems.append(f"{relpath} is not one line of exactly 64 lowercase hex digits, or 3968 for a composite "
+                            "key: a failure, never a skip")
             continue
         keys[relpath] = bytes.fromhex(raw.decode("ascii").strip())
     return keys, problems
@@ -918,9 +1058,9 @@ def read_fixture_keys(root: Path) -> tuple[dict[str, bytes], list[str]]:
 
 def keys_outside_test_keys(data: Any, where: str = "") -> list[tuple[str, bytes]]:
     """(path, the key's bytes) for every string of the source outside
-    `test_keys` that is 64 hex digits in either case: every key a default trust
-    list holds (today trust.release_keys, which the production channels trust
-    too), and any a later member adds."""
+    `test_keys` that is as long as a public key of either algorithm, in hex of
+    either case: every key a default trust list holds (DEFAULT_LISTS), and any
+    a later member adds."""
     if isinstance(data, dict):
         found: list[tuple[str, bytes]] = []
         for name, value in data.items():
@@ -930,20 +1070,28 @@ def keys_outside_test_keys(data: Any, where: str = "") -> list[tuple[str, bytes]
         return found
     if isinstance(data, list):
         return [k for i, item in enumerate(data) for k in keys_outside_test_keys(item, f"{where}[{i}]")]
-    if isinstance(data, str) and ANY_CASE_KEY_HEX.fullmatch(data):
-        return [(where, bytes.fromhex(data))]
-    return []
+    key = _raw_key(data)
+    return [] if key is None else [(where, key)]
 
 
 def fixture_keys_by_key(fixture: dict[str, bytes]) -> dict[bytes, list[str]]:
-    """{a key's bytes: every FIXTURE_KEYS file that holds it}."""
+    """{a key's bytes: every FIXTURE_KEYS file that holds it}, and of a
+    composite key each half's bytes too, named as that half of the file's."""
     named: dict[bytes, list[str]] = {}
     for relpath, key in fixture.items():
-        named.setdefault(key, []).append(relpath)
+        for what, part in key_parts(key):
+            named.setdefault(part, []).append(f"{what}{relpath}")
     return named
 
 
-def hex_digits(lines: list[str], skip: range | None = None) -> tuple[str, list[int]]:
+def known_answer_parts(data: Any) -> dict[bytes, list[str]]:
+    """The composite known answer's public key and its two halves, named as
+    fixture_keys_by_key names a fixture's."""
+    key = known_answer_key(data)
+    return {} if key is None else {part: [f"{what}the known answer's public key"] for what, part in key_parts(key)}
+
+
+def hex_digits(lines: list[str], skip: Any = None) -> tuple[str, list[int]]:
     """Every hex digit of `lines`, lowercased and in order, and the index of
     the line each one is on, the lines in `skip` left out: the file with every
     other character removed, so a key inside a longer run, or split over
@@ -960,14 +1108,16 @@ def hex_digits(lines: list[str], skip: range | None = None) -> tuple[str, list[i
     return "".join(digits), at
 
 
-def channel_key_problems(root: Path, named: dict[bytes, list[str]]) -> list[str]:
-    """Each channel file against every fixture key, compared as bytes: the
-    file's hex digits are read in order across every line (hex_digits, the
-    flattening the generated files are read with too), so a fixture key inside
-    a longer run, split over adjacent string literals or over lines, in either
-    case, is found; one refusal per place, naming the line its first digit is
-    on. A channel file that is missing, is not a regular file or cannot be read
-    is a failure, never a skip."""
+def channel_key_problems(root: Path, named: dict[bytes, list[str]], published: dict[bytes, list[str]],
+                         dev: list[bytes]) -> list[str]:
+    """Each channel file against every fixture key and the known answer's
+    public key, whole, by halves and by key id: the file's hex digits are read
+    in order across every line (hex_digits, the flattening the generated files
+    are read with too), so a key inside a longer run, split over adjacent
+    string literals or over lines, in either case, is found; one refusal per
+    place, naming the line its first digit is on. And every run of 64 or more
+    hex digits on one line is a dev_v2 key. A channel file that is missing, is
+    not a regular file or cannot be read is a failure, never a skip."""
     problems: list[str] = []
     for relpath in CHANNEL_RELPATHS:
         path = root / relpath
@@ -985,50 +1135,54 @@ def channel_key_problems(root: Path, named: dict[bytes, list[str]]) -> list[str]
             problems.append(f"{relpath} cannot be read: {type(exc).__name__}: {exc}: a failure, never a skip")
             continue
         # Byte for byte: a byte that is not ASCII is never a hex digit.
-        flat, at = hex_digits(raw.decode("latin-1").split("\n"))
-        for key, relpaths in named.items():
-            start = flat.find(key.hex())
-            while start != -1:
-                problems.append(
-                    f"{relpath} line {at[start] + 1} holds the committed fixture key {' and '.join(relpaths)}: a "
-                    "channel's hand-written key is never a fixture key"
-                )
-                start = flat.find(key.hex(), start + 1)
+        lines = raw.decode("latin-1").split("\n")
+        for what, i in _needle_places(lines, None, fixture_needles(named) + published_needles(published)):
+            problems.append(f"{relpath} line {i + 1} holds {what}: a channel's hand-written key is never a fixture key "
+                            "nor the known answer's")
+        for i, line in enumerate(lines):
+            for run in HEX_RUN.findall(line):
+                if run not in {key.hex() for key in dev}:
+                    problems.append(f"{relpath} line {i + 1} holds {_hex_run_label(run)} that is no key of dev_v2.keys: "
+                                    "a channel's key comes from the constants")
     return problems
 
 
 def validate_fixture_keys(data: dict[str, Any], root: Path) -> list[str]:
     """The committed fixture keys against the source, compared as bytes: none
-    is anywhere outside `test_keys`; `test_keys` holds exactly the test keys,
-    each test-key file's key among them; and no untrusted key is in it. Nor is
-    any of them a channel's hand-written key (CHANNEL_RELPATHS)."""
+    is anywhere outside `test_keys`, whole or as a half of a composite key;
+    `test_keys` holds exactly the test keys, each test-key file's key among
+    them; and no untrusted key is in it. Nor is any of them a channel's
+    hand-written key (CHANNEL_RELPATHS)."""
     fixture, problems = read_fixture_keys(root)
     named = fixture_keys_by_key(fixture)
     for where, key in keys_outside_test_keys(data):
-        if key in named:
-            problems.append(
-                f"{where} is the committed fixture key {' and '.join(named[key])}, which signs fixtures: no fixture "
-                "key may be in a default trust list"
-            )
-    problems += channel_key_problems(root, named)
+        for what, part in key_parts(key):
+            if part in named:
+                problems.append(
+                    f"{what}{where} is the committed fixture key {' and '.join(named[part])}, which signs fixtures: no "
+                    "fixture key may be in a default trust list"
+                )
+    dev = [key for entry in _entries(data, "dev_v2.keys") if isinstance(entry, dict)
+           and (key := _raw_key(entry.get("public_key_hex"))) is not None]
+    problems += channel_key_problems(root, named, known_answer_parts(data), dev)
     test_fixture = {key for relpath, key in fixture.items() if FIXTURE_KEYS[relpath] == TEST_KEY}
     listed: set[bytes] = set()
     entries = data.get("test_keys")
     for i, entry in enumerate(entries if isinstance(entries, list) else []):
-        key = entry.get("ed25519_hex") if isinstance(entry, dict) else None
-        if not (isinstance(key, str) and ANY_CASE_KEY_HEX.fullmatch(key)):
+        member = test_key_member(entry) if isinstance(entry, dict) else ""
+        key_bytes = _raw_key(entry.get(member)) if member else None
+        if key_bytes is None:
             continue  # the rules refuse it
-        key_bytes = bytes.fromhex(key)
         listed.add(key_bytes)
         untrusted = [relpath for relpath in named.get(key_bytes, []) if FIXTURE_KEYS[relpath] == UNTRUSTED_KEY]
         if untrusted:
             problems.append(
-                f"test_keys[{i}].ed25519_hex is the committed untrusted fixture key {' and '.join(untrusted)}: no list "
+                f"test_keys[{i}].{member} is the committed untrusted fixture key {' and '.join(untrusted)}: no list "
                 "in the constants may hold an untrusted key"
             )
         elif key_bytes not in test_fixture:
             problems.append(
-                f"test_keys[{i}].ed25519_hex is no committed test-key fixture's key: test_keys lists exactly the keys "
+                f"test_keys[{i}].{member} is no committed test-key fixture's key: test_keys lists exactly the keys "
                 "FIXTURE_KEYS names as test keys"
             )
     for relpath, key in fixture.items():
@@ -1098,12 +1252,21 @@ REGEX_TEXT = _text_rule("\\|$")
 TEMPLATE_TEXT = _text_rule("${}")
 VARIABLE_TEXT = _slot_rule("name")
 ENTRY_TEXT = _slot_rule("entry", "request", "platform")
+WHERE_TEXT = _slot_rule("where")
+WHERE_N_TEXT = _slot_rule("where", "n")
+WRONG_ALGORITHM_TEXT = _slot_rule("where", "n", "got", "want")
+WRONG_LENGTH_TEXT = _slot_rule("where", "n", "got", "algorithm", "want")
+LIMIT_TEXT = _slot_rule("where", "limit")
+UNAVAILABLE_TEXT = _slot_rule("algorithm", "missing", "fix")
+REPLACED_TEXT = _slot_rule("n", "source", "keyids")
 ENV_NAME = _pattern_rule(r"[A-Z][A-Z0-9_]*", "an environment variable name")
 MEDIA_TYPE = _pattern_rule(r"[a-z0-9.+/-]+", "a media type")
 PREDICATE_TYPE = _pattern_rule(r"https://[a-z0-9.+/-]+", "an https URL")
 HEX = _pattern_rule(r"(?:[0-9a-f]{2})*", "lowercase hex of whole bytes")
 SOME_HEX = _pattern_rule(r"(?:[0-9a-f]{2})+", "lowercase hex of one or more whole bytes")
 KEY = _pattern_rule(r"[0-9a-f]{64}", "exactly 64 lowercase hex digits")
+PUBLIC_KEY = _pattern_rule(r"[0-9a-f]{64}|[0-9a-f]{3968}", "exactly 64 or 3968 lowercase hex digits")
+ALGORITHM = _pattern_rule("|".join(SIGNATURE_ALGORITHM_MEMBERS), "a signature algorithm's name")
 KEY_ID = _pattern_rule(r"[0-9a-f]{16}", "exactly 16 lowercase hex digits")
 ERROR_CODE = _pattern_rule(r"CHTYPES_[A-Z0-9]+(?:_[A-Z0-9]+)*", "an error code")
 COUNT = (lambda v: type(v) is int and v >= 0), "a non-negative integer"
@@ -1132,6 +1295,7 @@ MEDIA_TYPE_MEMBERS = (
     "index", "manifest", "empty_config", "config", "layer", "bundle", "artifact_type", "goldens_artifact_type",
     "fixtures_artifact_type", "channel_artifact_type", "revocation_artifact_type",
 )
+TRUST_ENTRY = _obj(keyid=KEY_ID, algorithm=ALGORITHM, public_key_hex=PUBLIC_KEY)
 RENDERED = _obj(
     schema=COUNT,
     abi_generation=COUNT,
@@ -1154,8 +1318,10 @@ RENDERED = _obj(
                         known_answer=_obj(public_key_hex=SOME_HEX, message_hex=SOME_HEX, signature_hex=SOME_HEX,
                                           high_s_hex=KEY)),
     }),
-    trust=_obj(release_keys=_list(_obj(keyid=KEY_ID, ed25519_hex=KEY)), keyid_algorithm=TEXT),
-    test_keys=_list(_obj(keyid=KEY_ID, ed25519_hex=KEY, trusted_by_default=BOOLEAN)),
+    trust=_obj(signature_algorithm=ALGORITHM, release_keys=_list(_obj(keyid=KEY_ID, ed25519_hex=KEY)), keyid_algorithm=TEXT),
+    test_keys=_list(("either", "algorithm",
+                     _obj(keyid=KEY_ID, algorithm=ALGORITHM, public_key_hex=PUBLIC_KEY, trusted_by_default=BOOLEAN),
+                     _obj(keyid=KEY_ID, ed25519_hex=KEY, trusted_by_default=BOOLEAN))),
     retry=_obj(attempts=COUNT, first_wait_s=NUMBER, multiplier=NUMBER, retry_statuses=_list(COUNT),
                retry_after_statuses=_list(COUNT), retry_after_over_budget=TEXT, digest_404=TEXT, tag_404=TEXT,
                retired_statuses=_list(COUNT),
@@ -1167,13 +1333,21 @@ RENDERED = _obj(
                 gone_field_bytes=COUNT, gone_advisories=COUNT, anonymous_token_bytes=COUNT, goldens_bytes=COUNT),
     cache=_obj(root_template=TEMPLATE_TEXT, system_dirs=_list(TEXT), unpacked_dir=TEXT, verified_record=TEXT,
                revocation_record=TEXT, annotation_prefix=TEXT),
+    dev_v2=_obj(signature_algorithm=ALGORITHM, keys=_list(TRUST_ENTRY)),
     prod_v2=_obj(name=TEXT, abi_generation=COUNT, record_schema=COUNT, cache_leaf=TEXT, default_bases=_list(TEXT),
-                 system_dirs=_list(TEXT)),
+                 system_dirs=_list(TEXT), signature_algorithm=ALGORITHM, keys=_list(TRUST_ENTRY)),
+    trusted_keys_file=_obj(schema=COUNT, max_bytes=COUNT),
     lock=_obj(schema=COUNT, default_file=TEXT),
     autofetch=_obj(unpublished_memo_s=NUMBER),
     texts=_obj(warning_unsigned=TEXT, warning_variable_not_read=VARIABLE_TEXT, hint_allow_unsigned=TEXT,
                pinned_bundle_not_verified=TEXT, entry_no_signer=TEXT, entry_unknown_signer=TEXT,
-               entry_both_signers=TEXT, entry_not_used=ENTRY_TEXT),
+               entry_both_signers=TEXT, entry_not_used=ENTRY_TEXT,
+               trust_list_option=TEXT, trust_list_file=TEXT, trust_unknown_algorithm=WHERE_N_TEXT,
+               trust_wrong_algorithm=WRONG_ALGORITHM_TEXT, trust_not_hex=WHERE_N_TEXT,
+               trust_wrong_length=WRONG_LENGTH_TEXT, trust_small_order=WHERE_N_TEXT, trust_wrong_keyid=WHERE_N_TEXT,
+               trust_file_unreadable=WHERE_TEXT, trust_file_too_large=LIMIT_TEXT, trust_file_malformed=WHERE_TEXT,
+               trust_file_wrong_shape=WHERE_TEXT, trust_file_no_keys=WHERE_TEXT, trust_no_default=TEXT,
+               algorithm_unavailable=UNAVAILABLE_TEXT, warning_trust_replaced=REPLACED_TEXT),
     errors=_map(ERROR_CODE, COUNT),
 )
 
@@ -1192,6 +1366,9 @@ def rendered_value_problems(data: Any, rule: Any = RENDERED, where: str = "") ->
         for name, sub in members.items():
             problems += rendered_value_problems(data[name], sub, f"{where}.{name}" if where else name)
         return problems
+    if rule[0] == "either":
+        # The first rule for an object that has the member, else the second.
+        return rendered_value_problems(data, rule[2 if isinstance(data, dict) and rule[1] in data else 3], where)
     if rule[0] == "list":
         if not isinstance(data, list):
             return [f"{at} is {_short(data)}, not a list"]
@@ -1513,6 +1690,15 @@ def _go_signature_algorithm_consts(data: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _go_trust_entries(name: str, keys: list[dict[str, Any]]) -> list[str]:
+    """A default trust list's declaration; gofmt writes an empty one on one line."""
+    if not keys:
+        return [f"var {name} = []TrustEntry{{}}"]
+    return [f"var {name} = []TrustEntry{{", *(
+        f"\t{{KeyID: {_go_string(k['keyid'])}, Algorithm: {_go_string(k['algorithm'])}, "
+        f"PublicKeyHex: {_go_string(k['public_key_hex'])}}}," for k in keys), "}"]
+
+
 def _go_code_consts(data: dict[str, Any]) -> list[str]:
     """The `const ( CodeX ErrorCode = "CHTYPES_X" … )` block, gofmt-aligned,
     in the source's order."""
@@ -1727,11 +1913,19 @@ def render_go(data: dict[str, Any], sha: str) -> str:
     lines.append("\tEd25519Hex string")
     lines.append("}")
     lines.append("")
-    lines.append("// ReleaseKeys is the default trust list: today's release key, unrotated for")
-    lines.append("// v1 (layout-v2 spec §0/§4.2, D8).")
+    lines.append("// ReleaseKeys is the v1 contract's default trust list")
+    lines.append("// (layout-v2 spec §0/§4.2, D8).")
     lines.append("var ReleaseKeys = []ReleaseKey{")
     for k in trust["release_keys"]:
         lines.append(f"\t{{KeyID: {_go_string(k['keyid'])}, Ed25519Hex: {_go_string(k['ed25519_hex'])}}},")
+    lines.append("}")
+    lines.append("")
+    lines.append("// TrustEntry is one public key a generation-2 channel trusts: its key id, its")
+    lines.append("// signature algorithm (SignatureAlgorithms) and the raw key as lowercase hex.")
+    lines.append("type TrustEntry struct {")
+    lines.append("\tKeyID        string")
+    lines.append("\tAlgorithm    string")
+    lines.append("\tPublicKeyHex string")
     lines.append("}")
     lines.append("")
     lines.append("// RetryStatuses is the set of HTTP statuses that trigger a retry.")
@@ -1761,15 +1955,30 @@ def render_go(data: dict[str, Any], sha: str) -> str:
     go_list = ", ".join(_go_string(v) for v in cache["system_dirs"])
     lines.append(f"var SystemCacheDirs = []string{{{go_list}}}")
     lines.append("")
+    lines.append("// The one signature algorithm the v1 contract and the development channel each")
+    lines.append("// verify, and the --trusted-keys file's schema number and size limit.")
+    lines.append("const (")
+    lines.extend(_go_aligned([
+        ("TrustSignatureAlgorithm", _go_string(trust["signature_algorithm"])),
+        ("DevV2SignatureAlgorithm", _go_string(data["dev_v2"]["signature_algorithm"])),
+        ("TrustedKeysFileSchema", str(data["trusted_keys_file"]["schema"])),
+        ("TrustedKeysFileMaxBytes", str(data["trusted_keys_file"]["max_bytes"])),
+    ]))
+    lines.append(")")
+    lines.append("")
+    lines.append("// DevV2Keys is the development channel's default trust list, each key of its one algorithm.")
+    lines.extend(_go_trust_entries("DevV2Keys", data["dev_v2"]["keys"]))
+    lines.append("")
     pv2 = data["prod_v2"]
     lines.append("// The production generation-2 channel (docs/guides/fetch-v1.md, \"Generation 2 after the lock\"):")
-    lines.append("// the v1 contract with v2 values, trusting ReleaseKeys. Built, not yet the default.")
+    lines.append("// the v1 contract with v2 values. Built, not yet the default.")
     lines.append("const (")
     pv2_consts = [
         ("ProdV2Name", _go_string(pv2["name"])),
         ("ProdV2ABIGeneration", str(pv2["abi_generation"])),
         ("ProdV2RecordSchema", str(pv2["record_schema"])),
         ("ProdV2CacheDir", _go_string(pv2["cache_leaf"])),
+        ("ProdV2SignatureAlgorithm", _go_string(pv2["signature_algorithm"])),
     ]
     pv2_w = max(len(n) for n, _ in pv2_consts)
     for n, v in pv2_consts:
@@ -1778,6 +1987,9 @@ def render_go(data: dict[str, Any], sha: str) -> str:
     lines.append("")
     lines.append(f"var ProdV2Bases = []string{{{', '.join(_go_string(v) for v in pv2['default_bases'])}}}")
     lines.append(f"var ProdV2SystemDirs = []string{{{', '.join(_go_string(v) for v in pv2['system_dirs'])}}}")
+    lines.append("")
+    lines.append("// ProdV2Keys is the production channel's default trust list, each key of its one algorithm.")
+    lines.extend(_go_trust_entries("ProdV2Keys", pv2["keys"]))
     lines.append("")
     lines.append("// ErrorExitCodes maps each shared error code to its process exit status")
     lines.append("// (docs/guides/fetch-v1.md §8). The six v0 codes carry v0's own real, measured")
@@ -1818,7 +2030,7 @@ def _go_test_keys(data: dict[str, Any], sha: str, package: str) -> str:
     lines.append("// TestKeys are the fixture-generator's signing keys (tests/fixtures/fetch-v1/")
     lines.append("// test-key/). A conformance case trusts one only by explicitly naming it.")
     lines.append("var TestKeys = []TestKey{")
-    for k in data["test_keys"]:
+    for k in ed25519_test_keys(data):
         lines.append(
             f"\t{{KeyID: {_go_string(k['keyid'])}, Ed25519Hex: {_go_string(k['ed25519_hex'])}, "
             f"TrustedByDefault: {_bool_word(k['trusted_by_default'], 'true', 'false')}}},"
@@ -1927,6 +2139,21 @@ def _py_signature_algorithms(data: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _py_trust_entries(name: str, keys: list[dict[str, Any]]) -> list[str]:
+    """A default trust list's declaration. A composite key is one literal: its
+    line is past any length, so it alone carries the lint's exception."""
+    if not keys:
+        return [f"{name}: Final[tuple[dict[str, str], ...]] = ()"]
+    lines = [f"{name}: Final[tuple[dict[str, str], ...]] = ("]
+    for k in keys:
+        key_line = f'        "public_key_hex": {_py_str(k["public_key_hex"])},'
+        if len(key_line) > PY_LINE_LENGTH:
+            key_line += "  # noqa: E501"
+        lines += ["    {", f'        "keyid": {_py_str(k["keyid"])},', f'        "algorithm": {_py_str(k["algorithm"])},',
+                  key_line, "    },"]
+    return [*lines, ")"]
+
+
 def render_python(data: dict[str, Any], sha: str) -> str:
     reg = data["registry"]
     env = data["env"]
@@ -2009,6 +2236,7 @@ def render_python(data: dict[str, Any], sha: str) -> str:
     lines.append("")
     lines.extend(_py_signature_algorithms(data))
     lines.append(f"KEYID_ALGORITHM: Final[str] = {_py_str(trust['keyid_algorithm'])}")
+    lines.append(f"TRUST_SIGNATURE_ALGORITHM: Final[str] = {_py_str(trust['signature_algorithm'])}")
     lines.append("RELEASE_KEYS: Final[tuple[dict[str, str], ...]] = (")
     for k in trust["release_keys"]:
         lines.append("    {")
@@ -2066,6 +2294,18 @@ def render_python(data: dict[str, Any], sha: str) -> str:
     lines.append(f"PROD_V2_CACHE_DIR: Final[str] = {_py_str(pv2['cache_leaf'])}")
     lines.append(f"PROD_V2_BASES: Final[tuple[str, ...]] = {_py_tuple([_py_str(v) for v in pv2['default_bases']])}")
     lines.append(f"PROD_V2_SYSTEM_DIRS: Final[tuple[str, ...]] = {_py_tuple([_py_str(v) for v in pv2['system_dirs']])}")
+    lines.append("# Each generation-2 channel's one signature algorithm and its default trust list:")
+    lines.append("# a key's id, its algorithm and the raw public key as lowercase hex.")
+    lines.append(f"PROD_V2_SIGNATURE_ALGORITHM: Final[str] = {_py_str(pv2['signature_algorithm'])}")
+    lines.extend(_py_trust_entries("PROD_V2_KEYS", pv2["keys"]))
+    lines.append("")
+    lines.append(f"DEV_V2_SIGNATURE_ALGORITHM: Final[str] = {_py_str(data['dev_v2']['signature_algorithm'])}")
+    lines.extend(_py_trust_entries("DEV_V2_KEYS", data["dev_v2"]["keys"]))
+    lines.append("")
+    lines.append("# The --trusted-keys file's schema number and size limit.")
+    lines.append(f"TRUSTED_KEYS_FILE_SCHEMA: Final[int] = {data['trusted_keys_file']['schema']}")
+    lines.append(f"TRUSTED_KEYS_FILE_MAX_BYTES: Final[int] = {data['trusted_keys_file']['max_bytes']}")
+    lines.append("")
     lines.append(f"CACHE_UNPACKED_DIR: Final[str] = {_py_str(cache['unpacked_dir'])}")
     lines.append(f"CACHE_VERIFIED_RECORD: Final[str] = {_py_str(cache['verified_record'])}")
     lines.append(f"CACHE_REVOCATION_RECORD: Final[str] = {_py_str(cache['revocation_record'])}")
@@ -2130,7 +2370,7 @@ def render_python_test_keys(data: dict[str, Any], sha: str) -> str:
     lines.append("# Fixture-only keys. A conformance case trusts one only by explicitly naming")
     lines.append("# it; TRUSTED_BY_DEFAULT is always False and never consulted for real trust.")
     lines.append("TEST_KEYS: Final[tuple[dict[str, object], ...]] = (")
-    for k in data["test_keys"]:
+    for k in ed25519_test_keys(data):
         lines.append("    {")
         lines.append(f'        "keyid": {_py_str(k["keyid"])},')
         lines.append(f'        "ed25519_hex": {_py_str(k["ed25519_hex"])},')
@@ -2263,6 +2503,7 @@ def render_ts(data: dict[str, Any], sha: str) -> str:
             )
     lines.append("")
     lines.append(f"export const KEYID_ALGORITHM = {ts_literal(trust['keyid_algorithm'])} as const;")
+    lines.append(f"export const TRUST_SIGNATURE_ALGORITHM: SignatureAlgorithmName = {ts_literal(trust['signature_algorithm'])};")
     lines.append("export const RELEASE_KEYS = [")
     for k in trust["release_keys"]:
         lines.append(f"  {{ keyid: {ts_literal(k['keyid'])}, ed25519Hex: {ts_literal(k['ed25519_hex'])} }},")
@@ -2318,6 +2559,24 @@ def render_ts(data: dict[str, Any], sha: str) -> str:
     lines.append(f"export const PROD_V2_CACHE_DIR = {ts_literal(pv2['cache_leaf'])} as const;")
     lines.append(f"export const PROD_V2_BASES = {arr(pv2['default_bases'])} as const;")
     lines.append(f"export const PROD_V2_SYSTEM_DIRS = {arr(pv2['system_dirs'])} as const;")
+    lines.append("/** One public key a generation-2 channel trusts: its key id, its algorithm and the raw key as lowercase hex. */")
+    lines.append("export interface TrustEntry {")
+    lines.append("  readonly keyid: string;")
+    lines.append("  readonly algorithm: SignatureAlgorithmName;")
+    lines.append("  readonly publicKeyHex: string;")
+    lines.append("}")
+    lines.append("// Each generation-2 channel's one signature algorithm and its default trust list.")
+    lines.append(f"export const PROD_V2_SIGNATURE_ALGORITHM: SignatureAlgorithmName = {ts_literal(pv2['signature_algorithm'])};")
+    lines.extend(_ts_trust_entries("PROD_V2_KEYS", pv2["keys"]))
+    lines.append("")
+    dv2 = data["dev_v2"]
+    lines.append(f"export const DEV_V2_SIGNATURE_ALGORITHM: SignatureAlgorithmName = {ts_literal(dv2['signature_algorithm'])};")
+    lines.extend(_ts_trust_entries("DEV_V2_KEYS", dv2["keys"]))
+    lines.append("")
+    lines.append("// The --trusted-keys file's schema number and size limit.")
+    lines.append(f"export const TRUSTED_KEYS_FILE_SCHEMA = {data['trusted_keys_file']['schema']} as const;")
+    lines.append(f"export const TRUSTED_KEYS_FILE_MAX_BYTES = {data['trusted_keys_file']['max_bytes']} as const;")
+    lines.append("")
     lines.append(f"export const CACHE_UNPACKED_DIR = {ts_literal(cache['unpacked_dir'])} as const;")
     lines.append(f"export const CACHE_VERIFIED_RECORD = {ts_literal(cache['verified_record'])} as const;")
     lines.append(f"export const CACHE_REVOCATION_RECORD = {ts_literal(cache['revocation_record'])} as const;")
@@ -2354,6 +2613,15 @@ def render_ts(data: dict[str, Any], sha: str) -> str:
     return "\n".join(lines)
 
 
+def _ts_trust_entries(name: str, keys: list[dict[str, Any]]) -> list[str]:
+    """A default trust list's declaration."""
+    if not keys:
+        return [f"export const {name}: readonly TrustEntry[] = [];"]
+    return [f"export const {name}: readonly TrustEntry[] = [", *(
+        f"  {{ keyid: {ts_literal(k['keyid'])}, algorithm: {ts_literal(k['algorithm'])}, "
+        f"publicKeyHex: {ts_literal(k['public_key_hex'])} }}," for k in keys), "];"]
+
+
 def render_ts_test_keys(data: dict[str, Any], sha: str) -> str:
     """ts/test/support/fixture-keys.gen.ts: the fixture test keys, beside the
     suite; the build compiles src/ only, and the package carries dist/."""
@@ -2364,7 +2632,7 @@ def render_ts_test_keys(data: dict[str, Any], sha: str) -> str:
     lines.append("// Fixture-only keys. A conformance case trusts one only by explicitly naming")
     lines.append("// it; trustedByDefault is always false and never consulted for real trust.")
     lines.append("export const TEST_KEYS = [")
-    for k in data["test_keys"]:
+    for k in ed25519_test_keys(data):
         lines.append(
             f"  {{ keyid: {ts_literal(k['keyid'])}, ed25519Hex: {ts_literal(k['ed25519_hex'])}, "
             f"trustedByDefault: {_bool_word(k['trusted_by_default'], 'true', 'false')} }},"
@@ -2510,8 +2778,7 @@ def render_rust(data: dict[str, Any], sha: str) -> str:
     lines.append("    pub ed25519_hex: &'static str,")
     lines.append("}")
     lines.append("")
-    lines.append("/// The default trust list: today's release key, unrotated for v1")
-    lines.append("/// (layout-v2 spec §0/§4.2, D8).")
+    lines.append("/// The v1 contract's default trust list (layout-v2 spec §0/§4.2, D8).")
     lines.append("pub const RELEASE_KEYS: &[ReleaseKey] = &[")
     for k in trust["release_keys"]:
         lines.append(f"    ReleaseKey {{ keyid: {rs_str(k['keyid'])}, ed25519_hex: {rs_str(k['ed25519_hex'])} }},")
@@ -2569,6 +2836,28 @@ def render_rust(data: dict[str, Any], sha: str) -> str:
     lines.append(f"pub const PROD_V2_CACHE_DIR: &str = {rs_str(pv2['cache_leaf'])};")
     lines.append(f"pub const PROD_V2_BASES: &[&str] = {rs_arr(pv2['default_bases'])};")
     lines.append(f"pub const PROD_V2_SYSTEM_DIRS: &[&str] = {rs_arr(pv2['system_dirs'])};")
+    lines.append("")
+    lines.append("/// One public key a generation-2 channel trusts: its key id, its signature")
+    lines.append("/// algorithm and the raw key as lowercase hex.")
+    lines.append("pub struct TrustEntry {")
+    lines.append("    pub keyid: &'static str,")
+    lines.append("    pub algorithm: &'static str,")
+    lines.append("    pub public_key_hex: &'static str,")
+    lines.append("}")
+    lines.append("")
+    lines.append("// The one signature algorithm the v1 contract and each generation-2 channel")
+    lines.append("// verify, and each generation-2 channel's default trust list.")
+    lines.append(f"pub const TRUST_SIGNATURE_ALGORITHM: &str = {rs_str(trust['signature_algorithm'])};")
+    lines.append(f"pub const PROD_V2_SIGNATURE_ALGORITHM: &str = {rs_str(pv2['signature_algorithm'])};")
+    lines.extend(_rust_trust_entries("PROD_V2_KEYS", pv2["keys"]))
+    lines.append("")
+    lines.append(f"pub const DEV_V2_SIGNATURE_ALGORITHM: &str = {rs_str(data['dev_v2']['signature_algorithm'])};")
+    lines.extend(_rust_trust_entries("DEV_V2_KEYS", data["dev_v2"]["keys"]))
+    lines.append("")
+    lines.append("// The --trusted-keys file's schema number and size limit.")
+    lines.append(f"pub const TRUSTED_KEYS_FILE_SCHEMA: u64 = {data['trusted_keys_file']['schema']};")
+    lines.append(f"pub const TRUSTED_KEYS_FILE_MAX_BYTES: u64 = {data['trusted_keys_file']['max_bytes']};")
+    lines.append("")
     lines.append(f"pub const CACHE_UNPACKED_DIR: &str = {rs_str(cache['unpacked_dir'])};")
     lines.append(f"pub const CACHE_VERIFIED_RECORD: &str = {rs_str(cache['verified_record'])};")
     lines.append(f"pub const CACHE_REVOCATION_RECORD: &str = {rs_str(cache['revocation_record'])};")
@@ -2610,6 +2899,15 @@ def render_rust(data: dict[str, Any], sha: str) -> str:
     return "\n".join(lines)
 
 
+def _rust_trust_entries(name: str, keys: list[dict[str, Any]]) -> list[str]:
+    """A default trust list's declaration."""
+    if not keys:
+        return [f"pub const {name}: &[TrustEntry] = &[];"]
+    return [f"pub const {name}: &[TrustEntry] = &[", *(
+        f"    TrustEntry {{ keyid: {rust_literal(k['keyid'])}, algorithm: {rust_literal(k['algorithm'])}, "
+        f"public_key_hex: {rust_literal(k['public_key_hex'])} }}," for k in keys), "];"]
+
+
 def render_rust_test_keys(data: dict[str, Any], sha: str) -> str:
     """rust/tests/unit/fixture_keys.rs: the fixture test keys, a module of
     constants.rs under cfg(test) alone (RUST_TEST_LINK), and of any test that
@@ -2629,7 +2927,7 @@ def render_rust_test_keys(data: dict[str, Any], sha: str) -> str:
     lines.append("/// Fixture-generator signing keys (tests/fixtures/fetch-v1/test-key/). A")
     lines.append("/// conformance case trusts one only by explicitly naming it.")
     lines.append("pub const TEST_KEYS: &[TestKey] = &[")
-    for k in data["test_keys"]:
+    for k in ed25519_test_keys(data):
         lines.append(
             f"    TestKey {{ keyid: {rs_str(k['keyid'])}, ed25519_hex: {rs_str(k['ed25519_hex'])}, "
             f"trusted_by_default: {_bool_word(k['trusted_by_default'], 'true', 'false')} }},"
@@ -2656,6 +2954,14 @@ def _md_table(headers: list[str], rows: list[list[str]]) -> list[str]:
     return out
 
 
+def _md_trust(channel: dict[str, Any]) -> str:
+    """A channel's one algorithm and the ids of the keys it trusts by default:
+    a composite key is too long to read, and the constants hold it."""
+    ids = ", ".join(md_code(k["keyid"]) for k in channel["keys"])
+    return (f"signature algorithm {md_code(own_name(channel['signature_algorithm']))}, "
+            + (f"trusted key id(s) {ids}" if ids else "no trusted key yet"))
+
+
 def render_guide_block(data: dict[str, Any], sha: str) -> str:
     """The exact text between GUIDE_BEGIN/GUIDE_END in docs/guides/fetch-v1.md:
     a human-readable table, never hand-typed (the same discipline
@@ -2679,7 +2985,12 @@ def render_guide_block(data: dict[str, Any], sha: str) -> str:
         f"- production generation-2 channel {code(pv2['name'])}: ABI {code(num(pv2['abi_generation']))}, record "
         f"schema {code(num(pv2['record_schema']))}, cache leaf {code(pv2['cache_leaf'])}, base(s) "
         f"{', '.join(code(b) for b in pv2['default_bases'])}, system dirs "
-        f"{', '.join(code(d) for d in pv2['system_dirs'])}, trusting the release key above"
+        f"{', '.join(code(d) for d in pv2['system_dirs'])}, {_md_trust(pv2)}"
+    )
+    lines.append(f"- development channel: {_md_trust(data['dev_v2'])}")
+    lines.append(
+        f"- the file `--trusted-keys` names: schema {code(num(data['trusted_keys_file']['schema']))}, at most "
+        f"{num(data['trusted_keys_file']['max_bytes'])} bytes"
     )
     platform_keys = ", ".join(code(p["key"]) for p in data["platforms"])
     lines.append(f"- platforms: {platform_keys}")
@@ -2726,14 +3037,14 @@ def render_guide_block(data: dict[str, Any], sha: str) -> str:
     lines.append("")
     lines.extend(
         _md_table(
-            ["default trust (release key)", "key id"],
+            ["default trust of the v1 contract (release key)", "key id"],
             [[code(k["ed25519_hex"]), code(k["keyid"])] for k in data["trust"]["release_keys"]],
         )
     )
     lines.append("")
     lines.append(
         f"Key id algorithm: {code(data['trust']['keyid_algorithm'])} — the first 16 hex characters of "
-        "sha256 over the raw 32-byte public key (`go/internal/ocifetch/dsse.go` `keyIDFor`, unchanged from v0)."
+        "sha256 over the raw public key (`go/internal/ocifetch/dsse.go` `keyIDFor`, unchanged from v0)."
     )
     lines.append("")
     lines.append("## 7. The retry table")
@@ -3050,15 +3361,56 @@ TRUST_TABLES: dict[str, TrustTable] = {
         ("pub const RELEASE_KEYS: &[ReleaseKey] = &[",), "];",
         rf'    ReleaseKey \{{ keyid: "{_KEYID_RE}", ed25519_hex: "{_KEY_RE}" \}},'),
     GUIDE_RELPATH: TrustTable(
-        ("| default trust (release key)" + " " * 39 + " | key id" + " " * 12 + " |", "| " + "-" * 66 + " | " + "-" * 18 + " |"),
+        ("| default trust of the v1 contract (release key)" + " " * 20 + " | key id" + " " * 12 + " |", "| " + "-" * 66 + " | " + "-" * 18 + " |"),
         None, rf"\| `{_KEY_RE}` \| `{_KEYID_RE}` \|"),
 }
 HEX_RUN = re.compile(r"[0-9a-fA-F]{64,}")
+_ALG_RE = "[A-Za-z0-9-]+"  # its value is the read-back's (DECLARED)
+_ANY_KEY_RE = "(?P<key>[0-9a-f]{64}|[0-9a-f]{3968})"
+
+
+class ChannelTable:
+    """A generation-2 channel's default trust list as one generated file
+    writes it: a TrustTable, or, for an empty list, one exact line."""
+
+    def __init__(self, path: str, empty: str, table: TrustTable, comment: str | None = None) -> None:
+        self.path, self.empty, self.table, self.comment = path, empty, table, comment
+
+    def naming_lines(self, keys: list[Any]) -> list[str]:
+        """The lines that name the list: Go's comment, and the declaration's first."""
+        return [*([self.comment] if self.comment else []), self.table.opener[0] if keys else self.empty]
+
+
+def _channel_tables(go_name: str, name: str, path: str, channel: str) -> dict[str, ChannelTable]:
+    return {
+        OUTPUT_RELPATHS["go"]: ChannelTable(path, f"var {go_name} = []TrustEntry{{}}", TrustTable(
+            (f"var {go_name} = []TrustEntry{{",), "}",
+            rf"\t\{{KeyID: `{_KEYID_RE}`, Algorithm: `{_ALG_RE}`, PublicKeyHex: `{_ANY_KEY_RE}`\}},"),
+            f"// {go_name} is the {channel} channel's default trust list, each key of its one algorithm."),
+        OUTPUT_RELPATHS["python"]: ChannelTable(path, f"{name}: Final[tuple[dict[str, str], ...]] = ()", TrustTable(
+            (f"{name}: Final[tuple[dict[str, str], ...]] = (",), ")",
+            r"    \{", rf'        "keyid": "{_KEYID_RE}",', rf'        "algorithm": "{_ALG_RE}",',
+            rf'        "public_key_hex": "{_ANY_KEY_RE}",(?:  # noqa: E501)?', r"    \},")),
+        OUTPUT_RELPATHS["ts"]: ChannelTable(path, f"export const {name}: readonly TrustEntry[] = [];", TrustTable(
+            (f"export const {name}: readonly TrustEntry[] = [",), "];",
+            rf'  \{{ keyid: "{_KEYID_RE}", algorithm: "{_ALG_RE}", publicKeyHex: "{_ANY_KEY_RE}" \}},')),
+        OUTPUT_RELPATHS["rust"]: ChannelTable(path, f"pub const {name}: &[TrustEntry] = &[];", TrustTable(
+            (f"pub const {name}: &[TrustEntry] = &[",), "];",
+            rf'    TrustEntry \{{ keyid: "{_KEYID_RE}", algorithm: "{_ALG_RE}", public_key_hex: "{_ANY_KEY_RE}" \}},')),
+    }
+
+
+# In each file, in the order it declares them.
+CHANNEL_TABLES: dict[str, tuple[ChannelTable, ...]] = {
+    relpath: ((dev, prod) if relpath == OUTPUT_RELPATHS["go"] else (prod, dev))
+    for (relpath, dev), prod in zip(_channel_tables("DevV2Keys", "DEV_V2_KEYS", "dev_v2.keys", "development").items(),
+                                    _channel_tables("ProdV2Keys", "PROD_V2_KEYS", "prod_v2.keys", "production").values(), strict=True)
+}
 
 
 def _key_names(keys: set[str]) -> list[str]:
     """Keys by their derived key id, so a refusal never prints a whole key."""
-    return sorted(hashlib.sha256(bytes.fromhex(k)).hexdigest()[:16] if len(k) == 64 else f"a run of {len(k)} hex digits"
+    return sorted(key_id(bytes.fromhex(k)) if ANY_CASE_PUBLIC_KEY_HEX.fullmatch(k) else f"a run of {len(k)} hex digits"
                   for k in keys)
 
 
@@ -3111,6 +3463,22 @@ def _pairs(keys: Any) -> list[tuple[str, str]]:
     return [(k["keyid"], k["ed25519_hex"]) for k in keys]
 
 
+def _channel_pairs(data: dict[str, Any], table: ChannelTable) -> list[tuple[str, str]]:
+    return [(k["keyid"], k["public_key_hex"]) for k in _member(data, table.path)]
+
+
+def channel_table(relpath: str, lines: list[str], data: dict[str, Any], table: ChannelTable) -> tuple[list[str], range | None]:
+    """One generation-2 channel's default trust list in a generated file
+    against the source's: ([] or the one refusal, the lines it is on, or None)."""
+    what, keys = f"{relpath}'s default trust table of {table.path}", _channel_pairs(data, table)
+    if keys:
+        return _key_table(lines, table.table, keys, what, f"{table.path}'")
+    places = [i for i, line in enumerate(lines) if line == table.empty]
+    if len(places) != 1 or table.table.opener[0] in lines:
+        return [f"{what} is not the one line {table.empty!r}: {table.path} is empty"], None
+    return [], range(places[0], places[0] + 1)
+
+
 def trust_table_problems(relpath: str, raw: bytes, release_keys: list[dict[str, Any]]) -> list[str]:
     """relpath's default trust table against trust.release_keys: [] or the one
     refusal (_key_table says what is checked)."""
@@ -3147,16 +3515,16 @@ TEST_TABLES: dict[str, TrustTable] = {
 }
 
 # Every line of a generated file (of the guide, its generated block) that names
-# the default trust list, in either case, exactly and in order: its
-# declaration, and in Go the two comments that name it. Any other line that
+# a default trust list, in either case, exactly and in order: the v1 contract's
+# declaration, in Go the comment that names it, and then each generation-2
+# channel's the same way (CHANNEL_TABLES). Any other line that
 # names it (code that appends to it, rebinds it or copies it, a second table, a
 # table in a comment or a string with a live one beside it) is refused.
-RELEASE_LIST_NAME = re.compile(r"releasekeys|release_keys", re.IGNORECASE)
+RELEASE_LIST_NAME = re.compile(r"(?:release|dev_?v2|prod_?v2)_?keys", re.IGNORECASE)
 RELEASE_LIST_LINES: dict[str, tuple[str, ...]] = {
     OUTPUT_RELPATHS["go"]: (
-        "// ReleaseKeys is the default trust list: today's release key, unrotated for",
+        "// ReleaseKeys is the v1 contract's default trust list",
         "var ReleaseKeys = []ReleaseKey{",
-        "// the v1 contract with v2 values, trusting ReleaseKeys. Built, not yet the default.",
     ),
     OUTPUT_RELPATHS["python"]: ("RELEASE_KEYS: Final[tuple[dict[str, str], ...]] = (",),
     OUTPUT_RELPATHS["ts"]: ("export const RELEASE_KEYS = [",),
@@ -3254,10 +3622,12 @@ def _hex_run_label(run: str) -> str:
     return f"a {len(run)}-hex-digit run"
 
 
-def release_name_problems(relpath: str, lines: list[str], offset: int) -> list[str]:
-    """The lines that name the default trust list, in either case, against
-    RELEASE_LIST_LINES[relpath]: [] or the one refusal, naming the lines."""
-    want = list(RELEASE_LIST_LINES[relpath])
+def release_name_problems(relpath: str, lines: list[str], offset: int, data: dict[str, Any]) -> list[str]:
+    """The lines that name a default trust list, in either case, against
+    RELEASE_LIST_LINES[relpath] and the first line of each of its
+    CHANNEL_TABLES: [] or the one refusal, naming the lines."""
+    want = [*RELEASE_LIST_LINES[relpath],
+            *(line for table in CHANNEL_TABLES.get(relpath, ()) for line in table.naming_lines(_channel_pairs(data, table)))]
     have = [(i, line) for i, line in enumerate(lines) if RELEASE_LIST_NAME.search(line)]
     if [line for _, line in have] == want:
         return []
@@ -3278,25 +3648,31 @@ def release_name_problems(relpath: str, lines: list[str], offset: int) -> list[s
 
 def fixture_needles(named: dict[bytes, list[str]]) -> list[tuple[str, str]]:
     """(hex digits, what they are) for every committed fixture key, whatever
-    its class: the key, and its key id (the first 16 hex of sha256 over the
-    key, trust.keyid_algorithm), so a renderer that writes only an id is found
-    too. Length-generic: a longer key is found the same way."""
+    its class: the key, each half of a composite one, and the id of each (the
+    first 16 hex of sha256 over it, trust.keyid_algorithm), so a renderer that
+    writes only an id is found too."""
     needles: list[tuple[str, str]] = []
     for key, relpaths in named.items():
         files = " and ".join(relpaths)
         needles.append((key.hex(), f"the committed fixture key {files}"))
-        needles.append((hashlib.sha256(key).hexdigest()[:16], f"the key id of the committed fixture key {files}"))
+        needles.append((key_id(key), f"the key id of the committed fixture key {files}"))
     return needles
 
 
-def _needle_places(lines: list[str], skip: range | None, named: dict[bytes, list[str]]) -> list[tuple[str, int]]:
-    """(what, the index of the line its first digit is on) for every place a
-    fixture key or key id is among the hex digits of `lines` read in order,
-    the lines in `skip` left out (hex_digits): in either case, inside a longer
-    run, or split over literals or over lines."""
+def published_needles(published: dict[bytes, list[str]]) -> list[tuple[str, str]]:
+    """fixture_needles, for the known answer's public key (known_answer_parts)."""
+    return [needle for part, names in published.items()
+            for needle in ((part.hex(), names[0]), (key_id(part), f"the key id of {names[0]}"))]
+
+
+def _needle_places(lines: list[str], skip: Any, needles: list[tuple[str, str]]) -> list[tuple[str, int]]:
+    """(what, the index of the line its first digit is on) for every place one
+    of `needles` is among the hex digits of `lines` read in order, the lines in
+    `skip` left out (hex_digits): in either case, inside a longer run, or split
+    over literals or over lines."""
     flat, at = hex_digits(lines, skip)
     places = []
-    for needle, what in fixture_needles(named):
+    for needle, what in needles:
         start = flat.find(needle)
         while start != -1:
             places.append((what, at[start]))
@@ -3310,7 +3686,7 @@ def fixture_hex_problems(relpath: str, lines: list[str], offset: int, test_span:
     outside its test-key table (_needle_places). One refusal per place, naming
     the line its first digit is on."""
     return [f"{relpath} holds {what} on line {i + 1 + offset}, outside its test-key table: a generated file writes a "
-            "fixture key there only" for what, i in _needle_places(lines, test_span, named)]
+            "fixture key there only" for what, i in _needle_places(lines, test_span, fixture_needles(named))]
 
 
 def shipped_key_problems(relpath: str, lines: list[str], offset: int, named: dict[bytes, list[str]]) -> list[str]:
@@ -3321,7 +3697,16 @@ def shipped_key_problems(relpath: str, lines: list[str], offset: int, named: dic
     place, naming the line its first digit is on."""
     return [f"{relpath} is a shipped output and holds {what} on line {i + 1 + offset}: a shipped output holds no "
             "fixture key of any class, nor its key id (the test keys are generated into the test-only outputs)"
-            for what, i in _needle_places(lines, None, named)]
+            for what, i in _needle_places(lines, None, fixture_needles(named))]
+
+
+def published_key_problems(relpath: str, lines: list[str], offset: int, data: dict[str, Any]) -> list[str]:
+    """The known answer's public key is on its own lines of a generated file
+    (known_answer_span) and nowhere else: not whole, not by either half, not by
+    the id of one, a default trust list included. Anyone can sign for it."""
+    return [f"{relpath} holds {what} on line {i + 1 + offset}, outside the known answer's own lines: its private key is "
+            "published, so nothing may trust it" for what, i in
+            _needle_places(lines, known_answer_span(relpath, lines, data), published_needles(known_answer_parts(data)))]
 
 
 def go_init_problems(relpath: str, text: str) -> list[str]:
@@ -3421,6 +3806,24 @@ def _python_block_lines(lines: list[str], opener: str, value: str) -> set[int]:
     return claimed
 
 
+def known_answer_span(relpath: str, lines: list[str], data: dict[str, Any]) -> set[int]:
+    """The lines of a generated file that hold a member of the composite's
+    known answer, each on its own exact line (Python: in its own block)."""
+    table = data.get("signature_algorithms")
+    entry = table.get(COMPOSITE) if isinstance(table, dict) else None
+    answer = entry.get("known_answer") if isinstance(entry, dict) else None
+    answer = answer if isinstance(answer, dict) else {}
+    claimed: set[int] = set()
+    for member, form in KNOWN_ANSWER_LINES.get(relpath, {}).items():
+        if isinstance(answer.get(member), str):
+            want = form.replace("{hex}", answer[member])
+            claimed.update(i for i, line in enumerate(lines) if line == want)
+    for member, opener in KNOWN_ANSWER_BLOCKS.get(relpath, {}).items():
+        if isinstance(answer.get(member), str):
+            claimed.update(_python_block_lines(lines, opener, answer[member]))
+    return claimed
+
+
 def hex_run_problems(relpath: str, lines: list[str], offset: int, spans: tuple[range | None, ...],
                      data: dict[str, Any], sha: str) -> list[str]:
     """Every run of 64 or more hex digits, in either case, is in one of the
@@ -3438,17 +3841,7 @@ def hex_run_problems(relpath: str, lines: list[str], offset: int, spans: tuple[r
         at, form = HEADER_LINES[relpath]
         if at < len(lines) and lines[at] == form.replace("{sha}", sha):
             claimed.add(at)
-    table = data.get("signature_algorithms")
-    entry = table.get(COMPOSITE) if isinstance(table, dict) else None
-    answer = entry.get("known_answer") if isinstance(entry, dict) else None
-    answer = answer if isinstance(answer, dict) else {}
-    for member, form in KNOWN_ANSWER_LINES.get(relpath, {}).items():
-        if isinstance(answer.get(member), str):
-            want = form.replace("{hex}", answer[member])
-            claimed.update(i for i, line in enumerate(lines) if line == want)
-    for member, opener in KNOWN_ANSWER_BLOCKS.get(relpath, {}).items():
-        if isinstance(answer.get(member), str):
-            claimed.update(_python_block_lines(lines, opener, answer[member]))
+    claimed |= known_answer_span(relpath, lines, data)
     if relpath in REFUSED_KEY_LINES:
         refused = {REFUSED_KEY_LINES[relpath].replace("{hex}", key) for key in SMALL_ORDER_KEYS}
         claimed.update(i for i, line in enumerate(lines) if line in refused)
@@ -3694,13 +4087,24 @@ def _ts_declarations(text: str) -> dict[str, tuple[Any, int]]:
     """{name: (value, line)} for every `export const NAME[: Type] = value [as
     const | satisfies Type];` (a value: a literal, an array of values, an
     object of `key: value`) and every `export type Name = | "a" | "b";` (its
-    value: the strings, in order). Anything else raises Unread."""
+    value: the strings, in order); and `export interface Name { readonly field:
+    Type; ... }`, which declares no value. Anything else raises Unread."""
     c = _Cursor(_code_tokens(text, "ts"))
     out: dict[str, tuple[Any, int]] = {}
     while not c.done():
         c.take("id", "export")
         keyword = c.take("id")
         name = c.take("id")
+        if keyword[1] == "interface":
+            c.take("p", "{")
+            while not c.at("p", "}"):
+                c.take("id", "readonly")
+                c.take("id")
+                c.take("p", ":")
+                c.take("id")
+                c.take("p", ";")
+            c.take("p", "}")
+            continue
         if keyword[1] == "const":
             if c.at("p", ":"):
                 c.take("p", ":")
@@ -3907,6 +4311,7 @@ SCALARS: tuple[tuple[str, str, str, bool], ...] = (
     ("predicate_types.fixtures", "PredicateTypeFixtures", "PREDICATE_TYPE_FIXTURES", False),
     ("predicate_types.channel", "PredicateTypeChannel", "PREDICATE_TYPE_CHANNEL", False),
     ("predicate_types.revocation", "PredicateTypeRevocation", "PREDICATE_TYPE_REVOCATION", False),
+    ("trust.signature_algorithm", "TrustSignatureAlgorithm", "TRUST_SIGNATURE_ALGORITHM", False),
     ("trust.keyid_algorithm", "KeyIDAlgorithm", "KEYID_ALGORITHM", False),
     ("retry.attempts", "RetryAttempts", "RETRY_ATTEMPTS", False),
     ("retry.first_wait_s", "RetryFirstWaitSeconds", "RETRY_FIRST_WAIT_S", True),
@@ -3951,6 +4356,10 @@ SCALARS: tuple[tuple[str, str, str, bool], ...] = (
     ("prod_v2.cache_leaf", "ProdV2CacheDir", "PROD_V2_CACHE_DIR", False),
     ("prod_v2.default_bases", "ProdV2Bases", "PROD_V2_BASES", False),
     ("prod_v2.system_dirs", "ProdV2SystemDirs", "PROD_V2_SYSTEM_DIRS", False),
+    ("prod_v2.signature_algorithm", "ProdV2SignatureAlgorithm", "PROD_V2_SIGNATURE_ALGORITHM", False),
+    ("dev_v2.signature_algorithm", "DevV2SignatureAlgorithm", "DEV_V2_SIGNATURE_ALGORITHM", False),
+    ("trusted_keys_file.schema", "TrustedKeysFileSchema", "TRUSTED_KEYS_FILE_SCHEMA", False),
+    ("trusted_keys_file.max_bytes", "TrustedKeysFileMaxBytes", "TRUSTED_KEYS_FILE_MAX_BYTES", False),
     ("lock.schema", "LockSchema", "LOCK_SCHEMA", False),
     ("lock.default_file", "LockDefaultFile", "LOCK_DEFAULT_FILE", False),
     ("autofetch.unpublished_memo_s", "AutofetchUnpublishedMemoSeconds", "AUTOFETCH_UNPUBLISHED_MEMO_S", True),
@@ -3958,7 +4367,12 @@ SCALARS: tuple[tuple[str, str, str, bool], ...] = (
 
 # Each table's fields, per binding, in the order each entry writes them, beside
 # the source member's own: (Go, Python, TypeScript, Rust).
+_TRUST_ENTRY_FIELDS = (("keyid", "KeyID", "keyid", "keyid", "keyid"),
+                       ("algorithm", "Algorithm", "algorithm", "algorithm", "algorithm"),
+                       ("public_key_hex", "PublicKeyHex", "public_key_hex", "publicKeyHex", "public_key_hex"))
 TABLE_FIELDS: dict[str, tuple[tuple[str, str, str, str, str], ...]] = {
+    "dev_v2.keys": _TRUST_ENTRY_FIELDS,
+    "prod_v2.keys": _TRUST_ENTRY_FIELDS,
     "platforms": (("key", "Key", "key", "key", "key"), ("os", "OS", "os", "os", "os"),
                   ("architecture", "Architecture", "architecture", "architecture", "architecture")),
     "trust.release_keys": (("keyid", "KeyID", "keyid", "keyid", "keyid"),
@@ -3974,6 +4388,8 @@ TEST_TABLE_FIELDS: dict[str, tuple[tuple[str, str, str, str, str], ...]] = {
 TABLE_NAMES: dict[str, tuple[str, str]] = {
     "platforms": ("Platforms", "PLATFORMS"),
     "trust.release_keys": ("ReleaseKeys", "RELEASE_KEYS"),
+    "dev_v2.keys": ("DevV2Keys", "DEV_V2_KEYS"),
+    "prod_v2.keys": ("ProdV2Keys", "PROD_V2_KEYS"),
     "test_keys": ("TestKeys", "TEST_KEYS"),
 }
 _LANGUAGES = ("go", "python", "ts", "rust")
@@ -4032,7 +4448,8 @@ def _declared_tables(data: dict[str, Any], language: str, tables: dict[str, Any]
     upper = language != "go"
     column = _LANGUAGES.index(language) + 1
     return {TABLE_NAMES[path][1 if upper else 0]: (path, [{field[column]: entry[field[0]] for field in fields}
-                                                          for entry in _member(data, path)])
+                                                          for entry in (ed25519_test_keys(data) if path == "test_keys"
+                                                                        else _member(data, path))])
             for path, fields in tables.items()}
 
 
@@ -4118,14 +4535,20 @@ def output_problems(relpath: str, raw: bytes, data: dict[str, Any], sha: str, na
     if relpath in TRUST_TABLES:
         release_span = _key_table(lines, TRUST_TABLES[relpath], _pairs(data["trust"]["release_keys"]), "", "")[1]
     if relpath in TEST_TABLES:
-        found, test_span = _key_table(lines, TEST_TABLES[relpath], _pairs(data["test_keys"]),
+        found, test_span = _key_table(lines, TEST_TABLES[relpath], _pairs(ed25519_test_keys(data)),
                                       f"{relpath}'s test-key table", "test_keys'")
         problems += found
-    problems += release_name_problems(relpath, lines, offset)
+    channel_spans = []
+    for table in CHANNEL_TABLES.get(relpath, ()):
+        found, span = channel_table(relpath, lines, data, table)
+        problems += found
+        channel_spans.append(span)
+    problems += release_name_problems(relpath, lines, offset, data)
     if relpath in TEST_ONLY_RELPATHS:
         problems += fixture_hex_problems(relpath, lines, offset, test_span, named)
     else:
         problems += shipped_key_problems(relpath, lines, offset, named)
+    problems += published_key_problems(relpath, lines, offset, data)
     if relpath == OUTPUT_RELPATHS["rust"]:
         problems += rust_test_link_problems(relpath, lines)
     if relpath in GO_OUTPUTS:
@@ -4135,7 +4558,7 @@ def output_problems(relpath: str, raw: bytes, data: dict[str, Any], sha: str, na
         problems += python_declaration_problems(relpath, text)
     if relpath in DECLARED:
         problems += declared_value_problems(relpath, text, data)
-    problems += hex_run_problems(relpath, lines, offset, (release_span, test_span), data, sha)
+    problems += hex_run_problems(relpath, lines, offset, (release_span, *channel_spans, test_span), data, sha)
     return problems
 
 
@@ -4625,7 +5048,7 @@ def _sigalg_plants() -> list[tuple[str, Any, str, str]]:
 
 
 def _key_id(key_hex: str) -> str:
-    return hashlib.sha256(bytes.fromhex(key_hex)).hexdigest()[:16]
+    return key_id(bytes.fromhex(key_hex))
 
 
 # A key no fixture holds, for the plants below.
@@ -4642,6 +5065,12 @@ def _fixture_key_plants() -> list[tuple[str, Any, str, str]]:
 
     def fixture_hex(tmp: Path, relpath: str) -> str:
         return (tmp / relpath).read_text(encoding="ascii").strip()
+
+    def holders(*relpaths: str) -> str:
+        # Those of the files that hold the first one's key, as a refusal names them.
+        return " and ".join(p for p in relpaths if fixture_hex(ROOT, p) == fixture_hex(ROOT, relpaths[0]))
+
+    test_files, other_files = holders(test_v1, test_v2), holders(other_v1, other_v2)
 
     def other_released(tmp: Path) -> None:
         other = fixture_hex(tmp, other_v1)
@@ -4734,28 +5163,22 @@ def _fixture_key_plants() -> list[tuple[str, Any, str, str]]:
         test = fixture_hex(tmp, test_v1)
         _source_plant(lambda d: d["trust"].update(test_keys=[{"keyid": _key_id(test), "ed25519_hex": test}]))(tmp)
 
-    def channel_key(relpath: str, key_of: str, upper: bool = False) -> Any:
+    # A line for a channel file: its key's digits, as each language would write them.
+    declared = {
+        CHANNEL_RELPATHS[0]: 'var planted = "{}"', CHANNEL_RELPATHS[1]: '_PLANTED = "{}"',
+        CHANNEL_RELPATHS[2]: "const planted = '{}';", CHANNEL_RELPATHS[3]: 'const PLANTED: &str = "{}";',
+    }
+
+    def channel_key(relpath: str, key_relpath: str, upper: bool = False, form: str = "") -> Any:
+        """A key file's key written by hand below a channel file's last line, as `form` or `declared` has it."""
         def plant(tmp: Path) -> None:
-            key = fixture_hex(tmp, key_of)
+            key = fixture_hex(tmp, key_relpath)
             path = tmp / relpath
             text = path.read_text(encoding="utf-8")
-            runs = HEX_RUN.findall(text)
-            if len(runs) != 1:
-                raise ValueError(f"{relpath} holds {len(runs)} runs of 64 or more hex digits, not one")
-            path.write_text(text.replace(runs[0], key.upper() if upper else key), encoding="utf-8")
-
-        return plant
-
-    def channel_edit(relpath: str, edit: Any) -> Any:
-        """The one run of 64 or more hex digits in a channel file, through
-        edit(text, run, the test key) -> the new text."""
-        def plant(tmp: Path) -> None:
-            path = tmp / relpath
-            text = path.read_text(encoding="utf-8")
-            runs = HEX_RUN.findall(text)
-            if len(runs) != 1:
-                raise ValueError(f"{relpath} holds {len(runs)} runs of 64 or more hex digits, not one")
-            path.write_text(edit(text, runs[0], fixture_hex(tmp, test_v1)), encoding="utf-8")
+            if HEX_RUN.search(text) or not text.endswith("\n"):
+                raise ValueError(f"{relpath} holds a key of its own, or does not end with a line feed")
+            line = form.format(key[:32], key[32:]) if form else declared[relpath].format(key.upper() if upper else key)
+            path.write_text(f"{text}{line}\n", encoding="utf-8")
 
         return plant
 
@@ -4784,6 +5207,13 @@ def _fixture_key_plants() -> list[tuple[str, Any, str, str]]:
         (tmp / CHANNEL_RELPATHS[3]).mkdir()
 
     released = "trust.release_keys[1].ed25519_hex is the committed fixture key "
+
+    def added(key: str) -> str:
+        # The place of the entry a plant adds to test_keys, found by its key id.
+        source = json.loads((ROOT / SOURCE_RELPATH).read_text(encoding="utf-8"))
+        ids = [entry["keyid"] for entry in source["test_keys"]] + [_key_id(key)]
+        return f"test_keys[{ids.index(_key_id(key))}].ed25519_hex"
+
     unknown = " is a committed fixture key this script does not know"
     go_ch, py_ch, ts_ch, rs_ch = CHANNEL_RELPATHS
     in_channel = "a channel's hand-written key is never a fixture key"
@@ -4792,12 +5222,8 @@ def _fixture_key_plants() -> list[tuple[str, Any, str, str]]:
     keys_folder = f"{PRIVATE_KEY_ROOT}/keys/next"
 
     def key_line(relpath: str) -> int:
-        """The line of the one run of 64 or more hex digits in the real tree's relpath."""
-        lines = [n for n, line in enumerate((ROOT / relpath).read_text(encoding="utf-8").split("\n"), 1)
-                 if HEX_RUN.search(line)]
-        if len(lines) != 1:
-            raise ValueError(f"{relpath} holds runs of 64 or more hex digits on {len(lines)} lines, not one")
-        return lines[0]
+        """The line below the last one of the real tree's relpath."""
+        return (ROOT / relpath).read_text(encoding="utf-8").count("\n") + 1
 
     return [
         ("a new key file in a folder below a corpus's own", key_file(deeper), f"{deeper}{unknown}", ""),
@@ -4829,26 +5255,26 @@ def _fixture_key_plants() -> list[tuple[str, Any, str, str]]:
         ("the revocation-statement key in the default trust list, under its own id", revocation_released,
          f"{released}{revocation}", "no fixture key may be in a default trust list"),
         ("the revocation-statement key in test_keys", revocation_as_test,
-         f"test_keys[1].ed25519_hex is the committed untrusted fixture key {revocation}", ""),
+         f"{added(fixture_hex(ROOT, revocation))} is the committed untrusted fixture key {revocation}", ""),
         ("a fixture key under a member named test_keys below the top level", nested_test_keys,
-         f"trust.test_keys[0].ed25519_hex is the committed fixture key {test_v1} and {test_v2}", ""),
+         f"trust.test_keys[0].ed25519_hex is the committed fixture key {test_files}", ""),
         ("the test key as the Go dev channel's key", channel_key(go_ch, test_v1),
-         f"{go_ch} line {key_line(go_ch)} holds the committed fixture key {test_v1} and {test_v2}", in_channel),
-        ("the test key as the Python dev channel's key", channel_key(py_ch, test_v2),
-         f"{py_ch} line {key_line(py_ch)} holds the committed fixture key {test_v1} and {test_v2}", in_channel),
+         f"{go_ch} line {key_line(go_ch)} holds the committed fixture key {test_files}", in_channel),
+        ("the test key as the Python dev channel's key", channel_key(py_ch, test_v1),
+         f"{py_ch} line {key_line(py_ch)} holds the committed fixture key {test_files}", in_channel),
         ("the other-key fixture's key as the TypeScript dev channel's key, in upper case", channel_key(ts_ch, other_v1, True),
-         f"{ts_ch} line {key_line(ts_ch)} holds the committed fixture key {other_v1} and {other_v2}", in_channel),
+         f"{ts_ch} line {key_line(ts_ch)} holds the committed fixture key {other_files}", in_channel),
         ("the revocation-statement key as the Rust dev channel's key", channel_key(rs_ch, revocation),
          f"{rs_ch} line {key_line(rs_ch)} holds the committed fixture key {revocation}", in_channel),
         ("the test key split over two Go literals as the Go dev channel's key",
-         channel_edit(go_ch, lambda text, run, key: text.replace(f'"{run}"', f'"{key[:32]}" +\n\t\t"{key[32:]}"')),
-         f"{go_ch} line {key_line(go_ch)} holds the committed fixture key {test_v1} and {test_v2}", in_channel),
+         channel_key(go_ch, test_v1, form='var planted = "{}" +\n\t"{}"'),
+         f"{go_ch} line {key_line(go_ch)} holds the committed fixture key {test_files}", in_channel),
         ("the test key split over two adjacent Python literals as the Python dev channel's key",
-         channel_edit(py_ch, lambda text, run, key: text.replace(f'"{run}"', f'(\n    "{key[:32]}"\n    "{key[32:]}"\n)')),
-         f"{py_ch} line {key_line(py_ch) + 1} holds the committed fixture key {test_v1} and {test_v2}", in_channel),
+         channel_key(py_ch, test_v1, form='_PLANTED = (\n    "{}"\n    "{}"\n)'),
+         f"{py_ch} line {key_line(py_ch) + 1} holds the committed fixture key {test_files}", in_channel),
         ("the test key inside a run of 66 hex digits as the Go dev channel's key",
-         channel_edit(go_ch, lambda text, run, key: text.replace(run, key + "00")),
-         f"{go_ch} line {key_line(go_ch)} holds the committed fixture key {test_v1} and {test_v2}", in_channel),
+         channel_key(go_ch, test_v1, form='var planted = "{}{}00"'),
+         f"{go_ch} line {key_line(go_ch)} holds the committed fixture key {test_files}", in_channel),
         ("a channel file missing", channel_missing, f"{ts_ch} is missing", "never a skip"),
         ("a channel file a folder", channel_folder, f"{rs_ch} is not a regular file", "never a skip"),
         ("a channel file a symbolic link", _link_plant(go_ch), f"{go_ch} is a symbolic link on the way to {go_ch}", ""),
@@ -4868,17 +5294,17 @@ def _fixture_key_plants() -> list[tuple[str, Any, str, str]]:
         ("the release key removed, the pin unchanged", _source_plant(lambda d: d["trust"]["release_keys"].clear()),
          "trust.release_keys' key ids, derived from their keys, are [], not PINNED_RELEASE_KEY_IDS ", ""),
         ("the other-key fixture's key in the default trust list, under its own id", other_released,
-         f"{released}{other_v1} and {other_v2}", "no fixture key may be in a default trust list"),
+         f"{released}{other_files}", "no fixture key may be in a default trust list"),
         ("the test key moved into the default trust list, a fresh key in test_keys", test_released,
-         f"{released}{test_v1} and {test_v2}", "no fixture key may be in a default trust list"),
+         f"{released}{test_files}", "no fixture key may be in a default trust list"),
         ("the test key moved out of test_keys, which then lists a key no fixture holds", test_released,
          "test_keys[0].ed25519_hex is no committed test-key fixture's key", ""),
         ("the test key moved out of test_keys, the test-key fixture no longer listed", test_released,
          f"{test_v1}'s key is not in test_keys", ""),
         ("the other-key fixture's key in test_keys", other_as_test,
-         f"test_keys[1].ed25519_hex is the committed untrusted fixture key {other_v1} and {other_v2}", ""),
+         f"{added(fixture_hex(ROOT, other_v1))} is the committed untrusted fixture key {other_files}", ""),
         ("a test_keys entry no fixture holds", _source_plant(fresh_as_test),
-         "test_keys[1].ed25519_hex is no committed test-key fixture's key", ""),
+         f"{added(fresh)} is no committed test-key fixture's key", ""),
         ("a new fixture key FIXTURE_KEYS does not name", new_fixture,
          f"{third} is a committed fixture key this script does not know", ""),
         ("a test-key fixture whose key test_keys does not list", write_key_file(test_v2, (fresh + "\n").encode("ascii")),
@@ -4894,6 +5320,301 @@ def _fixture_key_plants() -> list[tuple[str, Any, str, str]]:
         ("a fixture key's public.hex a symbolic link", _link_plant(test_v2),
          f"{test_v2} is a symbolic link on the way to {test_v2}", ""),
     ]
+
+
+# A composite key no fixture holds and nobody has the private half of.
+_FRESH_COMPOSITE = b"".join(hashlib.sha256(b"gen-constants selftest: composite %d" % i).digest() for i in range(62))
+
+
+def _trust_entry(key: bytes, algorithm: str, **changed: Any) -> dict[str, Any]:
+    return {"keyid": key_id(key), "algorithm": algorithm, "public_key_hex": key.hex(), **changed}
+
+
+def _channel_trust_plants() -> list[tuple[str, Any, str, str]]:
+    """The generation-2 channels' algorithms and default trust lists, and the
+    trust lists' texts: each goes through --check and --write."""
+    source = json.loads((ROOT / SOURCE_RELPATH).read_text(encoding="utf-8"))
+    release = bytes.fromhex(source["trust"]["release_keys"][0]["ed25519_hex"])
+    test = bytes.fromhex(source["test_keys"][0]["ed25519_hex"])
+    dev = bytes.fromhex(source["dev_v2"]["keys"][0]["public_key_hex"])
+    fresh, composite, cut = bytes.fromhex(_FRESH_KEY), _FRESH_COMPOSITE, PUBLISHED[COMPOSITE]["mldsa_public_key_bytes"][0]
+    answer = known_answer_key(source)
+    small = bytes.fromhex(SMALL_ORDER_KEYS[0])
+
+    def dev_list(*entries: dict[str, Any]) -> Any:
+        return _source_plant(lambda d: d["dev_v2"].update(keys=list(entries)))
+
+    def prod_list(*entries: dict[str, Any]) -> Any:
+        return _source_plant(lambda d: d["prod_v2"].update(signature_algorithm=COMPOSITE, keys=list(entries)))
+
+    def text(member: str, value: str) -> Any:
+        return _source_plant(lambda d: d["texts"].update({member: value}))
+
+    ed, comp = "dev_v2.keys[0].public_key_hex", "prod_v2.keys[0].public_key_hex"
+    published = "whose private key is published"
+    no_fixture = "no fixture key may be in a default trust list"
+    plants = [
+        ("a production channel without its algorithm", _source_plant(lambda d: d["prod_v2"].pop("signature_algorithm")),
+         "prod_v2 has members ", "gen-constants renders exactly"),
+        ("an algorithm that is none of the table's", _source_plant(lambda d: d["prod_v2"].update(signature_algorithm="ML-DSA-65")),
+         "prod_v2.signature_algorithm is 'ML-DSA-65', not one of ", ""),
+        ("the v1 contract of another algorithm", _source_plant(lambda d: d["trust"].update(signature_algorithm=COMPOSITE)),
+         f"trust.signature_algorithm is '{COMPOSITE}'", "the v1 contract verifies 'Ed25519'"),
+        ("a dev key tagged as composite", dev_list(_trust_entry(dev, COMPOSITE)),
+         f"dev_v2.keys[0].algorithm is '{COMPOSITE}', not 'Ed25519'", "the one algorithm dev_v2 verifies"),
+        ("a composite key on the Ed25519 channel", dev_list(_trust_entry(composite, ED25519)),
+         f"{ed} is ", "not exactly 64 lowercase hex digits (32 raw bytes, an Ed25519 public key)"),
+        ("an Ed25519 key on a composite channel", prod_list(_trust_entry(fresh, COMPOSITE)),
+         f"{comp} is ", f"not exactly 3968 lowercase hex digits (1984 raw bytes, an {COMPOSITE} public key)"),
+        ("a composite key one byte short", prod_list(_trust_entry(composite[:-1], COMPOSITE)),
+         f"{comp} is ", "only as exactly 64 or 3968 lowercase hex digits"),
+        ("a dev key in upper case", dev_list(_trust_entry(dev, ED25519, public_key_hex=dev.hex().upper())),
+         f"{ed} is ", "not exactly 64 lowercase hex digits"),
+        ("a dev key under another id", dev_list(_trust_entry(dev, ED25519, keyid="0123456789abcdef")),
+         "dev_v2.keys[0].keyid is '0123456789abcdef', not ", "the first 16 hex of sha256 over its key"),
+        ("a composite key named by the id of its Ed25519 half",
+         prod_list(_trust_entry(composite, COMPOSITE, keyid=key_id(composite[cut:]))),
+         f"prod_v2.keys[0].keyid is '{key_id(composite[cut:])}', not '{key_id(composite)}'", ""),
+        ("a dev key of small order", dev_list(_trust_entry(small, ED25519)), f"{ed} is a key of small order", ""),
+        ("a composite key whose Ed25519 half has small order", prod_list(_trust_entry(composite[:cut] + small, COMPOSITE)),
+         f"{comp} is a key of small order", ""),
+        ("the v1 release key on the dev channel", dev_list(_trust_entry(dev, ED25519), _trust_entry(release, ED25519)),
+         "dev_v2.keys[1].public_key_hex is also trust.release_keys[0]'s key", ""),
+        ("the dev key as the Ed25519 half of a production key", prod_list(_trust_entry(composite[:cut] + dev, COMPOSITE)),
+         f"the Ed25519 half of {comp} is also in dev_v2.keys[0]", ""),
+        ("two production keys with one ML-DSA half",
+         prod_list(_trust_entry(composite, COMPOSITE), _trust_entry(composite[:cut] + fresh, COMPOSITE)),
+         "the ML-DSA half of prod_v2.keys[1].public_key_hex is also in prod_v2.keys[0]", ""),
+        ("the test key on the dev channel", dev_list(_trust_entry(test, ED25519)),
+         f"{ed} is the committed fixture key ", no_fixture),
+        ("the test key as the Ed25519 half of a production key", prod_list(_trust_entry(composite[:cut] + test, COMPOSITE)),
+         f"the Ed25519 half of {comp} is the committed fixture key ", no_fixture),
+        ("the test key's id on the dev channel", dev_list(_trust_entry(dev, ED25519, keyid=key_id(test))),
+         f"test key id(s) ['{key_id(test)}'] appear in dev_v2.keys", ""),
+        ("the known answer's key on the production channel", prod_list(_trust_entry(answer, COMPOSITE)),
+         f"{comp} is the known answer's public key, {published}", "anyone can sign for it"),
+        ("the known answer's ML-DSA half in a production key", prod_list(_trust_entry(answer[:cut] + fresh, COMPOSITE)),
+         f"the ML-DSA half of {comp} is the ML-DSA half of the known answer's public key", published),
+        ("the known answer's Ed25519 half in a production key",
+         prod_list(_trust_entry(composite[:cut] + answer[cut:], COMPOSITE)),
+         f"the Ed25519 half of {comp} is the Ed25519 half of the known answer's public key", published),
+        ("the known answer's Ed25519 half on the dev channel", dev_list(_trust_entry(answer[cut:], ED25519)),
+         f"{ed} is the Ed25519 half of the known answer's public key", published),
+        ("the known answer's Ed25519 half in the v1 trust list",
+         _source_plant(lambda d: d["trust"]["release_keys"].append(
+             {"keyid": key_id(answer[cut:]), "ed25519_hex": answer[cut:].hex()})),
+         "trust.release_keys[1].ed25519_hex is the Ed25519 half of the known answer's public key", published),
+        ("the known answer's key id on another production key",
+         prod_list(_trust_entry(composite, COMPOSITE, keyid=key_id(answer))),
+         f"prod_v2.keys[0].keyid '{key_id(answer)}' is the id of the known answer's public key", published),
+        ("a production key without its pin", prod_list(_trust_entry(composite, COMPOSITE)),
+         f"prod_v2.keys' key ids, derived from their keys, are ['{key_id(composite)}'], not PINNED_PROD_V2_KEY_IDS []",
+         "changed only with this script's pin"),
+        ("another dev key without its pin", dev_list(_trust_entry(fresh, ED25519)),
+         f"dev_v2.keys' key ids, derived from their keys, are ['{key_id(fresh)}'], not PINNED_DEV_V2_KEY_IDS ", ""),
+        ("the dev channel without a key", dev_list(), "dev_v2.keys' key ids, derived from their keys, are [], not ", ""),
+        ("a text that leaves an algorithm out",
+         text("trust_unknown_algorithm", "chtypes: {where}: entry {n} names an algorithm that is not Ed25519"),
+         "texts.trust_unknown_algorithm does not end with every signature algorithm's name, in order", ""),
+        ("a text for no default key without the flag", text("trust_no_default", "chtypes: this build carries no key"),
+         "texts.trust_no_default does not name --trusted-keys", ""),
+        ("a trust text without its slot", text("trust_not_hex", "chtypes: {where}: an entry is not hex"),
+         "texts.trust_not_hex is ", "with the slots {where} {n}, each once"),
+        ("a size limit written as a string", _source_plant(lambda d: d["trusted_keys_file"].update(max_bytes="65536")),
+         "trusted_keys_file.max_bytes is '65536'", "only as a non-negative integer"),
+    ]
+    # Each binding's hand-written channel file.
+    for relpath in CHANNEL_RELPATHS:
+        mark = "#" if relpath.endswith(".py") else "//"
+
+        def written(digits: str, relpath: str = relpath, mark: str = mark) -> Any:
+            return _text_plant(relpath, lambda s: s + f"\n{mark} {digits}\n")
+
+        for what, digits in (("public key", answer.hex()), ("ML-DSA half", answer[:cut].hex()),
+                             ("Ed25519 half", answer[cut:].hex())):
+            plants.append((f"the known answer's {what} in {relpath}", written(digits), f"{relpath} line ",
+                           " holds the known answer's public key" if what == "public key" else
+                           f" holds the {what} of the known answer's public key"))
+        plants.append((f"the known answer's key id in {relpath}", written(key_id(answer)), f"{relpath} line ",
+                       " holds the key id of the known answer's public key"))
+        plants.append((f"a key no list holds in {relpath}", written(_FRESH_KEY), f"{relpath} line ",
+                       f"(key id {_key_id(_FRESH_KEY)}) that is no key of dev_v2.keys"))
+    return plants
+
+
+def _channel_table_plants() -> list[tuple[str, Any, str, str]]:
+    """Each binding's generated trust lists of the generation-2 channels as
+    they are on disk, one plant per place and binding."""
+    source = json.loads((ROOT / SOURCE_RELPATH).read_text(encoding="utf-8"))
+    dev, test = source["dev_v2"]["keys"][0], source["test_keys"][0]
+    answer = known_answer_key(source)
+    cut = PUBLISHED[COMPOSITE]["mldsa_public_key_bytes"][0]
+    half = answer[cut:]
+    plants: list[tuple[str, Any, str, str]] = []
+
+    def swapped(relpath: str, old: str, new: str) -> Any:
+        table = CHANNEL_TABLES[relpath][0 if relpath == OUTPUT_RELPATHS["go"] else 1]
+
+        def edit(s: str) -> str:
+            at = s.index(old, s.index(table.table.opener[0]))
+            return s[:at] + new + s[at + len(old):]
+
+        return _text_plant(relpath, edit)
+
+    def appended(relpath: str, digits: str) -> Any:
+        return _text_plant(relpath, lambda s: s + f"{'#' if relpath.endswith('.py') else '//'} {digits}\n")
+
+    for relpath in CHANNEL_TABLES:
+        holds = f"{relpath}'s default trust table of dev_v2.keys holds the keys whose ids are "
+        for name, key in (("the test key", test["ed25519_hex"]), ("the known answer's Ed25519 half", half.hex()),
+                          ("the known answer's key", answer.hex())):
+            plants.append((f"{name} in {relpath}'s dev_v2 trust table", swapped(relpath, dev["public_key_hex"], key),
+                           f"{holds}['{_key_id(key)}']", f"not dev_v2.keys' ['{dev['keyid']}']"))
+        plants.append((f"the known answer's Ed25519 half in {relpath}'s dev_v2 trust table, by its bytes",
+                       swapped(relpath, dev["public_key_hex"], half.hex()),
+                       f"{relpath} holds the Ed25519 half of the known answer's public key on line ", "nothing may trust it"))
+        plants.append((f"another key id in {relpath}'s dev_v2 trust table", swapped(relpath, dev["keyid"], key_id(half)),
+                       f"{relpath} holds the key id of the Ed25519 half of the known answer's public key on line ", ""))
+        plants.append((f"another algorithm in {relpath}'s dev_v2 trust table", swapped(relpath, ED25519, COMPOSITE),
+                       f"{relpath}'s {TABLE_NAMES['dev_v2.keys'][relpath != OUTPUT_RELPATHS['go']]}, on line ", "reads back as"))
+        prod = next(table for table in CHANNEL_TABLES[relpath] if table.path == "prod_v2.keys")
+        plants.append((f"{relpath}'s empty prod_v2 trust list filled",
+                       _text_plant(relpath, lambda s, prod=prod: s.replace(prod.empty, prod.table.opener[0] + "\n" + (prod.table.closer or ""))),
+                       f"{relpath}'s default trust table of prod_v2.keys is not the one line ", "prod_v2.keys is empty"))
+    for relpath in (*OUTPUT_RELPATHS.values(), *TEST_ONLY_RELPATHS):
+        for what, part in key_parts(answer):
+            plants.append((f"{what}the known answer's public key in a comment of {relpath}", appended(relpath, part.hex()),
+                           f"{relpath} holds {what}the known answer's public key on line ", "nothing may trust it"))
+        plants.append((f"the known answer's key id in a comment of {relpath}", appended(relpath, key_id(answer)),
+                       f"{relpath} holds the key id of the known answer's public key on line ", ""))
+    plants.append(("the known answer's key id in the guide's block",
+                   _text_plant(GUIDE_RELPATH, lambda s: s.replace("## Reference\n", f"## Reference\n\n`{key_id(answer)}`\n", 1)),
+                   f"{GUIDE_RELPATH} holds the key id of the known answer's public key on line ", ""))
+    return plants
+
+
+def _production_key_selftest(tmp: Path) -> list[str]:
+    """The change that brings the production key: the constants and the pin,
+    nothing else. A composite key in prod_v2.keys under its pin is written into
+    every binding and the guide, and --check passes the tree; and with the
+    known answer's key put in its place in one binding's file, --check says so."""
+    failures: list[str] = []
+    _copy_tree_for_selftest(tmp)
+    _source_plant(lambda d: d["prod_v2"].update(
+        signature_algorithm=COMPOSITE, keys=[_trust_entry(_FRESH_COMPOSITE, COMPOSITE)]))(tmp)
+    global PINNED_PROD_V2_KEY_IDS
+    pinned = PINNED_PROD_V2_KEY_IDS
+    PINNED_PROD_V2_KEY_IDS = (key_id(_FRESH_COMPOSITE),)
+    try:
+        write_tree(tmp)
+        failures += [f"a production key under its pin is refused: {problem}" for problem in check_tree(tmp)]
+        answer = known_answer_key(load_constants(tmp)[0]).hex()
+        for relpath in CHANNEL_TABLES:
+            raw = (tmp / relpath).read_bytes()
+            text = raw.decode("utf-8")
+            if text.count(_FRESH_COMPOSITE.hex()) != 1:
+                failures.append(f"{relpath} does not hold the production key once")
+                continue
+            (tmp / relpath).write_text(text.replace(_FRESH_COMPOSITE.hex(), answer), encoding="utf-8")
+            for want in (f"{relpath}'s default trust table of prod_v2.keys holds the keys whose ids are ['{_key_id(answer)}']",
+                         f"{relpath} holds the known answer's public key on line "):
+                if not _refused(check_tree(tmp), want, ""):
+                    failures.append(f"the known answer's key in {relpath}'s prod_v2 trust table is not refused with {want!r}")
+            (tmp / relpath).write_bytes(raw)
+        if not failures:
+            print("gen-constants --selftest: a composite production key under its pin is written and checked in every "
+                  "binding, and the known answer's key in its place is refused in each")
+    except SystemExit as refusal:
+        failures.append(f"--write refused a production key under its pin: {refusal}")
+    finally:
+        PINNED_PROD_V2_KEY_IDS = pinned
+        _copy_tree_for_selftest(tmp)
+    return failures
+
+
+_TEST_COMPOSITE, _OTHER_COMPOSITE = (
+    b"".join(hashlib.sha256(f"gen-constants selftest: a composite {name} key {i}".encode()).digest() for i in range(62))
+    for name in ("test", "other"))
+
+
+def _composite_test_key_selftest(tmp: Path) -> list[str]:
+    """A corpus whose own keys are composite: listed in test_keys, its test key
+    passes --check, and is in no output. Then every place a binding could trust
+    a key by default, in every language, against each of the two keys: whole, by
+    either half, and by the id of each, one plant for each, refused by name."""
+    failures: list[str] = []
+    _copy_tree_for_selftest(tmp)
+    _, _, test_v2, other_v2, _ = FIXTURE_KEYS
+
+    def corpus(d: dict[str, Any]) -> None:
+        d["test_keys"] = ed25519_test_keys(d) + [{**_trust_entry(_TEST_COMPOSITE, COMPOSITE), "trusted_by_default": False}]
+
+    (tmp / test_v2).write_text(_TEST_COMPOSITE.hex() + "\n", encoding="ascii")
+    (tmp / other_v2).write_text(_OTHER_COMPOSITE.hex() + "\n", encoding="ascii")
+    _source_plant(corpus)(tmp)
+    try:
+        write_tree(tmp)
+    except SystemExit as refusal:
+        return [f"--write refused a composite test key in test_keys: {refusal}"]
+    failures += [f"a composite test key in test_keys is refused: {problem}" for problem in check_tree(tmp)]
+    clean = (tmp / SOURCE_RELPATH).read_bytes()
+    caught = 0
+
+    def judge(label: str, relpath: str, planted: bytes, want: str) -> None:
+        nonlocal caught
+        raw = (tmp / relpath).read_bytes()
+        if planted == raw:
+            failures.append(f"{label}: the plant changed nothing")
+        (tmp / relpath).write_bytes(planted)
+        try:
+            if _refused(check_tree(tmp), "" if relpath == SOURCE_RELPATH else relpath, want):
+                caught += 1
+            else:
+                failures.append(f"{label} is not refused with {want!r}")
+        finally:
+            (tmp / relpath).write_bytes(raw)
+
+    def source(edit: Any) -> bytes:
+        try:
+            _source_plant(edit)(tmp)
+            return (tmp / SOURCE_RELPATH).read_bytes()
+        finally:
+            (tmp / SOURCE_RELPATH).write_bytes(clean)
+
+    for name, key, relpath in (("test", _TEST_COMPOSITE, test_v2), ("other", _OTHER_COMPOSITE, other_v2)):
+        holds = f"the committed fixture key {{}}{relpath}"
+        # The constants: each default trust list, and test_keys for the other key.
+        fresh = _FRESH_COMPOSITE
+        for what, part in key_parts(key):
+            whole = part if not what else (part + fresh[len(part):] if len(part) > 32 else fresh[:-32] + part)
+            judge(f"the {name} key ({what or 'whole'}) in prod_v2.keys", SOURCE_RELPATH,
+                  source(lambda d, whole=whole: d["prod_v2"].update(
+                      signature_algorithm=COMPOSITE, keys=[_trust_entry(whole, COMPOSITE)])),
+                  f"{what}prod_v2.keys[0].public_key_hex is {holds.format(what)}")
+            if len(part) == 32:
+                judge(f"the {name} key's Ed25519 half in dev_v2.keys", SOURCE_RELPATH,
+                      source(lambda d, part=part: d["dev_v2"].update(keys=[_trust_entry(part, ED25519)])),
+                      f"dev_v2.keys[0].public_key_hex is {holds.format(what)}")
+                judge(f"the {name} key's Ed25519 half in trust.release_keys", SOURCE_RELPATH,
+                      source(lambda d, part=part: d["trust"]["release_keys"].append(
+                          {"keyid": key_id(part), "ed25519_hex": part.hex()})),
+                      f"trust.release_keys[1].ed25519_hex is {holds.format(what)}")
+            # Every file of the four packages that holds a trust table, and the
+            # hand-written channel files: the bytes and the id.
+            for place in (*TRUST_TABLES, *CHANNEL_RELPATHS):
+                comment = {".py": "#", ".md": ""}.get(Path(place).suffix, "//")
+                raw = (tmp / place).read_bytes()
+                # The guide's generated block alone is this script's.
+                at = raw.rindex(b"\n", 0, raw.index(GUIDE_END.encode())) if place == GUIDE_RELPATH else len(raw)
+                for text, want in ((part.hex(), f"holds {holds.format(what)}"),
+                                   (key_id(part), f"holds the key id of {holds.format(what)}")):
+                    judge(f"the {name} key ({what or 'whole'}, {len(text)} digits) in {place}", place,
+                          raw[:at] + f"\n{comment} {text}\n".encode() + raw[at:], want)
+    if not failures:
+        print(f"gen-constants --selftest: a composite test key and other key are refused in every default trust list, "
+              f"generated file and channel file, whole, by halves and by id: {caught} plants")
+    _copy_tree_for_selftest(tmp)
+    return failures
 
 
 def _swap_in_table(relpath: str, text: str, old: str, new: str, tables: dict[str, TrustTable] | None = None) -> str:
@@ -5005,11 +5726,11 @@ def _check_only_plants() -> list[tuple[str, Any, str, str]]:
     ]
     readback_plants = [
         ("a Go line naming ReleaseKeys outside the fixed ones", appended(go, "var _ = ReleaseKeys\n"),
-         f"{go} names the default trust list on lines other than its 3 fixed one(s): line(s) ", "are not among them"),
-        ("a fixed Go line naming ReleaseKeys reworded", edited(go, "trusting ReleaseKeys. Built", "trusting the release keys. Built"),
-         f"{go} names the default trust list on lines other than its 3 fixed one(s): 1 of them are not there", ""),
+         f"{go} names the default trust list on lines other than its 6 fixed one(s): line(s) ", "are not among them"),
+        ("a fixed Go line naming ReleaseKeys reworded", edited(go, "// ReleaseKeys is the v1", "// The release list is the v1"),
+         f"{go} names the default trust list on lines other than its 6 fixed one(s): 1 of them are not there", ""),
         ("a TypeScript comment naming release_keys in lower case", appended(ts, "// see release_keys\n"),
-         f"{ts} names the default trust list on lines other than its 1 fixed one(s): line(s) ", "are not among them"),
+         f"{ts} names the default trust list on lines other than its 3 fixed one(s): line(s) ", "are not among them"),
         ("the test key in a Go comment", appended(go, f"// {test['ed25519_hex']}\n"),
          f"{go}{shipped}the committed fixture key {fixture_test} on line ", shipped_holds),
         ("the test key in upper case in the guide's block",
@@ -5148,7 +5869,7 @@ def _render_plants() -> list[tuple[str, Any, str, str]]:
     def guide_rows(data: dict[str, Any]) -> None:
         tk = data["test_keys"][0]
         data["media_types"]["layer"] = (
-            "application/vnd.wavehouse.chtypes.library.v1.tar+zstd`\n\n| default trust (release key) | key id |\n"
+            "application/vnd.wavehouse.chtypes.library.v1.tar+zstd`\n\n| default trust of the v1 contract (release key) | key id |\n"
             f"| --- | --- |\n| `{tk['ed25519_hex']}` | `{tk['keyid']}` |\n\n<!--"
         )
 
@@ -5430,8 +6151,9 @@ def _class_plants(appended: Any, names_list: Any, fixture_in: Any, fixture_id_in
                               ("render_guide_block", GUIDE_RELPATH)):
         plants.append((f"{renderer} writing the known answer's public key into {relpath}'s default trust table",
                        renderer, answer_in_trust_table(renderer, relpath),
-                       (f"{relpath}'s default trust table holds the keys whose ids are ['a run of {len(answer)} hex "
-                        f"digits'], not trust.release_keys' ['{release['keyid']}']",)))
+                       (f"{relpath}'s default trust table holds the keys whose ids are ['{_key_id(answer)}'], not "
+                        f"trust.release_keys' ['{release['keyid']}']",
+                        f"{relpath} holds the known answer's public key on line ")))
     return plants
 
 
@@ -5507,7 +6229,8 @@ def _guard_plants() -> list[tuple[str, str, Any, tuple[str, ...]]]:
     }
 
     def names_list(relpath: str) -> str:
-        return f"{relpath} names the default trust list on lines other than its {len(RELEASE_LIST_LINES[relpath])} fixed one(s)"
+        return f"{relpath} names the default trust list on lines other than its " \
+               f"{len(RELEASE_LIST_LINES[relpath]) + sum(len(t.naming_lines([])) for t in CHANNEL_TABLES.get(relpath, ()))} fixed one(s)"
 
     def fixture_in(relpath: str, files: str = test_files) -> str:
         if relpath in TEST_ONLY_RELPATHS:
@@ -5999,6 +6722,10 @@ def _mutants() -> list[tuple[str, dict[str, Any], tuple[str, ...]]]:
          {"fixture_hex_problems": lambda *a: []},
          ("render_ts_test_keys writing an untrusted fixture key's id in a comment",
           "render_go_cmd_test_keys writing the test key in halves outside its table")),
+        ("the known answer's key outside its own lines (published_key_problems)", {"published_key_problems": lambda *a: []},
+         tuple(f"{renderer} writing the known answer's public key into {relpath}'s default trust table"
+               for renderer, relpath in (("render_go", OUTPUT_RELPATHS["go"]), ("render_python", OUTPUT_RELPATHS["python"]),
+                                         ("render_ts", OUTPUT_RELPATHS["ts"]), ("render_rust", OUTPUT_RELPATHS["rust"])))),
         ("constants.rs's one cfg(test) link (rust_test_link_problems)", {"rust_test_link_problems": lambda *a: []},
          ("render_rust without its cfg(test) link to the test keys",)),
     ]
@@ -6332,6 +7059,12 @@ def _canaries(data: Any, rule: Any, where: str, found: dict[str, str]) -> Any:
     forms = {
         ENV_NAME: f"CANARYE{n}Z", MEDIA_TYPE: f"canary/m{n}z", PREDICATE_TYPE: f"https://canary/p{n}z",
         TEXT: f"canaryt{n}z", REGEX_TEXT: f"canaryr{n}z", TEMPLATE_TEXT: f"canaryc{n}z",
+        **{slots: f"canarys{n}z " + " ".join(names) for slots, names in (
+            (WHERE_TEXT, ("{where}",)), (WHERE_N_TEXT, ("{where}", "{n}")), (LIMIT_TEXT, ("{where}", "{limit}")),
+            (WRONG_ALGORITHM_TEXT, ("{where}", "{n}", "{got}", "{want}")),
+            (WRONG_LENGTH_TEXT, ("{where}", "{n}", "{got}", "{algorithm}", "{want}")),
+            (UNAVAILABLE_TEXT, ("{algorithm}", "{missing}", "{fix}")), (REPLACED_TEXT, ("{n}", "{source}", "{keyids}")))},
+        PUBLIC_KEY: f"cafe{n:04x}" * 8,
         VARIABLE_TEXT: f"canaryv{n}z {{name}}", ENTRY_TEXT: f"canaryw{n}z {{entry}} {{request}} {{platform}}",
         HEX: f"cafe{n:04x}", SOME_HEX: f"cafe{n:04x}", KEY: f"cafe{n:04x}" * 8, KEY_ID: f"cafe{n:04x}" * 2,
         COUNT: 900000 + n, NUMBER: 900000 + n,
@@ -6724,14 +7457,14 @@ def cmd_selftest() -> int:
                   file=sys.stderr)
             return 1
 
-        both = _sigalg_plants() + _render_plants() + _fixture_key_plants()
-        check_only = _check_only_plants()
+        both = _sigalg_plants() + _render_plants() + _fixture_key_plants() + _channel_trust_plants()
+        check_only = _check_only_plants() + _channel_table_plants()
         if not _run_plants(tmp, both, write_too=True) or not _run_plants(tmp, check_only, write_too=False):
             return 1
         if not _run_guard_plants(tmp) or not _run_mutants(tmp) or not _run_patched_plants(tmp):
             return 1
-        failures = (_write_failure_selftest(tmp) + _literal_selftest() + _canary_selftest()
-                    + _canary_plant_selftest() + _subprocess_selftest(tmp))
+        failures = (_production_key_selftest(tmp) + _composite_test_key_selftest(tmp) + _write_failure_selftest(tmp)
+                    + _literal_selftest() + _canary_selftest() + _canary_plant_selftest() + _subprocess_selftest(tmp))
         if failures:
             for failure in failures:
                 print(f"gen-constants --selftest: FAIL — {failure}", file=sys.stderr)

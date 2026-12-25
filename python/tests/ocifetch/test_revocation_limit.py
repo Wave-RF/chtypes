@@ -15,9 +15,11 @@ from pathlib import Path
 import pytest
 
 from _fetch_seams import reset_revocation_memo_for_tests, use_prod_v2_for_tests
+from chtypes._ocifetch import _constants as C
 from chtypes._ocifetch import _revocation
 from chtypes._ocifetch._ensure import Options, check_installed
 
+from ._sign_support import generate_keypair, trusted_key
 from .test_revocation import _installed_build
 from .test_transport import Host
 
@@ -40,7 +42,10 @@ def stalled() -> Iterator[dict[str, list[str]]]:
 
 @pytest.fixture
 def prod_v2() -> Iterator[None]:
-    restore = use_prod_v2_for_tests()
+    key = trusted_key(
+        C.RELEASE_KEYS[0]["keyid"], generate_keypair(C.PROD_V2_SIGNATURE_ALGORITHM)[1]
+    )
+    restore = use_prod_v2_for_tests(trusting=(key,))
     reset_revocation_memo_for_tests()
     try:
         yield

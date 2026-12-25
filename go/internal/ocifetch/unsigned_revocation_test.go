@@ -8,7 +8,6 @@ package ocifetch
 
 import (
 	"context"
-	"crypto/ed25519"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -17,7 +16,7 @@ import (
 )
 
 // revocationWith is a trusted revocation of p, its predicate changed by edit.
-func (r *entryRig) revocationWith(p published, signer ed25519.PrivateKey, edit func(pred map[string]any)) []byte {
+func (r *entryRig) revocationWith(p published, signer testSigner, edit func(pred map[string]any)) []byte {
 	pred := map[string]any{
 		"manifest": string(p.manifest), "class": "crash", "summary": "a test's revocation", "superseded_by": "", "revoked_at": "2026-10-19T00:00:00Z",
 		"advisory": map[string]any{"id": "GHSA-fx01-test-0001", "url": "https://example.com/GHSA-fx01-test-0001"},
@@ -163,10 +162,7 @@ func TestVerifyAsksTheTrustListWhetherABuildIsSigned(t *testing.T) {
 func TestARevocationOfAnUnsignedBuildIsStillVerified(t *testing.T) {
 	r := newEntryRig(t)
 	p, other := r.strangers("26.8", olderBuild), r.strangers("26.9", newerBuild)
-	keys, err := parseHexKeys([]string{r.trustedHex})
-	if err != nil {
-		t.Fatal(err)
-	}
+	keys := trustingHex(t, active().algorithm, r.trustedHex)
 	sub := subjectOfStatement(nil, p.manifest, p.layer, rigPlatform, "26.8")
 	set := func(key string, value any) func(map[string]any) {
 		return func(pred map[string]any) { pred[key] = value }
@@ -174,7 +170,7 @@ func TestARevocationOfAnUnsignedBuildIsStillVerified(t *testing.T) {
 	drop := func(key string) func(map[string]any) { return func(pred map[string]any) { delete(pred, key) } }
 	for _, tc := range []struct {
 		name   string
-		signer ed25519.PrivateKey
+		signer testSigner
 		edit   func(map[string]any)
 		reason string // "" when it verifies
 	}{

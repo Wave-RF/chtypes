@@ -44,7 +44,7 @@ pub mod channel;
 pub mod challenge;
 // What may become part of a request or of a path.
 pub mod checked;
-// The composite post-quantum signature check; no channel uses it yet.
+// The composite post-quantum signature check.
 pub mod composite;
 pub mod dsse;
 pub mod ensure;
@@ -74,6 +74,8 @@ pub mod retired;
 // revocation"; public issue #625).
 pub mod revocation;
 pub mod tags;
+// The keys one call trusts, and the checks before its first request.
+pub mod trust;
 pub mod unpack;
 // Where a request may go: redirects, realms and bases.
 pub mod url;

@@ -4,13 +4,13 @@
   "manifests": [
     {
       "mediaType": "application/vnd.oci.image.manifest.v1+json",
-      "digest": "sha256:9366b1544eeabaf27bbff8c8f6ca7dda0b8f9d40ba0e4efb7385ea44385722f1",
+      "digest": "sha256:406230ce752a0d59eecb098a2249d3d2277bcff63cf5085db4a85b5542737d70",
       "size": 746,
       "artifactType": "application/vnd.dev.sigstore.bundle.v0.3+json"
     },
     {
       "mediaType": "application/vnd.oci.image.manifest.v1+json",
-      "digest": "sha256:96bd000c0e674beb637105d6e62b32e60dd31c0521437d1e40c4d083c3d37da5",
+      "digest": "sha256:fd439be56afe1cd355e6e3e9f2f5243ce438c5f1b8286a09a29361c650caec36",
       "size": 746,
       "artifactType": "application/vnd.dev.sigstore.bundle.v0.3+json"
     }

@@ -326,7 +326,7 @@ impl From<crate::ocifetch::error::Error> for Error {
             F::ArtifactRevoked(r) => Error::ArtifactRevoked(r),
             // A refused version spelling, an unreadable cache or lock file:
             // misuse, which carries no fetch code of its own.
-            F::InvalidInput(m) => Error::usage(m),
+            F::InvalidInput(m) | F::CannotVerify(m) => Error::usage(m),
             F::CacheUnusable(f) => Error::CacheUnusable(CacheFault {
                 path: f.path,
                 reason: f.reason,

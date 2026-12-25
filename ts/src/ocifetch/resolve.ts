@@ -9,7 +9,7 @@
 import { noteIgnoredOverrides, offlineMode } from './channel.js';
 import { PLATFORMS, TEXT_WARNING_UNSIGNED } from './constants.gen.js';
 import { checkSpelling } from './checked.js';
-import { checkSettings, missingNotes, requestOptionsFor, resolveBases, resolveInstalled, verifyManifestTrust, withNew, withNotes } from './ensure.js';
+import { missingNotes, prepareCall, requestOptionsFor, resolveBases, resolveInstalled, verifyManifestTrust, withNew, withNotes } from './ensure.js';
 import { ArtifactMissingError, ArtifactUnpublishedError, ArtifactUntrustedError } from './errors.js';
 import { unwritable } from './faults.js';
 import { cacheRoot } from './layout.js';
@@ -46,22 +46,23 @@ export interface ResolveBuildsResult {
  * call does not trust is left out like one with none, and when no platform
  * answers it is the first such platform's `ArtifactUntrustedError`. A refused
  * spelling is refused first, before anything is read (`SpellingRefusedError`),
- * and then a base or a token no call accepts (`checkSettings`).
+ * then a base or a token no call accepts, and then a trust list
+ * (`prepareCall`).
  */
-export async function resolveBuilds(spelling: string, options: FetchV1Options = {}): Promise<ResolveBuildsResult> {
-  noteIgnoredOverrides(options);
+export async function resolveBuilds(spelling: string, callOptions: FetchV1Options = {}): Promise<ResolveBuildsResult> {
+  noteIgnoredOverrides(callOptions);
   try {
-    return await resolveIn(spelling, options);
+    return await resolveIn(spelling, callOptions);
   } catch (err) {
     // An offline lookup may verify a pre-seeded entry into the cache: a write
     // that failed there is one class in every mode, as for `ensure`.
-    throw await unwritable(err, cacheRoot(options.cacheDir));
+    throw await unwritable(err, cacheRoot(callOptions.cacheDir));
   }
 }
 
-async function resolveIn(spelling: string, options: FetchV1Options): Promise<ResolveBuildsResult> {
+async function resolveIn(spelling: string, callOptions: FetchV1Options): Promise<ResolveBuildsResult> {
   checkSpelling(spelling);
-  checkSettings(options);
+  const options = await prepareCall(callOptions);
   if (offlineMode(options.offline)) {
     const resolutions: Resolution[] = [];
     const warnings: string[] = [];

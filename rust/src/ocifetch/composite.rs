@@ -2,9 +2,8 @@
 //! id-MLDSA65-Ed25519-SHA512). ML-DSA-65 comes from the `ml-dsa` crate, and
 //! Ed25519 and SHA-512 from the crates every other signature here uses. What
 //! this module adds is only the combining: split the key and the signature,
-//! frame the message, and require both parts.
-//!
-//! Nothing calls it yet: every channel still verifies Ed25519 (`dsse.rs`).
+//! frame the message, and require both parts. `trust.rs` calls it, for a channel
+//! whose signature algorithm is the composite.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -13,8 +12,8 @@ use ml_dsa::{EncodedVerifyingKey, MlDsa65};
 use sha2::{Digest, Sha512};
 
 use super::constants as c;
-use super::dsse::small_order_key;
 use super::error::{Error, Result};
+use super::trust::small_order_key;
 
 /// A composite verifier and whether it has passed the capability check. A
 /// failure is not remembered, so every call reports it.
@@ -23,8 +22,25 @@ pub struct Composite {
     passed: AtomicBool,
 }
 
+static COMPOSITE: Composite = Composite::new(verify_parts);
+
 /// The verifier every channel that requires this algorithm uses.
-pub static COMPOSITE: Composite = Composite::new(verify_parts);
+pub fn verifier() -> &'static Composite {
+    #[cfg(test)]
+    {
+        if let Some(chosen) = test_support::chosen() {
+            return chosen;
+        }
+    }
+    &COMPOSITE
+}
+
+// The seam that gives one test thread another verifier, and the test signer:
+// compiled only under `cfg(test)`, from a file under tests/unit/ outside the
+// published crate.
+#[cfg(test)]
+#[path = "../../tests/unit/composite_support.rs"]
+pub mod test_support;
 
 impl Composite {
     const fn new(parts: fn(&[u8], &[u8], &[u8]) -> bool) -> Composite {
@@ -45,7 +61,7 @@ impl Composite {
         let message = known_answer(c::MLDSA65_ED25519_SHA512_KNOWN_ANSWER_MESSAGE_HEX);
         let signature = known_answer(c::MLDSA65_ED25519_SHA512_KNOWN_ANSWER_SIGNATURE_HEX);
         if !(self.parts)(&public_key, &message, &signature) {
-            return Err(unavailable("its known answer does not verify"));
+            return Err(broken("its known answer does not verify"));
         }
         // One bit of the ML-DSA half, then the Ed25519 half with the group's
         // order added to its S, which RFC 8032 refuses.
@@ -58,7 +74,7 @@ impl Composite {
         ));
         for changed in [one_bit, high_s] {
             if (self.parts)(&public_key, &message, &changed) {
-                return Err(unavailable("a changed copy of its known answer verifies"));
+                return Err(broken("a changed copy of its known answer verifies"));
             }
         }
         self.passed.store(true, Ordering::Release);
@@ -75,13 +91,23 @@ impl Composite {
     }
 }
 
+fn broken(missing: &str) -> Error {
+    unavailable(
+        c::SIGNATURE_ALGORITHM_MLDSA65_ED25519_SHA512,
+        missing,
+        "build chtypes with the exact ml-dsa version its Cargo.toml names, and without \
+         ed25519-dalek's legacy_compatibility feature",
+    )
+}
+
 /// A configuration error, never "this signature does not verify".
-fn unavailable(why: &str) -> Error {
-    Error::InvalidInput(format!(
-        "chtypes: cannot verify {} signatures: {why}; build chtypes with the exact ml-dsa version \
-         its Cargo.toml names, and without ed25519-dalek's legacy_compatibility feature",
-        c::SIGNATURE_ALGORITHM_MLDSA65_ED25519_SHA512
-    ))
+pub fn unavailable(algorithm: &str, missing: &str, fix: &str) -> Error {
+    Error::CannotVerify(
+        c::TEXT_ALGORITHM_UNAVAILABLE
+            .replace("{algorithm}", algorithm)
+            .replace("{missing}", missing)
+            .replace("{fix}", fix),
+    )
 }
 
 fn verify_parts(public_key: &[u8], message: &[u8], signature: &[u8]) -> bool {

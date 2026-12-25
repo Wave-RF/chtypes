@@ -4,7 +4,7 @@
  * contract (`docs/guides/fetch-v1.md`) narrowed in five ways:
  *
  *   - it fetches ONLY from `DEV_CHANNEL_BASE` and trusts ONLY the staging key
- *     (`DEV_KEY_HEX`, id `DEV_KEY_ID`); the release key is not in its trust
+ *     (`DEV_V2_KEYS`, id `DEV_KEY_ID`); the release key is not in its trust
  *     list;
  *   - it has no override: `CHTYPES_ARTIFACTS_URL`, `CHTYPES_TRUSTED_KEYS` and
  *     `CHTYPES_ALLOW_UNSIGNED`, and the options that set a base, a trust list
@@ -47,18 +47,22 @@ import { ABI_FINGERPRINT } from '../abi2/decls.gen.js';
 import { activeChannel } from './active.js';
 import {
   BASE_SEPARATOR,
+  DEV_V2_KEYS,
+  DEV_V2_SIGNATURE_ALGORITHM,
   ENV_ALLOW_UNSIGNED_NAME,
   ENV_BASES_NAME,
   ENV_TRUSTED_KEYS_NAME,
   PROD_V2_ABI_GENERATION,
   PROD_V2_BASES,
   PROD_V2_CACHE_DIR,
+  PROD_V2_KEYS,
   PROD_V2_NAME,
   PROD_V2_RECORD_SCHEMA,
+  PROD_V2_SIGNATURE_ALGORITHM,
   PROD_V2_SYSTEM_DIRS,
-  RELEASE_KEYS,
   REVOCATION_CHECK_S,
   REVOCATION_RETRY_S,
+  type SignatureAlgorithmName,
   SPELLING_REGEX,
   TEXT_HINT_ALLOW_UNSIGNED,
   TEXT_WARNING_VARIABLE_NOT_READ,
@@ -71,10 +75,8 @@ export { activeChannel };
 
 /** The only base a 2.0.0-dev SDK fetches from (rule r6). */
 export const DEV_CHANNEL_BASE = 'https://registry-staging.wavehouse.dev/chtypes/v2-dev';
-/** The staging key's id (`sha256-first16hex` over `DEV_KEY_HEX`). */
-export const DEV_KEY_ID = '824345f9bcf8e5bf';
-/** The staging key, the only key a 2.0.0-dev SDK trusts: an ed25519 public key, raw 32 bytes as lowercase hex. */
-export const DEV_KEY_HEX = '5cd30c53c65a1ebc2d85836a41deb06661bb0ae7b658adb9eb116ec2db8e9b1c';
+/** The id of the staging key, the only key a 2.0.0-dev SDK trusts (`DEV_V2_KEYS`, generated). */
+export const DEV_KEY_ID = DEV_V2_KEYS.map((k) => k.keyid).join(', ');
 /** The dev channel's cache directory name: the default root's last element and an explicit cache's subroot (rule r5). */
 export const DEV_CACHE_DIR = 'v2-dev';
 /** The `verified.json` schema the dev channel writes, and the only one it reads (rule r5). */
@@ -117,10 +119,14 @@ export interface Channel {
   readonly systemDirs: readonly string[];
   /** The default bases. */
   readonly bases: readonly string[];
+  /** The one signature algorithm this contract verifies. Every key it trusts is of it. */
+  readonly signatureAlgorithm: SignatureAlgorithmName;
   /** The default trust list. */
   readonly keys: readonly TrustedKey[];
   /** Whether the base, trust and unsigned overrides are honored. */
   readonly overridable: boolean;
+  /** Whether `CHTYPES_TRUSTED_KEYS` gives the trust list a call's option does not: the v1 contract's rule alone. That contract says nothing when a list replaces its default. */
+  readonly trustVariable: boolean;
   /** Whether lock, frozen and update are honored. */
   readonly pinnable: boolean;
   /** The fingerprint, 64 lowercase hex, this contract's SDK speaks: a version request resolves its alias tag before the tag itself, and the cache lookups see only records signed with it. `''` does neither (the v1 contract and every production channel). */
@@ -163,8 +169,10 @@ export const DEV_CHANNEL: Channel = {
   subroot: DEV_CACHE_DIR,
   systemDirs: [`/usr/local/share/chtypes/${DEV_CACHE_DIR}`, `/opt/chtypes/${DEV_CACHE_DIR}`],
   bases: [DEV_CHANNEL_BASE],
-  keys: [{ keyid: DEV_KEY_ID, ed25519Hex: DEV_KEY_HEX }],
+  signatureAlgorithm: DEV_V2_SIGNATURE_ALGORITHM,
+  keys: DEV_V2_KEYS,
   overridable: false,
+  trustVariable: false,
   pinnable: false,
   // The generated constant (src/abi2/decls.gen.ts), never a hand-written one.
   ownFingerprint: ABI_FINGERPRINT.slice('sha256:'.length),
@@ -178,8 +186,9 @@ export const DEV_CHANNEL: Channel = {
 /**
  * The production generation-2 channel a 2.0.0 SDK speaks after the lock: the v1
  * contract with v2 values, from the generated constants (`docs/guides/fetch-v1.md`,
- * "Generation 2 after the lock"). It trusts the release key, honors every
- * override and pin, and has no alias step. NOT the default: nothing in this
+ * "Generation 2 after the lock"). It has a signature algorithm and a default
+ * trust list of its own, honors every override and pin, reads no trust from the
+ * environment, and has no alias step. NOT the default: nothing in this
  * package selects it, until the lock change makes it `activeChannel()`'s
  * fallback; only a test speaks it today.
  */
@@ -191,8 +200,10 @@ export const PROD_V2_CHANNEL: Channel = {
   subroot: PROD_V2_CACHE_DIR,
   systemDirs: PROD_V2_SYSTEM_DIRS,
   bases: PROD_V2_BASES,
-  keys: RELEASE_KEYS.map((k) => ({ keyid: k.keyid, ed25519Hex: k.ed25519Hex })),
+  signatureAlgorithm: PROD_V2_SIGNATURE_ALGORITHM,
+  keys: PROD_V2_KEYS,
   overridable: true,
+  trustVariable: false,
   pinnable: true,
   ownFingerprint: '',
   revocation: true,
@@ -352,12 +363,14 @@ function envSet(name: string, trim: boolean): boolean {
  * Names, once each and loudly, every base, trust and unsigned override
  * `options` or the environment sets, when the active contract has none (rule
  * r6). A contract that honors the overrides still does not read
- * `CHTYPES_ALLOW_UNSIGNED`: any value but the empty one, not trimmed, is named
- * there. Every seam entry point calls it first, so an ignored setting is named
+ * `CHTYPES_ALLOW_UNSIGNED`, nor `CHTYPES_TRUSTED_KEYS` but for the v1 one
+ * (`trustVariable`): any value but the empty one, not trimmed, is named there. Every seam entry point calls it first, so an ignored setting is named
  * whatever the command does with the network.
  */
 export function noteIgnoredOverrides(options: FetchV1Options): void {
-  if (activeChannel().overridable) {
+  const channel = activeChannel();
+  if (channel.overridable) {
+    if (!channel.trustVariable && envSet(ENV_TRUSTED_KEYS_NAME, false)) warnNotRead(ENV_TRUSTED_KEYS_NAME);
     if (envSet(ENV_ALLOW_UNSIGNED_NAME, false)) warnNotRead(ENV_ALLOW_UNSIGNED_NAME);
     return;
   }

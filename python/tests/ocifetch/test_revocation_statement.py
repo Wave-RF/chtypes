@@ -16,7 +16,11 @@ from pathlib import Path
 
 import pytest
 
-from _fetch_seams import reset_revocation_memo_for_tests, use_prod_v2_for_tests
+from _fetch_seams import (
+    reset_revocation_memo_for_tests,
+    use_prod_v2_for_tests,
+    use_signature_algorithm_for_tests,
+)
 from chtypes._ocifetch import _constants as C
 from chtypes._ocifetch._dsse import TrustedKey
 from chtypes._ocifetch._ensure import (
@@ -63,13 +67,16 @@ def _digest(data: bytes) -> str:
 
 @pytest.fixture
 def prod_v2() -> Iterator[None]:
-    restore = use_prod_v2_for_tests()
+    """The production channel, verifying the algorithm of the table's own key."""
+    channel = use_prod_v2_for_tests()
+    algorithm = use_signature_algorithm_for_tests(C.SIGNATURE_ALGORITHM_ED25519)
     reset_revocation_memo_for_tests()
     try:
         yield
     finally:
         reset_revocation_memo_for_tests()
-        restore()
+        algorithm()
+        channel()
 
 
 def test_the_table_has_rows() -> None:

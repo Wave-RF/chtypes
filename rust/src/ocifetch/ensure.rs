@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use super::channel;
 use super::checked;
 use super::constants;
-use super::dsse::{self, TrustedKey};
+use super::dsse;
 use super::entrypolicy::{EntryPolicy, PassedOver};
 use super::error::{Error, Result};
 use super::faults;
@@ -20,6 +20,7 @@ use super::oci::{self, Search, Source, VersionRequest};
 use super::printed::{self, Members, shown_digest, shown_member, shown_text, signed};
 use super::referrers;
 use super::revocation::{self, Found, Lost, Revocation, Subject};
+use super::trust::{self, TrustedKey};
 use super::unpack;
 
 /// Every digest this module checked, for diagnostics and the lock file.
@@ -167,11 +168,14 @@ pub struct Options {
     /// for this build. A mirror that lags behind can miss a newer revocation; list
     /// the registry first if that matters to you.
     pub require_revocation_check: bool,
-    /// The trust list: raw 32-byte ed25519 public keys as hex. Non-empty
-    /// REPLACES the default (else `$CHTYPES_TRUSTED_KEYS`, else the contract's
-    /// key); it never appends to it. Ignored by the dev channel, which trusts
+    /// The trust list: public keys, each `[<algorithm>:]<hex>`; one without an
+    /// algorithm is of the channel's. Non-empty REPLACES the channel's default
+    /// list; it never appends to it. Ignored by the dev channel, which trusts
     /// only the staging key.
     pub trusted_keys: Option<Vec<String>>,
+    /// The command line's `--trusted-keys` file, which is that list too
+    /// (`trust.rs`). Ignored, and never opened, by the dev channel.
+    pub trusted_keys_file: Option<PathBuf>,
     /// `$CHTYPES_DOWNLOAD_TOKEN` override.
     pub token: Option<String>,
     /// An injected clock, for the conformance suite's exact-sleep assertions.
@@ -203,6 +207,7 @@ impl Default for Options {
             allow_revoked: false,
             require_revocation_check: false,
             trusted_keys: None,
+            trusted_keys_file: None,
             token: None,
             clock: None,
             before_index_rename: None,
@@ -259,8 +264,27 @@ pub fn configured_bases(options: &Options) -> Vec<String> {
 
 /// One call's shared state. It creates nothing: a lookup is read-only, and
 /// only a fetch makes the layout (`ensure`, past its offline branch;
-/// docs/guides/fetch-v1.md §6, public issue #486).
+/// docs/guides/fetch-v1.md §6, public issue #486). For a call that judges a
+/// signature or a record: its trust list is ready to use ([`trust::for_call`]).
 pub(super) fn resources(options: &mut Options) -> Result<Resources> {
+    resources_trusting(options, trust::for_call)
+}
+
+/// [`resources`] of a call that judges neither ([`trust::listed`]).
+fn resources_judging_nothing(options: &mut Options) -> Result<Resources> {
+    resources_trusting(options, trust::listed)
+}
+
+/// Every refusal of a [`resources`] call, for a command that asks a server
+/// something else before its first one.
+pub fn check_resources(mut options: Options) -> Result<()> {
+    resources(&mut options).map(|_| ())
+}
+
+fn resources_trusting(
+    options: &mut Options,
+    trusted: fn(&Options) -> Result<Vec<TrustedKey>>,
+) -> Result<Resources> {
     // The dev channel refuses every pinning request before anything else, the
     // network above all (rule r6), and names each ignored override once.
     if let Some(refusal) = channel::refuse_pinning(options) {
@@ -281,7 +305,7 @@ pub(super) fn resources(options: &mut Options) -> Result<Resources> {
         .take()
         .unwrap_or_else(|| Box::new(super::http::RealClock));
     let client = Client::with_clock(clock);
-    let trust = dsse::trusted_keys(options.trusted_keys.as_deref())?;
+    let trust = trusted(options)?;
     Ok(Resources {
         root,
         platform,
@@ -1320,7 +1344,9 @@ fn resolve_offline_pinned(res: &Resources, request: &str, entry: &LockEntry) -> 
     // Nothing this call trusts is installed under the pin: the cache's blobs
     // may still hold the build with its signature.
     match from_blobs() {
-        Err(_) if passed.any() => Err(passed.refusal(request, &res.platform)),
+        Err(e) if passed.any() && !e.is_cannot_verify() => {
+            Err(passed.refusal(request, &res.platform))
+        }
         Err(e) => Err(e),
         Ok(_) => match lookup_by_pin(res, request, entry)? {
             Pinned::Found(resolved) => Ok(*resolved),
@@ -1360,7 +1386,7 @@ pub fn search_dirs(options: &Options) -> Result<Vec<PathBuf>> {
 /// `options` asks for (public issue #486). `chtypes where --strict` is this
 /// check.
 pub fn probe_cache(mut options: Options) -> Result<Vec<String>> {
-    let res = resources(&mut options)?;
+    let res = resources_judging_nothing(&mut options)?;
     probe(&res)
 }
 
@@ -1465,7 +1491,7 @@ pub fn resolve_installed(
 /// `list_installed(options)`: every verified install in the cache, then the
 /// system directories.
 pub fn list_installed(mut options: Options) -> Result<Vec<Resolved>> {
-    let res = resources(&mut options)?;
+    let res = resources_judging_nothing(&mut options)?;
     let warnings = probe(&res)?;
     let mut out = Vec::new();
     for (dir, record) in layout::list_verified(&res.root)? {
@@ -1505,11 +1531,11 @@ pub fn verify_installed(mut options: Options) -> Result<Vec<VerifyResult>> {
     probe(&res)?;
     let mut out = Vec::new();
     for (dir, record) in layout::list_verified(&res.root)? {
-        out.push(verify_one_with_revocation(&res, &dir, &record));
+        out.push(verify_one_with_revocation(&res, &dir, &record)?);
     }
     for sysdir in &res.system_dirs {
         for (dir, record) in layout::list_verified(sysdir).unwrap_or_default() {
-            out.push(verify_one_with_revocation(&res, &dir, &record));
+            out.push(verify_one_with_revocation(&res, &dir, &record)?);
         }
     }
     Ok(out)
@@ -1518,19 +1544,20 @@ pub fn verify_installed(mut options: Options) -> Result<Vec<VerifyResult>> {
 /// [`verify_one_install`], and under generation 2 the build's stored
 /// revocation ([`revocation::stored_revocation`]), when one verifies: the build
 /// is then reported revoked (docs/guides/fetch-v1.md, "Build-level
-/// revocation").
+/// revocation"). An error is a signature this build cannot check.
 fn verify_one_with_revocation(
     res: &Resources,
     dir: &Path,
     record: &VerifiedRecord,
-) -> VerifyResult {
+) -> Result<VerifyResult> {
     let mut result = verify_one_install(dir, record);
     if !channel::active().revocation {
-        return result;
+        return Ok(result);
     }
     let resolved = record_to_resolved("", &record.platform, dir, record.clone(), "cache", true);
     let sub = Subject::of_resolved(res, &resolved);
     match revocation::stored_revocation(res, &sub) {
+        Err(e) if e.is_cannot_verify() => return Err(e),
         Err(e) => {
             result.ok = false;
             result.detail = e.to_string();
@@ -1543,7 +1570,7 @@ fn verify_one_with_revocation(
             }
         }
     }
-    result
+    Ok(result)
 }
 
 /// The installed-build revocation check a registry makes after
@@ -1581,7 +1608,7 @@ pub fn check_installed(resolved: &Resolved, mut options: Options) -> Result<Vec<
 /// answer from the cache carries, so a cache that cannot be read is never
 /// reported as an empty one.
 pub fn installed_lines(mut options: Options) -> Result<Vec<String>> {
-    let res = resources(&mut options)?;
+    let res = resources_judging_nothing(&mut options)?;
     probe(&res)?;
     let mut lines = std::collections::BTreeSet::new();
     for root in layout::search_roots(&res.root, &res.system_dirs) {
@@ -1684,7 +1711,7 @@ pub fn fetch_signed(
         .take()
         .unwrap_or_else(|| Box::new(super::http::RealClock));
     let client = Client::with_clock(clock);
-    let trust = dsse::trusted_keys(options.trusted_keys.as_deref())?;
+    let trust = trust::for_call(options)?;
     let source = Source {
         bases: &bases,
         client: &client,
@@ -2347,7 +2374,8 @@ pub(super) fn find_installed(
 /// matched against is the one inside its verified predicate (a pre-seeded
 /// layout written by `oras copy` annotates with the tag it was copied
 /// from, e.g. `26.1`, not the build's version). An entry that fails to
-/// verify, or whose blobs are absent, is skipped, not fatal.
+/// verify, or whose blobs are absent, is skipped, not fatal; a signature this
+/// build cannot check ends the lookup.
 fn install_preseeded(
     layout_root: &Path,
     cache_root: &Path,
@@ -2421,7 +2449,7 @@ fn install_preseeded(
         .unwrap_or_default();
     let mut best: Option<(PathBuf, VerifiedRecord)> = None;
     for digest in candidates {
-        let Ok(placed) = install_from_local_blobs_for(
+        let placed = match install_from_local_blobs_for(
             layout_root,
             cache_root,
             digest,
@@ -2429,8 +2457,10 @@ fn install_preseeded(
             policy.trust,
             Some(version_request),
             Some(&refs),
-        ) else {
-            continue;
+        ) {
+            Ok(placed) => placed,
+            Err(e) if e.is_cannot_verify() => return Err(e),
+            Err(_) => continue,
         };
         let record = placed.record;
         // An entry installed before (by another SDK) is returned above without
@@ -2685,6 +2715,9 @@ mod entry_trust_tests;
 #[cfg(test)]
 #[path = "../../tests/unit/ensure_revocation_kept.rs"]
 mod revocation_kept_tests;
+#[cfg(test)]
+#[path = "../../tests/unit/ensure_trust_list.rs"]
+mod trust_list_tests;
 
 #[cfg(test)]
 #[path = "../../tests/unit/ensure_own_record.rs"]

@@ -99,8 +99,10 @@ func main() {
 	root := repoRoot()
 	C = loadConstants(root)
 	loadKeys(root)
+	loadLintRules(root)
 
 	if selftest {
+		selftestLintRules()
 		runSelftest(root)
 		selftestComposite(root)
 		fmt.Println("genfixtures --selftest: OK")
@@ -110,8 +112,11 @@ func main() {
 	fs := buildAll()
 	if fixtureABI != 1 {
 		copyStaticKeys(fs, root)
-		managedPrefixes = append(managedPrefixes, "test-key", "other-key")
+		putTrustFileCases(fs)
+		managedPrefixes = append(managedPrefixes, "test-key", "other-key", "trusted-keys")
 	}
+
+	checkLintRules(fs)
 
 	if write {
 		fixturesDir := filepath.Join(root, fixturesRelPath)

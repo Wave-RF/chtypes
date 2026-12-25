@@ -6,13 +6,10 @@ package chtypes
 
 import (
 	"context"
-	"crypto/ed25519"
 	"crypto/sha256"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"net/http"
@@ -29,7 +26,7 @@ import (
 )
 
 // revokedBuild is a build installed for this host by hand, whose library is not
-// one, and its revocation, both signed by the fixture test key.
+// one, and its revocation, both signed by a throwaway key.
 type revokedBuild struct {
 	cache    string
 	entry    string // its directory in the cache
@@ -40,21 +37,13 @@ type revokedBuild struct {
 
 func installRevokedBuild(t *testing.T) revokedBuild {
 	t.Helper()
-	pemBytes, err := os.ReadFile(filepath.Join("..", "..", "tests", "fixtures", "fetch-v1", "test-key", "private.pem"))
+	key, err := ocifetch.NewSignerForTest(ocifetch.ProdV2SignatureAlgorithm, "test key")
 	if err != nil {
-		t.Skipf("SKIPPED: the fixture test key is not beside this checkout (%v)", err)
+		t.Skipf("SKIPPED: this build has no crypto/mldsa (%v)", err)
 	}
-	blk, _ := pem.Decode(pemBytes)
-	k, err := x509.ParsePKCS8PrivateKey(blk.Bytes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	priv := k.(ed25519.PrivateKey)
-	pub := priv.Public().(ed25519.PublicKey)
 
 	digest := func(s string) string { sum := sha256.Sum256([]byte(s)); return "sha256:" + hex.EncodeToString(sum[:]) }
 	manifest, layer := digest("revoked manifest"), digest("revoked layer")
-	keyID := sha256.Sum256(pub)
 	lib := []byte("not a real library")
 	libSum := sha256.Sum256(lib)
 	pred := map[string]any{
@@ -66,7 +55,7 @@ func installRevokedBuild(t *testing.T) revokedBuild {
 		"schema": ocifetch.ProdV2RecordSchema, "platform": runtime.GOOS + "-" + runtime.GOARCH, "version": "26.13.2.1", "channel": "lts",
 		"build": "20261013.000002", "library": "libchtypes.so", "library_sha256": hex.EncodeToString(libSum[:]), "library_bytes": len(lib),
 		"digests":   map[string]any{"index": nil, "manifest": manifest, "layer": layer, "bundle": nil, "bundle_manifest": nil},
-		"signed_by": hex.EncodeToString(keyID[:8]), "predicate": pred,
+		"signed_by": key.KeyID(), "predicate": pred,
 	}
 	statement := map[string]any{
 		"_type": ocifetch.StatementType, "predicateType": ocifetch.PredicateTypeRevocation,
@@ -84,7 +73,7 @@ func installRevokedBuild(t *testing.T) revokedBuild {
 		"mediaType":            ocifetch.MediaTypeBundle,
 		"verificationMaterial": map[string]any{"publicKey": map[string]any{"hint": "test"}},
 		"dsseEnvelope": map[string]any{"payload": base64.StdEncoding.EncodeToString(payload), "payloadType": ocifetch.DSSEPayloadType,
-			"signatures": []any{map[string]any{"sig": base64.StdEncoding.EncodeToString(ed25519.Sign(priv, []byte(pae)))}}},
+			"signatures": []any{map[string]any{"sig": base64.StdEncoding.EncodeToString(key.SignMessage([]byte(pae)))}}},
 	})
 
 	cache := t.TempDir()
@@ -98,7 +87,7 @@ func installRevokedBuild(t *testing.T) revokedBuild {
 			t.Fatal(err)
 		}
 	}
-	return revokedBuild{cache: cache, entry: entry, manifest: manifest, trusted: hex.EncodeToString(pub), bundle: bundle}
+	return revokedBuild{cache: cache, entry: entry, manifest: manifest, trusted: hex.EncodeToString(key.PublicKey()), bundle: bundle}
 }
 
 // registry is a registry over the build's cache whose one base is base.

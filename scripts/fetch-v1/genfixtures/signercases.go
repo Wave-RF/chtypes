@@ -452,8 +452,12 @@ func (s *signerCases) untrustedEntries() {
 	// key alone, is an entry like any other.
 	for _, id := range []string{"entry-other-signer-offline-trusted", "resolve-installed-entry-other-signer-trusted"} {
 		c = s.newCase(id, "other-signer", "26.18.2.1", false)
-		c.Request.Trust = "release"
-		c.Env["CHTYPES_TRUSTED_KEYS"] = hex.EncodeToString(otherKey.Public)
+		if fixtureABI == 1 {
+			c.Request.Trust = "release"
+			c.Env[C.Env.TrustedKeys] = publicHex(otherKey)
+		} else {
+			c.trusts([]SigningKey{otherKey}, publicHex(otherKey))
+		}
 		c.offline()
 		c.serves(other, signedBy(otherKey))
 		c.intact(other)

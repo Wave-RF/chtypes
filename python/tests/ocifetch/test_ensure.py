@@ -17,7 +17,6 @@ from pathlib import Path
 import pytest
 
 from chtypes._ocifetch import _constants as C
-from chtypes._ocifetch._dsse import TrustedKey
 from chtypes._ocifetch._ensure import (
     Options,
     Request,
@@ -37,14 +36,14 @@ from chtypes._ocifetch._lock import load_lock, save_lock
 
 from ._bundle_support import build_bundle
 from ._registry_support import BuiltTree, build_tree
-from ._sign_support import generate_keypair
+from ._sign_support import generate_keypair, trusted_key
 
 
 def _options(tree, tmp_path: Path, **overrides) -> Options:
     defaults = dict(
         bases=(tree.base_url,),
         cache_dir=tmp_path / "cache",
-        trusted_keys=(TrustedKey(keyid=tree.keyid, public_key=tree.public_key),),
+        trusted_keys=(trusted_key(tree.keyid, tree.public_key),),
     )
     defaults.update(overrides)
     return Options(**defaults)
@@ -127,7 +126,7 @@ def test_ensure_index_json_never_gets_a_second_entry_for_one_manifest(tmp_path: 
 
 def test_ensure_untrusted_signature_raises(tmp_path: Path) -> None:
     tree = build_tree(tmp_path / "registry")
-    other_key = TrustedKey(keyid="someone-else", public_key=b"\x00" * 32)
+    other_key = trusted_key("someone-else", b"\x00" * 32)
     options = Options(
         bases=(tree.base_url,),
         cache_dir=tmp_path / "cache",
@@ -140,7 +139,7 @@ def test_ensure_untrusted_signature_raises(tmp_path: Path) -> None:
 
 def test_ensure_allow_unsigned_falls_back_to_config_blob(tmp_path: Path) -> None:
     tree = build_tree(tmp_path / "registry")
-    other_key = TrustedKey(keyid="someone-else", public_key=b"\x00" * 32)
+    other_key = trusted_key("someone-else", b"\x00" * 32)
     options = Options(
         bases=(tree.base_url,),
         cache_dir=tmp_path / "cache",
