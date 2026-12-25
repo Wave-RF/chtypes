@@ -37,6 +37,15 @@ name another one. The runner:
          TypeScript `(await Registry.open(...)).for`, Rust
          `Registry::new(...).for_version`).
 
+The steps that make and use objects name them with `as` and refer to them by
+that name. `server_new`, `compile` (its `server` option when it names one),
+`filter_new`, the closes, `live` and `describe` are the public calls their
+names say. `rows`, `insert` (CSV in and out) and `filter_rows` run the body
+through the named schema or filter, with the named `filter` where the call
+takes one, and `filter_eval` parses the body into a block with the schema and
+evaluates the filter over it. `rows_passed` is the count the result must
+report, null for an absent one, and `verdicts` a filter result's verdicts.
+
 `expect` is {"ok": true}, or the error the step must raise: `class` is a key of
 spec/abi-v1/sdk.json's errors.classes (each binding's own class for it). An
 error the library answered also names the `status`, `ch_code` and `ch_name` it
@@ -312,24 +321,27 @@ def _closed_server_case(model) -> dict | None:
     }
 
 
-def _closed_filter_case(model) -> dict | None:
-    """Rule r7 for chs_preview_batch's `filter`, whose NULL is no filter.
+def _closed_filter_case(model, op: str = "rows") -> dict | None:
+    """Rule r7 for the `filter` of chs_preview_batch (`op` "rows") and of
+    chs_preview_insert ("insert"), whose NULL is no filter.
 
-    A batch call mints no handle, so no live count shows whether a filter
+    Neither call mints a handle, so no live count shows whether a filter
     reached it. The stub variant "filter-observable" (emit/stub.py,
     _stubshared.FILTER_OBSERVABLE_DOCS) answers `rows_passed` 1 when the
-    filter reached it and 0 when it received NULL; the case reads that
+    filter reached it, and when it received NULL 0 (a batch) or no count (an
+    insert_result, `rows_passed` null here); the case reads that
     through the public result, never a hand-set value. A closed filter must
     be refused with the usage error: a binding that passed NULL instead would
-    return a result with `rows_passed` 0.
+    return that second result.
 
     Rust cannot express it: a Filter is an owned value freed only on Drop."""
     if model.major < 2:
         return None
     misuse = {"class": _class_of(model, "CHS_INVALID_ARGUMENT")}
-    rows = {"op": "rows", "schema": "schema", "format": "CSV", "body": "1\n"}
+    rows = {"op": op, "schema": "schema", "format": "CSV", "body": "1\n"}
+    none = {"rows": 0, "insert": None}[op]
     return {
-        "id": "filter.a_closed_filter_is_never_passed_as_null",
+        "id": "filter.a_closed_filter_is_never_passed_as_null" + {"rows": "", "insert": "_to_insert"}[op],
         "variant": "filter-observable",
         "rule": "r7",
         "not_expressible": {
@@ -342,16 +354,89 @@ def _closed_filter_case(model) -> dict | None:
             # Control 1: an OPEN filter reaches the library as non-NULL.
             {**rows, "filter": "open_filter", "expect": OK, "rows_passed": 1},
             # Control 2: with NO filter the library receives NULL.
-            {**rows, "expect": OK, "rows_passed": 0},
+            {**rows, "expect": OK, "rows_passed": none},
             # The rule: a CLOSED filter is refused with the usage error.
             {"op": "filter_close", "filter": "open_filter"},
             {**rows, "filter": "open_filter", "expect": misuse},
             # And the refusal leaves the schema usable, with no filter.
-            {**rows, "expect": OK, "rows_passed": 0},
+            {**rows, "expect": OK, "rows_passed": none},
             {"op": "schema_close", "schema": "schema"},
             {"op": "live", "live": {"chs_schema": 0, "chs_filter": 0}},
         ],
     }
+
+
+def _closed_filter_insert_case(model) -> dict | None:
+    return _closed_filter_case(model, "insert")
+
+
+def _another_library_case(model) -> dict | None:
+    """A filter or a server made on one image and given to a call on another
+    is the library's to refuse: the binding passes the handle, never NULL in
+    its place, and the library's CHS_INVALID_ARGUMENT is the usage error. The
+    two images are two stub variants, open at once."""
+    if model.major < 2:
+        return None
+
+    def refused(param: str) -> dict:
+        status = "CHS_INVALID_ARGUMENT"
+        return {"class": _class_of(model, status), "status": status, "message": f"{param}: a cross-image handle"}
+
+    call = {"schema": "second", "format": "CSV", "body": "1\n"}
+    return {
+        "id": "handle.one_of_another_library_is_refused",
+        "variant": "filter-observable",
+        "steps": [
+            {"op": "open", "variant": "ok", "expect": OK},
+            {"op": "compile", "statement": SERVER_CASE_STATEMENT, "as": "first", "expect": OK},
+            {"op": "filter_new", "schema": "first", "expression": "k > 1", "as": "first_filter", "expect": OK},
+            {"op": "server_new", "as": "first_server", "expect": OK},
+            {"op": "open", "expect": OK},
+            {"op": "compile", "statement": SERVER_CASE_STATEMENT, "as": "second", "expect": OK},
+            {"op": "rows", **call, "filter": "first_filter", "expect": refused("filter")},
+            {"op": "insert", **call, "filter": "first_filter", "expect": refused("filter")},
+            {"op": "compile", "statement": SERVER_CASE_STATEMENT, "server": "first_server", "expect": refused("server")},
+            # The control: a filter of the call's own image is answered.
+            {"op": "filter_new", "schema": "second", "expression": "k > 1", "as": "second_filter", "expect": OK},
+            {"op": "rows", **call, "filter": "second_filter", "expect": OK, "rows_passed": 1},
+            {"op": "insert", **call, "filter": "second_filter", "expect": OK, "rows_passed": 1},
+        ],
+    }
+
+
+def _filter_answers_case(model) -> dict | None:
+    """An answer to a call with a filter is checked for a verdict on each row
+    and for its counts (_stubshared.FILTER_ANSWERS): a batch, an insert_result or
+    a filter_result without the verdicts or the counts a filter adds is no
+    answer, and the call is an internal error that hands nothing out. A complete document is a
+    result, whatever its outcome, and so is one without verdicts to a call that
+    was given no filter."""
+    if model.major < 2:
+        return None
+    table = _stubshared.FILTER_ANSWERS
+    broken = {"class": _class_of(model, "CHS_INTERNAL")}
+    steps = [
+        {"op": "open", "expect": OK},
+        {"op": "compile", "statement": SERVER_CASE_STATEMENT, "as": "schema", "expect": OK},
+        {"op": "filter_new", "schema": "schema", "expression": "k > 1", "as": "filter", "expect": OK},
+    ]
+    for kind, op in (("batch", "rows"), ("insert_result", "insert"), ("filter_result", "filter_rows")):
+        for name, doc in table["documents"][kind].items():
+            step = {"op": op, "format": "CSV", "body": table["prefix"] + name, "filter": "filter"}
+            if op != "filter_rows":
+                step["schema"] = "schema"
+            if name not in table["complete"]:
+                steps.append({**step, "expect": broken})
+                if op != "filter_rows" and "rows_passed" not in doc:
+                    del step["filter"]
+                    steps.append({**step, "expect": OK, "rows_passed": {"rows": 0, "insert": None}[op]})
+            elif op == "filter_rows":
+                steps.append({**step, "expect": OK, "verdicts": doc["verdicts"]})
+            else:
+                steps.append({**step, "expect": OK, "rows_passed": doc["rows_passed"]})
+    # chs_filter_eval_block takes no body to choose by: its one document lacks a verdict.
+    steps.append({"op": "filter_eval", "schema": "schema", "format": "CSV", "body": "1\n", "filter": "filter", "expect": broken})
+    return {"id": "filter.an_answer_without_its_verdicts_is_an_error", "variant": "filter-answers", "steps": steps}
 
 
 DECLINED_VARIANT = "declined-settings"
@@ -513,7 +598,13 @@ def _declined_cases(model) -> list[dict]:
 
 def build_cases(model) -> list[dict]:
     cases = [_latch_case(model), _retry_case(model)]
-    for build in (_closed_server_case, _closed_filter_case):
+    for build in (
+        _closed_server_case,
+        _closed_filter_case,
+        _closed_filter_insert_case,
+        _another_library_case,
+        _filter_answers_case,
+    ):
         case = build(model)
         if case is not None:
             cases.append(case)

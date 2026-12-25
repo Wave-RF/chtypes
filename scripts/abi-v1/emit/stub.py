@@ -274,6 +274,7 @@ typedef struct chs_handle_common {{
     const void *image;
     atomic_int refcount;      /* starts at 1; a free() path decrements it */
     atomic_int freed;         /* 1 once refcount has reached 0 (poisoned) */
+    atomic_int released;      /* 1 once the caller's own free has run */
     unsigned long long id;    /* a per-image serial, for the echo's "id" field */
     struct chs_handle_common *holds[CHS_STUB_HOLDS_MAX];
     int holds_count;
@@ -284,10 +285,19 @@ static void chs_stub_common_init(chs_handle_common *c, int kind) {{
     c->image = CHS_STUB_IMAGE;
     atomic_init(&c->refcount, 1);
     atomic_init(&c->freed, 0);
+    atomic_init(&c->released, 0);
     c->id = atomic_fetch_add(&chs_stub_next_id, 1);
     c->holds_count = 0;
     atomic_fetch_add(&chs_stub_live[kind], 1);
 }}
+
+/* Counters of how often each handle is released, for the tests (the
+   _stubshared.FREES probe): a second free of one handle, and a free of a handle
+   while a call that was given it still ran. */
+static atomic_llong chs_stub_double_free_n = 0;
+static atomic_llong chs_stub_freed_in_call_n = 0;
+long long chs_stub_double_free(void) {{ return (long long) atomic_load(&chs_stub_double_free_n); }}
+long long chs_stub_freed_in_call(void) {{ return (long long) atomic_load(&chs_stub_freed_in_call_n); }}
 
 /* Release this reference; if it is the last one, release every held parent
    (recursively, through the same function) and mark this handle poisoned.
@@ -1197,6 +1207,11 @@ def _cancel(model, fn) -> list[str]:
         f"                canceled = {_c_str(rule['messages']['entry'])};",
         f"            }} else if ({first_bytes.name}_len >= {len(directive)} && memcmp({first_bytes.name}, {_c_str(directive)}, {len(directive)}) == 0) {{",
         f"                canceled = chs_stub_cancel_block(tok) ? {_c_str(rule['messages']['blocked'])} : {_c_str(rule['messages']['cap'])};",
+        *[
+            f"                if ({q.name} != NULL && atomic_load((atomic_int *) &((const chs_handle_common *) {q.name})->released)) atomic_fetch_add(&chs_stub_freed_in_call_n, 1);"
+            for q in fn.params
+            if q.kind == "handle"
+        ],
         f"            }} else if ({first_bytes.name}_len >= {len(late)} && memcmp({first_bytes.name}, {_c_str(late)}, {len(late)}) == 0) {{",
         "                (void) chs_stub_cancel_block(tok); /* past the last check point: the fire is not observed, the answer is the echo */",
         "            }",
@@ -1759,21 +1774,89 @@ def _unknown_decline_ids(model, fn) -> list[str]:
     return lines
 
 
+def _frees_probe(model, fn) -> list[str]:
+    """The probe of _stubshared.FREES: chs_type_validate of exactly its text
+    answers the two counters. Beside the cancel probe, and like it no call a
+    real library has."""
+    rule = _stubshared.FREES
+    if model.abi < 2 or fn.name != rule["probe_fn"]:
+        return []
+    p, out = rule["probe_param"], rule["probe_out"]
+    return [
+        "    {",
+        "        /* the frees probe: see scripts/abi-v1/emit/_stubshared.py FREES */",
+        f"        static const char probe[] = {_c_str(rule['probe'])};",
+        f"        if ({p}_len == sizeof(probe) - 1 && memcmp({p}, probe, sizeof(probe) - 1) == 0) {{",
+        f"            if ({out} == NULL) {{",
+        *_c_fixed_error("CHS_INVALID_ARGUMENT", f"{out}: required", indent="                "),
+        "            }",
+        "            chs_sb sb; chs_sb_init(&sb);",
+        '            chs_sb_fmt(&sb, "{\\"double_free\\":%lld,\\"freed_in_call\\":%lld}", chs_stub_double_free(), chs_stub_freed_in_call());',
+        f"            *{out} = chs_stub_finish_buf(&sb);",
+        "            chs_stub_set_err(err, NULL);",
+        "            return CHS_OK;",
+        "        }",
+        "    }",
+    ]
+
+
+def _filter_answers(model, fn) -> list[str]:
+    """Generation 2: under CHS_STUB_FILTER_ANSWERS (variant "filter-answers",
+    _stubshared.FILTER_ANSWERS) a call that evaluates a filter answers the
+    document its body names, whether or not a filter reached it. A document
+    that breaks the content rules still has to pass the description's own
+    schema for its kind: only what a filter adds may be missing. Emitted after
+    the input checks and the status injection."""
+    table = _stubshared.FILTER_ANSWERS
+    if model.abi < 2 or fn.name not in table["calls"]:
+        return []
+    import json
+
+    out, others = _doc_out(fn)
+    kind = None if out is None else out.content[len("document:") :]
+    docs = table["documents"].get(kind)
+    if docs is None:
+        raise ValueError(f"{fn.name}: the shape FILTER_ANSWERS answers has changed")
+    lines = ["#if defined(CHS_STUB_FILTER_ANSWERS)"]
+    fixed = table["calls"][fn.name]
+    body = next((p for p in fn.params if p.kind == "bytes_in"), None)
+    if (fixed is None) != (body is not None):
+        raise ValueError(f"{fn.name}: FILTER_ANSWERS names a document exactly for a call with no body")
+    for name, doc in docs.items():
+        problems = abimodel.validate(doc, model.documents[kind].schema)
+        if problems:
+            raise ValueError(f"FILTER_ANSWERS {kind}.{name} fails documents.{kind}.schema: {problems}")
+        if fixed is not None and name != fixed:
+            continue
+        text = json.dumps(doc, separators=(",", ":"), ensure_ascii=True)
+        key = table["prefix"] + name
+        cond = "1" if fixed is not None else f"{body.name}_len == {len(key)} && memcmp({body.name}, {_c_str(key)}, {len(key)}) == 0"
+        lines += [
+            f"    if ({cond}) {{",
+            f"        static const char rule_doc[] = {_c_str(text)};",
+            *_answer_doc(out, others, "rule_doc"),
+            "    }",
+        ]
+    return [*lines, "#endif"]
+
+
 def _filter_observable(model, fn) -> list[str]:
     """Generation 2, rule r7: under CHS_STUB_FILTER_OBSERVABLE (variant
     "filter-observable", see _stubshared.FILTER_OBSERVABLE_DOCS) a call that
-    takes a nullable handle and answers a batch document says, in
-    `rows_passed`, whether that handle reached it: 1 for a non-NULL filter, 0
-    for NULL. chs_preview_batch mints no handle, so no live count can show it;
-    this is the one observable that does. Emitted after the input checks and
+    takes a nullable filter says, in the counts of the document it answers,
+    whether that filter reached it: `rows_passed` 1 for a non-NULL filter, and
+    for NULL what the kind's document reads as no filter. The call mints no
+    handle, so no live count can show it; this is the one observable that does. Emitted after the input checks and
     the status injection."""
-    if model.abi < 2 or fn.name != "chs_preview_batch":
+    if model.abi < 2 or fn.name not in ("chs_preview_batch", "chs_preview_insert"):
         return []
     out, others = _doc_out(fn)
     flt = next((p for p in fn.params if p.kind == "handle" and p.nullable), None)
-    if out is None or flt is None or out.content != "document:batch":
+    kind = None if out is None else out.content[len("document:") :]
+    if flt is None or kind not in _stubshared.FILTER_OBSERVABLE_DOCS:
         raise ValueError(f"{fn.name}: the shape _filter_observable answers has changed")
-    seen, none = (_c_str(_stubshared.FILTER_OBSERVABLE_DOCS[k]) for k in ("filter", "none"))
+    docs = _stubshared.FILTER_OBSERVABLE_DOCS[kind]
+    seen, none = (_c_str(docs[k]) for k in ("filter", "none"))
     return [
         "#if defined(CHS_STUB_FILTER_OBSERVABLE)",
         "    {",
@@ -1938,6 +2021,7 @@ def _gen_generic(model, fn) -> str:
     body += _input_documents(model, fn)
     body += _cancel(model, fn)
     body += _cancel_probe(model, fn)
+    body += _frees_probe(model, fn)
     body += _one_create(fn)
     body += _image_zone(fn)
     body += _zone_probe(fn)
@@ -1946,6 +2030,7 @@ def _gen_generic(model, fn) -> str:
     body += _r3_values(model, fn)
     body += _declined_settings(model, fn)
     body += _filter_observable(model, fn)
+    body += _filter_answers(model, fn)
     body += _null_input(model, fn)
     body += _value_flags(model, fn)
     body += _unknown_decline_ids(model, fn)
@@ -1967,6 +2052,10 @@ def _gen_free(fn) -> str:
         [
             sig + " {",
             f"    if ({p.name} == NULL) return;",
+            f"    if (atomic_exchange(&((chs_handle_common *) {p.name})->released, 1)) {{",
+            "        atomic_fetch_add(&chs_stub_double_free_n, 1); /* counted, never applied */",
+            "        return;",
+            "    }",
             f"    chs_stub_release((chs_handle_common *) {p.name});",
             "}",
         ]
