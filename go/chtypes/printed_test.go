@@ -27,6 +27,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wave-rf/chtypes/go/v2/internal/ocifetch"
 )
@@ -269,6 +270,7 @@ func printedObjects(t *testing.T, fx *flightFixture, bases []string, token strin
 			for _, v := range []any{o, option, reg} {
 				add(v)
 			}
+			ended := attemptsOf(t, reg)
 			ctx, cancel := context.WithCancel(t.Context())
 			request := map[string]string{"fetched": "26.8", "refused": "26.8", "unpublished": "26.9", "canceled": "26.8"}[mode]
 			if mode == "canceled" {
@@ -301,10 +303,50 @@ func printedObjects(t *testing.T, fx *flightFixture, bases []string, token strin
 			add(&Revocation{Advisories: []Advisory{{}}})
 			add(Advisory{})
 			cancel()
+			ended(way + " " + mode) // the next round empties the cache folder
 		}
 	}
 	add(printedText(out.String()))
 	return made
+}
+
+// attemptsOf follows what the opens and fetches of reg begin, and gives the wait for
+// the end of all of it. A canceled call returns at once, and what it began may still
+// write into the cache then.
+func attemptsOf(t *testing.T, reg *Registry) (ended func(round string)) {
+	var attempts, fetches []<-chan struct{} // under reg.mu
+	reg.onWait = func(request string) {
+		reg.mu.Lock()
+		defer reg.mu.Unlock()
+		if f := reg.flights[request]; f != nil {
+			attempts = append(attempts, f.done)
+		}
+	}
+	reg.onFetchWait = func(request string) {
+		reg.mu.Lock()
+		defer reg.mu.Unlock()
+		if f := reg.fetches[request]; f != nil { // none is one that has ended
+			fetches = append(fetches, f.done)
+		}
+	}
+	all := func(round, what string, of *[]<-chan struct{}) {
+		t.Helper()
+		reg.mu.Lock()
+		waits := *of
+		reg.mu.Unlock()
+		for _, done := range waits {
+			select {
+			case <-done:
+			case <-time.After(flightBound):
+				t.Fatalf("%s: %s of the round has not ended after %v", round, what, flightBound)
+			}
+		}
+	}
+	return func(round string) {
+		t.Helper()
+		all(round, "an open", &attempts) // an open begins its fetch before it ends
+		all(round, "a fetch", &fetches)
+	}
 }
 
 // printedText is what an open printed of its warnings.
