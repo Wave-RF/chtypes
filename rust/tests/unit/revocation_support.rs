@@ -87,3 +87,24 @@ impl Drop for CheckRetry {
 pub fn shortened_retry() -> Option<Duration> {
     RETRY_FOR_TESTS.with(std::cell::Cell::get)
 }
+
+/// Whether this process remembers that a check over the servers of `res`, with its
+/// token or with none, ran into its deadline, a short time ago or longer. A test
+/// that has to see a check being made starts from servers where it does not.
+#[allow(dead_code)]
+pub(in super::super) fn remembers_a_deadline_for_tests(res: &super::Resources) -> bool {
+    let servers = super::ServersKey::new(res);
+    super::memo().late.contains_key(&servers)
+}
+
+/// Forgets every remembered deadline when it is dropped. A test whose checks run
+/// into one makes it after its servers, so that it goes before them: the system may
+/// give their addresses to another test's servers as soon as they are gone.
+#[allow(dead_code)]
+pub struct ForgetDeadlines;
+
+impl Drop for ForgetDeadlines {
+    fn drop(&mut self) {
+        super::memo().late.clear();
+    }
+}

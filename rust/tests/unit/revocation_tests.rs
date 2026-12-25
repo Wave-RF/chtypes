@@ -349,6 +349,7 @@ fn a_stalled_registry_costs_the_check_its_deadline() {
     DEADLINE_FOR_TESTS.with(|d| d.set(Some(Duration::from_millis(300))));
     let root = scratch("deadline");
     let server = ListingServer::start(true);
+    let _forget = ForgetDeadlines;
     let build = installed_build(&root, 0x2001);
     let sleeps = Arc::new(Mutex::new(Vec::new()));
     let res = resources_for(
