@@ -40,7 +40,7 @@ fn write_record(root: &Path, version: &str, build: &str) -> PathBuf {
         layer_digest: format!("sha256:{}", "c".repeat(64)),
         bundle_digest: None,
         bundle_manifest_digest: None,
-        signed_by: dsse::trusted_keys(None).unwrap()[0].keyid.clone(),
+        signed_by: trust::trusted_keys(None).unwrap()[0].keyid.clone(),
         library: "lib.so".to_string(),
         library_sha256: oci::sha256_hex(library.as_bytes()),
         library_bytes: library.len() as u64,

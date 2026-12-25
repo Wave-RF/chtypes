@@ -231,7 +231,7 @@ fn superseded_builds_go_oldest_first_and_a_held_one_stays() {
 #[test]
 fn an_untrusted_build_never_supersedes_a_trusted_one() {
     let _v1 = channel::use_fetch_v1_for_tests();
-    let trusted = super::super::dsse::trusted_keys(None).unwrap()[0]
+    let trusted = super::super::trust::trusted_keys(None).unwrap()[0]
         .keyid
         .clone();
     let root = scratch("trust");
