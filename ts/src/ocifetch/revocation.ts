@@ -9,19 +9,22 @@
  * transport's error. Generation 2 only (`Channel.revocation`): the v1 contract has
  * none of it.
  *
- * Four paths check, each with its own budget, exactly as Go's `revocation.go`:
+ * A status that could not be read is a warning of every call that uses the build.
  *
- *   - an install reads its revocation candidates from the trust listing it already
- *     made, under the retry table;
+ * Four paths check, each with its own budget:
+ *
+ *   - an install, of a signed build or of one the call takes unsigned, reads its
+ *     revocation candidates from the trust listing it already made, under the
+ *     retry table;
  *   - `--frozen` reads one listing, warm or cold, under the retry table;
  *   - a build already installed and used without a download (a registry open,
- *     preload, an ensure that finds it installed) is checked at most once per
- *     process (the memo below), one attempt per base, no backoff, and one deadline
- *     for the whole check;
+ *     preload, an ensure that finds it installed) is checked with one attempt per
+ *     base, no backoff, and one deadline for the whole check, and the answer of a
+ *     check that was completed is kept in the process (the memo below);
  *   - `--lock` and `update` refuse a revoked build on every platform they pin.
  */
 
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { activeChannel } from './channel.js';
@@ -33,22 +36,27 @@ import {
   PREDICATE_TYPE_REVOCATION,
   STATEMENT_TYPE,
 } from './constants.gen.js';
-import { parseStatement, verifyBundleSignature } from './dsse.js';
+import { isReadableBundle, parseStatement, readReferrerManifest, verifyBundleSignature } from './dsse.js';
+import { EntryPolicy } from './entrypolicy.js';
 import {
   type Advisory,
   ArtifactCorruptError,
   ArtifactRevokedError,
+  FetchV1Error,
   type FetchV1ErrorCode,
   SourceForbiddenError,
   SourceUnauthorizedError,
   SourceUnreachableError,
   type Revocation,
 } from './errors.js';
-import type { RequestOptions } from './http.js';
+import { type CallState, endsCall, type RequestOptions } from './http.js';
 import { unpackedDir } from './layout.js';
-import { fetchBundleByDigest, fetchReferrerManifestBytes, parseManifest } from './oci.js';
-import { type ReferrerDescriptor, readListing } from './referrers.js';
-import { isGone, sanitizeRetiredText } from './retired.js';
+import { fetchBundleByDigest, fetchReferrerManifestBytes } from './oci.js';
+import { printDigest, printSigned } from './printed.js';
+import { printableUrl } from './redirect.js';
+import { type ReferrerDescriptor, type ReferrerListing, readListing } from './referrers.js';
+import { sanitizeRetiredText } from './retired.js';
+import { repeatsAKey } from './strictjson.js';
 import { hexOfDigest, type Resolved, type Statement, type TrustedKey } from './types.js';
 
 // ------------------------------------------------------------------ the context
@@ -60,7 +68,7 @@ export interface RevocationContext {
   /** The trust list the build itself is checked under. */
   readonly trustedKeys: readonly TrustedKey[];
   /** The request options every fetch over `bases` sends (`requestOptionsFor`). */
-  readonly request: Omit<RequestOptions, 'maxBytes'>;
+  readonly request: Omit<RequestOptions, 'maxBytes'> & { readonly call: CallState };
   /** The cache root a writable entry lies under. */
   readonly cacheRoot: string;
   /** Every directory a lookup searches, in order: the cache root, then each system directory. A stored revocation is looked for in all of them. */
@@ -82,9 +90,12 @@ export function revocationOn(): boolean {
 /**
  * The build a check concerns: its own digests and signed predicate, and its
  * installed entry (`dir`) when it has one, writable when that entry is in the
- * user cache.
+ * user cache. An `unsigned` build is one no signature this call trusts covers:
+ * only its two digests say which build it is, and nothing here reads its
+ * `predicate`, `version` or `build`.
  */
 export interface RevocationSubject {
+  readonly unsigned: boolean;
   readonly manifest: string;
   readonly layer: string;
   readonly predicate: Readonly<Record<string, unknown>>;
@@ -101,9 +112,10 @@ function underDir(root: string, dir: string): boolean {
   return rel !== '' && rel !== '.' && !rel.startsWith('..') && !path.isAbsolute(rel);
 }
 
-/** The subject an installed build's `Resolved` names. */
+/** The subject an installed build's `Resolved` names. The call's own trust list says whether the build is signed, whatever signer its record names. */
 export function subjectOf(ctx: RevocationContext, res: Resolved): RevocationSubject {
   return {
+    unsigned: !new EntryPolicy(ctx.trustedKeys, false).trusts(res.signedBy),
     manifest: res.digests.manifest,
     layer: res.digests.layer,
     predicate: res.predicate as unknown as Readonly<Record<string, unknown>>,
@@ -121,10 +133,11 @@ function stringPredicate(pred: Readonly<Record<string, unknown>>, key: string): 
   return typeof v === 'string' ? v : '';
 }
 
-/** The subject of a build not yet installed: the signed statement verified for it. */
-export function subjectOfStatement(statement: Statement, manifest: string, layer: string, platform: string, request: string): RevocationSubject {
-  const pred = statement.predicate;
+/** The subject of a build not yet installed: the signed statement verified for it, or `undefined` for a build the call takes unsigned. */
+export function subjectOfStatement(statement: Statement | undefined, manifest: string, layer: string, platform: string, request: string): RevocationSubject {
+  const pred = statement?.predicate ?? {};
   return {
+    unsigned: statement === undefined,
     manifest,
     layer,
     predicate: pred,
@@ -143,19 +156,26 @@ function isInt(v: unknown): v is number {
   return typeof v === 'number' && Number.isInteger(v);
 }
 
-function show(v: unknown): string {
-  return typeof v === 'string' ? JSON.stringify(v) : String(v);
-}
-
 /**
  * One revocation bundle against `sub` (the guide's five rules): the signature
  * under `keys`, the statement and predicate types, the subject and manifest, the
  * build's identity, and the advisory's shape. The revocation, or why it does not
- * verify. A signed payload that is not a statement is ignored, never CORRUPT.
+ * verify. A signed payload that is not a statement is ignored, never CORRUPT,
+ * unless it repeats a key: a statement a trusted key signed that says two things
+ * is `repeatedKey`, and no answer (`verdictOn`).
+ *
+ * An unsigned build has no identity to compare but its digests: the
+ * revocation's own members must still be an integer and strings, and its
+ * version and build are the ones to print, made safe as its other strings are.
  */
-export function verifyRevocation(body: Buffer, keys: readonly TrustedKey[], sub: RevocationSubject): { readonly revocation: Revocation } | { readonly reason: string } {
+export function verifyRevocation(
+  body: Buffer,
+  keys: readonly TrustedKey[],
+  sub: RevocationSubject,
+): { readonly revocation: Revocation; readonly version: string } | { readonly reason: string; readonly repeatedKey?: true } {
   const signed = verifyBundleSignature(body, keys);
-  if (signed === undefined) return { reason: 'no signature verifies under a trusted key' };
+  if (signed === undefined) return { reason: isReadableBundle(body) ? 'no signature verifies under a trusted key' : 'its bundle could not be read' };
+  if (repeatsAKey(signed.payload)) return { reason: 'the signed statement is not valid JSON: duplicate key', repeatedKey: true };
   let st: Statement;
   try {
     st = parseStatement(signed.payload);
@@ -163,22 +183,28 @@ export function verifyRevocation(body: Buffer, keys: readonly TrustedKey[], sub:
     if (err instanceof ArtifactCorruptError) return { reason: err.message };
     throw err;
   }
-  if (st._type !== STATEMENT_TYPE) return { reason: `statement _type ${JSON.stringify(st._type)}, expected ${JSON.stringify(STATEMENT_TYPE)}` };
+  if (st._type !== STATEMENT_TYPE) return { reason: `statement _type is ${printSigned('_type', st._type)}, expected ${STATEMENT_TYPE}` };
   if (st.predicateType !== PREDICATE_TYPE_REVOCATION) {
-    return { reason: `predicateType ${JSON.stringify(st.predicateType)}, expected ${JSON.stringify(PREDICATE_TYPE_REVOCATION)}` };
+    return { reason: `predicateType is ${printSigned('predicateType', st.predicateType)}, expected ${PREDICATE_TYPE_REVOCATION}` };
   }
   const layerHex = sub.layer.startsWith('sha256:') ? sub.layer.slice('sha256:'.length) : sub.layer;
   if (!st.subject.some((s) => s.digest.sha256 === layerHex)) return { reason: `no subject digest is the build's layer ${sub.layer}` };
   const pred = st.predicate;
   const m = pred['manifest'];
-  if (m !== sub.manifest) return { reason: `predicate manifest ${show(m)} is not the build's ${sub.manifest}` };
+  if (m !== sub.manifest) return { reason: `predicate manifest is ${printSigned('manifest', m)}, not the build's ${sub.manifest}` };
   const got = pred['abi'];
   const want = sub.predicate['abi'];
-  if (!isInt(got) || !isInt(want) || got !== want) return { reason: `predicate abi ${show(got)} is not the build's ${show(want)}` };
+  if (sub.unsigned) {
+    if (!isInt(got)) return { reason: 'predicate abi is not an integer' };
+  } else if (!isInt(got) || !isInt(want) || got !== want) {
+    return { reason: `predicate abi is ${printSigned('abi', got)}, not the build's ${printSigned('abi', want)}` };
+  }
   for (const f of ['abi_fingerprint', 'os', 'arch', 'clickhouse_version', 'build']) {
     const g = pred[f];
     const w = sub.predicate[f];
-    if (typeof g !== 'string' || typeof w !== 'string' || g !== w) return { reason: `predicate ${f} ${show(g)} is not the build's ${show(w)}` };
+    if (sub.unsigned) {
+      if (typeof g !== 'string') return { reason: `predicate ${f} is not a string` };
+    } else if (typeof g !== 'string' || typeof w !== 'string' || g !== w) return { reason: `predicate ${f} is ${printSigned(f, g)}, not the build's ${printSigned(f, w)}` };
   }
   const adv = pred['advisory'];
   const advObj = adv !== null && typeof adv === 'object' && !Array.isArray(adv) ? (adv as Record<string, unknown>) : {};
@@ -198,21 +224,26 @@ export function verifyRevocation(body: Buffer, keys: readonly TrustedKey[], sub:
     url: sanitizeRetiredText(url),
     class: sanitizeRetiredText(strs['class']!),
     summary: sanitizeRetiredText(strs['summary']!),
-    build: sub.build,
+    build: sub.unsigned ? sanitizeRetiredText(stringPredicate(pred, 'build')) : sub.build,
     supersededBy: sanitizeRetiredText(strs['superseded_by']!),
     revokedAt: sanitizeRetiredText(strs['revoked_at']!),
   };
-  return { revocation: { signed: true, manifest: sub.manifest, advisories: [advisory] } };
+  return {
+    revocation: { signed: true, manifest: sub.manifest, advisories: [advisory] },
+    version: sub.unsigned ? sanitizeRetiredText(stringPredicate(pred, 'clickhouse_version')) : sub.version,
+  };
 }
 
 /**
  * The guide's message for a verified revocation: `<version> <platform> build
  * <build> (manifest <digest>) is revoked: <id> <url> (<class>); superseded by
- * build <superseded_by>: <summary>`, a part whose field is empty left out.
+ * build <superseded_by>: <summary>`, a part whose field is empty left out. The
+ * version and build are the build's own, or for an unsigned one the revocation's.
  */
-export function revokedText(sub: RevocationSubject, rev: Revocation): string {
-  const a = rev.advisories[0]!;
-  let msg = `${sub.version} ${sub.platform} build ${sub.build} (manifest ${sub.manifest}) is revoked: ${a.id} ${a.url}`;
+export function revokedText(sub: RevocationSubject, found: Pick<FoundRevocation, 'revocation' | 'version'>): string {
+  const a = found.revocation.advisories[0]!;
+  const [version, build] = sub.unsigned ? [found.version, a.build] : [sub.version, sub.build];
+  let msg = `${version} ${sub.platform} build ${build} (manifest ${sub.manifest}) is revoked: ${a.id} ${a.url}`;
   if (a.class !== '') msg += ` (${a.class})`;
   if (a.supersededBy !== '') msg += `; superseded by build ${a.supersededBy}`;
   if (a.summary !== '') msg += `: ${a.summary}`;
@@ -225,6 +256,8 @@ export function revokedText(sub: RevocationSubject, rev: Revocation): string {
 export interface FoundRevocation {
   readonly bundle: Buffer;
   readonly revocation: Revocation;
+  /** The revoked build's version, as `verifyRevocation` answers it. */
+  readonly version: string;
 }
 
 /** Why a status could not be read: the text, and the code the transport's error carries in strict mode. */
@@ -253,19 +286,33 @@ function requestFor(ctx: RevocationContext, single: boolean, signal: AbortSignal
   return { ...ctx.request, maxBytes: 0, ...(single ? { single: true } : {}), ...(signal !== undefined ? { signal } : {}) };
 }
 
-/** One referrer's bundle: its manifest by digest, then its one layer. */
-async function fetchReferrerBundle(bases: readonly string[], cand: ReferrerDescriptor, options: RequestOptions): Promise<Buffer> {
-  const manifest = parseManifest(cand.digest, await fetchReferrerManifestBytes(bases, cand.digest, options));
-  return fetchBundleByDigest(bases, manifest.layer, options);
+/** What is said of a failure that is no fetch error, which is this package's own: its kind alone, because nothing says what its text holds. */
+function unexpected(err: unknown): string {
+  return `the check failed unexpectedly (${err instanceof Error ? err.name : typeof err})`;
+}
+
+/** One referrer's bundle, its manifest by digest and then its one layer, or why those bytes are none. */
+async function fetchReferrerBundle(bases: readonly string[], cand: ReferrerDescriptor, options: RequestOptions): Promise<{ readonly body: Buffer } | { readonly reason: string }> {
+  const read = readReferrerManifest(cand.digest, await fetchReferrerManifestBytes(bases, cand.digest, options), false);
+  return read.manifest === undefined ? { reason: read.reason } : { body: await fetchBundleByDigest(bases, read.manifest.layer, options) };
+}
+
+/** `verifyRevocation` of the one `name` says, where a signed statement that repeats a key is `ArtifactCorruptError`: no call goes past it. */
+function verdictOn(name: string, body: Buffer, ctx: RevocationContext, sub: RevocationSubject): FoundRevocation | { readonly reason: string } {
+  const v = verifyRevocation(body, ctx.trustedKeys, sub);
+  if ('revocation' in v) return { bundle: body, revocation: v.revocation, version: v.version };
+  if (v.repeatedKey === true) throw new ArtifactCorruptError(`chtypes: revocation ${name} for manifest ${sub.manifest}: ${v.reason}`);
+  return v;
 }
 
 /**
  * Fetches and verifies each revocation candidate in turn; the first that
- * verifies is the answer. A candidate whose bytes cannot be fetched leaves the
- * status unread; one fetched but corrupt or not verifying is ignored with a
- * warning. Its only error is a 410's.
+ * verifies is the answer. A candidate no base served leaves the status unread,
+ * and so does one that arrived as other bytes than its digest's or over its limit;
+ * one that is there and does not verify is ignored with a warning. Its only errors
+ * are what ends the call (`endsCall`) and `verdictOn`'s.
  */
-export async function checkCandidates(
+async function checkCandidates(
   ctx: RevocationContext,
   bases: readonly string[],
   cands: readonly ReferrerDescriptor[],
@@ -275,63 +322,77 @@ export async function checkCandidates(
 ): Promise<RevocationOutcome> {
   const out: RevocationOutcome = { verified: undefined, warnings: [], unread: undefined };
   for (const cand of cands) {
-    let body: Buffer | undefined;
-    let reason = '';
+    const name = printDigest(cand.digest);
+    let read: { readonly body: Buffer } | { readonly reason: string };
     try {
-      body = await fetchReferrerBundle(bases, cand, requestFor(ctx, single, signal));
+      read = await fetchReferrerBundle(bases, cand, requestFor(ctx, single, signal));
     } catch (err) {
-      if (isGone(err)) throw err;
-      if (!(err instanceof ArtifactCorruptError)) {
-        out.unread = { text: `revocation ${cand.digest} could not be read: ${err instanceof Error ? err.message : String(err)}`, code: codeOf(err) };
-        continue;
-      }
-      reason = err.message;
+      if (endsCall(err, signal === undefined ? ctx.request.signal : undefined)) throw err;
+      out.unread = { text: `revocation ${name} could not be read: ${err instanceof FetchV1Error ? err.message : unexpected(err)}`, code: codeOf(err) };
+      continue;
     }
-    if (body !== undefined) {
-      const v = verifyRevocation(body, ctx.trustedKeys, sub);
-      if ('revocation' in v) {
-        out.verified = { bundle: body, revocation: v.revocation };
-        return out;
-      }
-      reason = v.reason;
+    const verdict = 'body' in read ? verdictOn(name, read.body, ctx, sub) : read;
+    if ('revocation' in verdict) {
+      out.verified = verdict;
+      return out;
     }
-    out.warnings.push(`chtypes: revocation ${cand.digest} for manifest ${sub.manifest} does not verify and is ignored: ${reason}`);
+    out.warnings.push(`chtypes: revocation ${name} for manifest ${sub.manifest} does not verify and is ignored: ${verdict.reason}`);
   }
   return out;
 }
 
 /**
- * One network check of `sub`: its listing, then its candidates. A listing that
- * names no signature referrer is an unread status.
+ * One network check of `sub`: its listing, then what `checkReadListing` makes of
+ * it. A check without a `signal` of its own ends with the call it belongs to, and
+ * as it (`endedBySignal`); past its own one its status is unread.
  */
 export async function checkListing(ctx: RevocationContext, sub: RevocationSubject, single: boolean, signal?: AbortSignal): Promise<RevocationOutcome> {
   const l = await readListing(ctx.bases, sub.manifest, requestFor(ctx, single, signal));
+  if (signal === undefined && l.ended !== undefined) throw l.ended;
+  return checkReadListing(ctx, l, sub, single, signal);
+}
+
+/**
+ * The check over a listing already read, with no listing request of its own:
+ * its revocation candidates. The status is unread when no listing names a
+ * signature, and when a base was skipped, unless a revocation verifies: that one
+ * counts whichever base lists it.
+ */
+export async function checkReadListing(
+  ctx: RevocationContext,
+  l: ReferrerListing,
+  sub: RevocationSubject,
+  single: boolean,
+  signal?: AbortSignal,
+): Promise<RevocationOutcome> {
   if (!l.found) {
-    const cause = l.failure ?? new Error('no listing names a signature for this manifest');
-    return { verified: undefined, warnings: [], unread: { text: cause.message, code: codeOf(l.failure) } };
+    const text = l.failure === undefined ? 'the listing names no signature' : `${shownBases(l.skipped)} could not be asked for its listing: ${l.failure.message}`;
+    return { verified: undefined, warnings: [], unread: { text, code: codeOf(l.failure) } };
   }
-  return checkCandidates(ctx, ctx.bases, l.revocations, sub, single, signal);
+  const out = await checkCandidates(ctx, ctx.bases, l.revocations, sub, single, signal);
+  if (l.failure !== undefined && l.decided !== undefined) out.unread ??= { text: skippedText(l.skipped, l.decided, l.failure), code: codeOf(l.failure) };
+  return out;
+}
+
+/** Bases as a message lists them. */
+function shownBases(bases: readonly string[]): string {
+  return bases.map(printableUrl).join(', ');
+}
+
+/** The cause when `skipped` gave no listing before the one of `decided`. No other order of the bases helps when `decided` is one of them. */
+function skippedText(skipped: readonly string[], decided: string, failure: Error): string {
+  if (skipped.includes(decided)) return failure.message;
+  const [first, then] = [shownBases(skipped), shownBases([decided])];
+  return `${first} gave no listing, and ${then}, asked after it, shows no valid revocation; try again, take ${first} out of the list, or put ${then} first: ${failure.message}`;
 }
 
 /**
  * The guide's fail-open warning, without the `chtypes: ` every warning starts
  * with: `revocation status not checked for manifest <digest> (bases: <base>,
- * <base>): <cause>`. A base's password is redacted.
+ * <base>): <cause>`.
  */
 function notCheckedText(sub: RevocationSubject, bases: readonly string[], cause: string): string {
-  const shown = bases.map((b) => {
-    try {
-      const u = new URL(b);
-      if (u.password !== '') {
-        u.password = 'xxxxx';
-        return u.toString();
-      }
-    } catch {
-      // Not a URL: shown as given.
-    }
-    return b;
-  });
-  return `revocation status not checked for manifest ${sub.manifest} (bases: ${shown.join(', ')}): ${cause}`;
+  return `revocation status not checked for manifest ${sub.manifest} (bases: ${shownBases(bases)}): ${cause}`;
 }
 
 function strictError(unread: Unread, text: string): Error {
@@ -354,7 +415,7 @@ export async function settle(ctx: RevocationContext, sub: RevocationSubject, out
       // A read-only cache still refuses, for this call and process.
       await writeRevocationRecord(sub.dir, out.verified.bundle).catch(() => {});
     }
-    const text = revokedText(sub, out.verified.revocation);
+    const text = revokedText(sub, out.verified);
     if (ctx.allowRevoked) {
       warn.push(`chtypes: allowing a revoked build: ${text}`);
       return;
@@ -417,8 +478,8 @@ async function findStored(ctx: RevocationContext, sub: RevocationSubject, ignore
     } catch {
       continue;
     }
-    const v = verifyRevocation(body, ctx.trustedKeys, sub);
-    if ('revocation' in v) return { bundle: body, revocation: v.revocation };
+    const v = verdictOn(`record ${file}`, body, ctx, sub);
+    if ('revocation' in v) return v;
     ignored.push(`chtypes: revocation record ${file} for manifest ${sub.manifest} does not verify and is ignored: ${v.reason}`);
   }
   return undefined;
@@ -436,11 +497,24 @@ export async function checkStored(ctx: RevocationContext, sub: RevocationSubject
   return true;
 }
 
+/**
+ * For a build no trusted signature covers, in a call that takes none unsigned:
+ * refuses it as revoked, and not as untrusted, when a revocation of it verifies,
+ * a stored one or one of the listing `l` its signature was looked for in. When
+ * none does, or one cannot be read, this answers nothing and says nothing. A 410
+ * is the call's error. A call with the override is left to the other refusal.
+ */
+export async function refuseRevoked(ctx: RevocationContext, l: ReferrerListing, sub: RevocationSubject): Promise<void> {
+  if (!revocationOn() || ctx.allowRevoked) return;
+  const found = (await findStored(ctx, sub, [])) ?? (await checkCandidates(ctx, ctx.bases, l.revocations, sub, false)).verified;
+  if (found !== undefined) await settle(ctx, sub, { verified: found, warnings: [], unread: undefined }, true, []);
+}
+
 /** The stored revocation of `res` (`findStored`), and its message (`chtypes verify`'s). */
 export async function storedRevocation(ctx: RevocationContext, res: Resolved): Promise<{ readonly revocation: Revocation; readonly text: string } | undefined> {
   const sub = subjectOf(ctx, res);
   const found = await findStored(ctx, sub, []);
-  return found === undefined ? undefined : { revocation: found.revocation, text: revokedText(sub, found.revocation) };
+  return found === undefined ? undefined : { revocation: found.revocation, text: revokedText(sub, found) };
 }
 
 /** The check every call that answers from the cache with no request makes (`--offline`, `--frozen --offline`): the stored record. */
@@ -464,128 +538,130 @@ export async function checkFrozenInstalled(ctx: RevocationContext, res: Resolved
 
 // ------------------------------------------------------------------------ the memo
 
-type MemoState = 'not-revoked' | 'revoked' | 'not-checked';
+/** How a check ended for every call that waits for it: what it found, or the error each of them has (a 410, or a revocation that `verdictOn` refuses to judge). */
+type CheckEnd = Pick<RevocationOutcome, 'verified' | 'unread'> & { readonly error?: FetchV1Error };
 
-interface MemoEntry {
-  readonly done: Promise<void>;
-  readonly finish: () => void;
-  state: MemoState;
-  found: FoundRevocation | undefined;
+/** What this process remembers of its installed-build checks. No key in it can be read back: each is a SHA-256. */
+interface Memo {
+  /** By `checkKey`: the check in progress, or the answer of one that was completed. It never rejects. */
+  readonly checks: Map<string, Promise<CheckEnd>>;
+  /** By `basesKey`: until when, on `performance.now()`'s clock, bases that ran a check into its deadline are not asked again. */
+  readonly late: Map<string, number>;
 }
 
 /**
- * The installed-build check's in-process outcomes, by platform manifest digest:
- * at most one check per build per process. They are filed under the active
- * channel's `revocationMemoKey`, which every channel this package defines
- * shares, so a process keeps one set.
+ * The memo, filed under the active channel's `revocationMemoKey`, which every
+ * channel this package defines shares, so a process has one.
  */
-const memos = new WeakMap<object, Map<string, MemoEntry>>();
+const memos = new WeakMap<object, Memo>();
 
-function memo(): Map<string, MemoEntry> {
+function memo(): Memo {
   const key = activeChannel().revocationMemoKey;
   let m = memos.get(key);
   if (m === undefined) {
-    m = new Map<string, MemoEntry>();
+    m = { checks: new Map(), late: new Map() };
     memos.set(key, m);
   }
   return m;
 }
 
-function newEntry(): MemoEntry {
-  let finish!: () => void;
-  const done = new Promise<void>((resolve) => {
-    finish = resolve;
-  });
-  return { done, finish, state: 'not-revoked', found: undefined };
+function sha256Of(parts: readonly unknown[]): string {
+  return createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 }
 
-/** One network check under the installed-build check's budget. Passing the deadline is an unread status. */
-async function checkWithDeadline(ctx: RevocationContext, sub: RevocationSubject): Promise<RevocationOutcome> {
+/** The members of a signed build's predicate that a revocation's are compared with. */
+const COMPARED = ['abi', 'abi_fingerprint', 'os', 'arch', 'clickhouse_version', 'build'] as const;
+
+/**
+ * What a completed check's answer is kept by: everything it depends on (guide,
+ * "What a process keeps of a check"). The override, strict mode and the cache
+ * directory are not among it.
+ */
+function checkKey(ctx: RevocationContext, sub: RevocationSubject): string {
+  const facts = sub.unsigned ? null : COMPARED.map((f) => sub.predicate[f]);
+  const keys = ctx.trustedKeys.map((k) => [k.keyid, k.ed25519Hex]).sort();
+  return sha256Of([sub.manifest, sub.layer, facts, keys, basesKey(ctx)]);
+}
+
+/** The bases a check asks, in order, with the token that goes with its requests. */
+function basesKey(ctx: RevocationContext): string {
+  return sha256Of([ctx.bases, ctx.request.token || null]);
+}
+
+/** One network check under the installed-build check's budget. Passing the deadline is an unread status, and `late`. */
+async function checkWithDeadline(ctx: RevocationContext, sub: RevocationSubject): Promise<RevocationOutcome & { readonly late: boolean }> {
   const deadlineSeconds = activeChannel().revocationCheckSeconds;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), deadlineSeconds * 1000);
   try {
     const out = await checkListing(ctx, sub, true, controller.signal);
-    if (out.verified === undefined && out.unread !== undefined && controller.signal.aborted) {
-      out.unread = { ...out.unread, text: `the check passed its ${deadlineSeconds}s deadline: ${out.unread.text}` };
-    }
-    return out;
+    const late = out.verified === undefined && out.unread !== undefined && controller.signal.aborted;
+    if (late) out.unread = { ...out.unread!, text: `the check passed its ${deadlineSeconds}s deadline: ${out.unread!.text}` };
+    return { ...out, late };
   } finally {
     clearTimeout(timer);
   }
 }
 
-function keep(manifest: string, out: RevocationOutcome): void {
-  const e = memo().get(manifest);
-  if (e === undefined) return;
-  if (out.verified !== undefined) {
-    e.state = 'revoked';
-    e.found = out.verified;
-  } else {
-    e.state = 'not-revoked';
+/**
+ * The one check that every call with `key` waits for. It belongs to none of
+ * them. Its answer stays under `key`; a check that could not be completed leaves
+ * nothing there. `ignored` takes its warnings about revocations that do not
+ * verify, which are the call's that began it and are never kept.
+ */
+async function sharedCheck(ctx: RevocationContext, sub: RevocationSubject, key: string, { checks, late }: Memo, ignored: string[]): Promise<CheckEnd> {
+  let end: CheckEnd;
+  try {
+    const out = await checkWithDeadline(ctx, sub);
+    ignored.push(...out.warnings);
+    if (out.late) late.set(basesKey(ctx), performance.now() + activeChannel().revocationRetrySeconds * 1000);
+    else late.delete(basesKey(ctx));
+    end = { verified: out.verified, unread: out.verified === undefined ? out.unread : undefined };
+  } catch (err) {
+    const known = err instanceof FetchV1Error;
+    if (known) late.delete(basesKey(ctx));
+    end = known ? { verified: undefined, unread: undefined, error: err } : { verified: undefined, unread: { text: unexpected(err), code: CODE_SOURCE_UNREACHABLE } };
   }
+  if (end.error !== undefined || end.unread !== undefined) checks.delete(key);
+  return end;
+}
+
+/** Whether the bases of `ctx` ran a check into its deadline a short while ago. */
+function askedInVain(ctx: RevocationContext, { late }: Memo): boolean {
+  const key = basesKey(ctx);
+  const until = late.get(key);
+  if (until === undefined) return false;
+  if (performance.now() < until) return true;
+  late.delete(key);
+  return false;
 }
 
 /**
  * The installed-build check: the stored record, then, unless offline, the kept
- * outcome or one check of its own, with one attempt per base, no backoff and one
- * deadline. Concurrent checks of one build share one; a kept "not checked"
- * answers only a call without strict mode, and a check that ends in an error
- * keeps nothing. Warnings go on `warn`; a refusal is thrown.
+ * answer, the check in progress with the same key, or one of its own, with one
+ * attempt per base, no backoff and one deadline. A call that does not require the
+ * check starts none over bases that did not answer the last one in time. A check
+ * that could not be completed is each waiting call's own warning or refusal, and
+ * nothing of it is kept but that time. Warnings go on `warn`; a refusal is thrown.
  */
 export async function checkInstalledOnce(ctx: RevocationContext, res: Resolved, warn: string[]): Promise<void> {
   if (!revocationOn()) return;
   const sub = subjectOf(ctx, res);
   if ((await checkStored(ctx, sub, warn)) || ctx.offline) return;
-  for (;;) {
-    const kept = memo();
-    let e = kept.get(sub.manifest);
-    const lead = e === undefined;
-    if (e === undefined) {
-      e = newEntry();
-      kept.set(sub.manifest, e);
+  const kept = memo();
+  const key = checkKey(ctx, sub);
+  const ignored: string[] = [];
+  let check = kept.checks.get(key);
+  if (check === undefined) {
+    if (!ctx.requireRevocationCheck && askedInVain(ctx, kept)) {
+      const { revocationCheckSeconds: deadline, revocationRetrySeconds: retry } = activeChannel();
+      const text = `the last check over these bases passed its ${deadline}s deadline, and for ${retry}s after it they are not asked again`;
+      return settle(ctx, sub, { verified: undefined, warnings: [], unread: { text, code: CODE_SOURCE_UNREACHABLE } }, false, warn);
     }
-
-    if (!lead) {
-      await e.done;
-      const current = memo().get(sub.manifest) === e;
-      const { state, found } = e;
-      if (!current) continue; // that check kept nothing: check again
-      if (state === 'revoked') {
-        await settle(ctx, sub, { verified: found, warnings: [], unread: undefined }, true, warn);
-      } else if (state === 'not-checked' && ctx.requireRevocationCheck) {
-        // A strict call never takes a kept "not checked": it checks for itself,
-        // and keeps a better answer when it gets one.
-        const out = await checkWithDeadline(ctx, sub);
-        if (out.unread === undefined) keep(sub.manifest, out);
-        await settle(ctx, sub, out, true, warn);
-      }
-      return; // not revoked, or not checked and already warned
-    }
-
-    let out: RevocationOutcome | undefined;
-    try {
-      out = await checkWithDeadline(ctx, sub);
-      await settle(ctx, sub, out, true, warn);
-      if (out.verified !== undefined) {
-        e.state = 'revoked';
-        e.found = out.verified;
-      } else if (out.unread !== undefined) {
-        e.state = 'not-checked';
-      } else {
-        e.state = 'not-revoked';
-      }
-    } catch (err) {
-      if (out?.verified !== undefined) {
-        e.state = 'revoked';
-        e.found = out.verified;
-      } else {
-        memo().delete(sub.manifest); // a 410 or a strict failure: keep nothing
-      }
-      throw err;
-    } finally {
-      e.finish();
-    }
-    return;
+    check = sharedCheck(ctx, sub, key, kept, ignored);
+    kept.checks.set(key, check);
   }
+  const { verified, unread, error } = await check;
+  if (error !== undefined) throw error;
+  await settle(ctx, sub, { verified, warnings: ignored, unread }, true, warn);
 }

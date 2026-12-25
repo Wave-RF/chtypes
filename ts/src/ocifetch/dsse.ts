@@ -17,7 +17,6 @@
  */
 
 import { createHash, createPublicKey, verify as cryptoVerify } from 'node:crypto';
-import { items, type Json, parseJsonValue } from '../json.js';
 import { activeChannel } from './channel.js';
 import {
   DSSE_MAX_SIGNATURES,
@@ -28,10 +27,11 @@ import {
   SPELLING_REGEX,
 } from './constants.gen.js';
 import { ArtifactCorruptError, FetchV1Error } from './errors.js';
-import { isNotFound, type RequestOptions } from './http.js';
+import { endsCall, isNotFound, newCall, type RequestOptions, warnOnce } from './http.js';
 import { fetchBundleByDigest, fetchReferrerManifestBytes, type ManifestInfo, parseManifest } from './oci.js';
+import { printSigned } from './printed.js';
 import type { ReferrerDescriptor } from './referrers.js';
-import { isGone } from './retired.js';
+import { type JsonFailure, readJson, readJsonObject, toPlain } from './strictjson.js';
 import type { ArtifactPredicate, Statement, TrustedKey } from './types.js';
 import { hexOfDigest } from './types.js';
 
@@ -40,44 +40,12 @@ import { hexOfDigest } from './types.js';
 /**
  * `bytes` as a plain JS value, refusing a duplicate key **anywhere** in the
  * document (guide §4's "a duplicate key anywhere in the statement's JSON is
- * CORRUPT") — `../json.ts`'s parser keeps every key/value pair, duplicates
- * included, specifically so a caller can detect this; `JSON.parse` would
- * silently keep only the last and could never see it.
+ * CORRUPT"; `strictjson.ts`). A document that repeats a key is not valid.
  */
 export function parseJsonNoDuplicates(bytes: Buffer): unknown {
-  const parsed = parseJsonValue(bytes);
-  if (parsed === null) throw new ArtifactCorruptError('chtypes: not a single valid JSON value');
-  return toPlain(parsed);
-}
-
-function toPlain(json: Json): unknown {
-  switch (json.kind) {
-    case 'null':
-      return null;
-    case 'bool':
-      return json.raw[0] === 0x74;
-    case 'number': {
-      const n = Number(json.raw.toString('utf8'));
-      return Number.isFinite(n) ? n : json.raw.toString('utf8');
-    }
-    case 'string':
-      return json.bytes.toString('utf8');
-    case 'array':
-      return items(json).map(toPlain);
-    case 'object': {
-      const seen = new Set<string>();
-      const obj: Record<string, unknown> = {};
-      for (let i = 0; i < json.keys.length; i++) {
-        const key = json.keys[i]!.toString('utf8');
-        if (seen.has(key)) throw new ArtifactCorruptError(`chtypes: duplicate JSON key ${JSON.stringify(key)}`);
-        seen.add(key);
-        obj[key] = toPlain(json.items[i]!);
-      }
-      return obj;
-    }
-    default:
-      return null;
-  }
+  const { value, failure } = readJson(bytes);
+  if (value === undefined) throw new ArtifactCorruptError(`chtypes: not a single valid JSON value: ${failure}`);
+  return toPlain(value);
 }
 
 // ------------------------------------------------------------------- ed25519
@@ -211,7 +179,7 @@ export function isReadableBundle(bundleBytes: Buffer): boolean {
 export function requireBundleLayer(manifest: ManifestInfo): void {
   if (manifest.layer.mediaType !== MEDIA_TYPE_BUNDLE) {
     throw new ArtifactCorruptError(
-      `chtypes: signature referrer ${manifest.digest}'s layer has media type ${JSON.stringify(manifest.layer.mediaType)}, expected ${JSON.stringify(MEDIA_TYPE_BUNDLE)}`,
+      `chtypes: signature referrer ${manifest.digest}'s layer has another media type than ${MEDIA_TYPE_BUNDLE}`,
     );
   }
 }
@@ -267,10 +235,9 @@ export function verifyBundleSignature(
  * signature has covered.
  */
 export function parseStatement(payload: Buffer): Statement {
-  const value = parseJsonNoDuplicates(payload);
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    throw new ArtifactCorruptError('chtypes: the DSSE payload is not a JSON object');
-  }
+  const { value: json, failure } = readJsonObject(payload);
+  if (json === undefined) throw new ArtifactCorruptError(`chtypes: the signed statement is not valid JSON: ${failure}`);
+  const value = toPlain(json);
   const v = value as Record<string, unknown>;
   const type = v['_type'];
   const predicateType = v['predicateType'];
@@ -343,7 +310,7 @@ export function checkArtifactStatement(
 ): ArtifactPredicate {
   if (statement.predicateType !== expectedPredicateType) {
     throw new ArtifactCorruptError(
-      `chtypes: statement predicateType ${JSON.stringify(statement.predicateType)} != expected ${JSON.stringify(expectedPredicateType)}`,
+      `chtypes: statement predicateType is ${printSigned('predicateType', statement.predicateType)}, expected ${expectedPredicateType}`,
     );
   }
   const expectedHex = hexOfDigest(expectedLayerDigest);
@@ -357,20 +324,20 @@ export function checkArtifactStatement(
   // so a 1.x build's abi-1 predicate is refused there.
   const abi = activeChannel().abi;
   if (p['abi'] !== abi) {
-    throw new ArtifactCorruptError(`chtypes: statement predicate.abi is ${JSON.stringify(p['abi'])}, not ${abi}`);
+    throw new ArtifactCorruptError(`chtypes: statement predicate.abi is ${printSigned('abi', p['abi'])}, not ${abi}`);
   }
   if (p['os'] !== check.os || p['arch'] !== check.arch) {
     throw new ArtifactCorruptError(
-      `chtypes: statement predicate is for ${JSON.stringify(p['os'])}-${JSON.stringify(p['arch'])}, not ${check.os}-${check.arch}`,
+      `chtypes: statement predicate is for ${printSigned('os', p['os'])}-${printSigned('arch', p['arch'])}, not ${check.os}-${check.arch}`,
     );
   }
   const version = p['clickhouse_version'];
   if (typeof version !== 'string') {
-    throw new ArtifactCorruptError(`chtypes: statement predicate.clickhouse_version ${JSON.stringify(version)} is not a string`);
+    throw new ArtifactCorruptError(`chtypes: statement predicate.clickhouse_version is not a string`);
   }
   if (check.requestedSpelling !== undefined && new RegExp(SPELLING_REGEX).test(check.requestedSpelling) && !versionWithinRequest(version, check.requestedSpelling)) {
     throw new ArtifactCorruptError(
-      `chtypes: statement predicate.clickhouse_version ${JSON.stringify(version)} does not lie within requested ${JSON.stringify(check.requestedSpelling)}`,
+      `chtypes: statement predicate.clickhouse_version ${printSigned('clickhouse_version', version)} does not lie within requested ${JSON.stringify(check.requestedSpelling)}`,
     );
   }
   return p as unknown as ArtifactPredicate;
@@ -385,7 +352,7 @@ export function checkArtifactStatement(
 export function checkGenericStatement(statement: Statement, expectedPredicateType: string, expectedLayerDigest: string): void {
   if (statement.predicateType !== expectedPredicateType) {
     throw new ArtifactCorruptError(
-      `chtypes: statement predicateType ${JSON.stringify(statement.predicateType)} != expected ${JSON.stringify(expectedPredicateType)}`,
+      `chtypes: statement predicateType is ${printSigned('predicateType', statement.predicateType)}, expected ${expectedPredicateType}`,
     );
   }
   const expectedHex = hexOfDigest(expectedLayerDigest);
@@ -406,21 +373,42 @@ export interface TrustResult {
   readonly bundleManifestDigest: string;
 }
 
-/** A listed referrer's manifest, or `undefined` when these bytes are not one whose single layer is a bundle. */
-function bundleManifest(digest: string, bytes: Buffer): ManifestInfo | undefined {
+/** What a listed referrer's manifest is: one layer to read, or why it is not one. */
+export type ReferrerManifest =
+  | { readonly manifest: ManifestInfo }
+  /** `unread`: it is no JSON object, or repeats a key. */
+  | { readonly manifest?: undefined; readonly unread?: JsonFailure; readonly reason: string };
+
+/** Reads a listed referrer's manifest from its bytes: a signature's, or with any layer a revocation's. */
+export function readReferrerManifest(digest: string, bytes: Buffer, signature: boolean): ReferrerManifest {
+  const { failure: unread } = readJsonObject(bytes);
+  if (unread !== undefined) return { unread, reason: `its manifest could not be read: ${unread}` };
   try {
     const manifest = parseManifest(digest, bytes);
-    requireBundleLayer(manifest);
-    return manifest;
+    if (signature) requireBundleLayer(manifest);
+    return { manifest };
   } catch (err) {
-    if (err instanceof FetchV1Error) return undefined;
+    if (err instanceof FetchV1Error) return { reason: err.message };
     throw err;
   }
 }
 
 /**
- * Fetches and verifies a signature among `candidates`, the signature referrers
- * a listing named (`referrers.ts`), from `bases`: each one's own
+ * The manifest of a listed signature of `subject`, or `undefined` when these
+ * bytes are not one whose single layer is a bundle. One that cannot be read at
+ * all is also one warning of the call.
+ */
+export function signatureManifest(subject: string, digest: string, bytes: Buffer, options: Pick<RequestOptions, 'call'>): ManifestInfo | undefined {
+  const read = readReferrerManifest(digest, bytes, true);
+  if (read.manifest === undefined && read.unread !== undefined) {
+    warnOnce(options.call ?? newCall(), `chtypes: signature ${digest} for manifest ${subject} could not be read and is ignored`);
+  }
+  return read.manifest;
+}
+
+/**
+ * Fetches and verifies a signature of `subject` among `candidates`, the signature
+ * referrers a listing named (`referrers.ts`), from `bases`: each one's own
  * manifest-then-layer hop (a referrer is itself a small OCI artifact; its layer
  * blob holds the actual bundle JSON), tried in order until one verifies. Each
  * document is asked of every base in order until one serves it.
@@ -448,6 +436,7 @@ function bundleManifest(digest: string, bytes: Buffer): ManifestInfo | undefined
  */
 export async function verifyAnyReferrerBundle(
   bases: readonly string[],
+  subject: string,
   candidates: readonly ReferrerDescriptor[],
   trustedKeys: readonly TrustedKey[],
   checkContent: (statement: Statement) => void,
@@ -459,15 +448,14 @@ export async function verifyAnyReferrerBundle(
     try {
       return await document;
     } catch (err) {
-      // A 410 (guide §2) is the answer, never a reason to try the next candidate.
-      if (isGone(err)) throw err;
+      if (endsCall(err, options.signal)) throw err; // never a reason to try the next candidate
       if (!isNotFound(err)) skipped.failure ??= err instanceof Error ? err : new Error(String(err));
       return undefined;
     }
   };
   for (const candidate of candidates) {
     const manifestBytes = await read(fetchReferrerManifestBytes(bases, candidate.digest, options));
-    const referrerManifest = manifestBytes === undefined ? undefined : bundleManifest(candidate.digest, manifestBytes);
+    const referrerManifest = manifestBytes === undefined ? undefined : signatureManifest(subject, candidate.digest, manifestBytes, options);
     const bundleBytes = referrerManifest === undefined ? undefined : await read(fetchBundleByDigest(bases, referrerManifest.layer, options));
     if (referrerManifest === undefined || bundleBytes === undefined) {
       skipped.unreadable += 1;

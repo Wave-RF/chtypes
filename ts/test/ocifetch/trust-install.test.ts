@@ -10,7 +10,8 @@ import { chmod, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ensure, resolveInstalled, WARN_UNSIGNED_REFERRER } from '../../src/ocifetch/ensure.js';
+import { TEXT_WARNING_UNSIGNED } from '../../src/ocifetch/constants.gen.js';
+import { ensure, resolveInstalled } from '../../src/ocifetch/ensure.js';
 import { EntryPolicy, type Signer } from '../../src/ocifetch/entrypolicy.js';
 import { installUntilUsable } from '../../src/ocifetch/installstep.js';
 import { commitSeam, commitStaging, freshStagingDir, readVerifiedRecord, type VerifiedRecord } from '../../src/ocifetch/layout.js';
@@ -19,7 +20,7 @@ import type { FetchV1Options } from '../../src/ocifetch/types.js';
 import { resetRevocationMemoForTests, useProdV2ForTests } from '../support/active.js';
 import { entryAt, entryDir, FakeRegistry, type InstallOptions, install, newBuild, newSigner, noWait, PLATFORM, preseed, revocationOf, signatureOf, type TestSigner, writeEntry } from '../support/trust-fixtures.js';
 
-const A = WARN_UNSIGNED_REFERRER;
+const A = TEXT_WARNING_UNSIGNED;
 const asRoot = typeof process.geteuid === 'function' && process.geteuid() === 0;
 const trusted = newSigner();
 const unknown = newSigner();
@@ -302,10 +303,11 @@ describe('installs of one build at once', () => {
       expect(readdirSync(r.dir).sort()).toEqual(['libchtypes.so', 'verified.json']);
       expect((await readFile(r.libraryPath)).toString('utf8')).toBe(ours);
     }
-    // The kept entry's revocation status is asked for once in this process, and this registry lists no signature to read it from.
-    const more = all.flatMap((r) => r.warnings.slice(1));
-    expect(more).toHaveLength(1);
-    expect(more[0]).toContain('revocation status not checked');
+    // This registry lists no signature to read a revocation status from, and each call says so of the build it installs, once.
+    for (const r of all) {
+      expect(r.warnings).toHaveLength(2);
+      expect(r.warnings[1]).toContain('revocation status not checked');
+    }
     expect(await beside()).toEqual([path.basename(finalDir)]);
   });
 
@@ -352,10 +354,13 @@ describe('installs of one build at once', () => {
     };
 
     it('refuse it when the registry lists its revocation, as any installed build', async () => {
-      // A listed signature this call does not trust leaves the candidate unsigned, and the revocation readable.
+      // A listed signature this call does not trust leaves the candidate unsigned, and the listing readable. The
+      // revocation is published while the layer is downloaded: before that, it would refuse the candidate itself.
       unsigned.sign(BUILD, unknown);
-      unsigned.revoke(BUILD, trusted);
-      landsDuring(unsigned);
+      unsigned.before(layer, async () => {
+        unsigned.revoke(BUILD, trusted);
+        await install(cache, BUILD, bytes('theirs', { signedBy: trusted }));
+      });
       await expect(ensure('26.8', from(unsigned, true))).rejects.toMatchObject({ code: 'CHTYPES_ARTIFACT_REVOKED' });
       expect(unsigned.count(layer)).toBe(1);
       expect(await entryAt(finalDir)).toEqual({ library: 'theirs', signedBy: trusted.key.keyid });
@@ -666,8 +671,25 @@ describe('installs of one build at once', () => {
     expect(signed.count(layer)).toBe(1);
   });
 
-  it.each([false, true])('answer what is there when the call allows unsigned artifacts: with the warning, whatever it installed itself (pinned: %s)', async (pinned) => {
-    const options = await pinnedOr(pinned, from(signed, true));
+  it.each([undefined, unknown])('of a build a lock pins never answer with an untrusted entry another process put in place, though the call allows unsigned artifacts (%#)', async (signer) => {
+    const options = await pinnedOr(true, from(signed, true));
+    let left = 1;
+    commitSeam.afterCommit = async () => {
+      if (left-- > 0) await replaceWith(bytes('theirs', { signedBy: signer }));
+    };
+    const got = await ensure('26.8', options);
+    expect(left).toBe(-1); // it was replaced once, and went in again
+    expect({ signedBy: got.signedBy, warnings: got.warnings, bundle: got.digests.bundle }).toEqual({
+      signedBy: trusted.key.keyid,
+      warnings: [],
+      bundle: signatureOf(BUILD, trusted).bundle.digest,
+    });
+    expect((await readFile(got.libraryPath)).toString('utf8')).toBe(ours);
+    expect(signed.count(layer)).toBe(1);
+  });
+
+  it('answer what is there when the call allows unsigned artifacts: with the warning, whatever it installed itself', async () => {
+    const options = from(signed, true);
     contest(1);
     const got = await ensure('26.8', options);
     expect({ signedBy: got.signedBy, warnings: got.warnings, bundle: got.digests.bundle }).toEqual({ signedBy: '', warnings: [A], bundle: '' });

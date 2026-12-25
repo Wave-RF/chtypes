@@ -13,12 +13,13 @@ import { randomBytes } from 'node:crypto';
 import { unlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { asString, field, items, parseJsonValue } from '../json.js';
-import { activeChannel, aheadOfRegistry, allowUnsigned, noteIgnoredOverrides, offlineMode, refusePinning, visibleToChannel, warnIgnored } from './channel.js';
+import { asString, field, items } from '../json.js';
+import { activeChannel, aheadOfRegistry, allowUnsigned, basesOf, noteIgnoredOverrides, offlineMode, refusePinning, unsignedHint, visibleToChannel, warnIgnored } from './channel.js';
 import {
-  BASE_SEPARATOR,
   CACHE_ANNOTATION_PREFIX,
   ENV_BASES_NAME,
+  ENV_TOKEN_NAME,
+  GOLDENS_MAX_BYTES,
   GOLDENS_ARTIFACT_TYPE,
   MEDIA_TYPE_BUNDLE,
   MEDIA_TYPE_MANIFEST,
@@ -26,8 +27,10 @@ import {
   PREDICATE_TYPE_GOLDENS,
   SPELLING_REGEX,
   TAGS_LIST_MAX_BYTES,
+  TEXT_PINNED_BUNDLE_NOT_VERIFIED,
+  TEXT_WARNING_UNSIGNED,
 } from './constants.gen.js';
-import { checkArtifactStatement, checkGenericStatement, parseStatement, requireBundleLayer, skippedDetail, type SkippedReferrers, type TrustResult, verifyAnyReferrerBundle, verifyBundleSignature } from './dsse.js';
+import { checkArtifactStatement, checkGenericStatement, parseStatement, signatureManifest, skippedDetail, type SkippedReferrers, type TrustResult, verifyAnyReferrerBundle, verifyBundleSignature } from './dsse.js';
 import {
   ArtifactCorruptError,
   ArtifactMissingError,
@@ -38,7 +41,7 @@ import {
   SourceUnreachableError,
 } from './errors.js';
 import { EntryPolicy, PassedOver, passedOverError, type Signer } from './entrypolicy.js';
-import { readFileUrl, type RequestOptions, requestBuffered } from './http.js';
+import { type CallState, endsCall, failureOf, newCall, overBases, type RequestOptions, requestObject } from './http.js';
 import { installUntilUsable } from './installstep.js';
 import {
   buildRecord,
@@ -47,6 +50,7 @@ import {
   ensureLayout,
   type IndexDescriptor,
   installBlob,
+  listAnswering,
   listVerified,
   readIndexEntries,
   readLocalBlob,
@@ -60,30 +64,35 @@ import {
 } from './layout.js';
 import { type GoldensCandidate, selectGoldens, statementRevision } from './goldens.js';
 import { removedWhileHeld } from './hold.js';
-import { discoverSignatureCandidates, readListing, type ReferrerListing } from './referrers.js';
-import { isGone } from './retired.js';
+import { discoverSignatureCandidates, readTrustListing, type ReferrerListing } from './referrers.js';
 import {
-  checkCandidates,
   checkFrozenInstalled,
   checkInstalledOnce,
   checkInstalledStored,
   checkListing,
+  checkReadListing,
   checkStored,
   type FoundRevocation,
+  refuseRevoked,
   type RevocationContext,
+  type RevocationSubject,
   revocationOn,
   settle,
   storedRevocation,
   storePending,
   subjectOfStatement,
 } from './revocation.js';
+import { checkPlatform, checkReference, checkSpelling } from './checked.js';
 import { probeRoots, strictMode, unwritable } from './faults.js';
 import { localSignatureReferrers, verifyAndInstallFromLocalBlobs } from './localverify.js';
-import { type Descriptor, fetchBlobBytesByDigest, fetchBundleByDigest, fetchManifestByDigest, type ManifestInfo, parseManifest, resolveTag } from './oci.js';
-import { emptyLock, getPin, type LockFile, type LockPin, readLock, withPin, writeLock } from './lock.js';
-import { digestOfHex, endpointUrl, hexOfDigest, platformInfo, realClock, resolvePlatformOption } from './types.js';
-import type { ArtifactPredicate, FetchV1Options, PlatformKey, Resolved, TrustedKey, VerifyResult } from './types.js';
-import { checkSignedPredicateFields, pinDisagreement, readUnsignedConfig, WHAT_CONFIG, WHAT_SIGNED } from './unsignedconfig.js';
+import { type Descriptor, fetchBlobBytesByDigest, fetchBundleByDigest, fetchManifestByDigest, fetchManifestBytesByDigest, fetchReferrerManifestBytes, type ManifestInfo, parseBuildManifest, parseManifest, resolveTag } from './oci.js';
+import { printOf, WHAT_CONFIG, WHAT_SIGNED } from './printed.js';
+import { checkBases, checkToken, nextHop, parseHttpAddress, printableUrl, sameOrigin } from './redirect.js';
+import { readJson } from './strictjson.js';
+import { defaultLockPath, emptyLock, getPin, type LockFile, type LockPin, readLock, withPin, writeLock } from './lock.js';
+import { digestOfHex, endpointUrl, hexOfDigest, isPlatformKey, platformInfo, realClock, resolvePlatformOption } from './types.js';
+import type { ArtifactPredicate, FetchV1Options, PlatformKey, Resolved, Statement, TrustedKey, VerifyResult } from './types.js';
+import { checkSignedPredicateFields, pinDisagreement, readUnsignedConfig } from './unsignedconfig.js';
 import { fetchLayer, measureLibrary, verifyAndUnpackLayerBytes, verifyInstalledLibrary } from './unpack.js';
 
 /** The trust list: the caller's when the active contract honors one, else the contract's own (the staging key alone on the dev channel, rule r6). */
@@ -93,19 +102,23 @@ function defaultTrustedKeys(options: FetchV1Options): readonly TrustedKey[] {
   return channel.keys;
 }
 
-/** The bases: the caller's or `CHTYPES_ARTIFACTS_URL` when the active contract honors them, else the contract's own (the staging dev channel alone, rule r6). */
-export function resolveBases(options: FetchV1Options): readonly string[] {
+/** The bases as they were given: the caller's or `CHTYPES_ARTIFACTS_URL` when the active contract honors them, else the contract's own (the staging dev channel alone, rule r6). */
+export function configuredBases(options: FetchV1Options): readonly string[] {
   const channel = activeChannel();
   if (!channel.overridable) return channel.bases;
   if (options.bases !== undefined && options.bases.length > 0) return options.bases;
-  const env = process.env[ENV_BASES_NAME];
-  if (env !== undefined && env !== '') {
-    return env
-      .split(BASE_SEPARATOR)
-      .map((b) => b.trim())
-      .filter((b) => b !== '');
-  }
-  return channel.bases;
+  const set = basesOf(process.env[ENV_BASES_NAME]);
+  return set.length > 0 ? set : channel.bases;
+}
+
+/** The addresses a call with `options` asks, in order: each configured base as `checkBases` let it through. */
+export function resolveBases(options: FetchV1Options): readonly string[] {
+  return addressesOf(configuredBases(options));
+}
+
+/** `bases` as every later step uses them. One that is malformed is refused. */
+function addressesOf(bases: readonly string[]): readonly string[] {
+  return checkBases(bases, false).map(({ address }) => address);
 }
 
 /**
@@ -127,38 +140,49 @@ export function entryPolicy(options: FetchV1Options): EntryPolicy {
   return new EntryPolicy(defaultTrustedKeys(options), allowUnsigned(options));
 }
 
-function tokenHostsFor(bases: readonly string[]): readonly string[] {
-  const hosts: string[] = [];
-  for (const b of bases) {
-    if (b.startsWith('file:')) continue;
-    try {
-      hosts.push(new URL(b).host);
-    } catch {
-      // Not a URL this binding can parse as a host — never a token target.
-    }
-  }
-  return hosts;
+/**
+ * `options` for a call that follows a lock's pin: the same, allowing nothing
+ * unsigned. A lock pins a signed build, so the whole call takes only what it
+ * trusts: the lookup by pin, the bundle, and the entry another process may put
+ * in place while this call installs.
+ */
+function pinnedOptions(options: FetchV1Options): FetchV1Options {
+  return { ...options, allowUnsigned: false };
 }
 
-/** The request options every fetch over `bases` sends: the clock, and the token for the configured base hosts only. */
-export function requestOptionsFor(options: FetchV1Options, bases: readonly string[]): Omit<RequestOptions, 'maxBytes'> {
+/**
+ * Refuses a download token and a base that no call accepts, before anything is
+ * sent to any base (guide §2, "Redirects and credentials"): every call checks
+ * them, one that makes no request included.
+ */
+export function checkSettings(options: FetchV1Options, bases: readonly string[] = configuredBases(options)): void {
+  const token = options.token ?? '';
+  checkToken(token, token === process.env[ENV_TOKEN_NAME] ? ENV_TOKEN_NAME : 'the token option');
+  checkBases(bases, token !== '');
+}
+
+/** The request options every fetch over `bases` sends: the clock, the token for the configured bases' origins only, and what the requests of this one call share. */
+export function requestOptionsFor(options: FetchV1Options, bases: readonly string[]): Omit<RequestOptions, 'maxBytes'> & { readonly call: CallState } {
   return {
     clock: options.clock ?? realClock(),
     ...(options.token !== undefined ? { token: options.token } : {}),
-    tokenHosts: tokenHostsFor(bases),
+    tokenBases: bases,
+    ...(options.signal !== undefined ? { signal: options.signal } : {}),
+    call: newCall(),
   };
 }
 
 /**
  * What one revocation check reads from `options` (`revocation.ts`). The override
  * is per call and forensic: it never lets a lock or an update pin a revoked build.
+ * `request` is the call's own, when it makes other requests too.
  */
-export function revocationContext(options: FetchV1Options): RevocationContext {
+export function revocationContext(options: FetchV1Options, request?: RevocationContext['request']): RevocationContext {
   const bases = resolveBases(options);
   return {
     bases,
     trustedKeys: defaultTrustedKeys(options),
-    request: requestOptionsFor(options, bases),
+    request: request ?? requestOptionsFor(options, bases),
     cacheRoot: cacheRoot(options.cacheDir),
     roots: searchDirs(options),
     offline: offlineMode(options.offline),
@@ -181,32 +205,76 @@ export interface InstalledCheck {
 
 /**
  * The check a registry makes after `resolveInstalled` answers and before it
- * loads the build (guide §9, `check_installed`). First the build's signer: one
- * this call's policy does not serve is `ArtifactUntrustedError`, whatever lookup
- * answered it. Then its revocation: the stored record, then, unless offline, at
- * most one check per build per process. The warnings the open prints are
- * returned even when the build is refused, as Go returns them beside the error.
- * The v1 contract has no revocation.
+ * loads the build (guide §9, `check_installed`). The build is judged by the
+ * record its entry holds now, not by the one `resolveInstalled` read: with none
+ * that can be read, or one of another manifest, it is not installed any more
+ * (`recordNow`). First its signer: one this call's policy does not serve is
+ * `ArtifactUntrustedError`, whatever lookup answered it. Then its revocation: the
+ * stored record, then, unless offline, the kept answer or a check
+ * (`checkInstalledOnce`). The warnings the open prints, on every open, are
+ * returned even when the build is refused. The v1 contract has no revocation.
  */
-export async function checkInstalled(res: Resolved, options: FetchV1Options = {}): Promise<InstalledCheck> {
-  if (!entryPolicy(options).serves(res.signedBy)) {
-    return { warnings: [], error: passedOverError(res.signedBy, res.request, res.platform) };
-  }
-  const warnings: string[] = [];
+export async function checkInstalled(found: Resolved, options: FetchV1Options = {}): Promise<InstalledCheck> {
   try {
-    await checkInstalledOnce(revocationContext(options), res, warnings);
+    checkSettings(options);
   } catch (err) {
-    if (err instanceof FetchV1Error) return { warnings, error: err };
+    if (err instanceof FetchV1Error) return { warnings: [], error: err };
     throw err;
   }
-  return { warnings, error: undefined };
+  const record = await recordNow(found.dir, found.digests.manifest);
+  if (record === undefined) return { warnings: [], error: goneSince(found.request, found.dir) };
+  const res = resolvedFromRecord(record, found.platform, found.request, found.dir, found.source, found.alreadyInstalled, []);
+  const policy = entryPolicy(options);
+  if (!policy.serves(res.signedBy)) {
+    return { warnings: [], error: passedOverError(res.signedBy, res.request, res.platform) };
+  }
+  // The lookup has warned of a build it took unsigned. One that is unsigned only by now gets its warning here.
+  const warnings: string[] = policy.trusts(res.signedBy) || found.warnings.some((w) => w.startsWith(TEXT_WARNING_UNSIGNED)) ? [] : [TEXT_WARNING_UNSIGNED];
+  const rctx = revocationContext(options);
+  let error: FetchV1Error | undefined;
+  try {
+    await checkInstalledOnce(rctx, res, warnings);
+  } catch (err) {
+    if (!(err instanceof FetchV1Error)) throw err;
+    error = err;
+  }
+  return { warnings: withNew(warnings, rctx.request.call.warnings), error };
+}
+
+/** The record the entry at `dir` holds at this moment, `undefined` when it holds none of `manifest` that can be read. */
+async function recordNow(dir: string, manifest: string): Promise<VerifiedRecord | undefined> {
+  const record = await readVerifiedRecord(dir);
+  return record?.manifestDigest === manifest ? record : undefined;
+}
+
+/**
+ * What an offline fetch answers for the entry its lookup found: the entry as the
+ * record it holds now says, by the rule the lookup used. One without a record
+ * of the build is not installed any more (`goneSince`), and one this call does
+ * not serve by now is `ArtifactUntrustedError`.
+ */
+async function answerNow(hit: Resolved, options: FetchV1Options): Promise<Resolved> {
+  const record = await recordNow(hit.dir, hit.digests.manifest);
+  if (record === undefined) throw goneSince(hit.request, hit.dir);
+  const policy = entryPolicy(options);
+  if (!policy.serves(record.signedBy)) throw passedOverError(record.signedBy, hit.request, hit.platform);
+  const warnings = hit.warnings.filter((w) => w !== TEXT_WARNING_UNSIGNED); // said again when it is so now
+  return servedFromRecord(policy, record, hit.platform, hit.request, hit.dir, hit.source, hit.alreadyInstalled, warnings);
+}
+
+/** What `goneSince` answers, which a fetch tells from every other missing build. */
+class RecordGoneError extends ArtifactMissingError {}
+
+/** `CHTYPES_ARTIFACT_MISSING` for a build whose record is gone between the lookup and the check. */
+function goneSince(request: string, dir: string): ArtifactMissingError {
+  return new RecordGoneError(`chtypes: the build found for ${request} is not installed any more: ${dir} holds no record of it that can be read; ask again`);
 }
 
 /**
  * The `Resolved` of the entry that answers a call. A trusted entry is its
  * record. One the call takes unsigned names no signer and no bundle, whatever
  * its record says, because this call verified neither, and its warnings start
- * with `unsignedWarning`.
+ * with the one that says so, which ends with `refused` (`ReferrerListing.refused`).
  */
 function servedFromRecord(
   policy: EntryPolicy,
@@ -217,11 +285,11 @@ function servedFromRecord(
   source: string,
   alreadyInstalled: boolean,
   warnings: readonly string[],
-  unsignedWarning: readonly string[] = [WARN_UNSIGNED_REFERRER],
+  refused = '',
 ): Resolved {
   if (policy.trusts(record.signedBy)) return resolvedFromRecord(record, platform, request, dir, source, alreadyInstalled, warnings);
   const unsigned: VerifiedRecord = { ...record, signedBy: null, bundleDigest: null, bundleManifestDigest: null };
-  return resolvedFromRecord(unsigned, platform, request, dir, source, alreadyInstalled, [...unsignedWarning, ...warnings]);
+  return resolvedFromRecord(unsigned, platform, request, dir, source, alreadyInstalled, [TEXT_WARNING_UNSIGNED + refused, ...warnings]);
 }
 
 /** Builds the `Resolved` the seam promises, from a `verified.json` record as it stands plus where it came from. An answer goes through `servedFromRecord`. */
@@ -282,6 +350,9 @@ export async function resolveInstalled(
   options: FetchV1Options = {},
 ): Promise<Resolved | undefined> {
   noteIgnoredOverrides(options);
+  checkSpelling(request);
+  checkPlatform(platform);
+  checkSettings(options);
   const root = cacheRoot(options.cacheDir);
   const warnings = await probeRoots(
     searchRoots(options).map((r) => r.root),
@@ -301,7 +372,7 @@ export async function resolveInstalled(
   const candidates: { record: VerifiedRecord; dir: string; source: string; rank: number; trusted: boolean }[] = [];
   const passedOver = new PassedOver();
   for (const [rank, r] of searchRoots(options).entries()) {
-    for (const { dir, record } of await listVerified(r.root)) {
+    for (const { dir, record } of await listAnswering(r.root)) {
       if (record.platform !== platform) continue;
       if (!withinRequest(record.version, request)) continue;
       // Under the dev channel, only its own fingerprint's builds (`visibleToChannel`).
@@ -332,7 +403,7 @@ async function cachedOwnBuild(options: FetchV1Options, platform: PlatformKey, re
   const policy = entryPolicy(options);
   let best: VerifiedRecord | undefined;
   for (const r of searchRoots(options)) {
-    for (const { record } of await listVerified(r.root)) {
+    for (const { record } of await listAnswering(r.root)) {
       if (record.platform !== platform) continue;
       if (!withinRequest(record.version, request)) continue;
       if (!visibleToChannel(record.predicate)) continue;
@@ -414,7 +485,7 @@ async function verifyPreseededEntries(
 ): Promise<void> {
   const info = platformInfo(platform);
   const policy = new EntryPolicy(trustedKeys, false);
-  const installedIn = async (root: string, hex: string): Promise<boolean> => policy.trusts((await readVerifiedRecord(unpackedDir(root, hex)))?.signedBy);
+  const installedIn = async (root: string, hex: string): Promise<boolean> => policy.trusts((await recordNow(unpackedDir(root, hex), digestOfHex(hex)))?.signedBy);
   let entries: readonly IndexDescriptor[];
   try {
     entries = await readIndexEntries(sourceDir);
@@ -430,7 +501,7 @@ async function verifyPreseededEntries(
   const candidateLayers = new Set<string>();
   const manifestsRead = new Map<string, Buffer>();
   for (const entry of entries) {
-    if (entry.platform !== undefined && (entry.platform.os !== info.os || entry.platform.architecture !== info.architecture)) continue;
+    if (entry.platform != null && (entry.platform.os !== info.os || entry.platform.architecture !== info.architecture)) continue;
     const hex = hexOfDigest(entry.digest);
     if (await installedIn(writeRoot, hex)) continue;
     if (sourceDir !== writeRoot && (await installedIn(sourceDir, hex))) continue;
@@ -517,7 +588,7 @@ async function checkMonotonic(
 ): Promise<{ readonly warning: string; readonly existing: VerifiedRecord; readonly dir: string } | undefined> {
   if (!new RegExp(SPELLING_REGEX).test(request)) return undefined;
   let best: { record: VerifiedRecord; dir: string } | undefined;
-  for (const { dir, record } of await listVerified(root)) {
+  for (const { dir, record } of await listAnswering(root)) {
     if (record.platform !== platform) continue;
     if (!withinRequest(record.version, request)) continue;
     if (!visibleToChannel(record.predicate)) continue;
@@ -527,8 +598,9 @@ async function checkMonotonic(
     if (best === undefined || trustOrder > 0 || (trustOrder === 0 && compareVersionThenBuild(best.record.predicate, record.predicate) < 0)) best = { record, dir };
   }
   if (best === undefined) return undefined;
+  const what = policy.trusts(incomingSigner) ? WHAT_SIGNED : WHAT_CONFIG;
   return {
-    warning: `chtypes: the registry offered ${incoming.clickhouse_version} build ${incoming.build}, older than ${best.record.version} build ${best.record.build} already installed within ${request} (monotonic warning); keeping the newer install`,
+    warning: `chtypes: the registry offered ${printOf(what, 'clickhouse_version', incoming.clickhouse_version)} build ${printOf(what, 'build', incoming.build)}, older than ${printOf(WHAT_CONFIG, 'clickhouse_version', best.record.version)} build ${printOf(WHAT_CONFIG, 'build', best.record.build)} already installed within ${request} (monotonic warning); keeping the newer install`,
     existing: best.record,
     dir: best.dir,
   };
@@ -538,6 +610,7 @@ async function checkMonotonic(
 
 export async function listInstalled(options: FetchV1Options = {}): Promise<readonly Resolved[]> {
   noteIgnoredOverrides(options);
+  checkSettings(options);
   const warnings = await probeCache(options);
   const out: Resolved[] = [];
   for (const r of searchRoots(options)) {
@@ -554,6 +627,7 @@ export async function listInstalled(options: FetchV1Options = {}): Promise<reado
 /** Re-checks every installed library's bytes against its own `verified.json` record (guide §9). */
 export async function verifyInstalled(options: FetchV1Options = {}): Promise<readonly VerifyResult[]> {
   noteIgnoredOverrides(options);
+  checkSettings(options);
   await probeCache(options);
   const rctx = revocationContext(options);
   const out: VerifyResult[] = [];
@@ -568,7 +642,13 @@ export async function verifyInstalled(options: FetchV1Options = {}): Promise<rea
         result = { platform, version: record.version, dir, ok: false, detail: err instanceof Error ? err.message : String(err) };
       }
       // A build a stored revocation refuses is reported as revoked, whatever its bytes say.
-      const stored = revocationOn() ? await storedRevocation(rctx, resolvedFromRecord(record, platform, record.version, dir, r.source, true, [])) : undefined;
+      let stored: Awaited<ReturnType<typeof storedRevocation>>;
+      try {
+        if (revocationOn()) stored = await storedRevocation(rctx, resolvedFromRecord(record, platform, record.version, dir, r.source, true, []));
+      } catch (err) {
+        if (!(err instanceof ArtifactCorruptError)) throw err;
+        result = { platform, version: record.version, dir, ok: false, detail: err.message };
+      }
       out.push(stored === undefined ? result : { ...result, detail: stored.text, revocation: stored.revocation });
     }
   }
@@ -588,8 +668,12 @@ export async function verifyInstalled(options: FetchV1Options = {}): Promise<rea
 export async function ensure(request: string, options: FetchV1Options = {}): Promise<Resolved> {
   refusePinning(options);
   noteIgnoredOverrides(options);
+  // In this order: what was asked for, every address, the lock, and only then the cache.
+  checkSpelling(request);
+  const platform = resolvePlatformOption(options.platform, os.platform(), os.arch());
+  checkSettings(options);
   try {
-    return await ensureIn(request, options);
+    return await ensureIn(request, platform, options);
   } catch (err) {
     // A write the fetch layer needed that failed, under the cache: one class
     // in every mode, never a raw Node error (public issue #486).
@@ -597,8 +681,7 @@ export async function ensure(request: string, options: FetchV1Options = {}): Pro
   }
 }
 
-async function ensureIn(request: string, options: FetchV1Options): Promise<Resolved> {
-  const platform = resolvePlatformOption(options.platform, os.platform(), os.arch());
+async function ensureIn(request: string, platform: PlatformKey, options: FetchV1Options): Promise<Resolved> {
   const root = cacheRoot(options.cacheDir);
 
   // An offline lookup is read-only: it creates nothing, so a read-only mount
@@ -607,38 +690,58 @@ async function ensureIn(request: string, options: FetchV1Options): Promise<Resol
     // Offline makes no request, so only a stored revocation can refuse it (guide,
     // "Build-level revocation").
     if (options.frozen === true) {
-      const frozenHit = await resolveFrozenOffline(request, platform, options);
+      const frozenHit = await answerNow(await resolveFrozenOffline(request, platform, options), pinnedOptions(options));
       return withWarnings(frozenHit, await checkInstalledStored(revocationContext(options), frozenHit));
     }
-    const hit = await resolveInstalled(request, platform, options);
-    if (hit === undefined) {
+    const found = await resolveInstalled(request, platform, options);
+    if (found === undefined) {
       throw new ArtifactMissingError(
         withNotes(`chtypes: ${request} (${platform}) is not installed, and --offline forbids fetching it`, await missingNotes(options)),
       );
     }
+    const hit = await answerNow(found, options);
     return withWarnings(hit, await checkInstalledStored(revocationContext(options), hit));
   }
+  // A lock this call reads or rewrites is read before anything of the cache is
+  // made: one that is refused leaves nothing behind.
+  const pin = options.frozen === true ? await lockedPin(request, platform, options) : undefined;
+  if (pin === undefined && options.update === true) await lockToUpdate(options);
+  else if (pin === undefined && options.lockWrite === true) await readLock(lockPathOf(options));
   if (strictMode(options.strictCache)) {
     // Strict: the cache is checked before anything is fetched into it.
     await probeCache(options);
   }
   await ensureLayout(root);
 
-  if (options.frozen === true) {
-    return ensureFrozen(request, platform, options);
+  if (pin !== undefined) {
+    return ensureFrozen(request, platform, options, pin);
   }
 
+  try {
+    return await ensureOnline(request, platform, options, root);
+  } catch (err) {
+    // A fetch installs what is not installed, so one whose build went away while
+    // it asked starts over, and takes nothing from the record that is gone. Once:
+    // a second loss is the call's answer.
+    if (!(err instanceof RecordGoneError)) throw err;
+    return ensureOnline(request, platform, options, root);
+  }
+}
+
+/** One attempt of an `ensure` that may use the network and has no pin. */
+async function ensureOnline(request: string, platform: PlatformKey, options: FetchV1Options, root: string): Promise<Resolved> {
   const bases = resolveBases(options);
   const baseReqOptions = requestOptionsFor(options, bases);
   const trustedKeys = defaultTrustedKeys(options);
   const policy = entryPolicy(options);
-  const rctx = revocationContext(options);
+  const rctx = revocationContext(options, baseReqOptions);
 
   const resolveResult = await resolveTag(bases, request, platform, { ...baseReqOptions, maxBytes: 0 });
   const manifestHex = hexOfDigest(resolveResult.manifest.digest);
   const finalDir = unpackedDir(root, manifestHex);
 
-  const existing = await readVerifiedRecord(finalDir);
+  // A record of another manifest installs nothing here, as one that cannot be read.
+  const existing = await recordNow(finalDir, resolveResult.manifest.digest);
   let record: VerifiedRecord;
   let recordDir = finalDir;
   let warnings: string[] = [];
@@ -648,6 +751,7 @@ async function ensureIn(request: string, options: FetchV1Options): Promise<Resol
   let usedInstalled = false;
   // The revocation an override let this call install past, stored beside it.
   let pending: FoundRevocation | undefined;
+  let refused = '';
 
   if (existing !== undefined && policy.trusts(existing.signedBy)) {
     // An install of another fingerprint's build, reached through the tag
@@ -671,6 +775,10 @@ async function ensureIn(request: string, options: FetchV1Options): Promise<Resol
     // way, and one that verifies replaces that entry. When none does, the entry
     // is the answer only of a call that allows unsigned artifacts. The warning
     // for an unsigned answer is added to whatever answers, at the end.
+    const subject = (statement: Statement | undefined): RevocationSubject => ({
+      ...subjectOfStatement(statement, resolveResult.manifest.digest, resolveResult.manifest.layer.digest, platform, request),
+      dir: finalDir,
+    });
     const verified = await verifyManifestTrust(
       bases,
       resolveResult.repositoryRoot,
@@ -681,19 +789,24 @@ async function ensureIn(request: string, options: FetchV1Options): Promise<Resol
       options,
       baseReqOptions,
       existing,
+      // Stored in the entry there is, though this call may not use it.
+      (listing) => refuseRevoked(rctx, listing, { ...subject(undefined), writable: existing !== undefined }),
     );
     const { trust, predicate, signedBy } = verified;
+    refused = verified.listing.refused;
 
     // A revocation of the candidate, from the trust listing just read (no extra
     // listing request), refuses it before the monotonic rule and before its layer
     // is requested: a revoked build is never downloaded. With the override, it is
-    // installed, and its revocation stored beside it.
-    if (revocationOn() && trust !== undefined) {
-      const sub = { ...subjectOfStatement(trust.statement, resolveResult.manifest.digest, resolveResult.manifest.layer.digest, platform, request), dir: finalDir };
+    // installed, and its revocation stored beside it. A build this call takes
+    // unsigned gets the same check, by its digests alone. One already installed
+    // gets the installed-build check below instead, as any entry that answers.
+    if (revocationOn() && (trust !== undefined || existing === undefined)) {
+      const sub = subject(trust?.statement);
       // A revocation already stored for this manifest decides first, as it does
       // for an installed build.
       if (!(await checkStored(rctx, sub, warnings))) {
-        const out = await checkCandidates(rctx, bases, verified.listing.revocations, sub, false);
+        const out = await checkReadListing(rctx, verified.listing, sub, false);
         await settle(rctx, sub, out, false, warnings);
         pending = out.verified;
       }
@@ -726,7 +839,7 @@ async function ensureIn(request: string, options: FetchV1Options): Promise<Resol
         layerBytes ??= await fetchLayer([resolveResult.repositoryRoot], resolveResult.manifest.layer, tempLayerPath, { ...baseReqOptions, maxBytes: 0 });
         const entries = await verifyAndUnpackLayerBytes(layerBytes, resolveResult.manifest.layer, staging);
         if (!entries.some((e) => e.name === predicate.library)) {
-          throw new ArtifactUnpublishedError(`chtypes: the layer does not contain its own predicate's library ${JSON.stringify(predicate.library)}`);
+          throw new ArtifactUnpublishedError(`chtypes: the layer does not contain its own predicate's library`);
         }
         await verifyInstalledLibrary(
           path.join(staging, predicate.library),
@@ -773,6 +886,13 @@ async function ensureIn(request: string, options: FetchV1Options): Promise<Resol
   }
 
   if (usedInstalled && revocationOn()) {
+    // The record was read before this call's requests, and another process may
+    // have replaced the entry since: the one there now is judged, and answers.
+    const now = await recordNow(recordDir, record.manifestDigest);
+    if (now === undefined) throw goneSince(request, recordDir);
+    if (!policy.serves(now.signedBy)) throw passedOverError(now.signedBy, request, platform);
+    if (options.lockWrite === true) refuseUnsignedLock(policy, now.signedBy, platform);
+    record = now;
     const used = resolvedFromRecord(record, platform, request, recordDir, resolveResult.repositoryRoot, true, []);
     const checked: string[] = [];
     await checkInstalledOnce(rctx, used, checked);
@@ -792,11 +912,12 @@ async function ensureIn(request: string, options: FetchV1Options): Promise<Resol
     warnings = [...warnings, ...(await updateLock(options, bases, baseReqOptions, trustedKeys, rctx))];
   }
 
-  return servedFromRecord(policy, record, platform, request, recordDir, resolveResult.repositoryRoot, alreadyInstalled, warnings);
+  warnings = withNew(warnings, rctx.request.call.warnings);
+  return servedFromRecord(policy, record, platform, request, recordDir, printableUrl(resolveResult.repositoryRoot), alreadyInstalled, warnings, refused);
 }
 
 /** `warnings`, then each of `more` it does not already hold: one call may check one build's revocation twice, before its download and after an install step that kept another process's entry. */
-function withNew(warnings: readonly string[], more: readonly string[]): string[] {
+export function withNew(warnings: readonly string[], more: readonly string[]): string[] {
   return [...warnings, ...more.filter((w) => !warnings.includes(w))];
 }
 
@@ -850,6 +971,9 @@ export interface ManifestTrust {
  * `installed` is an entry already installed under this manifest that the call
  * does not trust. When nothing verifies, allow-unsigned takes its metadata
  * rather than the config blob's, so the entry answers with no further request.
+ *
+ * `beforeUntrusted` runs just before a build is refused as untrusted, with the
+ * listing: a revocation of it that verifies is the answer instead (`refuseRevoked`).
  */
 export async function verifyManifestTrust(
   bases: readonly string[],
@@ -861,12 +985,14 @@ export async function verifyManifestTrust(
   options: FetchV1Options,
   baseReqOptions: Omit<RequestOptions, 'maxBytes'>,
   installed?: VerifiedRecord,
+  beforeUntrusted?: (listing: ReferrerListing) => Promise<void>,
 ): Promise<ManifestTrust> {
   const info = platformInfo(platform);
-  const listing = await readListing(bases, manifest.digest, { ...baseReqOptions, maxBytes: 0 });
+  const listing = await readTrustListing(bases, manifest.digest, { ...baseReqOptions, maxBytes: 0 });
   const skipped: SkippedReferrers = { unreadable: 0 };
   const trust = await verifyAnyReferrerBundle(
     bases,
+    manifest.digest,
     listing.signatures,
     defaultTrustedKeys(options),
     (statement) =>
@@ -880,11 +1006,14 @@ export async function verifyManifestTrust(
   );
   if (trust === undefined) {
     if (!allowUnsigned(options)) {
+      await beforeUntrusted?.(listing);
       throw new ArtifactUntrustedError(
         (activeChannel().overridable
-          ? `chtypes: no referrer of ${manifest.digest} verified under a trusted key (CHTYPES_ALLOW_UNSIGNED=1 to proceed anyway)`
+          ? `chtypes: no referrer of ${manifest.digest} verified under a trusted key`
           : `chtypes: no referrer of ${manifest.digest} verified under the staging key ${activeChannel().keys.map((k) => k.keyid).join(', ')}`) +
-          skippedDetail(skipped.unreadable),
+          unsignedHint(options) +
+          skippedDetail(skipped.unreadable) +
+          listing.refused,
       );
     }
     const unread = unreadSource(listing, skipped);
@@ -892,10 +1021,10 @@ export async function verifyManifestTrust(
     if (installed !== undefined) {
       const recorded = recordedPredicate(installed);
       await aheadOfRegistry(aliasAbsent, recorded, () => cachedOwnBuild(options, platform, request));
-      return { trust, predicate: recorded, signedBy: '', warnings: [WARN_UNSIGNED_REFERRER], listing };
+      return { trust, predicate: recorded, signedBy: '', warnings: [TEXT_WARNING_UNSIGNED + listing.refused], listing };
     }
     const predicate = await readUnsignedConfig([repositoryRoot], manifest, platform, request, baseReqOptions);
-    return { trust, predicate, signedBy: '', warnings: [WARN_UNSIGNED_REFERRER], listing };
+    return { trust, predicate, signedBy: '', warnings: [TEXT_WARNING_UNSIGNED + listing.refused], listing };
   }
   const predicate = trust.statement.predicate as unknown as ArtifactPredicate;
   checkSignedPredicateFields(predicate);
@@ -914,12 +1043,24 @@ function unreadSource(listing: ReferrerListing, skipped: SkippedReferrers): Erro
   return listing.unread ?? skipped.failure;
 }
 
+function lockPathOf(options: FetchV1Options): string {
+  return options.lockPath ?? defaultLockPath();
+}
+
+/** The lock an update re-resolves: no lock file is `CHTYPES_ARTIFACT_PINNED`. */
+async function lockToUpdate(options: FetchV1Options): Promise<LockFile> {
+  const lockPath = lockPathOf(options);
+  const lock = await readLock(lockPath);
+  if (lock === undefined) throw new ArtifactPinnedError(`chtypes: update with no lock file at ${lockPath}`);
+  return lock;
+}
+
 /**
  * The lock's pin for `request`/`platform`: no lock file, or a lock with no
  * entry for them, is `CHTYPES_ARTIFACT_PINNED`.
  */
 async function lockedPin(request: string, platform: PlatformKey, options: FetchV1Options): Promise<LockPin> {
-  const lockPath = options.lockPath ?? path.join(process.cwd(), 'chtypes.lock');
+  const lockPath = lockPathOf(options);
   const lock = await readLock(lockPath);
   if (lock === undefined) {
     throw new ArtifactPinnedError(`chtypes: --frozen with no lock file at ${lockPath}; run \`fetch --lock\` first`);
@@ -934,7 +1075,7 @@ async function lockedPin(request: string, platform: PlatformKey, options: FetchV
 /**
  * The installed build a lock pin names, with no network: an unpacked
  * directory named by the pinned manifest digest, in the cache or a system
- * directory, whose `verified.json` is one this call serves, is for this
+ * directory, whose `verified.json` names a signer this call trusts, is for this
  * platform and records exactly the pinned manifest, layer and bundle digests
  * (public issues #414, #487). `undefined` when no installed build matches.
  */
@@ -944,9 +1085,10 @@ async function installedByPin(request: string, platform: PlatformKey, options: F
 
 /**
  * `installedByPin`, also saying what else lies under the pinned manifest: a
- * record the call serves that disagrees with the pin, and the entries passed
- * over because the call does not trust them. Trust is asked before the pin is
- * compared, in every searched directory.
+ * record the call trusts that disagrees with the pin, and the entries passed
+ * over because the call does not trust them, whether or not it allows unsigned
+ * artifacts. Trust is asked before the pin is compared, in every searched
+ * directory.
  */
 async function lookupByPin(
   request: string,
@@ -963,27 +1105,27 @@ async function lookupByPin(
   );
   for (const r of searchRoots(options)) {
     const dir = unpackedDir(r.root, hexOfDigest(pin.manifest));
-    const record = await readVerifiedRecord(dir);
-    if (record === undefined) continue;
-    if (!policy.serves(record.signedBy)) {
+    const record = await recordNow(dir, pin.manifest);
+    if (record === undefined) continue; // nothing here, or another manifest's record: not installed
+    if (!policy.trusts(record.signedBy)) {
       passedOver.note(record.signedBy);
       continue;
     }
     if (
       record.platform === platform &&
-      record.manifestDigest === pin.manifest &&
       record.layerDigest === pin.layer &&
       record.bundleDigest === pin.bundle
     ) {
-      return { hit: servedFromRecord(policy, record, platform, request, dir, r.source, true, warnings), mismatch: false, passedOver };
+      return { hit: resolvedFromRecord(record, platform, request, dir, r.source, true, warnings), mismatch: false, passedOver };
     }
     mismatch = true;
   }
   return { hit: undefined, mismatch, passedOver };
 }
 
-/** `--frozen --offline`: verify the installed build against the lock, with zero network. No lock entry, or an installed record that does not match the pin, is `CHTYPES_ARTIFACT_PINNED`; only entries the call does not trust under the pinned manifest is `CHTYPES_ARTIFACT_UNTRUSTED`; a pinned build that is not installed is `CHTYPES_ARTIFACT_MISSING`. */
-async function resolveFrozenOffline(request: string, platform: PlatformKey, options: FetchV1Options): Promise<Resolved> {
+/** `--frozen --offline`: verify the installed build against the lock, with zero network. No lock entry, or an installed record that does not match the pin, is `CHTYPES_ARTIFACT_PINNED`; only entries the call does not trust under the pinned manifest is `CHTYPES_ARTIFACT_UNTRUSTED`; a pinned build that is not installed is `CHTYPES_ARTIFACT_MISSING`. It reads no bundle, so what it says of an untrusted entry is what every lookup says. */
+async function resolveFrozenOffline(request: string, platform: PlatformKey, callOptions: FetchV1Options): Promise<Resolved> {
+  const options = pinnedOptions(callOptions);
   const pin = await lockedPin(request, platform, options);
   const { hit, mismatch, passedOver } = await lookupByPin(request, platform, options, pin);
   if (hit === undefined) {
@@ -1007,26 +1149,35 @@ function throwOnPinDisagreement(what: string, predicate: ArtifactPredicate, pin:
   if (disagreement !== undefined) throw new ArtifactPinnedError(disagreement);
 }
 
-async function ensureFrozen(request: string, platform: PlatformKey, options: FetchV1Options): Promise<Resolved> {
+/**
+ * `--frozen`: exactly what the lock pins, by digest, and only signed: a pinned
+ * bundle that does not verify under a key this call trusts is
+ * `CHTYPES_ARTIFACT_UNTRUSTED` before the layer is requested, and the option
+ * that allows unsigned artifacts has no part in it.
+ */
+async function ensureFrozen(request: string, platform: PlatformKey, callOptions: FetchV1Options, pin: LockPin): Promise<Resolved> {
+  const options = pinnedOptions(callOptions);
   const root = cacheRoot(options.cacheDir);
   const policy = entryPolicy(options);
-  const pin = await lockedPin(request, platform, options);
   // A build already installed under exactly the pinned digests is used as it
   // is: zero requests (guide §6; public issues #414 and #487).
   const installed = await installedByPin(request, platform, options, pin);
-  const rctx = revocationContext(options);
-  // Under generation 2, the one listing a warm --frozen fetch makes (guide §6,
-  // "Build-level revocation").
-  if (installed !== undefined) return withWarnings(installed, await checkFrozenInstalled(rctx, installed));
   const bases = resolveBases(options);
   const baseReqOptions = requestOptionsFor(options, bases);
+  const rctx = revocationContext(options, baseReqOptions);
+  // Under generation 2, the one listing a warm --frozen fetch makes (guide §6,
+  // "Build-level revocation").
+  if (installed !== undefined) return withWarnings(installed, withNew(await checkFrozenInstalled(rctx, installed), baseReqOptions.call.warnings));
   const trustedKeys = defaultTrustedKeys(options);
   const info = platformInfo(platform);
 
   // `--frozen` skips resolution and discovery entirely (guide §6): every
   // request is by digest — the manifest, the layer and the bundle blob all
   // come from the lock's own pin, from any configured base.
-  const manifest = await fetchManifestByDigest(bases, pin.manifest, { ...baseReqOptions, maxBytes: 0 });
+  const manifest = parseBuildManifest(
+    pin.manifest,
+    await fetchManifestBytesByDigest(bases, { mediaType: MEDIA_TYPE_MANIFEST, digest: pin.manifest }, { ...baseReqOptions, maxBytes: 0 }),
+  );
   if (manifest.layer.digest !== pin.layer) {
     throw new ArtifactCorruptError(`chtypes: manifest ${manifest.digest}'s layer does not match the locked digest ${pin.layer}`);
   }
@@ -1036,35 +1187,23 @@ async function ensureFrozen(request: string, platform: PlatformKey, options: Fet
   // layer, so a revoked pin is never downloaded.
   const bundleBytes = await fetchBundleByDigest(bases, { mediaType: MEDIA_TYPE_BUNDLE, digest: pin.bundle }, { ...baseReqOptions, maxBytes: 0 });
   const verified = verifyBundleSignature(bundleBytes, trustedKeys);
-  let predicate: ArtifactPredicate;
-  let signedBy: string;
+  if (verified === undefined) throw new ArtifactUntrustedError(`chtypes: ${TEXT_PINNED_BUNDLE_NOT_VERIFIED}`);
+  const statement = parseStatement(verified.payload);
+  const predicate = checkArtifactStatement(statement, PREDICATE_TYPE_ARTIFACT, manifest.layer.digest, {
+    os: info.os,
+    arch: info.architecture,
+    requestedSpelling: request,
+  });
+  checkSignedPredicateFields(predicate);
+  throwOnPinDisagreement(WHAT_SIGNED, predicate, pin);
   let warnings: string[] = [];
   let pending: FoundRevocation | undefined;
-  if (verified === undefined) {
-    if (!allowUnsigned(options)) {
-      throw new ArtifactUntrustedError(`chtypes: the locked bundle ${pin.bundle} does not verify under a trusted key`);
-    }
-    predicate = await readUnsignedConfig(bases, manifest, platform, request, baseReqOptions);
-    throwOnPinDisagreement(WHAT_CONFIG, predicate, pin);
-    signedBy = '';
-    warnings = [WARN_UNSIGNED_LOCKED];
-  } else {
-    const statement = parseStatement(verified.payload);
-    predicate = checkArtifactStatement(statement, PREDICATE_TYPE_ARTIFACT, manifest.layer.digest, {
-      os: info.os,
-      arch: info.architecture,
-      requestedSpelling: request,
-    });
-    checkSignedPredicateFields(predicate);
-    throwOnPinDisagreement(WHAT_SIGNED, predicate, pin);
-    signedBy = verified.signedBy;
-    if (revocationOn()) {
-      const sub = { ...subjectOfStatement(statement, pin.manifest, manifest.layer.digest, platform, request), dir: finalDir };
-      if (!(await checkStored(rctx, sub, warnings))) {
-        const out = await checkListing(rctx, sub, false);
-        await settle(rctx, sub, out, false, warnings);
-        pending = out.verified;
-      }
+  if (revocationOn()) {
+    const sub = { ...subjectOfStatement(statement, pin.manifest, manifest.layer.digest, platform, request), dir: finalDir };
+    if (!(await checkStored(rctx, sub, warnings))) {
+      const out = await checkListing(rctx, sub, false);
+      await settle(rctx, sub, out, false, warnings);
+      pending = out.verified;
     }
   }
 
@@ -1074,13 +1213,13 @@ async function ensureFrozen(request: string, platform: PlatformKey, options: Fet
     layerBytes ??= await fetchLayer(bases, manifest.layer, tempLayerPath, { ...baseReqOptions, maxBytes: 0 });
     const entries = await verifyAndUnpackLayerBytes(layerBytes, manifest.layer, staging);
     if (!entries.some((e) => e.name === predicate.library)) {
-      throw new ArtifactUnpublishedError(`chtypes: the layer does not contain its own predicate's library ${JSON.stringify(predicate.library)}`);
+      throw new ArtifactUnpublishedError(`chtypes: the layer does not contain its own predicate's library`);
     }
     await verifyInstalledLibrary(
       path.join(staging, predicate.library),
       predicate.library_sha256,
       predicate.library_bytes,
-      verified === undefined ? WHAT_CONFIG : WHAT_SIGNED,
+      WHAT_SIGNED,
     );
     const record = buildRecord({
       platform,
@@ -1089,9 +1228,9 @@ async function ensureFrozen(request: string, platform: PlatformKey, options: Fet
       indexDigest: null,
       manifestDigest: manifest.digest,
       layerDigest: manifest.layer.digest,
-      bundleDigest: verified === undefined ? null : pin.bundle,
+      bundleDigest: pin.bundle,
       bundleManifestDigest: null,
-      signedBy: verified === undefined ? null : signedBy,
+      signedBy: verified.signedBy,
     });
     await writeVerifiedRecord(staging, record);
     return record;
@@ -1112,8 +1251,7 @@ async function ensureFrozen(request: string, platform: PlatformKey, options: Fet
     const used = resolvedFromRecord(onDisk, platform, request, finalDir, bases[0]!, true, []);
     warnings = withNew(warnings, await checkFrozenInstalled(rctx, used));
   }
-  // A bundle that did not verify has its own warning already.
-  return servedFromRecord(policy, onDisk, platform, request, finalDir, bases[0]!, false, warnings, verified === undefined ? [] : undefined);
+  return servedFromRecord(policy, onDisk, platform, request, finalDir, printableUrl(bases[0]!), false, withNew(warnings, baseReqOptions.call.warnings));
 }
 
 /**
@@ -1129,20 +1267,23 @@ async function updateLock(
   trustedKeys: readonly TrustedKey[],
   rctx: RevocationContext,
 ): Promise<string[]> {
-  const lockPath = options.lockPath ?? path.join(process.cwd(), 'chtypes.lock');
-  const existing = await readLock(lockPath);
-  if (existing === undefined) throw new ArtifactPinnedError(`chtypes: update with no lock file at ${lockPath}`);
+  const existing = await lockToUpdate(options);
   let fresh: LockFile = emptyLock();
   const warnings: string[] = [];
   for (const [spelling, byPlatform] of Object.entries(existing.requests)) {
     for (const key of Object.keys(byPlatform)) {
-      const platformKey = key as PlatformKey;
+      if (!isPlatformKey(key)) {
+        fresh = withPin(fresh, spelling, key, byPlatform[key]!); // not this SDK's to resolve: kept as it was read
+        continue;
+      }
+      const platformKey = key;
       const info = platformInfo(platformKey);
       const resolved = await resolveTag(bases, spelling, platformKey, { ...baseReqOptions, maxBytes: 0 });
-      const listing = await readListing(bases, resolved.manifest.digest, { ...baseReqOptions, maxBytes: 0 });
+      const listing = await readTrustListing(bases, resolved.manifest.digest, { ...baseReqOptions, maxBytes: 0 });
       const skipped: SkippedReferrers = { unreadable: 0 };
       const trust = await verifyAnyReferrerBundle(
         bases,
+        resolved.manifest.digest,
         listing.signatures,
         trustedKeys,
         (statement) =>
@@ -1162,7 +1303,7 @@ async function updateLock(
       // A revoked build on any platform the update would pin refuses it.
       if (revocationOn()) {
         const sub = subjectOfStatement(trust.statement, resolved.manifest.digest, resolved.manifest.layer.digest, platformKey, spelling);
-        const out = await checkCandidates(rctx, bases, listing.revocations, sub, false);
+        const out = await checkReadListing(rctx, listing, sub, false);
         await settle(rctx, sub, out, false, warnings);
       }
       const predicate = trust.statement.predicate as unknown as ArtifactPredicate;
@@ -1175,7 +1316,7 @@ async function updateLock(
       });
     }
   }
-  await writeLock(lockPath, fresh);
+  await writeLock(lockPathOf(options), fresh);
   return warnings;
 }
 
@@ -1194,7 +1335,7 @@ async function writeLockEntry(
   // Asked again of the entry on disk after the install step: it may not be the one this call verified.
   refuseUnsignedLock(policy, record.signedBy, platform);
   const warnings: string[] = [];
-  const lockPath = options.lockPath ?? path.join(process.cwd(), 'chtypes.lock');
+  const lockPath = lockPathOf(options);
   let lock: LockFile = (await readLock(lockPath)) ?? emptyLock();
   lock = withPin(lock, request, platform, {
     version: record.version,
@@ -1205,27 +1346,26 @@ async function writeLockEntry(
   });
 
   if (options.lockAllPlatforms !== false) {
-    const indexJson = parseJsonValue(indexBytes);
-    const manifests = items(field(indexJson ?? undefined, 'manifests'));
+    const manifests = items(field(readJson(indexBytes).value, 'manifests'));
     const trustedKeys = defaultTrustedKeys(options);
     for (const m of manifests) {
       const p = field(m, 'platform');
       const key = `${asString(field(p, 'os'))}-${asString(field(p, 'architecture'))}`;
       if (key === platform) continue; // already pinned above, with its layer downloaded
-      if (!isLikelyPlatformKey(key)) continue;
+      if (!isPlatformKey(key)) continue;
       const digest = asString(field(m, 'digest'));
-      if (digest === '') continue;
       let otherManifest: Awaited<ReturnType<typeof fetchManifestByDigest>> | undefined;
       let listing: ReferrerListing | undefined;
       let trust: TrustResult | undefined;
       const skipped: SkippedReferrers = { unreadable: 0 };
       try {
         otherManifest = await fetchManifestByDigest([repositoryRoot], digest, { ...baseReqOptions, maxBytes: 0 });
-        const otherInfo = platformInfo(key as PlatformKey);
+        const otherInfo = platformInfo(key);
         const layerDigest = otherManifest.layer.digest;
-        listing = await readListing(bases, otherManifest.digest, { ...baseReqOptions, maxBytes: 0 });
+        listing = await readTrustListing(bases, otherManifest.digest, { ...baseReqOptions, maxBytes: 0 });
         trust = await verifyAnyReferrerBundle(
           bases,
+          otherManifest.digest,
           listing.signatures,
           trustedKeys,
           (statement) =>
@@ -1238,9 +1378,8 @@ async function writeLockEntry(
           skipped,
         );
       } catch (err) {
-        // A 410 (guide §2) fails the write: it is permanent, never a platform to
-        // leave out.
-        if (isGone(err)) throw err;
+        // What ends the call fails the write: it is never a platform to leave out.
+        if (endsCall(err, baseReqOptions.signal)) throw err;
         // Best-effort: a platform whose bundle cannot be fetched/verified is
         // left out of the lock rather than failing the whole write.
         continue;
@@ -1254,11 +1393,11 @@ async function writeLockEntry(
       // whatever the override says (`revocationContext` drops it for a lock).
       if (revocationOn()) {
         const sub = subjectOfStatement(trust.statement, otherManifest.digest, otherManifest.layer.digest, key, request);
-        const out = await checkCandidates(rctx, bases, listing.revocations, sub, false);
+        const out = await checkReadListing(rctx, listing, sub, false);
         await settle(rctx, sub, out, false, warnings);
       }
       const otherPredicate = trust.statement.predicate as unknown as ArtifactPredicate;
-      lock = withPin(lock, request, key as PlatformKey, {
+      lock = withPin(lock, request, key, {
         version: otherPredicate.clickhouse_version,
         build: otherPredicate.build,
         manifest: otherManifest.digest,
@@ -1272,18 +1411,7 @@ async function writeLockEntry(
   return warnings;
 }
 
-function isLikelyPlatformKey(key: string): boolean {
-  return key === 'linux-amd64' || key === 'linux-arm64' || key === 'darwin-arm64';
-}
-
 // ------------------------------------------------------------------ fetchSigned
-
-/** The warning when a platform manifest has no verified signature and the call goes on unsigned (`ensure`, `resolveBuilds`). */
-export const WARN_UNSIGNED_REFERRER = 'chtypes: no referrer signature verified under a trusted key; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned';
-/** The warning when the bundle a lock pins does not verify and the call goes on unsigned (`frozen`). */
-export const WARN_UNSIGNED_LOCKED = 'chtypes: the locked bundle is unsigned or untrusted; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned';
-/** The warning when a signed-artifact fetch (fixtures, goldens) finds no signature and goes on unsigned. */
-export const WARN_UNSIGNED_SIGNED = 'chtypes: no signature found; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned';
 
 export interface FetchSignedResult {
   readonly path: string;
@@ -1297,7 +1425,7 @@ export interface FetchSignedResult {
  * The generic signed-artifact fetch (guide §9): `repository` is a full
  * repository root (like a base — see `types.ts`'s `endpointUrl`), or a list of
  * them to ask in order, as a fetch asks its bases; `ref` a
- * tag or digest. Resolves the manifest, downloads and verifies its single
+ * manifest's digest, never a tag (guide §3). Fetches the manifest, downloads and verifies its single
  * layer, and verifies a referrer bundle of `predicateType` against it, which
  * any of the repositories may list (`readListing`); a signature source that
  * could not be read fails the call, as a build's does (`unreadSource`) —
@@ -1322,10 +1450,13 @@ export async function fetchSigned(
   options: FetchV1Options = {},
 ): Promise<FetchSignedResult> {
   noteIgnoredOverrides(options);
-  const repositories = channelRepositories(typeof repository === 'string' ? [repository] : repository);
-  if (predicateType === PREDICATE_TYPE_GOLDENS && repositories.length !== 1) {
-    throw new RangeError(`chtypes: a goldens fetch reads one repository, not ${repositories.length}`);
+  checkReference(ref);
+  const named = channelRepositories(typeof repository === 'string' ? [repository] : repository);
+  if (predicateType === PREDICATE_TYPE_GOLDENS && named.length !== 1) {
+    throw new RangeError(`chtypes: a goldens fetch reads one repository, not ${named.length}`);
   }
+  checkSettings(options, named);
+  const repositories = addressesOf(named);
   const root = cacheRoot(options.cacheDir);
   await ensureLayout(root);
   const baseReqOptions = requestOptionsFor(options, repositories);
@@ -1338,10 +1469,11 @@ export async function fetchSigned(
   const manifest = await fetchManifestByDigest(repositories, ref, { ...baseReqOptions, maxBytes: 0 });
   const layerBytes = await fetchBlobBytesByDigest(repositories, manifest.layer, { ...baseReqOptions, maxBytes: 0 });
 
-  const listing = await readListing(repositories, manifest.digest, { ...baseReqOptions, maxBytes: 0 });
+  const listing = await readTrustListing(repositories, manifest.digest, { ...baseReqOptions, maxBytes: 0 });
   const skipped: SkippedReferrers = { unreadable: 0 };
   const trust = await verifyAnyReferrerBundle(
     repositories,
+    manifest.digest,
     listing.signatures,
     trustedKeys,
     (statement) => checkGenericStatement(statement, predicateType, manifest.layer.digest),
@@ -1350,7 +1482,7 @@ export async function fetchSigned(
   );
   if (trust === undefined) {
     if (!allowUnsigned(options)) {
-      throw new ArtifactUntrustedError(`chtypes: no referrer of ${manifest.digest} verified under a trusted key${skippedDetail(skipped.unreadable)}`);
+      throw new ArtifactUntrustedError(`chtypes: no referrer of ${manifest.digest} verified under a trusted key${skippedDetail(skipped.unreadable)}${listing.refused}`);
     }
     const unread = unreadSource(listing, skipped);
     if (unread !== undefined) throw unread;
@@ -1361,7 +1493,7 @@ export async function fetchSigned(
     path: dest,
     statement: trust?.statement,
     digests: { manifest: manifest.digest, layer: manifest.layer.digest },
-    warnings: trust === undefined ? [WARN_UNSIGNED_SIGNED] : [],
+    warnings: withNew(trust === undefined ? [TEXT_WARNING_UNSIGNED + listing.refused] : [], baseReqOptions.call.warnings),
   };
 }
 
@@ -1405,9 +1537,6 @@ async function fetchGoldens(
   allowUnsigned: boolean,
   reqOptions: RequestOptions,
 ): Promise<FetchSignedResult> {
-  if (!/^sha256:[0-9a-f]{64}$/.test(subject)) {
-    throw new ArtifactCorruptError(`chtypes: a goldens fetch names a platform manifest by digest, not ${JSON.stringify(subject)}`);
-  }
   const listed = await discoverSignatureCandidates(repository, subject, GOLDENS_ARTIFACT_TYPE, reqOptions);
   if (listed.length === 0) throw new ArtifactUnpublishedError(`chtypes: no goldens referrer for ${subject}`);
 
@@ -1428,10 +1557,13 @@ async function fetchGoldens(
     try {
       const manifest = await fetchManifestByDigest([repository], referrer.digest, reqOptions);
       blobDigest = manifest.layer.digest;
+      if (manifest.layer.size !== undefined && manifest.layer.size > GOLDENS_MAX_BYTES) {
+        throw new ArtifactCorruptError(`chtypes: goldens manifest ${referrer.digest} names a document of ${manifest.layer.size} bytes, over the ${GOLDENS_MAX_BYTES}-byte limit`);
+      }
       blob = await fetchBlobBytesByDigest([repository], manifest.layer, reqOptions);
     } catch (err) {
-      // A 410 (guide §2) is the answer, never a candidate to pass over.
-      if (!(err instanceof FetchV1Error) || isGone(err)) throw err;
+      // What ends the call is the answer, never a candidate to pass over.
+      if (!(err instanceof FetchV1Error) || endsCall(err, reqOptions.signal)) throw err;
       note(err);
       continue;
     }
@@ -1442,12 +1574,12 @@ async function fetchGoldens(
       let bundleBytes: Buffer;
       let bundleDigest: string;
       try {
-        const bundleManifest = await fetchManifestByDigest([repository], bundleRef.digest, reqOptions);
-        requireBundleLayer(bundleManifest);
+        const bundleManifest = signatureManifest(referrer.digest, bundleRef.digest, await fetchReferrerManifestBytes([repository], bundleRef.digest, reqOptions), reqOptions);
+        if (bundleManifest === undefined) continue;
         bundleDigest = bundleManifest.layer.digest;
-        bundleBytes = await fetchBlobBytesByDigest([repository], bundleManifest.layer, reqOptions);
+        bundleBytes = await fetchBundleByDigest([repository], bundleManifest.layer, reqOptions);
       } catch (err) {
-        if (isGone(err)) throw err;
+        if (endsCall(err, reqOptions.signal)) throw err;
         continue;
       }
       const signed = verifyBundleSignature(bundleBytes, trustedKeys);
@@ -1488,7 +1620,7 @@ async function fetchGoldens(
     throw mismatched;
   } else if (allowUnsigned && unsigned.length === 1) {
     chosen = { ...unsigned[0]!, predicate: undefined };
-    warnings = [WARN_UNSIGNED_SIGNED];
+    warnings = [TEXT_WARNING_UNSIGNED];
   } else if (allowUnsigned && unsigned.length > 1) {
     throw new ArtifactCorruptError(
       `chtypes: ${unsigned.length} unsigned goldens documents of ${subject}: no signature to read a revision from, so none can be chosen`,
@@ -1500,7 +1632,7 @@ async function fetchGoldens(
   }
 
   const dest = await installBlob(root, hexOfDigest(chosen.blob), chosen.bytes);
-  return { path: dest, statement: chosen.predicate, digests: { manifest: chosen.manifest, layer: chosen.blob }, warnings };
+  return { path: dest, statement: chosen.predicate, digests: { manifest: chosen.manifest, layer: chosen.blob }, warnings: withNew(warnings, reqOptions.call?.warnings ?? []) };
 }
 
 // ---------------------------------------------------------------------- listTags
@@ -1530,45 +1662,52 @@ export function compareSpellings(a: string, b: string): number {
  */
 export async function listTags(options: FetchV1Options = {}): Promise<readonly string[]> {
   noteIgnoredOverrides(options);
+  checkSettings(options);
   const bases = resolveBases(options);
   const reqOptions = { ...requestOptionsFor(options, bases), maxBytes: TAGS_LIST_MAX_BYTES };
-  let lastUnreachable: SourceUnreachableError | undefined;
-  for (let i = 0; i < bases.length; i++) {
-    const base = bases[i]!;
-    const isLast = i === bases.length - 1;
+  const { value, failures } = await overBases(bases, reqOptions, async (base) => {
     const tags = new Set<string>();
     let url: string | undefined = endpointUrl(base, '/tags/list');
-    let found = false;
-    for (let page = 0; url !== undefined && page < 64; page++) {
-      let res: Awaited<ReturnType<typeof requestBuffered>>;
-      try {
-        res = url.startsWith('file:') ? await readFileUrl(url, TAGS_LIST_MAX_BYTES) : await requestBuffered(url, reqOptions);
-      } catch (err) {
-        if (err instanceof SourceUnreachableError && !isLast) {
-          lastUnreachable = err;
-          url = undefined;
-          break;
+    try {
+      for (let page = 0; url !== undefined && page < MAX_TAG_PAGES; page++) {
+        const res = await requestObject(base, url, reqOptions);
+        if (res.status === 404) return page === 0 ? {} : { value: tags };
+        if (res.status !== 200) return { failure: new SourceUnreachableError(`chtypes: ${res.url} returned unexpected status ${res.status}`) };
+        for (const tag of tagsIn(res.body, res.url)) {
+          if (LINE_SPELLING.test(tag)) tags.add(tag);
         }
-        throw err;
+        url = nextPage(url, res.link);
       }
-      if (res.status === 404) {
-        url = undefined;
-        break;
-      }
-      if (res.status !== 200) throw new SourceUnreachableError(`chtypes: ${url} returned status ${res.status}`);
-      const json = parseJsonValue(res.body);
-      if (json === null) throw new ArtifactCorruptError(`chtypes: ${url} did not return valid JSON`);
-      found = true;
-      for (const t of items(field(json, 'tags'))) {
-        const tag = asString(t);
-        if (LINE_SPELLING.test(tag)) tags.add(tag);
-      }
-      const link = res.headers['link'];
-      const next = link === undefined ? undefined : /<([^>]+)>\s*;\s*rel="?next"?/.exec(link)?.[1];
-      url = next === undefined ? undefined : new URL(next, url).toString();
+    } catch (err) {
+      if (!(err instanceof SourceUnreachableError)) throw err;
+      return { failure: err };
     }
-    if (found) return [...tags].sort(compareSpellings);
+    return { value: tags };
+  });
+  if (value !== undefined) return [...value].sort(compareSpellings);
+  throw failureOf(failures) ?? new ArtifactUnpublishedError(`chtypes: no base serves a tag list (${bases.map(printableUrl).join(', ')})`);
+}
+
+/** How many pages of one tag list are read. */
+const MAX_TAG_PAGES = 64;
+
+/** The tags of one page. Anything that is not a list of strings, or repeats a key, is `CHTYPES_ARTIFACT_CORRUPT`. */
+function tagsIn(body: Buffer, url: string): readonly string[] {
+  const { value, failure } = readJson(body);
+  if (value === undefined) throw new ArtifactCorruptError(`chtypes: ${url} is not a tag list: ${failure}`);
+  const tags = field(value, 'tags');
+  const list = items(tags);
+  if (value.kind !== 'object' || (tags !== undefined && tags.kind !== 'array' && tags.kind !== 'null') || list.some((t) => t.kind !== 'string')) {
+    throw new ArtifactCorruptError(`chtypes: ${url} is not a tag list`);
   }
-  if (lastUnreachable !== undefined) throw lastUnreachable;
-  throw new ArtifactUnpublishedError(`chtypes: no base serves a tag list (${bases.join(', ')})`);
+  return list.map((t) => asString(t));
+}
+
+/** The next page a `Link` header names, on the origin of this one only. */
+function nextPage(url: string, link: readonly string[]): string | undefined {
+  const named = /<([^>]+)>\s*;\s*rel="?next"?/.exec(link.join(', '))?.[1];
+  const from = parseHttpAddress(url);
+  if (named === undefined || typeof from === 'string') return undefined;
+  const next = nextHop(from, [named]);
+  return typeof next !== 'string' && sameOrigin(from, next) ? next.target.toString() : undefined;
 }

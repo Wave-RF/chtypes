@@ -19,7 +19,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EXIT_OK, EXIT_USAGE, runCli } from '../src/cli.js';
 import { DEV_CACHE_DIR, PINNING_REFUSED } from '../src/ocifetch/channel.js';
-import { useDevChannelForTests } from './support/active.js';
+import { captureIgnoredForTests, useDevChannelForTests } from './support/active.js';
 import { ERROR_EXIT_CODES } from '../src/ocifetch/constants.gen.js';
 import { TEST_KEYS } from './support/fixture-keys.gen.js';
 
@@ -52,6 +52,24 @@ async function run(...argv: string[]): Promise<{ code: number; out: string; err:
 }
 
 describe('the CLI on the dev channel, in process', () => {
+  it('ignores --allow-unsigned and CHTYPES_ALLOW_UNSIGNED, each with the one line every override gets', async () => {
+    for (const k of ['CHTYPES_CACHE', 'CHTYPES_ARTIFACTS_URL', 'CHTYPES_TRUSTED_KEYS']) vi.stubEnv(k, '');
+    vi.stubEnv('CHTYPES_ALLOW_UNSIGNED', '1');
+    const printed: string[] = [];
+    const release = captureIgnoredForTests((text) => printed.push(text));
+    try {
+      for (const command of ['fetch', 'resolve']) {
+        const r = await run(command, '26.8', '--allow-unsigned', '--offline', '--cache', tempDir());
+        expect(r.err).toContain('CHTYPES_ARTIFACT_MISSING');
+      }
+    } finally {
+      release();
+    }
+    expect(printed).toHaveLength(2);
+    expect(printed[0]).toContain('the allowUnsigned option is set and IGNORED');
+    expect(printed[1]).toContain('CHTYPES_ALLOW_UNSIGNED is set and IGNORED');
+  });
+
   it('where names the v2-dev subroot of an explicit cache, and the v2-dev default root (rule r5)', async () => {
     for (const k of ['CHTYPES_CACHE', 'CHTYPES_ARTIFACTS_URL', 'CHTYPES_TRUSTED_KEYS', 'CHTYPES_ALLOW_UNSIGNED']) vi.stubEnv(k, '');
     const dir = tempDir();

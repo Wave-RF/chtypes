@@ -1,10 +1,10 @@
 /**
- * The config blob as the metadata source when a build is installed unsigned
- * (`CHTYPES_ALLOW_UNSIGNED`): the OCI **config** of the platform manifest
+ * The config blob as the metadata source when a build is installed unsigned,
+ * as a call may allow: the OCI **config** of the platform manifest
  * (`layout-v2.md` §4.1) carries the same fields as the signed predicate. Under
- * allow-unsigned it stands in for the predicate on every path (a fetch,
- * `--frozen`, a lock-following fetch and `resolve`), and is read and checked
- * against the request as a signed predicate is, before the layer is requested.
+ * allow-unsigned it stands in for the predicate on a fetch and on `resolve`,
+ * and is read and checked against the request as a signed predicate is, before
+ * the layer is requested. A build a lock pins is never taken unsigned.
  *
  * Nothing here falls back: a config the manifest does not name, one that is
  * unreadable, or one over the manifest's own byte cap, is
@@ -12,57 +12,17 @@
  * serve is the transport's own refusal (unreachable, or retired for a 410).
  */
 
-import { createHash } from 'node:crypto';
 import { field, type Json, parseJsonValue } from '../json.js';
 import { activeChannel } from './channel.js';
 import { MANIFEST_MAX_BYTES, MEDIA_TYPE_EMPTY_CONFIG, SPELLING_REGEX } from './constants.gen.js';
-import { parseJsonNoDuplicates, versionWithinRequest } from './dsse.js';
+import { versionWithinRequest } from './dsse.js';
 import { ArtifactCorruptError } from './errors.js';
 import type { RequestOptions } from './http.js';
 import { type Descriptor, fetchBlobBytesByDigest } from './oci.js';
+import { printDigest, printJsonValue, printOf, printServerValue, WHAT_CONFIG, WHAT_SIGNED } from './printed.js';
+import { readTextJsonObject, toPlain } from './strictjson.js';
 import type { ArtifactPredicate, PlatformKey } from './types.js';
 import { platformInfo } from './types.js';
-
-/** What a refusal calls the config blob. */
-export const WHAT_CONFIG = 'config blob';
-/** What a refusal calls a signed statement's predicate. */
-export const WHAT_SIGNED = 'signed predicate';
-
-const BARE_VALUE = /^[A-Za-z0-9._+-]{0,64}$/;
-
-/**
- * A server-supplied value as a refusal prints it: bare when it is at most 64
- * characters, all from `[A-Za-z0-9._+-]`, otherwise its UTF-8 byte length and
- * the first 16 hex digits of its sha256, so a value can never carry a control
- * sequence or an unbounded run into a message.
- */
-export function printServerValue(text: string): string {
-  if (BARE_VALUE.test(text)) return text;
-  const bytes = Buffer.from(text, 'utf8');
-  return `(${bytes.length} bytes, sha256 ${createHash('sha256').update(bytes).digest('hex').slice(0, 16)})`;
-}
-
-function compactJson(value: Json): string {
-  try {
-    return JSON.stringify(parseJsonNoDuplicates(value.raw));
-  } catch {
-    return value.raw.toString('utf8');
-  }
-}
-
-/** `printServerValue` of a parsed JSON value: a string's contents, any other value as compact JSON, `null` when absent. */
-export function printJsonValue(value: Json | undefined): string {
-  if (value === undefined) return 'null';
-  switch (value.kind) {
-    case 'string':
-      return printServerValue(value.bytes.toString('utf8'));
-    case 'array':
-    case 'object':
-      return printServerValue(compactJson(value));
-    default:
-      return printServerValue(value.raw.toString('utf8'));
-  }
-}
 
 function isJsonInteger(value: Json | undefined): value is Json {
   return value !== undefined && value.kind === 'number' && /^-?(0|[1-9][0-9]*)$/.test(value.raw.toString('utf8'));
@@ -76,23 +36,6 @@ function isNonNegativeSafeInteger(value: Json | undefined): boolean {
 
 function stringValue(value: Json | undefined): string | undefined {
   return value !== undefined && value.kind === 'string' ? value.bytes.toString('utf8') : undefined;
-}
-
-function assertNoDuplicateKeys(value: Json): void {
-  if (value.kind === 'array') {
-    for (const item of value.items) assertNoDuplicateKeys(item);
-    return;
-  }
-  if (value.kind !== 'object') return;
-  const seen = new Set<string>();
-  for (let i = 0; i < value.keys.length; i++) {
-    const key = value.keys[i]!.toString('utf8');
-    if (seen.has(key)) {
-      throw new ArtifactCorruptError(`${WHAT_CONFIG} is not valid JSON: duplicate key ${printServerValue(key)}`);
-    }
-    seen.add(key);
-    assertNoDuplicateKeys(value.items[i]!);
-  }
 }
 
 /**
@@ -168,7 +111,7 @@ export async function readUnsignedConfig(
   // manifest's own cap before anything is requested; one that names no size is
   // read under that cap.
   if (config.size !== undefined && config.size > MANIFEST_MAX_BYTES) {
-    throw new ArtifactCorruptError(`chtypes: config blob ${config.digest}'s descriptor names ${config.size} bytes, over the ${MANIFEST_MAX_BYTES}-byte cap`);
+    throw new ArtifactCorruptError(`chtypes: config blob ${printDigest(config.digest)}'s descriptor names ${config.size} bytes, over the ${MANIFEST_MAX_BYTES}-byte cap`);
   }
   // The transport's own refusals (unreachable, retired) and a digest mismatch propagate as themselves.
   const bytes = await fetchBlobBytesByDigest(bases, config, { ...baseReqOptions, maxBytes: 0 }, MANIFEST_MAX_BYTES);
@@ -177,20 +120,19 @@ export async function readUnsignedConfig(
 
 /** The parse and the checks of `readUnsignedConfig`, over bytes already fetched. */
 export function checkUnsignedConfigBytes(bytes: Buffer, platform: PlatformKey, request: string): ArtifactPredicate {
-  const doc = parseJsonValue(bytes);
-  if (doc === null) throw new ArtifactCorruptError(`${WHAT_CONFIG} is not valid JSON: not a single valid JSON value`);
-  assertNoDuplicateKeys(doc);
-  if (doc.kind !== 'object') throw new ArtifactCorruptError(`${WHAT_CONFIG} is not a JSON object`);
+  const { value: doc, failure } = readTextJsonObject(bytes);
+  if (doc === undefined) {
+    throw new ArtifactCorruptError(failure === 'not an object' ? `${WHAT_CONFIG} is not a JSON object` : `${WHAT_CONFIG} is not valid JSON: ${failure}`);
+  }
   checkPredicateFields(doc, platform, request, WHAT_CONFIG);
-  return parseJsonNoDuplicates(bytes) as ArtifactPredicate;
+  return toPlain(doc) as ArtifactPredicate;
 }
 
 /**
  * The config blob's version and build against the lock's pin, in the one text
- * both frozen paths refuse with. Every value follows `printServerValue`.
+ * both frozen paths refuse with. Every value follows `printServerValue`, a signed one too.
  */
 export function pinDisagreement(what: string, version: unknown, build: unknown, pinVersion: string, pinBuild: string): string | undefined {
   if (version === pinVersion && build === pinBuild) return undefined;
-  const show = (v: unknown): string => (typeof v === 'string' ? printServerValue(v) : printServerValue(v === undefined ? 'null' : JSON.stringify(v)));
-  return `chtypes: --frozen: the ${what}'s version/build ${show(version)}/${show(build)} disagreed with the lock's ${printServerValue(pinVersion)}/${printServerValue(pinBuild)}`;
+  return `chtypes: --frozen: the ${what}'s version/build ${printOf(WHAT_CONFIG, 'clickhouse_version', version)}/${printOf(WHAT_CONFIG, 'build', build)} disagreed with the lock's ${printServerValue(pinVersion)}/${printServerValue(pinBuild)}`;
 }

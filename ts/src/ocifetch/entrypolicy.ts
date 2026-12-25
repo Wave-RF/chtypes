@@ -11,7 +11,9 @@
  * least as trusted as the other.
  */
 
+import { TEXT_ENTRY_BOTH_SIGNERS, TEXT_ENTRY_NO_SIGNER, TEXT_ENTRY_NOT_USED, TEXT_ENTRY_UNKNOWN_SIGNER } from './constants.gen.js';
 import { ArtifactUntrustedError } from './errors.js';
+import { fillText } from './texts.js';
 import type { TrustedKey } from './types.js';
 
 /** The signer a record names: a key id, or `null`, `undefined` or `''` for none. */
@@ -61,16 +63,14 @@ export class PassedOver {
     return this.#unsigned || this.#unknownSigner;
   }
 
-  #detail(): string {
-    if (this.#unsigned && this.#unknownSigner) {
-      return 'an entry installed without a signature and an entry whose signer this call does not trust were not used';
-    }
-    return this.#unsigned ? 'an entry installed without a signature was not used' : 'an entry whose signer this call does not trust was not used';
+  #entry(): string {
+    if (this.#unsigned && this.#unknownSigner) return TEXT_ENTRY_BOTH_SIGNERS;
+    return this.#unsigned ? TEXT_ENTRY_NO_SIGNER : TEXT_ENTRY_UNKNOWN_SIGNER;
   }
 
   /** The `CHTYPES_ARTIFACT_UNTRUSTED` a call answers with when every installed entry that satisfies it was passed over. */
   error(request: string, platform: string): ArtifactUntrustedError {
-    return new ArtifactUntrustedError(`chtypes: ${this.#detail()}, and no other installed artifact satisfies ${request} for ${platform}`);
+    return new ArtifactUntrustedError(`chtypes: ${fillText(TEXT_ENTRY_NOT_USED, { entry: this.#entry(), request, platform })}`);
   }
 }
 

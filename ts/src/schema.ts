@@ -6,10 +6,11 @@
  * computes nothing. The per-call zone is the `session_timezone` key of the
  * call's settings and nothing more (`./settings.ts`).
  *
- * Handles. Each object holds the generated layer's handle wrapper, whose
- * `ptr` raises a `UsageError` naming the object once it is closed, before any
- * C call. A filter or a block holds a counted reference to its schema inside
- * the library, so a binding object neither holds its parent alive nor orders
+ * Handles. Every use of an object, as the receiver, an argument or an option,
+ * gets the generated layer's handle from `./objects.ts`, which raises a
+ * `UsageError` before any C call for one that is closed or was not made here.
+ * A filter or a block holds a counted reference to its schema inside the
+ * library, so a binding object neither holds its parent alive nor orders
  * its frees: closing a schema while its filters are in use is legal, and
  * `close` is idempotent. A `FinalizationRegistry` per handle class frees what
  * the caller abandons.
@@ -40,6 +41,8 @@ import {
   type RowResult,
   type SchemaDescription,
 } from './documents.js';
+import { asRejection, Objects } from './objects.js';
+import { checkOptions, OPTIONS } from './options.js';
 import type { Server } from './server.js';
 import {
   type BytesIn,
@@ -56,6 +59,7 @@ import {
   type Settings,
   type VerdictBasis,
 } from './settings.js';
+import { checkFilterVerdicts, checkInsertVerdicts } from './verdicts.js';
 
 /** Options of `Library.compileTable`: the profile settings a schema compiles under, and the zone that profile defaults to. */
 export interface CompileOptions {
@@ -66,8 +70,9 @@ export interface CompileOptions {
    * Compile on this server (`Library.newServer`): the schema's home zone is the
    * server's timezone, the server's settings layer under the schema's own, and a
    * Replicated engine's ZooKeeper path and replica name expand the server's
-   * macros. A closed server is a `UsageError`, raised before any call; a server
-   * from another library is that library's own refusal, also a `UsageError`.
+   * macros. A server that can't be used (closed, `null`, or not made by `newServer`) is a
+   * `UsageError`, raised before any call; a server from another library is that
+   * library's own refusal, also a `UsageError`.
    * Absent (or `undefined`) is no server: the schema is on the image's own server.
    */
   readonly server?: Server | undefined;
@@ -100,7 +105,7 @@ export interface RowOptions {
 
 /** Options of `Schema.rows`. */
 export interface RowsOptions extends RowOptions {
-  /** A compiled filter evaluated over the body in the same call. */
+  /** A compiled filter evaluated over the body in the same call. A filter that can't be used (closed, `null`, or not made by `compileFilter`) is a `UsageError`; leave the option out, or `undefined`, for no filter. */
   readonly rowFilter?: Filter | undefined;
   /** Ask for an export in this format; absent means none. */
   readonly exportFormat?: Format | undefined;
@@ -110,7 +115,7 @@ export interface RowsOptions extends RowOptions {
 
 /** Options of `Schema.insert`: the INSERT's settings, column list and `insert_options` members, and its row filter. */
 export interface InsertCallOptions extends RowOptions {
-  /** A compiled filter that judges each row as the INSERT computes it, with its `DEFAULT` and `MATERIALIZED` values: only the `t` rows are output. Absent (NULL to the library) outputs every accepted row. A closed filter is a `UsageError`, never a NULL. */
+  /** A compiled filter that judges each row as the INSERT computes it, with its `DEFAULT` and `MATERIALIZED` values: only the `t` rows are output. Absent (NULL to the library) outputs every accepted row. A filter that can't be used is a `UsageError`, as for `Schema.rows`. */
   readonly rowFilter?: Filter | undefined;
 }
 
@@ -156,59 +161,77 @@ function bodyIn(body: Uint8Array): Uint8Array {
   return body;
 }
 
-const filterHandles = new WeakMap<Filter, FilterHandle>();
+const filters = new Objects<FilterHandle>('Filter');
+const blocks = new Objects<BlockHandle>('Block');
+const schemas = new Objects<SchemaHandle>('Schema');
+
+/**
+ * The handle of a `rowFilter` option, `null` for none. Only `undefined` is the option left out: a `compileFilter` that
+ * failed throws, and leaves no `undefined` behind (in Go, where it returns nil, a nil filter is an error). `null` and
+ * every other value that is not a live filter is a `UsageError`.
+ */
+function filterOf(rowFilter: Filter | undefined): FilterHandle | null {
+  return rowFilter === undefined ? null : filters.of(rowFilter);
+}
 
 /** A compiled `WHERE`-style expression bound to a schema. It holds its own zone, fixed at compile. */
 export class Filter {
   readonly #calls: Calls;
-  readonly #h: FilterHandle;
 
   /** Not for callers: use `Schema.compileFilter`. */
   constructor(calls: Calls, handle: FilterHandle) {
     this.#calls = calls;
-    this.#h = handle;
-    filterHandles.set(this, handle);
+    filters.made(this, handle);
   }
 
   /** Evaluate over a body. */
   rows(format: Format, body: Uint8Array, options: EvalOptions = {}): FilterResult {
-    return decodeFilterResult(
-      this.#calls.filterEvalBody(
-        this.#h,
-        format,
-        bodyIn(body),
-        encodeSettings(options.settings, options.sessionTimezone),
-        encodeColumns(options.columns),
-        encodeInsertOptions(options),
+    checkOptions(options, OPTIONS.filterRows);
+    const self = filters.of(this);
+    return checkFilterVerdicts(
+      decodeFilterResult(
+        this.#calls.filterEvalBody(
+          self,
+          format,
+          bodyIn(body),
+          encodeSettings(options.settings, options.sessionTimezone),
+          encodeColumns(options.columns),
+          encodeInsertOptions(options),
+        ),
       ),
     );
   }
 
   /** `rows`, off the event loop: the same call and the same answer, cancelable through `options.signal` (a `CallCanceledError`). */
   rowsAsync(format: Format, body: Uint8Array, options: EvalOptions & AsyncOptions = {}): Promise<FilterResult> {
-    return callAsync(this.#calls, options.signal, {
-      name: SYMBOL.FILTER_EVAL_BODY,
-      handles: [this.#h],
-      args: ([f], cancelId) => [
-        f,
-        format,
-        asBuffer(bodyIn(body)),
-        encodeSettings(options.settings, options.sessionTimezone),
-        encodeColumns(options.columns),
-        encodeInsertOptions(options, cancelId),
-      ],
-      decode: (outs) => decodeFilterResult(outs.out as Buffer),
+    return asRejection(() => {
+      checkOptions(options, OPTIONS.filterRowsAsync);
+      const self = filters.of(this);
+      return callAsync(this.#calls, options.signal, {
+        name: SYMBOL.FILTER_EVAL_BODY,
+        handles: [self],
+        args: ([f], cancelId) => [
+          f,
+          format,
+          asBuffer(bodyIn(body)),
+          encodeSettings(options.settings, options.sessionTimezone),
+          encodeColumns(options.columns),
+          encodeInsertOptions(options, cancelId),
+        ],
+        decode: (outs) => checkFilterVerdicts(decodeFilterResult(outs.out as Buffer)),
+      });
     });
   }
 
   /** Evaluate over a parsed block. The filter brings its zone and the block brought its parse zone, so there are no settings here. Not cancelable, and so with no asynchronous twin. */
   eval(block: Block): FilterResult {
-    return decodeFilterResult(this.#calls.filterEvalBlock(this.#h, blockHandles.get(block) as BlockHandle));
+    const self = filters.of(this);
+    return checkFilterVerdicts(decodeFilterResult(this.#calls.filterEvalBlock(self, blocks.of(block))));
   }
 
   /** Release this filter; idempotent. */
   close(): void {
-    this.#h.close();
+    filters.close(this);
   }
 
   [Symbol.dispose](): void {
@@ -216,21 +239,16 @@ export class Filter {
   }
 }
 
-const blockHandles = new WeakMap<Block, BlockHandle>();
-
 /** A body parsed once, evaluated by any number of filters. */
 export class Block {
-  readonly #h: BlockHandle;
-
   /** Not for callers: use `Schema.parseBlock`. */
   constructor(handle: BlockHandle) {
-    this.#h = handle;
-    blockHandles.set(this, handle);
+    blocks.made(this, handle);
   }
 
   /** Release this block; idempotent. */
   close(): void {
-    this.#h.close();
+    blocks.close(this);
   }
 
   [Symbol.dispose](): void {
@@ -241,24 +259,26 @@ export class Block {
 /** A compiled `CREATE TABLE`: describe it, preview rows and bodies against it, compile filters and parse blocks over it. */
 export class Schema {
   readonly #calls: Calls;
-  readonly #h: SchemaHandle;
 
   /** Not for callers: use `Library.compileTable`. */
   constructor(calls: Calls, handle: SchemaHandle) {
     this.#calls = calls;
-    this.#h = handle;
+    schemas.made(this, handle);
   }
 
   /** The columns, in declared order. */
   describe(): SchemaDescription {
-    return decodeSchemaDescription(this.#calls.schemaDescribe(this.#h));
+    const self = schemas.of(this);
+    return decodeSchemaDescription(this.#calls.schemaDescribe(self));
   }
 
   /** One row. */
   row(format: Format, body: Uint8Array, options: RowOptions = {}): RowResult {
+    checkOptions(options, OPTIONS.row);
+    const self = schemas.of(this);
     return decodeRow(
       this.#calls.previewRow(
-        this.#h,
+        self,
         format,
         bodyIn(body),
         encodeSettings(options.settings, options.sessionTimezone),
@@ -270,10 +290,12 @@ export class Schema {
 
   /** A whole body. */
   rows(format: Format, body: Uint8Array, options: RowsOptions = {}): BatchResult {
-    const filter = options.rowFilter === undefined ? null : (filterHandles.get(options.rowFilter) as FilterHandle);
+    checkOptions(options, OPTIONS.rows);
+    const self = schemas.of(this);
+    const filter = filterOf(options.rowFilter);
     const exporting = options.exportFormat !== undefined;
     const out = this.#calls.previewBatch(
-      this.#h,
+      self,
       format,
       bodyIn(body),
       encodeSettings(options.settings, options.sessionTimezone),
@@ -283,7 +305,7 @@ export class Schema {
       options.docFlags ?? 0,
       encodeInsertOptions(options),
     );
-    return decodeBatch(out.out, exporting ? out.outExport : undefined);
+    return decodeBatch(out.out, exporting ? out.outExport : undefined, filter !== null);
   }
 
   /**
@@ -294,9 +316,11 @@ export class Schema {
    * succeeded; an `e` verdict from the filter fails the call. Synchronous; `insertAsync` is the cancelable twin.
    */
   insert(format: Format, body: Uint8Array, outFormat: Format | typeof EXPORT_NONE, options: InsertCallOptions = {}): InsertResult {
-    const filter = options.rowFilter === undefined ? null : (filterHandles.get(options.rowFilter) as FilterHandle);
+    checkOptions(options, OPTIONS.insert);
+    const self = schemas.of(this);
+    const filter = filterOf(options.rowFilter);
     const out = this.#calls.previewInsert(
-      this.#h,
+      self,
       format,
       bodyIn(body),
       encodeSettings(options.settings, options.sessionTimezone),
@@ -305,15 +329,18 @@ export class Schema {
       outFormat as number,
       encodeInsertOptions(options),
     );
-    return decodeInsert(out.out, outFormat === EXPORT_NONE ? undefined : out.outRows);
+    const result = decodeInsert(out.out, outFormat === EXPORT_NONE ? undefined : out.outRows);
+    return filter === null ? result : checkInsertVerdicts(result);
   }
 
   /** Compile a filter. Its zone is fixed here. */
   compileFilter(expr: BytesIn, options: FilterOptions = {}): Filter {
+    checkOptions(options, OPTIONS.compileFilter);
+    const self = schemas.of(this);
     return new Filter(
       this.#calls,
       this.#calls.filterCreate(
-        this.#h,
+        self,
         bytesIn(expr, 'the filter expression'),
         encodeParams(options.params),
         encodeSettings(options.settings, options.sessionTimezone),
@@ -324,9 +351,11 @@ export class Schema {
 
   /** Parse a body once. */
   parseBlock(format: Format, body: Uint8Array, options: RowOptions = {}): Block {
+    checkOptions(options, OPTIONS.parseBlock);
+    const self = schemas.of(this);
     return new Block(
       this.#calls.blockCreate(
-        this.#h,
+        self,
         format,
         bodyIn(body),
         encodeSettings(options.settings, options.sessionTimezone),
@@ -338,39 +367,48 @@ export class Schema {
 
   /** `row`, off the event loop: the same call and the same answer, cancelable through `options.signal` (a `CallCanceledError`). */
   rowAsync(format: Format, body: Uint8Array, options: RowOptions & AsyncOptions = {}): Promise<RowResult> {
-    return callAsync(this.#calls, options.signal, {
-      name: SYMBOL.PREVIEW_ROW,
-      handles: [this.#h],
-      args: ([s], cancelId) => [
-        s,
-        format,
-        asBuffer(bodyIn(body)),
-        encodeSettings(options.settings, options.sessionTimezone),
-        encodeColumns(options.columns),
-        encodeInsertOptions(options, cancelId),
-      ],
-      decode: (outs) => decodeRow(outs.out as Buffer),
+    return asRejection(() => {
+      checkOptions(options, OPTIONS.rowAsync);
+      const self = schemas.of(this);
+      return callAsync(this.#calls, options.signal, {
+        name: SYMBOL.PREVIEW_ROW,
+        handles: [self],
+        args: ([s], cancelId) => [
+          s,
+          format,
+          asBuffer(bodyIn(body)),
+          encodeSettings(options.settings, options.sessionTimezone),
+          encodeColumns(options.columns),
+          encodeInsertOptions(options, cancelId),
+        ],
+        decode: (outs) => decodeRow(outs.out as Buffer),
+      });
     });
   }
 
   /** `rows`, off the event loop: the same call and the same answer, cancelable through `options.signal` (a `CallCanceledError`). */
   rowsAsync(format: Format, body: Uint8Array, options: RowsOptions & AsyncOptions = {}): Promise<BatchResult> {
-    const exporting = options.exportFormat !== undefined;
-    return callAsync(this.#calls, options.signal, {
-      name: SYMBOL.PREVIEW_BATCH,
-      handles: [this.#h, options.rowFilter === undefined ? null : (filterHandles.get(options.rowFilter) as FilterHandle)],
-      args: ([s, f], cancelId) => [
-        s,
-        format,
-        asBuffer(bodyIn(body)),
-        encodeSettings(options.settings, options.sessionTimezone),
-        encodeColumns(options.columns),
-        f ?? NULL_EXTERNAL,
-        exporting ? (options.exportFormat as number) : EXPORT_NONE,
-        options.docFlags ?? 0,
-        encodeInsertOptions(options, cancelId),
-      ],
-      decode: (outs) => decodeBatch(outs.out as Buffer, exporting ? (outs.out_export as Buffer) : undefined),
+    return asRejection(() => {
+      checkOptions(options, OPTIONS.rowsAsync);
+      const self = schemas.of(this);
+      const filter = filterOf(options.rowFilter);
+      const exporting = options.exportFormat !== undefined;
+      return callAsync(this.#calls, options.signal, {
+        name: SYMBOL.PREVIEW_BATCH,
+        handles: [self, filter],
+        args: ([s, f], cancelId) => [
+          s,
+          format,
+          asBuffer(bodyIn(body)),
+          encodeSettings(options.settings, options.sessionTimezone),
+          encodeColumns(options.columns),
+          f ?? NULL_EXTERNAL,
+          exporting ? (options.exportFormat as number) : EXPORT_NONE,
+          options.docFlags ?? 0,
+          encodeInsertOptions(options, cancelId),
+        ],
+        decode: (outs) => decodeBatch(outs.out as Buffer, exporting ? (outs.out_export as Buffer) : undefined, filter !== null),
+      });
     });
   }
 
@@ -381,43 +419,55 @@ export class Schema {
     outFormat: Format | typeof EXPORT_NONE,
     options: InsertCallOptions & AsyncOptions = {},
   ): Promise<InsertResult> {
-    return callAsync(this.#calls, options.signal, {
-      name: SYMBOL.PREVIEW_INSERT,
-      handles: [this.#h, options.rowFilter === undefined ? null : (filterHandles.get(options.rowFilter) as FilterHandle)],
-      args: ([s, f], cancelId) => [
-        s,
-        format,
-        asBuffer(bodyIn(body)),
-        encodeSettings(options.settings, options.sessionTimezone),
-        encodeColumns(options.columns),
-        f ?? NULL_EXTERNAL,
-        outFormat as number,
-        encodeInsertOptions(options, cancelId),
-      ],
-      decode: (outs) => decodeInsert(outs.out as Buffer, outFormat === EXPORT_NONE ? undefined : (outs.out_rows as Buffer)),
+    return asRejection(() => {
+      checkOptions(options, OPTIONS.insertAsync);
+      const self = schemas.of(this);
+      const filter = filterOf(options.rowFilter);
+      return callAsync(this.#calls, options.signal, {
+        name: SYMBOL.PREVIEW_INSERT,
+        handles: [self, filter],
+        args: ([s, f], cancelId) => [
+          s,
+          format,
+          asBuffer(bodyIn(body)),
+          encodeSettings(options.settings, options.sessionTimezone),
+          encodeColumns(options.columns),
+          f ?? NULL_EXTERNAL,
+          outFormat as number,
+          encodeInsertOptions(options, cancelId),
+        ],
+        decode: (outs) => {
+          const result = decodeInsert(outs.out as Buffer, outFormat === EXPORT_NONE ? undefined : (outs.out_rows as Buffer));
+          return filter === null ? result : checkInsertVerdicts(result);
+        },
+      });
     });
   }
 
   /** `parseBlock`, off the event loop: the same call and the same answer, cancelable through `options.signal` (a `CallCanceledError`). A block parsed after the signal aborted is freed, never returned. */
   parseBlockAsync(format: Format, body: Uint8Array, options: RowOptions & AsyncOptions = {}): Promise<Block> {
-    return callAsync(this.#calls, options.signal, {
-      name: SYMBOL.BLOCK_CREATE,
-      handles: [this.#h],
-      args: ([s], cancelId) => [
-        s,
-        format,
-        asBuffer(bodyIn(body)),
-        encodeSettings(options.settings, options.sessionTimezone),
-        encodeColumns(options.columns),
-        encodeInsertOptions(options, cancelId),
-      ],
-      decode: (outs) => new Block(wrapHandle(this.#calls.raw, outs.out as HandleRef) as BlockHandle),
+    return asRejection(() => {
+      checkOptions(options, OPTIONS.parseBlockAsync);
+      const self = schemas.of(this);
+      return callAsync(this.#calls, options.signal, {
+        name: SYMBOL.BLOCK_CREATE,
+        handles: [self],
+        args: ([s], cancelId) => [
+          s,
+          format,
+          asBuffer(bodyIn(body)),
+          encodeSettings(options.settings, options.sessionTimezone),
+          encodeColumns(options.columns),
+          encodeInsertOptions(options, cancelId),
+        ],
+        decode: (outs) => new Block(wrapHandle(this.#calls.raw, outs.out as HandleRef) as BlockHandle),
+      });
     });
   }
 
   /** Release this schema; idempotent. Filters and blocks made from it keep working. An asynchronous call in flight keeps the schema until it returns; `close` does not cancel it. */
   close(): void {
-    this.#h.close();
+    schemas.close(this);
   }
 
   [Symbol.dispose](): void {

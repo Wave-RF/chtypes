@@ -33,6 +33,7 @@ import {
   CallCanceledError,
   type Calls,
   checkStatus,
+  givenPointer,
   type HandleRef,
   imageOfCalls,
   type RawCallResult,
@@ -125,7 +126,8 @@ export function callAsync<T>(calls: Calls, signal: AbortSignal | undefined, call
     try {
       const ptrs = call.handles.map((h) => {
         if (h === null) return undefined;
-        const p = h.lease();
+        const p = givenPointer(h);
+        h.lease();
         leased.push(h);
         return p;
       });

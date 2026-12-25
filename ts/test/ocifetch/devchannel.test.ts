@@ -10,6 +10,7 @@
 
 import diagnosticsChannel from 'node:diagnostics_channel';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -131,6 +132,25 @@ describe('rule r6: the staging base and key, and nothing else', () => {
       expect(text).toContain(DEV_KEY_ID);
     } finally {
       restore();
+    }
+  });
+
+  it('names a value of CHTYPES_ARTIFACTS_URL that gives a base, and none that gives no base', async () => {
+    clearEnv();
+    const table = JSON.parse(readFileSync(new URL('../../../tests/fixtures/redirect-rules/cases.json', import.meta.url), 'utf8')) as { readonly base_settings: readonly { readonly name: string; readonly setting: string; readonly bases: readonly string[] }[] };
+    expect(table.base_settings.length).toBeGreaterThan(0);
+    for (const { name, setting, bases } of table.base_settings) {
+      vi.stubEnv('CHTYPES_ARTIFACTS_URL', setting);
+      // A setting is named once in a process, so each row gets modules of its own.
+      vi.resetModules();
+      const said = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      try {
+        const fresh = await import('../../src/ocifetch/channel.js');
+        fresh.noteIgnoredOverrides({});
+        expect(fresh.ignoredSettingsWarned(), name).toEqual(bases.length > 0 ? ['CHTYPES_ARTIFACTS_URL'] : []);
+      } finally {
+        said.mockRestore();
+      }
     }
   });
 });

@@ -35,7 +35,7 @@ describe('retiredMessage: the shared table (tests/fixtures/retired-message/cases
 
   it('holds the kinds public issue #571 names', () => {
     const names = new Set(table.cases.map((c) => c.name));
-    for (const name of ['c0-escape-sequence', 'bidi-override', 'over-cap-300', 'non-bmp-is-the-256th', 'empty-string', 'message-number']) {
+    for (const name of ['c0-escape-sequence', 'bidi-override', 'over-cap-300', 'non-bmp-at-the-cap', 'empty-string', 'message-number']) {
       expect(names.has(name)).toBe(true);
     }
   });

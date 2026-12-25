@@ -21,6 +21,7 @@ import path from 'node:path';
 import { Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { ArtifactCorruptError } from './ocifetch/errors.js';
+import { lengthAndHash } from './ocifetch/printed.js';
 
 const BLOCK = 512;
 /** pax records and long names are tiny; a megabyte of them is not a tarball. */
@@ -200,7 +201,7 @@ class TarExtractor extends Writable {
         const target = this.confine(name, false);
         const relName = path.relative(this.dest, target).split(path.sep).join('/');
         if (this.refuseDuplicateNames && this.seenNames.has(relName)) {
-          throw new ArtifactCorruptError(`chtypes: tarball has a duplicate entry ${JSON.stringify(relName)}`);
+          throw new ArtifactCorruptError(`chtypes: tarball has a duplicate entry ${lengthAndHash(relName)}`);
         }
         this.seenNames.add(relName);
         await mkdir(path.dirname(target), { recursive: true });
@@ -217,9 +218,7 @@ class TarExtractor extends Writable {
         // — refused, never silently skipped (Go's untarGz default case and
         // Python's _extract refuse the same way, naming the type).
         throw new ArtifactCorruptError(
-          `chtypes: tarball entry ${JSON.stringify(name)} is not a regular file or directory (type ${JSON.stringify(
-            String.fromCharCode(flag),
-          )}); links and devices are refused, not unpacked`,
+          `chtypes: tarball entry ${lengthAndHash(name)} is not a regular file or directory (type 0x${flag.toString(16).padStart(2, '0')}); links and devices are refused, not unpacked`,
         );
       }
     }
@@ -279,7 +278,7 @@ class TarExtractor extends Writable {
   /** Resolve an entry name under the destination, refusing anything that would leave it. */
   private confine(name: string, isDir: boolean): string {
     const bad = (why: string): never => {
-      throw new ArtifactCorruptError(`chtypes: tarball entry ${JSON.stringify(name)} refused: ${why}`);
+      throw new ArtifactCorruptError(`chtypes: tarball entry ${lengthAndHash(name)} refused: ${why}`);
     };
     if (name === '') bad('empty name');
     if (name.includes('\\')) bad('backslash in name');

@@ -62,6 +62,7 @@ import {
   verdictOf,
 } from './abi2/index.js';
 import { internalError, parseStrictJson } from './abi2/index.js';
+import { checkBatchVerdicts } from './verdicts.js';
 
 type Obj = Record<string, unknown>;
 
@@ -692,7 +693,8 @@ function framingOf(doc: string, v: unknown): Framing {
 }
 
 /** Decode a `batch` document and the export buffer, when an export was asked for. */
-export function decodeBatch(bytes: Uint8Array, payload: Buffer | undefined): BatchResult {
+/** `filtered`: with a filter the answer is checked for a verdict on each row and for its counts (`./verdicts.ts`). */
+export function decodeBatch(bytes: Uint8Array, payload: Buffer | undefined, filtered = false): BatchResult {
   const doc = 'batch';
   const o = asObject(doc, '$', parseDoc(doc, bytes));
   const outcome = batchOutcomeOf(strOr(doc, o, 'outcome', ''));
@@ -709,7 +711,7 @@ export function decodeBatch(bytes: Uint8Array, payload: Buffer | undefined): Bat
   // returns a NULL out_export for it (builds up to 20261011.105019 returned a zero-length buffer), and
   // the document's export_declined decides, never the buffer.
   const declined = exportDeclined.length > 0;
-  return {
+  const result: BatchResult = {
     outcome,
     errCode: intOr(doc, o, 'code', 0),
     errMsg: bytesOr(doc, o, 'err'),
@@ -736,6 +738,8 @@ export function decodeBatch(bytes: Uint8Array, payload: Buffer | undefined): Bat
     framing: o.framing === undefined ? undefined : framingOf(doc, o.framing),
     atMerge: listOf(doc, o, 'at_merge').map((a) => atMergeOf(doc, a)),
   };
+  if (filtered) checkBatchVerdicts(result, optInt(doc, o, 'rows_passed') !== undefined && optInt(doc, o, 'rows_cut') !== undefined);
+  return result;
 }
 
 /** Decode an `insert_result` document and the output buffer, when an output was asked for. */

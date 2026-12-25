@@ -74,11 +74,12 @@ interface Step {
   readonly schema?: string;
   readonly statement?: string;
   readonly live?: Readonly<Record<string, number>>;
-  /** The filter ops (rule r7): the expression, the body (CSV), and the `rowsPassed` a batch result must report. */
+  /** The filter ops (rule r7): the expression, the body (CSV), the `rowsPassed` the result must report (null: no such count), and the verdicts of a filter result. */
   readonly expression?: string;
   readonly body?: string;
   readonly filter?: string;
-  readonly rows_passed?: number;
+  readonly rows_passed?: number | null;
+  readonly verdicts?: string;
   /** The describe op: the `filter_declined_settings` the named schema's description must decode to, in order, when the describe succeeds. */
   readonly declined?: readonly DeclinedExpect[];
 }
@@ -190,7 +191,8 @@ describe.skipIf(!stubsAvailable)('the shared setup cases, through the public API
     const servers = new Map<string, ReturnType<Library['newServer']>>();
     const schemas = new Map<string, Schema>();
     const filters = new Map<string, Filter>();
-    let batchRowsPassed: number | undefined;
+    let rowsPassed: number | string | null | undefined;
+    let verdicts = '';
     let described: SchemaDescription | undefined;
     try {
       for (const [i, step] of c.steps.entries()) {
@@ -222,11 +224,26 @@ describe.skipIf(!stubsAvailable)('the shared setup cases, through the public API
             described = (schemas.get(step.schema as string) as Schema).describe();
           } else if (step.op === 'filter_new') filters.set(step.as as string, (schemas.get(step.schema as string) as Schema).compileFilter(step.expression as string));
           else if (step.op === 'rows') {
-            batchRowsPassed = undefined;
+            rowsPassed = 'no result';
             const rowFilter = step.filter === undefined ? undefined : filters.get(step.filter);
             const schema = schemas.get(step.schema as string) as Schema;
             const batch = schema.rows(Format.CSV, new TextEncoder().encode(step.body as string), rowFilter === undefined ? {} : { rowFilter });
-            batchRowsPassed = batch.rowsPassed;
+            rowsPassed = batch.rowsPassed;
+          } else if (step.op === 'insert') {
+            rowsPassed = 'no result';
+            const rowFilter = step.filter === undefined ? undefined : filters.get(step.filter);
+            const schema = schemas.get(step.schema as string) as Schema;
+            const inserted = schema.insert(Format.CSV, new TextEncoder().encode(step.body as string), Format.CSV, rowFilter === undefined ? {} : { rowFilter });
+            rowsPassed = inserted.rowsPassed ?? null;
+          } else if (step.op === 'filter_rows') {
+            verdicts = (filters.get(step.filter as string) as Filter).rows(Format.CSV, new TextEncoder().encode(step.body as string)).verdicts.join('');
+          } else if (step.op === 'filter_eval') {
+            const block = (schemas.get(step.schema as string) as Schema).parseBlock(Format.CSV, new TextEncoder().encode(step.body as string));
+            try {
+              verdicts = (filters.get(step.filter as string) as Filter).eval(block).verdicts.join('');
+            } finally {
+              block.close();
+            }
           } else if (step.op === 'server_new') servers.set(step.as as string, (current as Library).newServer({ timezone: 'UTC' }));
           else if (step.op === 'compile') {
             const server = step.server === undefined ? undefined : servers.get(step.server);
@@ -250,8 +267,9 @@ describe.skipIf(!stubsAvailable)('the shared setup cases, through the public API
         // The list as this binding decoded it from the document the stub answered, never a value the case sets by hand.
         // A describe the case expects to fail has no list.
         if (diff === '' && step.op === 'describe' && step.expect.ok === true) diff = declinedOutcome(described, step.declined ?? []);
-        if (diff === '' && step.rows_passed !== undefined && step.rows_passed !== batchRowsPassed) {
-          diff = `rowsPassed ${String(batchRowsPassed)}, want ${step.rows_passed}: the stub says whether the filter reached the library`;
+        if (diff === '' && step.verdicts !== undefined && step.verdicts !== verdicts) diff = `verdicts ${verdicts}, want ${step.verdicts}`;
+        if (diff === '' && step.rows_passed !== undefined && step.rows_passed !== rowsPassed) {
+          diff = `rowsPassed ${String(rowsPassed)}, want ${step.rows_passed}: the stub says whether the filter reached the library`;
         }
         if (diff === '' && step.expect.image_zone !== undefined) {
           const zone = (opened as Library).validateType(setupDoc.image_zone_probe).toString('utf8');

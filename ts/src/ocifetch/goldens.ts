@@ -13,6 +13,8 @@
 
 import { field, type Json, parseJsonValue } from '../json.js';
 import { ArtifactCorruptError } from './errors.js';
+import { printSigned } from './printed.js';
+import { toPlain } from './strictjson.js';
 
 /** The largest revision every binding accepts: `Number.MAX_SAFE_INTEGER` (2^53 - 1). */
 export const MAX_GOLDENS_REVISION = Number.MAX_SAFE_INTEGER;
@@ -46,11 +48,11 @@ export function statementRevision(payload: Buffer): number {
   if (revision === undefined) throw new ArtifactCorruptError('chtypes: a goldens predicate carries no "revision"');
   const text = revision.raw.toString('utf8').trim();
   if (revision.kind !== 'number' || !CANONICAL_INTEGER.test(text)) {
-    throw new ArtifactCorruptError(`chtypes: a goldens predicate "revision" is ${text}, not a non-negative JSON integer`);
+    throw new ArtifactCorruptError(`chtypes: a goldens predicate "revision" is ${printSigned('revision', toPlain(revision))}, not a non-negative JSON integer`);
   }
   const n = Number(text);
   if (!Number.isSafeInteger(n)) {
-    throw new ArtifactCorruptError(`chtypes: a goldens predicate "revision" ${text} is larger than ${MAX_GOLDENS_REVISION}`);
+    throw new ArtifactCorruptError(`chtypes: a goldens predicate "revision" is larger than ${MAX_GOLDENS_REVISION}`);
   }
   return n;
 }

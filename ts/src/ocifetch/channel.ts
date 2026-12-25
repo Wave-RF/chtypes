@@ -46,6 +46,7 @@
 import { ABI_FINGERPRINT } from '../abi2/decls.gen.js';
 import { activeChannel } from './active.js';
 import {
+  BASE_SEPARATOR,
   ENV_ALLOW_UNSIGNED_NAME,
   ENV_BASES_NAME,
   ENV_TRUSTED_KEYS_NAME,
@@ -57,9 +58,13 @@ import {
   PROD_V2_SYSTEM_DIRS,
   RELEASE_KEYS,
   REVOCATION_CHECK_S,
+  REVOCATION_RETRY_S,
   SPELLING_REGEX,
+  TEXT_HINT_ALLOW_UNSIGNED,
+  TEXT_WARNING_VARIABLE_NOT_READ,
 } from './constants.gen.js';
 import { ArtifactUnpublishedError } from './errors.js';
+import { fillText } from './texts.js';
 import type { FetchV1Options, TrustedKey } from './types.js';
 
 export { activeChannel };
@@ -124,6 +129,8 @@ export interface Channel {
   readonly revocation: boolean;
   /** The installed-build revocation check's one deadline, in seconds: `REVOCATION_CHECK_S`, the guide's 5 s, in every channel this package defines. */
   readonly revocationCheckSeconds: number;
+  /** For how long a check that ran into that deadline is remembered, in seconds: `REVOCATION_RETRY_S`, the guide's 30 s. */
+  readonly revocationRetrySeconds: number;
   /**
    * What the installed-build revocation check files its in-process outcomes
    * under (`revocation.ts`): an object with no fields, compared by identity.
@@ -132,7 +139,7 @@ export interface Channel {
    */
   readonly revocationMemoKey: object;
   /**
-   * Where a warning that a setting is ignored goes (`warnIgnored`): standard
+   * Where a warning that a setting is ignored goes (`warnIgnored`, `warnNotRead`): standard
    * error, in every channel this package defines. The settings already warned
    * about are kept per destination, so each is named once per process.
    */
@@ -163,6 +170,7 @@ export const DEV_CHANNEL: Channel = {
   ownFingerprint: ABI_FINGERPRINT.slice('sha256:'.length),
   revocation: true,
   revocationCheckSeconds: REVOCATION_CHECK_S,
+  revocationRetrySeconds: REVOCATION_RETRY_S,
   revocationMemoKey: ONE_PROCESS,
   warn: writeStderr,
 };
@@ -189,6 +197,7 @@ export const PROD_V2_CHANNEL: Channel = {
   ownFingerprint: '',
   revocation: true,
   revocationCheckSeconds: REVOCATION_CHECK_S,
+  revocationRetrySeconds: REVOCATION_RETRY_S,
   revocationMemoKey: ONE_PROCESS,
   warn: writeStderr,
 };
@@ -293,21 +302,45 @@ function warnedSet(sink: (text: string) => void): Set<string> {
   return set;
 }
 
-/** Prints, once per process per setting, that a dev SDK ignores it (rule r6: "a dev SDK says so, once and loudly"). */
-export function warnIgnored(setting: string): void {
+/** Prints `text` as one line, unless this process has already warned about `setting`. */
+function warnOnce(setting: string, text: string): void {
   const sink = activeChannel().warn;
   const warned = warnedSet(sink);
   if (warned.has(setting)) return;
   warned.add(setting);
-  sink(
+  sink(`${text}\n`);
+}
+
+/** Prints, once per process per setting, that a dev SDK ignores it (rule r6: "a dev SDK says so, once and loudly"). */
+export function warnIgnored(setting: string): void {
+  warnOnce(
+    setting,
     `chtypes: WARNING: ${setting} is set and IGNORED: this is a 2.0.0-dev SDK, which fetches only from ${DEV_CHANNEL_BASE} ` +
-      `and trusts only the staging key ${DEV_KEY_ID} (spec/abi-v2/docs.md, rule r6)\n`,
+      `and trusts only the staging key ${DEV_KEY_ID} (spec/abi-v2/docs.md, rule r6)`,
   );
+}
+
+/** Prints, once per process per variable, that a channel which honors the overrides does not read the variable `name`. */
+function warnNotRead(name: string): void {
+  warnOnce(name, fillText(TEXT_WARNING_VARIABLE_NOT_READ, { name }));
 }
 
 /** The settings warned about so far, sorted. */
 export function ignoredSettingsWarned(): readonly string[] {
   return [...warnedSet(activeChannel().warn)].sort();
+}
+
+/**
+ * The bases that a value of `CHTYPES_ARTIFACTS_URL` gives, in order: its parts
+ * between commas, each without the spaces, tabs, carriage returns and line feeds
+ * at its ends, and none that is empty then. Any other character is the base's
+ * own, for `checkBases` to judge. None at all counts as not set.
+ */
+export function basesOf(setting: string | undefined): readonly string[] {
+  return (setting ?? '')
+    .split(BASE_SEPARATOR)
+    .map((part) => part.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, ''))
+    .filter((part) => part !== '');
 }
 
 function envSet(name: string, trim: boolean): boolean {
@@ -318,22 +351,38 @@ function envSet(name: string, trim: boolean): boolean {
 /**
  * Names, once each and loudly, every base, trust and unsigned override
  * `options` or the environment sets, when the active contract has none (rule
- * r6). Every seam entry point calls it first, so an ignored setting is named
+ * r6). A contract that honors the overrides still does not read
+ * `CHTYPES_ALLOW_UNSIGNED`: any value but the empty one, not trimmed, is named
+ * there. Every seam entry point calls it first, so an ignored setting is named
  * whatever the command does with the network.
  */
 export function noteIgnoredOverrides(options: FetchV1Options): void {
-  if (activeChannel().overridable) return;
+  if (activeChannel().overridable) {
+    if (envSet(ENV_ALLOW_UNSIGNED_NAME, false)) warnNotRead(ENV_ALLOW_UNSIGNED_NAME);
+    return;
+  }
   if (options.bases !== undefined && options.bases.length > 0) warnIgnored('the bases option');
-  if (envSet(ENV_BASES_NAME, true)) warnIgnored(ENV_BASES_NAME);
+  if (basesOf(process.env[ENV_BASES_NAME]).length > 0) warnIgnored(ENV_BASES_NAME);
   if (options.trustedKeys !== undefined) warnIgnored('the trustedKeys option');
   if (envSet(ENV_TRUSTED_KEYS_NAME, true)) warnIgnored(ENV_TRUSTED_KEYS_NAME);
   if (options.allowUnsigned === true) warnIgnored('the allowUnsigned option');
   if (envSet(ENV_ALLOW_UNSIGNED_NAME, false)) warnIgnored(ENV_ALLOW_UNSIGNED_NAME);
 }
 
-/** Whether an unsigned fetch was asked for and the active contract honors it. */
+/** Whether the call's own option asks for an unsigned fetch and the active contract honors it. No environment variable does. */
 export function allowUnsigned(options: FetchV1Options): boolean {
   return activeChannel().overridable && options.allowUnsigned === true;
+}
+
+/**
+ * What the refusal of a build no trusted signature covers says of the way round
+ * it: the `--allow-unsigned` flag and the option, in parentheses. Nothing under
+ * a contract that honors no override, and nothing for a call that writes or
+ * updates a lock, since a lock never pins an unsigned build.
+ */
+export function unsignedHint(options: FetchV1Options): string {
+  if (!activeChannel().overridable || options.lockWrite === true || options.update === true) return '';
+  return ` (${TEXT_HINT_ALLOW_UNSIGNED})`;
 }
 
 // ------------------------------------------------------------ the pinning

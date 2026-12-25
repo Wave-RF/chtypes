@@ -10,9 +10,9 @@
  * four answer alike).
  */
 
-import type * as http from 'node:http';
-import { RETIRED_MESSAGE_MAX_CODE_POINTS, RETIRED_STATUSES } from './constants.gen.js';
+import { GONE_ADVISORIES_MAX, GONE_FIELD_MAX_BYTES, RETIRED_STATUSES } from './constants.gen.js';
 import { type Advisory, ArtifactRevokedError, type FetchV1Error, SourceRetiredError } from './errors.js';
+import { parseHttpAddress } from './redirect.js';
 
 /** Is this status a retired repository's? */
 export function isRetiredStatus(status: number): boolean {
@@ -23,6 +23,7 @@ function removed(codePoint: number): boolean {
   return (
     codePoint <= 0x1f ||
     (codePoint >= 0x7f && codePoint <= 0x9f) ||
+    codePoint === 0x061c ||
     codePoint === 0x200e ||
     codePoint === 0x200f ||
     (codePoint >= 0x202a && codePoint <= 0x202e) ||
@@ -56,10 +57,10 @@ function objectOrUndefined(v: unknown): Record<string, unknown> | undefined {
  * safe to print, or `null` when it sent none. `body` is what was read of it
  * (at most `RETIRED_BODY_MAX_BYTES`). When it is UTF-8 JSON whose
  * `errors[0].message` is a string, that string is the message: every code
- * point in U+0000-U+001F, U+007F-U+009F, U+200E, U+200F, U+202A-U+202E and
- * U+2066-U+2069 is removed, and the rest is cut to
- * `RETIRED_MESSAGE_MAX_CODE_POINTS` code points, with U+2026 appended when it
- * was cut. Nothing else is changed, and an empty result is no message.
+ * point in U+0000-U+001F, U+007F-U+009F, U+061C, U+200E, U+200F, U+202A-U+202E
+ * and U+2066-U+2069 is removed, and the rest is cut to `GONE_FIELD_MAX_BYTES`
+ * bytes of UTF-8 between two characters, with U+2026 appended when it was cut.
+ * Nothing else is changed, and an empty result is no message.
  */
 export function retiredMessage(body: Uint8Array): string | null {
   let doc: unknown;
@@ -80,24 +81,24 @@ export function retiredMessage(body: Uint8Array): string | null {
 
 /**
  * `text` made safe to print, the retired message's rule for every served
- * string: every code point in U+0000-U+001F, U+007F-U+009F, U+200E, U+200F,
- * U+202A-U+202E and U+2066-U+2069 removed, then cut to
- * `RETIRED_MESSAGE_MAX_CODE_POINTS` code points with U+2026 appended when it was
- * cut. A string holding a lone surrogate is not Unicode text and is `''`, as is
- * one that is empty once made safe.
+ * string: every code point in U+0000-U+001F, U+007F-U+009F, U+061C, U+200E,
+ * U+200F, U+202A-U+202E and U+2066-U+2069 removed, then cut to
+ * `GONE_FIELD_MAX_BYTES` bytes of UTF-8 between two characters, with U+2026
+ * appended when it was cut. A string holding a lone surrogate is not Unicode
+ * text and is `''`, as is one that is empty once made safe.
  */
 export function sanitizeRetiredText(text: string): string {
   if (hasLoneSurrogate(text)) return '';
-  const kept: string[] = [];
+  let kept = '';
+  let bytes = 0;
+  // A string iterates by code point, so a character outside the BMP is one.
   for (const ch of text) {
-    // A string iterates by code point, so a character outside the BMP is one.
-    if (!removed(ch.codePointAt(0) ?? 0)) kept.push(ch);
+    if (removed(ch.codePointAt(0) ?? 0)) continue;
+    bytes += Buffer.byteLength(ch, 'utf8');
+    if (bytes > GONE_FIELD_MAX_BYTES) return `${kept}…`;
+    kept += ch;
   }
-  if (kept.length > RETIRED_MESSAGE_MAX_CODE_POINTS) {
-    kept.length = RETIRED_MESSAGE_MAX_CODE_POINTS;
-    kept.push('…');
-  }
-  return kept.join('');
+  return kept;
 }
 
 /** The error text for a retired repository's answer: the URL and status that answered, and the registry's message when it sent one. */
@@ -110,14 +111,16 @@ export function retiredText(url: string, status: number, body: Uint8Array): stri
 /**
  * A 410's body read as a revocation (guide, "Build-level revocation", "A `410`
  * on a tag"): `undefined` unless it is UTF-8 JSON whose `errors[0].detail.revoked`
- * is an object; otherwise that object's advisories, each field made safe, and one
- * that is absent, not a string, empty once made safe or a lone surrogate left
- * `''`. An entry that is not an object, or leaves every field empty, is skipped.
+ * is an object; otherwise that object's first `GONE_ADVISORIES_MAX` advisories and
+ * how many `more` it has, each field made safe, and one that is absent, not a
+ * string, empty once made safe or a lone surrogate left `''`. So is a URL that is
+ * not https, or has user information or a query, judged whole, before it is cut.
+ * An entry that is not an object, or leaves every field empty, is skipped.
  * A repeated key reads as its last value, and a byte order mark is not JSON.
  * `tests/fixtures/revoked-410/cases.json` is the table all four bindings answer
  * alike.
  */
-export function revoked410(body: Uint8Array): readonly Advisory[] | undefined {
+export function revoked410(body: Uint8Array): { readonly advisories: readonly Advisory[]; readonly more: number } | undefined {
   let doc: unknown;
   try {
     doc = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(body));
@@ -131,7 +134,8 @@ export function revoked410(body: Uint8Array): readonly Advisory[] | undefined {
   if (revoked === undefined) return undefined;
   const entries = revoked['advisories'];
   const advisories: Advisory[] = [];
-  if (!Array.isArray(entries)) return advisories;
+  let more = 0;
+  if (!Array.isArray(entries)) return { advisories, more };
   for (const e of entries) {
     const obj = objectOrUndefined(e);
     if (obj === undefined) continue;
@@ -141,7 +145,7 @@ export function revoked410(body: Uint8Array): readonly Advisory[] | undefined {
     };
     const a: Advisory = {
       id: field('id'),
-      url: field('url'),
+      url: isAdvisoryUrl(obj['url']) ? field('url') : '',
       class: field('class'),
       summary: field('summary'),
       build: field('build'),
@@ -149,9 +153,17 @@ export function revoked410(body: Uint8Array): readonly Advisory[] | undefined {
       revokedAt: '',
     };
     if (a.id === '' && a.url === '' && a.class === '' && a.summary === '' && a.build === '' && a.supersededBy === '') continue;
-    advisories.push(a);
+    if (advisories.length < GONE_ADVISORIES_MAX) advisories.push(a);
+    else more += 1;
   }
-  return advisories;
+  return { advisories, more };
+}
+
+/** Whether an advisory's URL may be printed: https, without user information and without a query. */
+function isAdvisoryUrl(url: unknown): boolean {
+  if (typeof url !== 'string') return false;
+  const at = parseHttpAddress(url);
+  return typeof at !== 'string' && at.scheme === 'https' && !/^[^#]*\?/.test(url);
 }
 
 /**
@@ -174,10 +186,12 @@ function advisoryText(a: Advisory): string {
   return s;
 }
 
-/** What follows `<url> answered 410 Gone: ` for a revoked tag. */
-export function revoked410Text(advisories: readonly Advisory[]): string {
+/** What follows `<url> answered 410 Gone: ` for a revoked tag. `more` is how many advisories are not among these. */
+export function revoked410Text(advisories: readonly Advisory[], more = 0): string {
   const parts = advisories.map(advisoryText).filter((t) => t !== '');
-  return parts.length === 0 ? 'revoked, and the registry names no advisory' : `revoked: ${parts.join('; ')}`;
+  if (parts.length === 0) return 'revoked, and the registry names no advisory';
+  if (more > 0) parts.push(`and ${more} more`);
+  return `revoked: ${parts.join('; ')}`;
 }
 
 /**
@@ -187,12 +201,12 @@ export function revoked410Text(advisories: readonly Advisory[]): string {
  */
 export function goneError(url: string, status: number, body: Uint8Array, revocation: boolean): FetchV1Error {
   if (revocation) {
-    const advisories = revoked410(body);
-    if (advisories !== undefined) {
-      return new ArtifactRevokedError(`chtypes: ${url} answered ${status} Gone: ${revoked410Text(advisories)}`, {
+    const revoked = revoked410(body);
+    if (revoked !== undefined) {
+      return new ArtifactRevokedError(`chtypes: ${url} answered ${status} Gone: ${revoked410Text(revoked.advisories, revoked.more)}`, {
         signed: false,
         manifest: '',
-        advisories,
+        advisories: revoked.advisories,
       });
     }
   }
@@ -202,30 +216,4 @@ export function goneError(url: string, status: number, body: Uint8Array, revocat
 /** Is `err` a 410's: `SourceRetiredError` or, under generation 2, `ArtifactRevokedError`? Either is permanent, so every loop over bases or candidates throws it at once. */
 export function isGone(err: unknown): err is SourceRetiredError | ArtifactRevokedError {
   return err instanceof SourceRetiredError || err instanceof ArtifactRevokedError;
-}
-
-/** At most `maxBytes` of a response body. A body that fails part way is no body. */
-export function readRetiredBody(stream: http.IncomingMessage, maxBytes: number): Promise<Buffer> {
-  return new Promise((resolve) => {
-    const chunks: Buffer[] = [];
-    let total = 0;
-    let done = false;
-    const finish = (body: Buffer): void => {
-      if (done) return;
-      done = true;
-      resolve(body);
-    };
-    stream.on('data', (chunk: Buffer) => {
-      if (done) return;
-      chunks.push(chunk);
-      total += chunk.length;
-      if (total >= maxBytes) {
-        finish(Buffer.concat(chunks).subarray(0, maxBytes));
-        stream.destroy();
-      }
-    });
-    stream.on('end', () => finish(Buffer.concat(chunks)));
-    stream.on('error', () => finish(Buffer.alloc(0)));
-    stream.on('close', () => finish(Buffer.alloc(0)));
-  });
 }
