@@ -189,8 +189,9 @@ jobs:
   # command lists, fetches and loads from the mode's registry (dev: staging
   # chtypes/v2-dev; stable: production chtypes/v2) and no other; and the loaded
   # library reports abi 2 and that fingerprint. A dry run runs the same script
-  # against the local module, so every check is proven before the tag exists;
-  # a stable dry run does so against the stand-in (the script's header).
+  # against the local module, before the tag exists. A stable dry run does so
+  # against the stand-in, which in its loopback form runs fewer checks and
+  # prints which are NOT SHOWN (the script's header).
   post-publish:
     needs: verify
     if: ${{ !failure() && (needs.verify.result == 'success' || (needs.verify.result == 'skipped' && inputs.verify_only)) }}
