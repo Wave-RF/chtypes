@@ -7,6 +7,7 @@
  */
 
 import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -134,7 +135,7 @@ describe('the option', () => {
 const NOT_READ = 'it cannot be read';
 const MALFORMED = 'it is not one JSON document in UTF-8 that names each member once';
 const SHAPE =
-  'it does not hold exactly schema (the number 1) and keys, a list whose entries hold exactly keyid, algorithm and public_key_hex, in lowercase hex';
+  'it does not hold exactly schema (the integer, written 1) and keys, a list whose entries hold exactly keyid, algorithm and public_key_hex, in lowercase hex';
 const key = SIGNERS[ED25519].key;
 const good = entry(key);
 const text = JSON.stringify(good);
@@ -187,21 +188,33 @@ describe('the file', () => {
     expect((await run('verify', '--trusted-keys', file)).code).toBe(EXIT_OK);
   });
 
-  it('that is missing, a directory or a pipe cannot be read, and none is waited for', async () => {
+  it('that is missing or a directory cannot be read', async () => {
     const dir = path.join(tmp, 'Zq7Dir');
     await mkdir(dir);
+    for (const at of [file, dir, '']) {
+      expect(await run('verify', '--trusted-keys', at)).toEqual({ code: EXIT_USAGE, out: '', err: `chtypes: the --trusted-keys file: ${NOT_READ}\n` });
+    }
+  });
+
+  it('may be a pipe, which is read to the limit and no further', async () => {
     const pipe = path.join(tmp, 'Zq7Pipe');
     expect(spawnSync('mkfifo', [pipe]).status).toBe(0);
-    // A writer comes after three seconds, so an open that waits for one ends, late.
-    const writer = spawn('sh', ['-c', 'sleep 3; : > "$1"', 'sh', pipe], { stdio: 'ignore', detached: true });
-    try {
-      const from = performance.now();
-      for (const at of [file, dir, pipe, '']) {
-        expect(await run('verify', '--trusted-keys', at)).toEqual({ code: EXIT_USAGE, out: '', err: `chtypes: the --trusted-keys file: ${NOT_READ}\n` });
+    const written = path.join(tmp, 'written.json');
+    await writeFile(written, list(good));
+    // The second writer never ends by itself, so a reader that waited for the end would not come back.
+    const rows = [
+      ['cat "$1" > "$2"', { code: EXIT_OK }],
+      ['exec yes > "$2"', { code: EXIT_USAGE, out: '', err: 'chtypes: the --trusted-keys file: it is over 65536 bytes\n' }],
+    ] as const;
+    for (const [writes, want] of rows) {
+      const writer = spawn('sh', ['-c', writes, 'sh', written, pipe], { stdio: 'ignore', detached: true });
+      const ended = once(writer, 'exit');
+      try {
+        expect(await run('verify', '--trusted-keys', pipe)).toMatchObject(want);
+        await ended;
+      } finally {
+        if (writer.exitCode === null && writer.signalCode === null) process.kill(-writer.pid!, 'SIGKILL');
       }
-      expect(performance.now() - from, 'the open waited for a writer').toBeLessThan(2500);
-    } finally {
-      process.kill(-writer.pid!, 'SIGKILL');
     }
   }, 10_000);
 });

@@ -12,7 +12,7 @@
  * holds anything of an entry.
  */
 
-import { closeSync, constants as fsConstants, fstatSync, openSync, readSync } from 'node:fs';
+import { closeSync, openSync, readSync } from 'node:fs';
 import { field, type Json } from '../json.js';
 import { activeChannel, allowUnsigned, type Channel, noteIgnoredOverrides } from './channel.js';
 import {
@@ -89,12 +89,11 @@ function refuseFile(text: string): never {
   throw new TrustConfigurationError(fillText(text, { where: TEXT_TRUST_LIST_FILE, limit: String(TRUSTED_KEYS_FILE_MAX_BYTES) }));
 }
 
-/** The regular file at `file`, one byte over the limit at most, or `undefined` when it cannot be read. Opening never waits: a FIFO is refused, not read. */
+/** The bytes at `file`, a file or a pipe, one over the limit at most, or `undefined` when it cannot be read. */
 function readFileCapped(file: string): Buffer | undefined {
   let fd: number | undefined;
   try {
-    fd = openSync(file, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK);
-    if (!fstatSync(fd).isFile()) return undefined;
+    fd = openSync(file, 'r');
     const bytes = Buffer.alloc(TRUSTED_KEYS_FILE_MAX_BYTES + 1);
     let length = 0;
     while (length < bytes.length) {
@@ -137,9 +136,8 @@ function isFileEntry(value: unknown): value is FileEntry {
 
 /**
  * The trust list of the file at `file` (`spec/fetch-v1/schema/trusted-keys.schema.json`):
- * a regular file of at most `TRUSTED_KEYS_FILE_MAX_BYTES` bytes, one JSON
- * document in UTF-8 that names each member once and holds what its schema says
- * and nothing else. The whole document's shape is checked first, then entry by
+ * at most `TRUSTED_KEYS_FILE_MAX_BYTES` bytes, one JSON document in UTF-8 that
+ * names each member once and holds what its schema says and nothing else. The whole document's shape is checked first, then entry by
  * entry the algorithm, the length, small order, and that the key id is the
  * key's own.
  */
