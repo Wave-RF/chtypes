@@ -616,6 +616,7 @@ PY
     key_refused "a stable $m verify with a key of the wrong algorithm" "is of algorithm Ed25519, and the v2 channel requires MLDSA65-Ed25519-SHA512" 'd["prod_v2"].update(signature_algorithm=hybrid, keys=[one])' "$m"
     key_refused "a stable $m verify with a key's wrong id" "and the key's own id is" 'd["prod_v2"].update(signature_algorithm=hybrid, keys=[dict(long, keyid=one["keyid"])])' "$m"
   done
+  STANDIN=1 STANDIN_FORM=loopback STANDIN_OF=elsewhere key_refused "a stable registry verify with a missing key, the stand-in's variables set" "the v2 channel has no key" 'd["prod_v2"].update(signature_algorithm=hybrid, keys=[])' registry
   key_refused "the stand-in with a missing staging key" "the v2-dev channel has no key" "$hybrid_prod"'; d["dev_v2"].update(keys=[])' standin
   key_refused "the stand-in with a staging key of another algorithm than its channel's" "is of algorithm Ed25519, and the v2-dev channel requires MLDSA65-Ed25519-SHA512" "$hybrid_prod"'; d["dev_v2"].update(signature_algorithm=hybrid, keys=[one])' standin
   key_refused "the stand-in with a staging key's wrong id" "and the key's own id is" "$hybrid_prod"'; d["dev_v2"].update(signature_algorithm=hybrid, keys=[dict(long, keyid=one["keyid"])])' standin
@@ -701,6 +702,9 @@ PY
   exit 0
 fi
 
+# channel_standin alone sets these. A value from the environment is dropped, so
+# no variable selects a form of the stand-in for a run that is not one.
+unset STANDIN STANDIN_FORM STANDIN_OF
 lang="${1:-}"; mode="${2:-}"; version="${3:-}"; source_arg="${4:-}"
 case "$lang" in rust | ts | python | go) ;; *) fail "usage: release-verify.sh <rust|ts|python|go> <registry|local|standin> <version> [source]" ;; esac
 case "$mode" in registry) ;; local | standin) [ -n "$source_arg" ] || fail "$mode mode needs a <source>" ;; *) fail "mode is registry, local or standin, not '$mode'" ;; esac
