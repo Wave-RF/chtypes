@@ -120,8 +120,9 @@ id exactly 16 lowercase hex digits, an error code
 ^CHTYPES_[A-Z0-9]+(_[A-Z0-9]+)*$, a number a non-negative int or finite float
 and never a boolean, and every other string printable ASCII with at least one
 character that is not a space, without
-` " ' \ < > | $ { } — but for the two spelling regexes, which need \ | $, and
-the cache root template, which needs $ { }. Each language then has one
+` " ' \ < > | $ { } — but for the two spelling regexes, which need \ | $,
+the cache root template, which needs $ { }, and the two shared texts with slots
+(`texts`), which need { } and hold exactly their own slots, each once. Each language then has one
 escaper (go_literal, py_literal, ts_literal, rust_literal) that is right for
 any string, and the guide writes every string as a code span the value cannot
 close (md_code). No value of the source is ever written into a comment:
@@ -159,11 +160,17 @@ file is a failure, never a skip. This script cannot verify that signature:
 Python's standard library has no ML-DSA and no Ed25519. Each binding's own
 tests do.
 
+The shared texts (`texts`) are the sentences every binding prints word for word.
+None may name an environment variable of the source, since none allows an
+unsigned artifact, and the refusal of a pinned install may not offer to allow
+one at all.
+
 The committed fixture keys are read too: FIXTURE_KEYS names every file under
 tests/fixtures whose name ends `.hex` and that holds a key (64 hex digits, in
 either case), as a test key or an untrusted key; a key file it does not name is
 refused, as is a named one that is missing or cannot be read, a symbolic link
-under tests/fixtures, and a file or symbolic link under tests/ whose name says
+under tests/fixtures unless it is relative and stays there (what it leads to is
+read in its own place), and a file or symbolic link under tests/ whose name says
 private key (`private*` or `*.pem`, in either case; never opened) beside no
 public key it names. Most of their private keys are committed beside them, so
 none of them, compared as bytes, may be anywhere in the source outside
@@ -656,6 +663,28 @@ def validate(data: dict[str, Any], root: Path) -> list[str]:
     problems.extend(pinned_release_key_problems(trust))
     problems.extend(validate_fixture_keys(data, root))
     problems.extend(validate_signature_algorithms(data, root))
+    problems.extend(validate_texts(data))
+    return problems
+
+
+def validate_texts(data: dict[str, Any]) -> list[str]:
+    """What the shared texts may not say. None names an environment variable:
+    none allows an unsigned artifact, so a text that names one sends its reader
+    to a setting that does nothing. The refusal of a pinned install names no
+    way to allow unsigned artifacts either, because none applies to a pin."""
+    texts = data.get("texts")
+    if not isinstance(texts, dict):
+        return []
+    env = data.get("env")
+    names = [name for name in env.values() if isinstance(name, str)] if isinstance(env, dict) else []
+    problems = [
+        f"texts.{member} names the environment variable {name}, and no shared text may name one"
+        for member, text in texts.items() for name in names if isinstance(text, str) and name in text
+    ]
+    if "unsigned" in str(texts.get("pinned_bundle_not_verified", "")):
+        problems.append("texts.pinned_bundle_not_verified says `unsigned`: nothing allows an unsigned pinned install")
+    if "--allow-unsigned" not in str(texts.get("hint_allow_unsigned", "")):
+        problems.append("texts.hint_allow_unsigned does not name --allow-unsigned")
     return problems
 
 
@@ -805,20 +834,38 @@ def _walk(root: Path, top: str) -> tuple[list[str], list[str]]:
     return files, links
 
 
+def _stays_in_fixtures(root: Path, relpath: str) -> bool:
+    """Whether the symbolic link at relpath is relative and leads, through any
+    others, to a place under FIXTURE_ROOT: what is there, if anything, _walk
+    reaches itself."""
+    link = root / relpath
+    fixtures = (root / FIXTURE_ROOT).resolve()
+    try:
+        if os.path.isabs(os.readlink(link)):
+            return False
+        try:
+            place = link.resolve(strict=True)
+        except FileNotFoundError:  # and not a loop, which leads to no place
+            place = link.resolve()
+        return fixtures in place.parents
+    except (OSError, RuntimeError):
+        return False
+
+
 def read_fixture_keys(root: Path) -> tuple[dict[str, bytes], list[str]]:
     """({relpath: the key's bytes} for every FIXTURE_KEYS file, problems). A
     `.hex` file under FIXTURE_ROOT that holds a key FIXTURE_KEYS does not name
     is a problem, and so is one that cannot be read, a symbolic link under
-    FIXTURE_ROOT, a private key file (by its name) beside no named public key,
+    FIXTURE_ROOT that does not stay there (_stays_in_fixtures), a private key file (by its name) beside no named public key,
     and a named file that is not there, is not a regular file, cannot be read,
     or is not one line of exactly 64 lowercase hex digits."""
     problems: list[str] = []
     files, links = _walk(root, PRIVATE_KEY_ROOT)
     key_folders = {Path(relpath).parent.as_posix() for relpath in FIXTURE_KEYS}
     for relpath in links:
-        if relpath.startswith(f"{FIXTURE_ROOT}/"):
-            problems.append(f"{relpath} is a symbolic link under {FIXTURE_ROOT}; the fixture keys are read from plain "
-                            "files and folders only, so it is a failure, never a skip")
+        if relpath.startswith(f"{FIXTURE_ROOT}/") and not _stays_in_fixtures(root, relpath):
+            problems.append(f"{relpath} is a symbolic link under {FIXTURE_ROOT} that is not a relative one to a "
+                            "place there; a fixture key could be behind it, so it is a failure, never a skip")
     for relpath in files + links:
         name = Path(relpath).name
         if _is_private_key_name(name):
@@ -1001,9 +1048,10 @@ def validate_fixture_keys(data: dict[str, Any], root: Path) -> list[str]:
 # rule allows printable ASCII only, so no line terminator, no control
 # character, no surrogate and nothing outside ASCII is ever rendered; on top of
 # that the default rule refuses every character that ends or opens something
-# in one of the outputs (` " ' \\ < > | $ { }). Three fields need a few of
-# them, named in their rule: the two spelling regexes (\\ | $) and the cache
-# root template, a shell path template (${ }). Numbers are integers or finite
+# in one of the outputs (` " ' \\ < > | $ { }). Five fields need a few of
+# them, named in their rule: the two spelling regexes (\\ | $), the cache
+# root template, a shell path template (${ }), and the two shared texts a
+# binding fills in, whose braces are their own slots' and no others'. Numbers are integers or finite
 # numbers, never booleans, and never negative.
 
 TEXT_REFUSED = frozenset("`\"'\\<>|${}")
@@ -1024,6 +1072,22 @@ def _text_rule(allowed: str = "") -> tuple[Any, str]:
     return ok, what
 
 
+def _slot_rule(*slots: str) -> tuple[Any, str]:
+    """A text with slots: `{name}`, each of `slots` exactly once, and no other
+    brace. Without them it is a TEXT."""
+    plain, _ = _text_rule()
+    names = " ".join(f"{{{slot}}}" for slot in slots)
+
+    def ok(value: Any) -> bool:
+        if not isinstance(value, str) or any(value.count(f"{{{slot}}}") != 1 for slot in slots):
+            return False
+        for slot in slots:
+            value = value.replace(f"{{{slot}}}", "x")
+        return plain(value)
+
+    return ok, f"printable ASCII with the slots {names}, each once, and no other brace"
+
+
 def _pattern_rule(pattern: str, what: str) -> tuple[Any, str]:
     compiled = re.compile(pattern, re.ASCII)
     return (lambda value: isinstance(value, str) and compiled.fullmatch(value) is not None), f"{what} ({pattern})"
@@ -1032,6 +1096,8 @@ def _pattern_rule(pattern: str, what: str) -> tuple[Any, str]:
 TEXT = _text_rule()
 REGEX_TEXT = _text_rule("\\|$")
 TEMPLATE_TEXT = _text_rule("${}")
+VARIABLE_TEXT = _slot_rule("name")
+ENTRY_TEXT = _slot_rule("entry", "request", "platform")
 ENV_NAME = _pattern_rule(r"[A-Z][A-Z0-9_]*", "an environment variable name")
 MEDIA_TYPE = _pattern_rule(r"[a-z0-9.+/-]+", "a media type")
 PREDICATE_TYPE = _pattern_rule(r"https://[a-z0-9.+/-]+", "an https URL")
@@ -1092,17 +1158,22 @@ RENDERED = _obj(
     test_keys=_list(_obj(keyid=KEY_ID, ed25519_hex=KEY, trusted_by_default=BOOLEAN)),
     retry=_obj(attempts=COUNT, first_wait_s=NUMBER, multiplier=NUMBER, retry_statuses=_list(COUNT),
                retry_after_statuses=_list(COUNT), retry_after_over_budget=TEXT, digest_404=TEXT, tag_404=TEXT,
-               retired_statuses=_list(COUNT)),
-    timeouts=_obj(connect_s=NUMBER, idle_read_s=NUMBER, revocation_check_s=NUMBER),
+               retired_statuses=_list(COUNT),
+               transport_classes=_obj(retried=_list(TEXT), not_retried=_list(TEXT)), dns_wait_s=NUMBER, dns_total_s=NUMBER),
+    timeouts=_obj(connect_s=NUMBER, idle_read_s=NUMBER, revocation_check_s=NUMBER, revocation_retry_s=NUMBER),
     limits=_obj(manifest_bytes=COUNT, bundle_bytes=COUNT, tags_list_bytes=COUNT, layout_index_bytes=COUNT,
                 max_referrers=COUNT, max_redirects=COUNT, max_unpacked_bytes=COUNT, zstd_window_log_max=COUNT,
-                retired_body_bytes=COUNT, retired_message_code_points=COUNT),
+                retired_body_bytes=COUNT, retired_message_code_points=COUNT,
+                gone_field_bytes=COUNT, gone_advisories=COUNT, anonymous_token_bytes=COUNT, goldens_bytes=COUNT),
     cache=_obj(root_template=TEMPLATE_TEXT, system_dirs=_list(TEXT), unpacked_dir=TEXT, verified_record=TEXT,
                revocation_record=TEXT, annotation_prefix=TEXT),
     prod_v2=_obj(name=TEXT, abi_generation=COUNT, record_schema=COUNT, cache_leaf=TEXT, default_bases=_list(TEXT),
                  system_dirs=_list(TEXT)),
     lock=_obj(schema=COUNT, default_file=TEXT),
     autofetch=_obj(unpublished_memo_s=NUMBER),
+    texts=_obj(warning_unsigned=TEXT, warning_variable_not_read=VARIABLE_TEXT, hint_allow_unsigned=TEXT,
+               pinned_bundle_not_verified=TEXT, entry_no_signer=TEXT, entry_unknown_signer=TEXT,
+               entry_both_signers=TEXT, entry_not_used=ENTRY_TEXT),
     errors=_map(ERROR_CODE, COUNT),
 )
 
@@ -1394,6 +1465,16 @@ def _go_aligned(pairs: list[tuple[str, str]]) -> list[str]:
     return [f"\t{name.ljust(width)} = {value}" for name, value in pairs]
 
 
+def text_go(member: str) -> str:
+    """A shared text's Go name: warning_unsigned is TextWarningUnsigned."""
+    return "Text" + "".join(part.capitalize() for part in member.split("_"))
+
+
+def text_upper(member: str) -> str:
+    """A shared text's name in the other three: TEXT_WARNING_UNSIGNED."""
+    return f"TEXT_{member.upper()}"
+
+
 def _go_signature_algorithm_consts(data: dict[str, Any]) -> list[str]:
     """The signature algorithms' part of the Go const block: the names, each
     algorithm's scalar members, then each known answer, one alignment group
@@ -1530,6 +1611,7 @@ def render_go(data: dict[str, Any], sha: str) -> str:
         ("RevocationArtifactType", _go_string(mt["revocation_artifact_type"])),
         ("PredicateTypeRevocation", _go_string(pt["revocation"])),
         ("RevocationCheckSeconds", str(float(timeouts["revocation_check_s"]))),
+        ("RevocationRetrySeconds", str(float(timeouts["revocation_retry_s"]))),
         ("CacheRevocationRecord", _go_string(cache["revocation_record"])),
     ]
     rev_w = max(len(n) for n, _ in rev_consts)
@@ -1545,6 +1627,8 @@ def render_go(data: dict[str, Any], sha: str) -> str:
     lines.append(f"\tRetryAfterOverBudget  = {_go_string(retry['retry_after_over_budget'])}")
     lines.append(f"\tDigest404Policy       = {_go_string(retry['digest_404'])}")
     lines.append(f"\tTag404Policy          = {_go_string(retry['tag_404'])}")
+    lines.append(f"\tDNSWaitSeconds        = {float(retry['dns_wait_s'])}")
+    lines.append(f"\tDNSTotalSeconds       = {float(retry['dns_total_s'])}")
     lines.append("")
     lines.append(f"\tConnectTimeoutSeconds  = {float(timeouts['connect_s'])}")
     lines.append(f"\tIdleReadTimeoutSeconds = {float(timeouts['idle_read_s'])}")
@@ -1560,6 +1644,10 @@ def render_go(data: dict[str, Any], sha: str) -> str:
     lines.append("")
     lines.append(f"\tRetiredBodyMaxBytes         = {limits['retired_body_bytes']}")
     lines.append(f"\tRetiredMessageMaxCodePoints = {limits['retired_message_code_points']}")
+    lines.append(f"\tGoneFieldMaxBytes           = {limits['gone_field_bytes']}")
+    lines.append(f"\tGoneAdvisoriesMax           = {limits['gone_advisories']}")
+    lines.append(f"\tAnonymousTokenMaxBytes      = {limits['anonymous_token_bytes']}")
+    lines.append(f"\tGoldensMaxBytes             = {limits['goldens_bytes']}")
     lines.append("")
     lines.append(f"\tCacheRootTemplate     = {_go_string(cache['root_template'])}")
     lines.append(f"\tCacheUnpackedDir      = {_go_string(cache['unpacked_dir'])}")
@@ -1570,6 +1658,12 @@ def render_go(data: dict[str, Any], sha: str) -> str:
     lines.append(f"\tLockDefaultFile = {_go_string(lock['default_file'])}")
     lines.append("")
     lines.append(f"\tAutofetchUnpublishedMemoSeconds = {float(autofetch['unpublished_memo_s'])}")
+    lines.append(")")
+    lines.append("")
+    lines.append("// The texts every binding prints word for word (docs/guides/fetch-v1.md §4). A")
+    lines.append("// name in braces is a slot: replace it, braces and all.")
+    lines.append("const (")
+    lines.extend(_go_aligned([(text_go(member), _go_string(text)) for member, text in data["texts"].items()]))
     lines.append(")")
     lines.append("")
     lines.append("// EnvRetired lists environment variables retired at v1; when one is set,")
@@ -1653,6 +1747,15 @@ def render_go(data: dict[str, Any], sha: str) -> str:
     lines.append("// never a reason to try the next base (CHTYPES_SOURCE_RETIRED).")
     go_list = ", ".join(str(v) for v in retry["retired_statuses"])
     lines.append(f"var RetiredStatuses = []int{{{go_list}}}")
+    lines.append("")
+    lines.append("// RetriedTransportClasses are the transport failures asked for again on the")
+    lines.append("// same base (dns by DNSWaitSeconds and DNSTotalSeconds instead of the table);")
+    lines.append("// NotRetriedTransportClasses go straight to the next base.")
+    go_list = ", ".join(_go_string(v) for v in retry["transport_classes"]["retried"])
+    lines.append(f"var RetriedTransportClasses = []string{{{go_list}}}")
+    go_list = ", ".join(_go_string(v) for v in retry["transport_classes"]["not_retried"])
+    lines.append("")
+    lines.append(f"var NotRetriedTransportClasses = []string{{{go_list}}}")
     lines.append("")
     lines.append("// SystemCacheDirs are read-only system directories searched after the user cache.")
     go_list = ", ".join(_go_string(v) for v in cache["system_dirs"])
@@ -1771,6 +1874,21 @@ def _py_str_assign(name: str, value: str) -> list[str]:
         return [f"{head} (", f"    {_py_str(value)}", ")"]
     chunks = [value[i : i + PY_HEX_CHUNK] for i in range(0, len(value), PY_HEX_CHUNK)]
     return [f"{head} (", *(f"    {_py_str(chunk)}" for chunk in chunks), ")"]
+
+
+def _py_text_assign(name: str, value: str) -> list[str]:
+    """_py_str_assign for a sentence: past one line, adjacent literals broken
+    after a space, so a word can still be searched for."""
+    if len(f"    {_py_str(value)}") <= PY_LINE_LENGTH:
+        return _py_str_assign(name, value)
+    pieces, piece = [], ""
+    for word in re.findall(r"[^ ]* ?", value):
+        if piece and len(f"    {_py_str(piece + word)}") > PY_LINE_LENGTH:
+            pieces.append(piece)
+            piece = ""
+        piece += word
+    pieces.append(piece)
+    return [f"{name}: Final[str] = (", *(f"    {_py_str(piece)}" for piece in pieces), ")"]
 
 
 def _py_signature_algorithms(data: dict[str, Any]) -> list[str]:
@@ -1911,10 +2029,17 @@ def render_python(data: dict[str, Any], sha: str) -> str:
     lines.append(f"TAG_404_POLICY: Final[str] = {_py_str(retry['tag_404'])}")
     retired_statuses = _py_tuple([str(v) for v in retry["retired_statuses"]])
     lines.append(f"RETIRED_STATUSES: Final[tuple[int, ...]] = {retired_statuses}")
+    for name, key in (("RETRIED_TRANSPORT_CLASSES", "retried"), ("NOT_RETRIED_TRANSPORT_CLASSES", "not_retried")):
+        lines.append(f"{name}: Final[tuple[str, ...]] = (")
+        lines.extend(f"    {_py_str(v)}," for v in retry["transport_classes"][key])
+        lines.append(")")
+    lines.append(f"DNS_WAIT_S: Final[float] = {float(retry['dns_wait_s'])}")
+    lines.append(f"DNS_TOTAL_S: Final[float] = {float(retry['dns_total_s'])}")
     lines.append("")
     lines.append(f"CONNECT_TIMEOUT_S: Final[float] = {float(timeouts['connect_s'])}")
     lines.append(f"IDLE_READ_TIMEOUT_S: Final[float] = {float(timeouts['idle_read_s'])}")
     lines.append(f"REVOCATION_CHECK_S: Final[float] = {float(timeouts['revocation_check_s'])}")
+    lines.append(f"REVOCATION_RETRY_S: Final[float] = {float(timeouts['revocation_retry_s'])}")
     lines.append("")
     lines.append(f"MANIFEST_MAX_BYTES: Final[int] = {limits['manifest_bytes']}")
     lines.append(f"BUNDLE_MAX_BYTES: Final[int] = {limits['bundle_bytes']}")
@@ -1926,6 +2051,10 @@ def render_python(data: dict[str, Any], sha: str) -> str:
     lines.append(f"ZSTD_WINDOW_LOG_MAX: Final[int] = {limits['zstd_window_log_max']}")
     lines.append(f"RETIRED_BODY_MAX_BYTES: Final[int] = {limits['retired_body_bytes']}")
     lines.append(f"RETIRED_MESSAGE_MAX_CODE_POINTS: Final[int] = {limits['retired_message_code_points']}")
+    lines.append(f"GONE_FIELD_MAX_BYTES: Final[int] = {limits['gone_field_bytes']}")
+    lines.append(f"GONE_ADVISORIES_MAX: Final[int] = {limits['gone_advisories']}")
+    lines.append(f"ANONYMOUS_TOKEN_MAX_BYTES: Final[int] = {limits['anonymous_token_bytes']}")
+    lines.append(f"GOLDENS_MAX_BYTES: Final[int] = {limits['goldens_bytes']}")
     lines.append("")
     lines.append(f"CACHE_ROOT_TEMPLATE: Final[str] = {_py_str(cache['root_template'])}")
     system_cache_dirs = _py_tuple([_py_str(v) for v in cache["system_dirs"]])
@@ -1946,6 +2075,11 @@ def render_python(data: dict[str, Any], sha: str) -> str:
     lines.append(f"LOCK_DEFAULT_FILE: Final[str] = {_py_str(lock['default_file'])}")
     lines.append("")
     lines.append(f"AUTOFETCH_UNPUBLISHED_MEMO_S: Final[float] = {float(autofetch['unpublished_memo_s'])}")
+    lines.append("")
+    lines.append("# The texts every binding prints word for word (docs/guides/fetch-v1.md §4). A")
+    lines.append("# name in braces is a slot: replace it, braces and all.")
+    for member, text in data["texts"].items():
+        lines.extend(_py_text_assign(text_upper(member), text))
     lines.append("")
     lines.append("# docs/guides/fetch-v1.md §8: the six v0 codes carry v0's own real, measured")
     lines.append("# mapping (python/src/chtypes/__main__.py _EXIT_FOR_CODE; Go, TypeScript and")
@@ -2143,10 +2277,16 @@ def render_ts(data: dict[str, Any], sha: str) -> str:
     lines.append(f"export const DIGEST_404_POLICY = {ts_literal(retry['digest_404'])} as const;")
     lines.append(f"export const TAG_404_POLICY = {ts_literal(retry['tag_404'])} as const;")
     lines.append(f"export const RETIRED_STATUSES = {nums(retry['retired_statuses'])};")
+    for name, key in (("RETRIED_TRANSPORT_CLASSES", "retried"), ("NOT_RETRIED_TRANSPORT_CLASSES", "not_retried")):
+        members = ", ".join(ts_literal(v) for v in retry["transport_classes"][key])
+        lines.append(f"export const {name} = [{members}] as const;")
+    lines.append(f"export const DNS_WAIT_S = {float(retry['dns_wait_s'])} as const;")
+    lines.append(f"export const DNS_TOTAL_S = {float(retry['dns_total_s'])} as const;")
     lines.append("")
     lines.append(f"export const CONNECT_TIMEOUT_S = {float(timeouts['connect_s'])} as const;")
     lines.append(f"export const IDLE_READ_TIMEOUT_S = {float(timeouts['idle_read_s'])} as const;")
     lines.append(f"export const REVOCATION_CHECK_S = {float(timeouts['revocation_check_s'])} as const;")
+    lines.append(f"export const REVOCATION_RETRY_S = {float(timeouts['revocation_retry_s'])} as const;")
     lines.append("")
     lines.append(f"export const MANIFEST_MAX_BYTES = {limits['manifest_bytes']} as const;")
     lines.append(f"export const BUNDLE_MAX_BYTES = {limits['bundle_bytes']} as const;")
@@ -2158,6 +2298,10 @@ def render_ts(data: dict[str, Any], sha: str) -> str:
     lines.append(f"export const ZSTD_WINDOW_LOG_MAX = {limits['zstd_window_log_max']} as const;")
     lines.append(f"export const RETIRED_BODY_MAX_BYTES = {limits['retired_body_bytes']} as const;")
     lines.append(f"export const RETIRED_MESSAGE_MAX_CODE_POINTS = {limits['retired_message_code_points']} as const;")
+    lines.append(f"export const GONE_FIELD_MAX_BYTES = {limits['gone_field_bytes']} as const;")
+    lines.append(f"export const GONE_ADVISORIES_MAX = {limits['gone_advisories']} as const;")
+    lines.append(f"export const ANONYMOUS_TOKEN_MAX_BYTES = {limits['anonymous_token_bytes']} as const;")
+    lines.append(f"export const GOLDENS_MAX_BYTES = {limits['goldens_bytes']} as const;")
     lines.append("")
     # A plain double-quoted string, deliberately NOT a template literal: the
     # value contains literal `${...}` shell-expansion syntax (a shell path
@@ -2183,6 +2327,11 @@ def render_ts(data: dict[str, Any], sha: str) -> str:
     lines.append(f"export const LOCK_DEFAULT_FILE = {ts_literal(lock['default_file'])} as const;")
     lines.append("")
     lines.append(f"export const AUTOFETCH_UNPUBLISHED_MEMO_S = {float(autofetch['unpublished_memo_s'])} as const;")
+    lines.append("")
+    lines.append("// The texts every binding prints word for word (docs/guides/fetch-v1.md §4). A")
+    lines.append("// name in braces is a slot: replace it, braces and all.")
+    for member, text in data["texts"].items():
+        lines.append(f"export const {text_upper(member)} = {ts_literal(text)} as const;")
     lines.append("")
     lines.append("// docs/guides/fetch-v1.md §8: the six v0 codes carry v0's own real, measured")
     lines.append("// mapping (ts/src/cli.ts EXIT / errorToExitCode; Go, Python and Rust agree);")
@@ -2384,10 +2533,17 @@ def render_rust(data: dict[str, Any], sha: str) -> str:
     lines.append(f"pub const TAG_404_POLICY: &str = {rs_str(retry['tag_404'])};")
     go_list = ", ".join(str(v) for v in retry["retired_statuses"])
     lines.append(f"pub const RETIRED_STATUSES: &[u16] = &[{go_list}];")
+    for name, key in (("RETRIED_TRANSPORT_CLASSES", "retried"), ("NOT_RETRIED_TRANSPORT_CLASSES", "not_retried")):
+        lines.append(f"pub const {name}: &[&str] = &[")
+        lines.extend(f"    {rs_str(v)}," for v in retry["transport_classes"][key])
+        lines.append("];")
+    lines.append(f"pub const DNS_WAIT_S: f64 = {float(retry['dns_wait_s'])};")
+    lines.append(f"pub const DNS_TOTAL_S: f64 = {float(retry['dns_total_s'])};")
     lines.append("")
     lines.append(f"pub const CONNECT_TIMEOUT_S: f64 = {float(timeouts['connect_s'])};")
     lines.append(f"pub const IDLE_READ_TIMEOUT_S: f64 = {float(timeouts['idle_read_s'])};")
     lines.append(f"pub const REVOCATION_CHECK_S: f64 = {float(timeouts['revocation_check_s'])};")
+    lines.append(f"pub const REVOCATION_RETRY_S: f64 = {float(timeouts['revocation_retry_s'])};")
     lines.append("")
     lines.append(f"pub const MANIFEST_MAX_BYTES: u64 = {limits['manifest_bytes']};")
     lines.append(f"pub const BUNDLE_MAX_BYTES: u64 = {limits['bundle_bytes']};")
@@ -2399,6 +2555,10 @@ def render_rust(data: dict[str, Any], sha: str) -> str:
     lines.append(f"pub const ZSTD_WINDOW_LOG_MAX: u32 = {limits['zstd_window_log_max']};")
     lines.append(f"pub const RETIRED_BODY_MAX_BYTES: u64 = {limits['retired_body_bytes']};")
     lines.append(f"pub const RETIRED_MESSAGE_MAX_CODE_POINTS: u32 = {limits['retired_message_code_points']};")
+    lines.append(f"pub const GONE_FIELD_MAX_BYTES: usize = {limits['gone_field_bytes']};")
+    lines.append(f"pub const GONE_ADVISORIES_MAX: usize = {limits['gone_advisories']};")
+    lines.append(f"pub const ANONYMOUS_TOKEN_MAX_BYTES: usize = {limits['anonymous_token_bytes']};")
+    lines.append(f"pub const GOLDENS_MAX_BYTES: u64 = {limits['goldens_bytes']};")
     lines.append("")
     lines.append(f"pub const CACHE_ROOT_TEMPLATE: &str = {rs_str(cache['root_template'])};")
     lines.append(f"pub const SYSTEM_CACHE_DIRS: &[&str] = {rs_arr(cache['system_dirs'])};")
@@ -2418,6 +2578,11 @@ def render_rust(data: dict[str, Any], sha: str) -> str:
     lines.append(f"pub const LOCK_DEFAULT_FILE: &str = {rs_str(lock['default_file'])};")
     lines.append("")
     lines.append(f"pub const AUTOFETCH_UNPUBLISHED_MEMO_S: f64 = {float(autofetch['unpublished_memo_s'])};")
+    lines.append("")
+    lines.append("// The texts every binding prints word for word (docs/guides/fetch-v1.md §4). A")
+    lines.append("// name in braces is a slot: replace it, braces and all.")
+    for member, text in data["texts"].items():
+        lines.append(f"pub const {text_upper(member)}: &str = {rs_str(text)};")
     lines.append("")
     lines.append("/// One (error code, exit status) pair (docs/guides/fetch-v1.md §8).")
     lines.append("pub struct ErrorExitCode {")
@@ -2578,7 +2743,16 @@ def render_guide_block(data: dict[str, Any], sha: str) -> str:
         f"×{num(data['retry']['multiplier'])} each time; retry on "
         f"{', '.join(num(s) for s in data['retry']['retry_statuses'])}; honor `Retry-After` on "
         f"{', '.join(num(s) for s in data['retry']['retry_after_statuses'])}; a `Retry-After` past the "
-        "remaining budget is refused rather than shortened, and the refusal names the value."
+        "remaining budget is refused rather than shortened, and the refusal names the value. A `Retry-After` is a "
+        "whole number of seconds in digits alone, or an HTTP date. A number too large to hold is past the budget. "
+        "Anything else (`-5`, `+5`, `1e3`, an empty value) is ignored, and the table's own wait is used. "
+        "A date has a year of four digits, a day that its month has and a time of day that a clock shows; one with "
+        "other numbers (`99 Jan`, `99:99:99`) is no date, whatever they would add up to. It is read against the "
+        "answer's own `Date`, or against the client's clock when the answer has none that can be read. One that is "
+        "already past is a wait of 0 seconds, and one past the budget is refused like a number. After a first "
+        "attempt the budget is the sum of the table's waits, one after each attempt but the last. "
+        "No value of either header makes a call fail in any other way. The `retry-after-*` cases (§10) hold every "
+        "binding to this."
     )
     lines.append("")
     lines.append(f"A digest 404: {code(data['retry']['digest_404'])}. A tag 404: {code(data['retry']['tag_404'])}.")
@@ -2591,12 +2765,47 @@ def render_guide_block(data: dict[str, Any], sha: str) -> str:
         "(§10) hold every binding to this."
     )
     lines.append("")
+    classes = data["retry"]["transport_classes"]
+    lines.append(
+        f"Every transport failure has one class. {', '.join(code(c) for c in classes['retried'])}: asked for again on the "
+        f"same base, by the retry table (`dns` by its own limit, below). {', '.join(code(c) for c in classes['not_retried'])}: not asked for again on "
+        "that base. All of them are `CHTYPES_SOURCE_UNREACHABLE`, and the next base is always tried. "
+        "`refused` is a port nothing listens on; `tls` is a handshake that failed for another reason than the "
+        "certificate, and `certificate` one that does not verify, the server's or that of a proxy whose own address is `https://`; `connect-timeout` and `read-timeout` are the two limits "
+        "of `timeouts`; `reset` is a connection closed or a body cut off before its end; `protocol` is an answer that is "
+        "not HTTP; `proxy` is a proxy that refused or failed; `other` is anything else."
+    )
+    lines.append("")
+    lines.append(
+        "`dns` is a host name that does not resolve, and it does not follow the retry table. Every other base is tried "
+        "first, with no wait. Only when each of them ended in a transport failure too (an HTTP status, a `404` included, "
+        "is an answer) are the bases whose host did not resolve tried again, in order: after a wait of "
+        f"{num(data['retry']['dns_wait_s'])} second (`retry.dns_wait_s`), at most "
+        f"{num(int(data['retry']['dns_total_s'] / data['retry']['dns_wait_s']))} times, and only while less than "
+        f"{num(data['retry']['dns_total_s'])} seconds (`retry.dns_total_s`) have passed since the first such failure, read "
+        "before each wait. That is one limit for the whole call, not one for each request. The message names the host "
+        "that could not be resolved. The `dns-*` cases (§10) hold every binding to this."
+    )
+    lines.append("")
+    lines.append(
+        "**A body is the bytes that were sent.** A client asks for no content coding and undoes none: a limit and a "
+        "digest count the bytes on the wire, whatever `Content-Encoding` says.\n\n"
+        "**No body is read past its limit.** A layer, of a build or of a signed fixture, is read no further than the "
+        "size its descriptor states, and so is a goldens document. A goldens "
+        f"descriptor that states more than {num(data['limits']['goldens_bytes'])} bytes (`limits.goldens_bytes`) is refused "
+        "before its document is requested. A client reads one byte more, and no further, to learn "
+        "whether the body goes on. A body that "
+        "goes on is an oversize body: `CHTYPES_ARTIFACT_CORRUPT`, at once, without waiting for its end. The "
+        "`*-body-one-byte-over`, `*-body-without-end` and `goldens-declared-size-over-limit` cases (§10) hold every "
+        "binding to this."
+    )
+    lines.append("")
     retired = ", ".join(num(s) for s in data["retry"]["retired_statuses"])
     lines.append(
-        f"A {retired}, on any request: permanent, a retired repository. It is never retried and never a reason "
+        f"A {retired}, from the origin the request started at: permanent, a retired repository. It is never retried and never a reason "
         "to try the next base, and it is `CHTYPES_SOURCE_RETIRED`, carrying the registry's own message from at "
         f"most {num(data['limits']['retired_body_bytes'])} bytes of the body, cut to "
-        f"{num(data['limits']['retired_message_code_points'])} code points (§2, \"A retired repository\"). Under "
+        f"{num(data['limits']['gone_field_bytes'])} bytes at a character boundary (§2, \"A retired repository\"). Under "
         "generation 2, one whose body's `errors[0].detail.revoked` is an object is `CHTYPES_ARTIFACT_REVOKED` "
         "instead, and just as permanent (\"Build-level revocation\")."
     )
@@ -2604,10 +2813,19 @@ def render_guide_block(data: dict[str, Any], sha: str) -> str:
     lines.append(
         "The revocation check of a build that is already installed (\"Build-level revocation\") never uses this "
         "table: it makes one attempt per base, with no backoff, and the whole check has one deadline of "
-        f"{num(data['timeouts']['revocation_check_s'])} seconds."
+        f"{num(data['timeouts']['revocation_check_s'])} seconds. The bases of a check that ran into it are not asked "
+        f"again for {num(data['timeouts']['revocation_retry_s'])} seconds, unless the check is required "
+        "(\"What a process keeps of a check\")."
     )
     lines.append("")
     lines.append("## 8. Errors")
+    lines.append("")
+    lines.extend(
+        _md_table(
+            ["shared text", "every binding prints it word for word; a name in braces is filled in"],
+            [[code(member), code(text)] for member, text in data["texts"].items()],
+        )
+    )
     lines.append("")
     lines.extend(
         _md_table(
@@ -2651,7 +2869,7 @@ def render_guide_block(data: dict[str, Any], sha: str) -> str:
     lines.append(
         "- `CHTYPES_SOURCE_RETIRED` — the fetch layer, a `410 Gone` from a source: a retired repository, "
         "which is permanent, so the request is never retried and never sent to the next base (§2, \"A "
-        "retired repository\"; §7). Its message names the URL that answered and carries the registry's own "
+        "retired repository\"; §7). Its message names the URL the request started at and carries the registry's own "
         "message, made safe to print. Assigned by public issue #571."
     )
     lines.append(
@@ -3699,9 +3917,14 @@ SCALARS: tuple[tuple[str, str, str, bool], ...] = (
     ("retry.digest_404", "Digest404Policy", "DIGEST_404_POLICY", False),
     ("retry.tag_404", "Tag404Policy", "TAG_404_POLICY", False),
     ("retry.retired_statuses", "RetiredStatuses", "RETIRED_STATUSES", False),
+    ("retry.transport_classes.retried", "RetriedTransportClasses", "RETRIED_TRANSPORT_CLASSES", False),
+    ("retry.transport_classes.not_retried", "NotRetriedTransportClasses", "NOT_RETRIED_TRANSPORT_CLASSES", False),
+    ("retry.dns_wait_s", "DNSWaitSeconds", "DNS_WAIT_S", True),
+    ("retry.dns_total_s", "DNSTotalSeconds", "DNS_TOTAL_S", True),
     ("timeouts.connect_s", "ConnectTimeoutSeconds", "CONNECT_TIMEOUT_S", True),
     ("timeouts.idle_read_s", "IdleReadTimeoutSeconds", "IDLE_READ_TIMEOUT_S", True),
     ("timeouts.revocation_check_s", "RevocationCheckSeconds", "REVOCATION_CHECK_S", True),
+    ("timeouts.revocation_retry_s", "RevocationRetrySeconds", "REVOCATION_RETRY_S", True),
     ("limits.manifest_bytes", "ManifestMaxBytes", "MANIFEST_MAX_BYTES", False),
     ("limits.bundle_bytes", "BundleMaxBytes", "BUNDLE_MAX_BYTES", False),
     ("limits.tags_list_bytes", "TagsListMaxBytes", "TAGS_LIST_MAX_BYTES", False),
@@ -3712,6 +3935,10 @@ SCALARS: tuple[tuple[str, str, str, bool], ...] = (
     ("limits.zstd_window_log_max", "ZstdWindowLogMax", "ZSTD_WINDOW_LOG_MAX", False),
     ("limits.retired_body_bytes", "RetiredBodyMaxBytes", "RETIRED_BODY_MAX_BYTES", False),
     ("limits.retired_message_code_points", "RetiredMessageMaxCodePoints", "RETIRED_MESSAGE_MAX_CODE_POINTS", False),
+    ("limits.gone_field_bytes", "GoneFieldMaxBytes", "GONE_FIELD_MAX_BYTES", False),
+    ("limits.gone_advisories", "GoneAdvisoriesMax", "GONE_ADVISORIES_MAX", False),
+    ("limits.anonymous_token_bytes", "AnonymousTokenMaxBytes", "ANONYMOUS_TOKEN_MAX_BYTES", False),
+    ("limits.goldens_bytes", "GoldensMaxBytes", "GOLDENS_MAX_BYTES", False),
     ("cache.root_template", "CacheRootTemplate", "CACHE_ROOT_TEMPLATE", False),
     ("cache.system_dirs", "SystemCacheDirs", "SYSTEM_CACHE_DIRS", False),
     ("cache.unpacked_dir", "CacheUnpackedDir", "CACHE_UNPACKED_DIR", False),
@@ -3785,6 +4012,8 @@ def _declared_bindings(data: dict[str, Any], language: str) -> dict[str, tuple[s
         "signature_algorithms", [{n: a, pk: e["public_key_bytes"], sig: e["signature_bytes"]} for a, e in table.items()])
     if language == "ts":
         want["SignatureAlgorithmName"] = ("signature_algorithms (the names)", list(table))
+    for member, text in data["texts"].items():
+        want[text_upper(member) if upper else text_go(member)] = (f"texts.{member}", text)
     errors = data["errors"]
     if language == "rust":
         want["ERROR_EXIT_CODES"] = ("errors", [{"code": code, "exit_code": status} for code, status in errors.items()])
@@ -4484,6 +4713,12 @@ def _fixture_key_plants() -> list[tuple[str, Any, str, str]]:
         (outside / "public.hex").write_text(fresh + "\n", encoding="ascii")
         (tmp / linked).symlink_to(outside)
 
+    def linked_by(target: Any) -> Any:
+        def plant(tmp: Path) -> None:
+            (tmp / linked).symlink_to(target(tmp))
+
+        return plant
+
     def revocation_released(tmp: Path) -> None:
         key = fixture_hex(tmp, revocation)
         _source_plant(lambda d: d["trust"]["release_keys"].append({"keyid": _key_id(key), "ed25519_hex": key}))(tmp)
@@ -4582,6 +4817,14 @@ def _fixture_key_plants() -> list[tuple[str, Any, str, str]]:
         ("a .hex file under tests/fixtures that is a named pipe", pipe_key_file,
          f"{other_name} is not a regular file, so whether it holds a key is unknown", "never a skip"),
         ("a folder under tests/fixtures a symbolic link", linked_folder,
+         f"{linked} is a symbolic link under {FIXTURE_ROOT}", "never a skip"),
+        ("an absolute link under tests/fixtures to a folder there", linked_by(lambda tmp: tmp / FIXTURE_ROOT / "fetch-v1"),
+         f"{linked} is a symbolic link under {FIXTURE_ROOT}", "never a skip"),
+        ("a link under tests/fixtures to nothing outside it", linked_by(lambda tmp: "../../no-such-folder"),
+         f"{linked} is a symbolic link under {FIXTURE_ROOT}", "never a skip"),
+        ("a link under tests/fixtures to itself", linked_by(lambda tmp: Path(linked).name),
+         f"{linked} is a symbolic link under {FIXTURE_ROOT}", "never a skip"),
+        ("a link under tests/fixtures out of it", linked_by(lambda tmp: "../../docs"),
          f"{linked} is a symbolic link under {FIXTURE_ROOT}", "never a skip"),
         ("the revocation-statement key in the default trust list, under its own id", revocation_released,
          f"{released}{revocation}", "no fixture key may be in a default trust list"),
@@ -4958,6 +5201,23 @@ def _render_plants() -> list[tuple[str, Any, str, str]]:
          "spelling.refuse_hint_regex is ", "without \" ' < > ` { }"),
         ("a backtick in the cache root template", put(("cache", "root_template"), "${HOME}`/x"),
          "cache.root_template is ", "without \" ' < > \\ ` |"),
+        ("a shared text without its slot", put(("texts", "warning_variable_not_read"), "a variable is set; it is ignored"),
+         "texts.warning_variable_not_read is ", "with the slots {name}, each once"),
+        ("a shared text with a slot twice", put(("texts", "warning_variable_not_read"), "{name} is set; {name} is ignored"),
+         "texts.warning_variable_not_read is ", "with the slots {name}, each once"),
+        ("a shared text with a brace of its own", put(("texts", "entry_not_used"), "{entry} {request} {platform} {x}"),
+         "texts.entry_not_used is ", "and no other brace"),
+        ("a slot in a shared text that has none", put(("texts", "entry_no_signer"), "{entry} was not used"),
+         "texts.entry_no_signer is ", "printable ASCII without"),
+        ("a shared text that names an environment variable",
+         _source_plant(lambda d: d["texts"].update(hint_allow_unsigned="pass --allow-unsigned or set CHTYPES_ALLOW_UNSIGNED=1")),
+         "texts.hint_allow_unsigned names the environment variable CHTYPES_ALLOW_UNSIGNED", "no shared text may name one"),
+        ("a pinned refusal that offers a way to allow it",
+         _source_plant(lambda d: d["texts"].update(
+             pinned_bundle_not_verified="does not verify; re-lock with fetch --lock or pass --allow-unsigned")),
+         "texts.pinned_bundle_not_verified says `unsigned`", "nothing allows an unsigned pinned install"),
+        ("a hint without the flag", _source_plant(lambda d: d["texts"].update(hint_allow_unsigned="allow unsigned artifacts")),
+         "texts.hint_allow_unsigned does not name --allow-unsigned", ""),
         ("a predicate type over plain http", put(("predicate_types", "artifact"), "http://artifacts.example/spec/v1"),
          "predicate_types.artifact is ", "only as an https URL"),
         ("an error code that would end a Rust identifier",
@@ -6072,6 +6332,7 @@ def _canaries(data: Any, rule: Any, where: str, found: dict[str, str]) -> Any:
     forms = {
         ENV_NAME: f"CANARYE{n}Z", MEDIA_TYPE: f"canary/m{n}z", PREDICATE_TYPE: f"https://canary/p{n}z",
         TEXT: f"canaryt{n}z", REGEX_TEXT: f"canaryr{n}z", TEMPLATE_TEXT: f"canaryc{n}z",
+        VARIABLE_TEXT: f"canaryv{n}z {{name}}", ENTRY_TEXT: f"canaryw{n}z {{entry}} {{request}} {{platform}}",
         HEX: f"cafe{n:04x}", SOME_HEX: f"cafe{n:04x}", KEY: f"cafe{n:04x}" * 8, KEY_ID: f"cafe{n:04x}" * 2,
         COUNT: 900000 + n, NUMBER: 900000 + n,
     }
@@ -6304,11 +6565,18 @@ def _canary_plant_selftest() -> list[str]:
 
 
 def _snapshot(tmp: Path) -> dict[str, bytes]:
-    """Every file under tmp and beside it in `outside`, by path (anything that
-    is neither a file nor a folder, by a marker, never read)."""
+    """Every file under tmp and beside it in `outside`, by path (a symbolic
+    link by its target, and anything else that is neither a file nor a folder
+    by a marker, never read)."""
+
+    def held(p: Path) -> bytes:
+        if p.is_symlink():
+            return b"\0a link to " + os.fsencode(os.readlink(p))
+        return p.read_bytes() if p.is_file() else b"\0not a regular file"
+
     roots = [tmp, tmp.parent / "outside"]
-    return {f"{r.name}/{p.relative_to(r).as_posix()}": p.read_bytes() if p.is_file() else b"\0not a regular file"
-            for r in roots if r.is_dir() for p in sorted(r.rglob("*")) if not p.is_dir()}
+    return {f"{r.name}/{p.relative_to(r).as_posix()}": held(p)
+            for r in roots if r.is_dir() for p in sorted(r.rglob("*")) if p.is_symlink() or not p.is_dir()}
 
 
 def _subprocess_selftest(tmp: Path) -> list[str]:

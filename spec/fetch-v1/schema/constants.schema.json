@@ -8,7 +8,8 @@
   "required": [
     "schema", "abi_generation", "registry", "env", "spelling", "platforms",
     "media_types", "dsse", "statement_type", "predicate_types", "signature_algorithms", "trust",
-    "test_keys", "retry", "timeouts", "limits", "cache", "prod_v2", "lock", "autofetch", "errors"
+    "test_keys", "retry", "timeouts", "limits", "cache", "prod_v2", "lock", "autofetch", "texts",
+    "errors"
   ],
   "properties": {
     "schema": {"const": 1},
@@ -219,7 +220,7 @@
       "additionalProperties": false,
       "required": ["attempts", "first_wait_s", "multiplier", "retry_statuses",
                    "retry_after_statuses", "retry_after_over_budget", "digest_404", "tag_404",
-                   "retired_statuses"],
+                   "retired_statuses", "transport_classes", "dns_wait_s", "dns_total_s"],
       "properties": {
         "attempts": {"type": "integer", "minimum": 1},
         "first_wait_s": {"type": "number", "exclusiveMinimum": 0},
@@ -235,13 +236,43 @@
           "uniqueItems": true,
           "items": {"type": "integer", "minimum": 400, "maximum": 499},
           "description": "Statuses that mean a retired repository (docs/guides/fetch-v1.md §2, public issue #571): permanent, so never retried and never a reason to try the next base; CHTYPES_SOURCE_RETIRED."
+        },
+        "transport_classes": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["retried", "not_retried"],
+          "description": "Every class of transport failure (docs/guides/fetch-v1.md §7), and whether it is asked for again on the same base. All end as CHTYPES_SOURCE_UNREACHABLE, and the next base is always tried.",
+          "properties": {
+            "retried": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {"type": "string", "enum": ["dns", "refused", "connect-timeout", "tls", "certificate", "read-timeout", "reset", "protocol", "proxy", "other"]}
+            },
+            "not_retried": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {"type": "string", "enum": ["dns", "refused", "connect-timeout", "tls", "certificate", "read-timeout", "reset", "protocol", "proxy", "other"]}
+            }
+          }
+        },
+        "dns_wait_s": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "The wait between two tries of a host name that does not resolve."
+        },
+        "dns_total_s": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "How long after a call's first failure to resolve a name it still tries again, in the whole call. Every other base is tried first, without a wait."
         }
       }
     },
     "timeouts": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["connect_s", "idle_read_s", "revocation_check_s"],
+      "required": ["connect_s", "idle_read_s", "revocation_check_s", "revocation_retry_s"],
       "properties": {
         "connect_s": {"type": "number", "exclusiveMinimum": 0},
         "idle_read_s": {"type": "number", "exclusiveMinimum": 0},
@@ -249,6 +280,11 @@
           "type": "number",
           "exclusiveMinimum": 0,
           "description": "The one deadline for the whole revocation check of a build already installed (docs/guides/fetch-v1.md, \"Build-level revocation\"): one attempt per base, no backoff, and never the retry table."
+        },
+        "revocation_retry_s": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "How long after a check of a build already installed ran into revocation_check_s a call that does not require the check goes on without asking the same bases again (docs/guides/fetch-v1.md, \"What a process keeps of a check\")."
         }
       }
     },
@@ -257,7 +293,9 @@
       "additionalProperties": false,
       "required": ["manifest_bytes", "bundle_bytes", "tags_list_bytes", "layout_index_bytes",
                    "max_referrers", "max_redirects", "max_unpacked_bytes", "zstd_window_log_max",
-                   "retired_body_bytes", "retired_message_code_points"],
+                   "retired_body_bytes", "retired_message_code_points",
+                   "gone_field_bytes", "gone_advisories", "anonymous_token_bytes",
+                   "goldens_bytes"],
       "properties": {
         "manifest_bytes": {"type": "integer", "exclusiveMinimum": 0},
         "bundle_bytes": {"type": "integer", "exclusiveMinimum": 0},
@@ -275,7 +313,27 @@
         "retired_message_code_points": {
           "type": "integer",
           "exclusiveMinimum": 0,
-          "description": "The registry's message is cut to this many Unicode code points, after its control and bidirectional-formatting characters are removed."
+          "description": "The registry's message is cut to this many Unicode code points, after its control and bidirectional-formatting characters are removed. Superseded by gone_field_bytes; a binding stops reading it when it follows that rule."
+        },
+        "gone_field_bytes": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "description": "A retired repository's message, and each string of a revocation's advisory, is cut to this many bytes of UTF-8 at a character boundary, after its control and bidirectional-formatting characters are removed."
+        },
+        "gone_advisories": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "description": "At most this many advisories of a 410 body are printed and carried; the rest are counted."
+        },
+        "goldens_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The largest goldens document a client asks for (docs/guides/fetch-v1.md §7). One whose descriptor states more is refused before it is requested."
+        },
+        "anonymous_token_bytes": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "description": "An anonymous token longer than this is no token."
         }
       }
     },
@@ -323,6 +381,49 @@
       "required": ["unpublished_memo_s"],
       "properties": {
         "unpublished_memo_s": {"type": "number", "exclusiveMinimum": 0}
+      }
+    },
+    "texts": {
+      "description": "The texts every binding prints word for word. A name in braces is a slot the binding fills in.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "warning_unsigned", "warning_variable_not_read", "hint_allow_unsigned", "pinned_bundle_not_verified",
+        "entry_no_signer", "entry_unknown_signer", "entry_both_signers", "entry_not_used"
+      ],
+      "properties": {
+        "warning_unsigned": {
+          "description": "The warning of a call that takes something no trusted signature covers, because the call allows unsigned artifacts.",
+          "type": "string", "pattern": "^chtypes: WARNING: "
+        },
+        "warning_variable_not_read": {
+          "description": "The warning, once per process, for an environment variable that is set and that the channel does not read. {name} is the variable's name.",
+          "type": "string", "pattern": "^chtypes: WARNING: "
+        },
+        "hint_allow_unsigned": {
+          "description": "What the refusal of an artifact no trusted signature covers ends with, in parentheses, on a channel that honors the allow-unsigned option. It names the flag and the option, never an environment variable.",
+          "type": "string", "pattern": "--allow-unsigned"
+        },
+        "pinned_bundle_not_verified": {
+          "description": "The refusal of a pinned install whose bundle does not verify. No option changes that answer, so it names none.",
+          "type": "string", "pattern": "fetch --lock"
+        },
+        "entry_no_signer": {
+          "description": "What was not used: an installed entry whose record names no signer.",
+          "type": "string", "minLength": 1
+        },
+        "entry_unknown_signer": {
+          "description": "What was not used: an installed entry whose record names a signer the call does not trust.",
+          "type": "string", "minLength": 1
+        },
+        "entry_both_signers": {
+          "description": "What was not used: one of each.",
+          "type": "string", "minLength": 1
+        },
+        "entry_not_used": {
+          "description": "The refusal of a request that only such entries could have answered. {entry} is one of the three texts above.",
+          "type": "string", "minLength": 1
+        }
       }
     },
     "errors": {
