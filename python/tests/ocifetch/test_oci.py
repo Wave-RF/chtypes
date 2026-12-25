@@ -7,6 +7,7 @@ import hashlib
 import pytest
 
 from chtypes._ocifetch import _constants as C
+from chtypes._ocifetch._checked import asked_tag
 from chtypes._ocifetch._errors import (
     ArtifactCorruptError,
     ArtifactUnpublishedError,
@@ -20,7 +21,6 @@ from chtypes._ocifetch._oci import (
     parse_digest,
     resolve_platform_manifest,
     spelling_components,
-    validate_spelling,
     verify_body_matches_digest,
     verify_json_descriptor,
     version_within_request,
@@ -29,13 +29,13 @@ from chtypes._ocifetch._oci import (
 
 @pytest.mark.parametrize("spelling", ["26.8", "26.8.15", "26.8.15.10", "0.0", "1.2.3.4"])
 def test_validate_spelling_accepts_v1_shapes(spelling: str) -> None:
-    validate_spelling(spelling)  # does not raise
+    asked_tag(spelling)  # does not raise
 
 
 @pytest.mark.parametrize("spelling", ["v26.8", "26.8.15.10-lts", "26.8-stable"])
 def test_validate_spelling_refuses_v0_and_decorated_shapes(spelling: str) -> None:
     with pytest.raises(ValueError, match="v1 version spelling"):
-        validate_spelling(spelling)
+        asked_tag(spelling)
 
 
 @pytest.mark.parametrize(
@@ -46,7 +46,7 @@ def test_validate_spelling_accepts_an_opaque_tag(spelling: str) -> None:
     — still accepted: a request is, at the wire level, simply the tag to
     resolve (docs/guides/fetch-v1.md §3; a mirror's own `b<build>` tag, or
     this suite's own mnemonic fixture tags, are real examples)."""
-    validate_spelling(spelling)  # does not raise
+    asked_tag(spelling)  # does not raise
 
 
 def test_spelling_components() -> None:
@@ -134,8 +134,9 @@ def test_resolve_platform_manifest_unknown_media_type_is_incompatible() -> None:
         resolve_platform_manifest(index, "linux-arm64")
 
 
-def test_resolve_platform_manifest_rejects_unknown_platform_key() -> None:
-    with pytest.raises(ValueError, match="unknown platform"):
+def test_a_platform_the_index_does_not_have_is_unpublished() -> None:
+    """The caller's platform is checked before a call begins, so any name gets here."""
+    with pytest.raises(ArtifactUnpublishedError, match="no manifest for platform"):
         resolve_platform_manifest(_index([]), "windows-amd64")
 
 

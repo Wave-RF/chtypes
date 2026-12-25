@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from chtypes._advisory import Revocation
 from chtypes._ocifetch._constants import ERROR_EXIT_CODES
+from chtypes._spelling import SpellingError
 
 __all__ = [
     "CODE_ARTIFACT_CORRUPT",
@@ -43,11 +44,14 @@ __all__ = [
     "ArtifactUntrustedError",
     "CacheUnusableError",
     "FetchError",
+    "RepeatedKeyError",
     "SourceForbiddenError",
     "SourceIncompatibleError",
     "SourceRetiredError",
     "SourceUnauthorizedError",
     "SourceUnreachableError",
+    "SpellingError",
+    "UnreadableDocumentError",
 ]
 
 from chtypes._codes import (
@@ -120,6 +124,15 @@ class ArtifactCorruptError(FetchError):
     """
 
     code = CODE_ARTIFACT_CORRUPT
+
+
+class RepeatedKeyError(ArtifactCorruptError):
+    """A JSON document that repeats a key in one of its objects."""
+
+
+class UnreadableDocumentError(ArtifactCorruptError):
+    """The bytes are the document asked for, and are not one JSON object that
+    repeats no key."""
 
 
 class ArtifactPinnedError(FetchError):
@@ -204,7 +217,7 @@ class SourceRetiredError(FetchError):
     """The source answered 410 Gone: a retired repository, which is permanent,
     so the request was never retried and never sent to the next base
     (docs/guides/fetch-v1.md §2, "A retired repository"; public issue #571).
-    The message names the URL that answered and carries the registry's own
+    The message names the URL the request started at and carries the registry's own
     message, made safe to print."""
 
     code = CODE_SOURCE_RETIRED

@@ -29,6 +29,7 @@ from pathlib import Path
 import pytest
 
 from chtypes import ArtifactError, FetchOptions, Registry
+from chtypes._ocifetch import _revocation
 
 from ._stub_tree import build_stub_tree
 
@@ -120,9 +121,13 @@ def flight(stub_copy, tmp_path) -> Iterator[Flight]:
         proc.wait()
 
 
-def test_an_installed_line_never_waits_for_another_lines_fetch(flight: Flight) -> None:
+def test_an_installed_line_never_waits_for_another_lines_fetch(
+    flight: Flight, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The issue's regression: with 26.3's fetch held at the gate, an open of
-    26.8, which the cache answers, returns while 26.3's request is parked."""
+    26.8, which the cache answers, returns while 26.3's request is parked. The gate
+    holds the revocation check of 26.8 too, which ends at its own deadline."""
+    monkeypatch.setattr(_revocation, "_check_deadline_s", 0.5)
     flight.registry("flight-install").for_version("26.8")  # install 26.8
     registry = flight.registry("flight-held")
     with ThreadPoolExecutor(2) as pool, flight.gate("flight-held"):
@@ -135,7 +140,7 @@ def test_an_installed_line_never_waits_for_another_lines_fetch(flight: Flight) -
             pytest.fail(f"for_version('26.8'), installed, waited {BOUND} s for 26.3's fetch")
         assert library.version == "26.8.15.10"
         assert not held.done(), f"for_version('26.3') returned while its fetch was held: {held}"
-        assert flight.wait_parked("flight-held", 1) == 1
+        assert flight.wait_parked("flight-held", 2) == 2, "26.3's request and the check's"
         flight.open_gate("flight-held")
         assert isinstance(held.exception(timeout=BOUND), ArtifactError)
     made = [r for r in flight.requests("flight-held") if "/manifests/26.8" in r]

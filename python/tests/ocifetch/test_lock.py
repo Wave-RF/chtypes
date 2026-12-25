@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from chtypes._ocifetch import _constants as C
-from chtypes._ocifetch._errors import ArtifactCorruptError, ArtifactPinnedError
+from chtypes._ocifetch._errors import ArtifactPinnedError
 from chtypes._ocifetch._lock import LockPin, load_lock, new_lock, save_lock
 
 
@@ -80,7 +80,7 @@ def test_load_lock_refuses_platform_not_in_platforms_list(tmp_path: Path) -> Non
         "requests": {"26.8": {"darwin-arm64": _pin().to_json()}},
     }
     path.write_text(json.dumps(doc))
-    with pytest.raises(ArtifactCorruptError, match="not in its own platforms"):
+    with pytest.raises(ArtifactPinnedError, match="not in its own platforms"):
         load_lock(path)
 
 
@@ -89,7 +89,7 @@ def test_lock_pin_index_is_optional() -> None:
     assert pin.index is None
     doc = pin.to_json()
     assert "index" not in doc
-    assert LockPin.from_json(doc) == pin
+    assert LockPin.from_json(doc, "a pin") == pin
 
 
 def test_with_pin_preserves_other_requests() -> None:

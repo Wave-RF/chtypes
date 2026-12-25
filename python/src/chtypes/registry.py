@@ -22,7 +22,9 @@ Opens of different requests never wait for each other's fetch (public issue
 #491): the registry's lock guards its memo and the attempts in progress, and is
 never held across steps 2 to 5. Concurrent opens of one request share one
 attempt, and so one fetch, and each gets that attempt's `Library` or its error;
-a failed attempt is never remembered, so the next open starts a new one.
+a failed attempt is never remembered, so the next open starts a new one. An
+attempt whose own open was interrupted (Ctrl-C) has no answer: the opens that
+waited make another.
 `fetch(request)` installs a build without opening it, and shares that same one
 fetch with a concurrent open (public issue #492).
 
@@ -36,8 +38,9 @@ from __future__ import annotations
 import os
 import sys
 import threading
+import weakref
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import _setup, errors
@@ -60,6 +63,7 @@ from ._ocifetch._errors import FetchError
 from ._ocifetch._hold import VANISHED, hold, removed_while_held
 from ._ocifetch._layout import resolve_cache_root, search_roots
 from ._ocifetch._oci import version_within_request
+from ._ocifetch._printed import options_repr
 from ._printed import printed
 from .library import Library, open_image
 
@@ -102,16 +106,24 @@ class FetchOptions:
     `lock_path`, `lock_write` and `update` are refused before any network call,
     as a `UsageError`. A `cache_dir` (or `CHTYPES_CACHE`) is used through its
     `v2-dev` subroot.
+
+    Printed, it shows of `token` only that it is set, and `bases` without user
+    information, query or fragment. `dataclasses.asdict` and `vars` return both as
+    they were given.
     """
 
-    bases: Sequence[str] = ()
+    bases: Sequence[str] = field(default=(), repr=False)
     cache_dir: str | os.PathLike[str] | None = None
     system_dirs: Sequence[str | os.PathLike[str]] | None = None
-    token: str | None = None
+    # The download token. None reads CHTYPES_DOWNLOAD_TOKEN, where an empty value is
+    # none; an empty string means no token, and the variable is not read.
+    token: str | None = field(default=None, repr=False)
     # Raw 32-byte ed25519 public keys, each as 64 hex digits, as CHTYPES_TRUSTED_KEYS
     # spells them; the key id is derived (sha256-first16hex). A non-empty list
     # REPLACES the default trust. A key that is not 64 hex digits is a UsageError.
     trusted_keys: Sequence[str] | None = None
+    # Off unless set: no environment variable allows an unsigned build on any channel
+    # (CHTYPES_ALLOW_UNSIGNED is named, once, and ignored).
     allow_unsigned: bool | None = None
     # Offline reads the cache only and makes no request. It is on when this is
     # set OR CHTYPES_OFFLINE=1; neither turns the other off (public issue #528).
@@ -131,8 +143,13 @@ class FetchOptions:
     # environment variable, and never lets a lock or an update pin a revoked
     # build. `require_revocation_check` makes a revocation status that cannot be
     # read the transport's error rather than one warning.
+    # The check asks the first server that lists a signature for this build. A mirror
+    # that lags behind can miss a newer revocation; list the registry first if that
+    # matters to you.
     allow_revoked: bool = False
     require_revocation_check: bool = False
+
+    __repr__ = options_repr
 
     def _trusted_keys(self) -> tuple[_TrustedKey, ...] | None:
         if self.trusted_keys is None:
@@ -149,25 +166,19 @@ class FetchOptions:
             raise errors._misuse(str(exc)) from None
 
     def _to_options(self, platform: str | None = None) -> Options:
-        token = self.token
+        token, token_setting = self.token, "the token option"
         if token is None:
             token = os.environ.get(_fetch_constants.ENV_TOKEN_NAME) or None
-        allow_unsigned = self.allow_unsigned
-        if allow_unsigned is None:
-            # The dev channel does not honor the variable (rule r6); the fetch
-            # layer names it, once, when it is set.
-            allow_unsigned = (
-                _fetch_channel.active().overridable
-                and os.environ.get(_fetch_constants.ENV_ALLOW_UNSIGNED_NAME) == "1"
-            )
+            token_setting = _fetch_constants.ENV_TOKEN_NAME
         return Options(
             platform=platform,
             bases=tuple(self.bases),
             cache_dir=self.cache_dir,
             system_dirs=None if self.system_dirs is None else tuple(self.system_dirs),
             token=token,
+            token_setting=token_setting,
             trusted_keys=self._trusted_keys(),
-            allow_unsigned=allow_unsigned,
+            allow_unsigned=bool(self.allow_unsigned),
             offline=self.offline,
             frozen=self.frozen,
             lock_path=self.lock_path,
@@ -224,27 +235,46 @@ def _wrap(exc: FetchError) -> errors.ArtifactError:
 class _Flight:
     """One attempt to open one request: the installed lookup, the fetch when
     there is one, and the load. Every open of that request made while it is in
-    progress waits on it and gets its answer."""
+    progress waits on it and gets its answer. Done with neither, its own open was
+    interrupted, and the others go on without it."""
 
     __slots__ = ("done", "error", "library")
 
     def __init__(self) -> None:
         self.done = threading.Event()
         self.library: Library | None = None
-        self.error: BaseException | None = None
+        self.error: Exception | None = None
 
 
 class _FetchFlight:
     """One fetch of one request (the fetch layer's `ensure`): every open that
     misses the cache and every `fetch` of that request made while it is in
-    progress waits on it and gets its answer, so they make one fetch."""
+    progress waits on it and gets its answer, so they make one fetch. Done with
+    neither, its own call was interrupted, and the others go on without it."""
 
     __slots__ = ("done", "error", "resolved")
 
     def __init__(self) -> None:
         self.done = threading.Event()
         self.resolved: Resolved | None = None
-        self.error: BaseException | None = None
+        self.error: Exception | None = None
+
+
+_registries: weakref.WeakSet[Registry] = weakref.WeakSet()
+
+
+def _in_a_forked_child() -> None:
+    """A fork copies the attempts and fetches in progress without the threads that
+    make them, and maybe a lock as another thread held it: the child waits for none
+    of them."""
+    for registry in list(_registries):
+        registry._lock = threading.Lock()
+        registry._flights.clear()
+        registry._fetches.clear()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_in_a_forked_child)
 
 
 class Registry:
@@ -284,6 +314,7 @@ class Registry:
         # A test hook, None outside tests: called each time an open or a
         # `fetch` starts waiting on a fetch, its own or another's.
         self._on_fetch_wait: Callable[[str], None] | None = None
+        _registries.add(self)
         if isinstance(preload, str):
             raise TypeError("preload must be a sequence of requests, not a single string")
         for request in preload:
@@ -308,8 +339,8 @@ class Registry:
         codes' classes, as an open raises them."""
         try:
             fetch_request = Request(request)
-        except ValueError as exc:
-            raise errors._misuse(str(exc)) from None
+        except errors.SpellingError as exc:
+            raise errors._misuse(str(exc)) from exc
         _refuse_pinning(self._fetch._to_options())
         try:
             platform = detect_host_platform()
@@ -324,32 +355,33 @@ class Registry:
     def _ensure_shared(self, fetch_request: Request, options: Options) -> Resolved:
         """The request's one fetch: join the fetch in progress for it, or run
         it on this thread while every other caller waits on it. A failed fetch
-        is never remembered."""
+        is never remembered, and an interrupt is its own caller's alone."""
         key = fetch_request.spelling
-        with self._lock:
-            flight = self._fetches.get(key)
-            lead = flight is None
-            if flight is None:
-                flight = self._fetches[key] = _FetchFlight()
-        on_fetch_wait = self._on_fetch_wait
-        if on_fetch_wait is not None:
-            on_fetch_wait(key)
-        if lead:
-            try:
-                flight.resolved = ensure(fetch_request, options)
-            except BaseException as exc:
-                flight.error = exc
-            finally:
-                with self._lock:
-                    if self._fetches.get(key) is flight:
-                        del self._fetches[key]
-                flight.done.set()
-        else:
-            flight.done.wait()
-        if flight.error is not None:
-            raise flight.error
-        assert flight.resolved is not None
-        return flight.resolved
+        while True:
+            with self._lock:
+                flight = self._fetches.get(key)
+                lead = flight is None
+                if flight is None:
+                    flight = self._fetches[key] = _FetchFlight()
+            on_fetch_wait = self._on_fetch_wait
+            if on_fetch_wait is not None:
+                on_fetch_wait(key)
+            if lead:
+                try:
+                    flight.resolved = ensure(fetch_request, options)
+                except Exception as exc:
+                    flight.error = exc
+                finally:
+                    with self._lock:
+                        if self._fetches.get(key) is flight:
+                            del self._fetches[key]
+                    flight.done.set()
+            else:
+                flight.done.wait()
+            if flight.error is not None:
+                raise flight.error
+            if flight.resolved is not None:
+                return flight.resolved
 
     def _ensure_held(self, request: str, fetch_request: Request, options: Options) -> Resolved:
         """The request's one fetch, then this process's hold on the build it
@@ -390,29 +422,30 @@ class Registry:
         # anything is attempted, and unlocks nothing.
         try:
             fetch_request = Request(request)
-        except ValueError as exc:
-            raise errors._misuse(str(exc)) from None
+        except errors.SpellingError as exc:
+            raise errors._misuse(str(exc)) from exc
         # So is a pinning request on the dev channel (rule r6).
         _refuse_pinning(self._fetch._to_options())
-        with self._lock:
-            hit = self._memo.get(request)
-            if hit is not None:
-                return hit
-            flight = self._flights.get(request)
-            lead = flight is None
-            if flight is None:
-                flight = self._flights[request] = _Flight()
-        on_wait = self._on_wait
-        if on_wait is not None:
-            on_wait(request)
-        if lead:
-            self._attempt(flight, request, fetch_request, allow_fetch)
-        else:
-            flight.done.wait()
-        if flight.error is not None:
-            raise flight.error
-        assert flight.library is not None
-        return flight.library
+        while True:
+            with self._lock:
+                hit = self._memo.get(request)
+                if hit is not None:
+                    return hit
+                flight = self._flights.get(request)
+                lead = flight is None
+                if flight is None:
+                    flight = self._flights[request] = _Flight()
+            on_wait = self._on_wait
+            if on_wait is not None:
+                on_wait(request)
+            if lead:
+                self._attempt(flight, request, fetch_request, allow_fetch)
+            else:
+                flight.done.wait()
+            if flight.error is not None:
+                raise flight.error
+            if flight.library is not None:
+                return flight.library
 
     def _attempt(
         self, flight: _Flight, request: str, fetch_request: Request, allow_fetch: bool
@@ -421,24 +454,24 @@ class Registry:
         release every open waiting on it. An attempt that tried a load and
         failed unlocks the setup record while no image has completed load step
         7, whatever failed: the resolve, the fetch, the signature or any load
-        step (bindings-v1.md section 6, rule 4). It is never remembered."""
+        step (bindings-v1.md section 6, rule 4). It is never remembered. An
+        interrupt is raised here, for the leading open alone."""
         began = _setup.generation()
         library: Library | None = None
-        error: BaseException | None = None
+        error: Exception | None = None
         try:
             library = self._resolve_and_open(request, fetch_request, allow_fetch)
         except Exception as exc:
             _setup.open_failed(began)
             error = exc
-        except BaseException as exc:
-            error = exc
-        with self._lock:
-            del self._flights[request]
-            if error is None:
-                assert library is not None
-                self._memo[request] = library
-            flight.library, flight.error = library, error
-        flight.done.set()
+        finally:
+            with self._lock:
+                if self._flights.get(request) is flight:
+                    del self._flights[request]
+                if library is not None:
+                    self._memo[request] = library
+                flight.library, flight.error = library, error
+            flight.done.set()
 
     def _resolve_and_open(self, request: str, fetch_request: Request, allow_fetch: bool) -> Library:
         try:

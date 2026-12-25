@@ -51,7 +51,7 @@ CONTENDED_HINT = (
     "try again, or use another cache directory (CHTYPES_CACHE)."
 )
 
-_HEX64 = re.compile(r"^[0-9a-f]{64}$")
+_HEX64 = re.compile(r"[0-9a-f]{64}")
 
 
 def errno_name(exc: BaseException) -> str:
@@ -150,7 +150,7 @@ def _probe_root(root: Path, is_cache: bool) -> list[_Fault]:
             is_dir = entry.is_dir(follow_symlinks=False)
         except OSError:
             is_dir = False
-        if not is_dir or not _HEX64.match(entry.name):
+        if not is_dir or not _HEX64.fullmatch(entry.name):
             continue
         record = Path(entry.path) / C.CACHE_VERIFIED_RECORD
         try:

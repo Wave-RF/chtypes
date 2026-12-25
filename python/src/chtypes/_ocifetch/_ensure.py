@@ -12,6 +12,7 @@ against this seam once the ABI v1 design is approved.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -23,11 +24,13 @@ import time
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import TypeVar
 
 from chtypes._advisory import Revocation
-from chtypes._ocifetch import _channel
+from chtypes._ocifetch import _channel, _checked, _strict_json
 from chtypes._ocifetch import _constants as C
 from chtypes._ocifetch import _revocation as _rev
+from chtypes._ocifetch._checked import Address
 from chtypes._ocifetch._dsse import (
     SkippedReferrers,
     TrustedKey,
@@ -48,30 +51,36 @@ from chtypes._ocifetch._errors import (
     CacheUnusableError,
     FetchError,
     SourceForbiddenError,
+    SourceIncompatibleError,
     SourceRetiredError,
     SourceUnauthorizedError,
     SourceUnreachableError,
+    SpellingError,
+    UnreadableDocumentError,
 )
 from chtypes._ocifetch._faults import REASON_CONTENDED, cache_error, probe_roots, unwritable
 from chtypes._ocifetch._goldens import GoldensCandidate, select_goldens, statement_revision
 from chtypes._ocifetch._http import (
+    CallEndedError,
+    CallState,
     Clock,
     FetchPolicy,
     ForbiddenHttpError,
-    GoneHttpError,
     NotFoundHttpError,
     OversizeHttpError,
     RetiredHttpError,
     RetryPolicy,
     RevokedHttpError,
+    SourceRefusedError,
     TransportError,
     UnauthorizedHttpError,
     UnreachableHttpError,
 )
 from chtypes._ocifetch._layout import (
     VerifiedRecord,
+    list_entry_records,
     list_verified_records,
-    read_verified_record,
+    read_entry_record,
     resolve_cache_root,
     search_roots,
     unpacked_dir_for,
@@ -84,6 +93,7 @@ from chtypes._ocifetch._oci import (
     Descriptor,
     WrongBytesError,
     copy_blob_verified,
+    descriptor_of,
     fetch_blob_bytes,
     fetch_blob_to_path,
     fetch_manifest_by_digest,
@@ -94,13 +104,19 @@ from chtypes._ocifetch._oci import (
     parse_digest,
     resolve_platform_manifest,
     spelling_components,
-    validate_spelling,
     verify_body_matches_digest,
     verify_json_descriptor,
     version_within_request,
 )
+from chtypes._ocifetch._printed import (
+    options_repr,
+    printable_digest,
+    printable_value,
+    signed_value,
+)
 from chtypes._ocifetch._referrers import ReferrerListing, discover_referrers, read_listing
-from chtypes._ocifetch._unpack import printable_value, unpack_tar_zst
+from chtypes._ocifetch._unpack import unpack_tar_zst
+from chtypes._ocifetch._urls import check_bases, check_token, printable_url, split_bases
 
 __all__ = [
     "Options",
@@ -118,15 +134,19 @@ __all__ = [
 ]
 
 
+_T = TypeVar("_T")
+
+
 @dataclass(frozen=True)
 class Request:
     """A floating or exact version spelling: `26.8`, `26.8.15` or
-    `26.8.15.10` (constants: `spelling.regex`)."""
+    `26.8.15.10` (constants: `spelling.regex`), or another tag. Anything else is a
+    `SpellingError`."""
 
     spelling: str
 
     def __post_init__(self) -> None:
-        validate_spelling(self.spelling)
+        _checked.asked_tag(self.spelling)
 
 
 @dataclass
@@ -148,12 +168,14 @@ class Options:
     """
 
     platform: str | None = None
-    bases: tuple[str, ...] = ()
+    bases: tuple[str, ...] = field(default=(), repr=False)
     cache_dir: str | os.PathLike[str] | None = None
     # Read-only directories searched after the cache. None keeps the default
     # list (constants: cache.system_dirs); an empty tuple searches none.
     system_dirs: tuple[str | os.PathLike[str], ...] | None = None
-    token: str | None = None
+    token: str | None = field(default=None, repr=False)
+    # What a refusal of the token calls it: where it came from.
+    token_setting: str = "the token option"
     trusted_keys: tuple[TrustedKey, ...] | None = None
     allow_unsigned: bool = False
     # Offline mode is on when this is set OR CHTYPES_OFFLINE=1; neither turns
@@ -180,6 +202,11 @@ class Options:
     # let the conformance runner inject a competing writer deterministically
     # (PLAN §3.2 "index-race-reapply"). Never set outside tests.
     before_index_rename: Callable[[], None] | None = None
+    # What the requests of one call share. Every entry point starts its own
+    # (`begin_call`).
+    call: CallState = field(default_factory=CallState, compare=False, repr=False)
+
+    __repr__ = options_repr
 
     # The base, trust and unsigned settings, as the active fetch contract reads
     # them (_channel.py): under the dev channel the options and their
@@ -191,12 +218,31 @@ class Options:
             return channel.bases
         if self.bases:
             return self.bases
-        env = os.environ.get(C.ENV_BASES_NAME)
-        if env:
-            bases = tuple(b.strip() for b in env.split(C.BASE_SEPARATOR) if b.strip())
-            if bases:
-                return bases
-        return channel.bases
+        return split_bases(os.environ.get(C.ENV_BASES_NAME, "")) or channel.bases
+
+    def addresses(self) -> tuple[Address, ...]:
+        """The addresses of this call, each checked: a malformed one anywhere in the
+        list is `SourceIncompatibleError`."""
+        return check_bases(
+            self.resolved_bases(), token_setting=self.token_setting if self.token else None
+        )
+
+    def begin_call(self) -> Options:
+        """These options for one call of the fetch layer: what the active contract
+        does with them (`_channel.enforce`), then the refusal of a download token
+        that cannot be sent and of a base that may not be used
+        (docs/guides/fetch-v1.md §2, "Redirects and credentials"), before any request
+        and whether or not the call makes one. Every entry point calls this first."""
+        _channel.enforce(self)
+        self.check_sources()
+        return replace(self, call=CallState())
+
+    def check_sources(self) -> None:
+        check_token(self.token, self.token_setting)
+        self.addresses()
+
+    def fetch_policy(self) -> FetchPolicy:
+        return FetchPolicy(token=self.token, clock=self.clock, call=self.call)
 
     def resolved_trusted_keys(self) -> tuple[TrustedKey, ...]:
         channel = _channel.active()
@@ -209,13 +255,33 @@ class Options:
     def resolved_allow_unsigned(self) -> bool:
         return _channel.active().overridable and self.allow_unsigned
 
+    def unsigned_hint(self) -> str:
+        """What the refusal of a build none of whose signatures verifies says about
+        using it anyway: the shared hint, where this call could have allowed it.
+        Nothing on a channel that ignores the option, or for a call that writes or
+        updates a lock, which never pins an unsigned build."""
+        if not _channel.active().overridable or self.lock_write or self.update:
+            return ""
+        return f" ({C.TEXT_HINT_ALLOW_UNSIGNED})"
+
     def entry_policy(self) -> EntryPolicy:
         """What this call may do with an installed entry, from its own trust list
         and its own allow-unsigned setting."""
         return EntryPolicy.of(self.resolved_trusted_keys(), self.resolved_allow_unsigned())
 
+    def for_a_pin(self) -> Options:
+        """These options for a call a lock's pin answers, which takes nothing
+        unsigned: the allowance is off for all of it, the lookup, the bundle and the
+        entry the install step finds in place."""
+        return replace(self, allow_unsigned=False)
+
     def resolved_platform(self) -> str:
-        return self.platform or detect_host_platform()
+        """The platform this call is for: the one asked for, which has to be one this
+        SDK knows (`SpellingError`), or the host's."""
+        if self.platform is None:
+            return detect_host_platform()
+        _checked.asked_platform(self.platform)
+        return self.platform
 
     def resolved_offline(self) -> bool:
         return self.offline or os.environ.get(_channel.ENV_OFFLINE_NAME) == "1"
@@ -234,8 +300,8 @@ class Options:
         """What the revocation checks read of this call's options."""
         return _rev.Context(
             enabled=_channel.active().revocation,
-            bases=self.resolved_bases(),
-            policy=FetchPolicy(token=self.token, clock=self.clock),
+            bases=self.addresses(),
+            policy=self.fetch_policy(),
             retry=self.retry,
             trusted_keys=self.resolved_trusted_keys(),
             allow_revoked=self.resolved_allow_revoked(),
@@ -285,20 +351,6 @@ class VerifyResult:
     revocation: Revocation | None = None
 
 
-# The three texts an allow-unsigned call returns, in the call's own result.
-# Every binding returns them character for character.
-WARN_UNSIGNED_REFERRER = (
-    "chtypes: no referrer signature verified under a trusted key; "
-    "CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned"
-)
-WARN_UNSIGNED_LOCKED = (
-    "chtypes: the locked bundle is unsigned or untrusted; "
-    "CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned"
-)
-WARN_UNSIGNED_SIGNED = (
-    "chtypes: no signature found; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned"
-)
-
 _HOST_PLATFORM_MAP = {
     ("linux", "x86_64"): "linux-amd64",
     ("linux", "amd64"): "linux-amd64",
@@ -323,7 +375,7 @@ def detect_host_platform() -> str:
 def _platform_spec(platform_key: str) -> dict:
     spec = next((p for p in C.PLATFORMS if p["key"] == platform_key), None)
     if spec is None:
-        raise ValueError(f"chtypes: unknown platform {platform_key!r}")
+        raise SpellingError(f"chtypes: unknown platform {platform_key!r}")
     return spec
 
 
@@ -385,14 +437,15 @@ def _serve_entry(
     already_installed: bool,
     source: str,
     warnings: Sequence[str] = (),
-    unsigned_warning: str | None = WARN_UNSIGNED_REFERRER,
+    refused: str = "",
 ) -> Resolved:
     """What a call answers with an installed entry: every `Resolved` a caller may
     load comes from here, judged by the call's own policy
     (docs/guides/fetch-v1.md §9). A trusted entry is reported as its record has
     it. An untrusted one, under a call that allows unsigned builds, reports no
-    signer and no bundle, whatever its record names, with `unsigned_warning`
-    ahead of `warnings`. For any other call it is refused.
+    signer and no bundle, whatever its record names, with the unsigned warning
+    ahead of `warnings`, which ends with `refused` (`ReferrerListing.refused`). For
+    any other call it is refused.
 
     `list_installed` and `verify_installed` report a record as it is
     (`_record_to_resolved`): they serve nothing."""
@@ -410,14 +463,16 @@ def _serve_entry(
     )
     if policy.trusts(record.signed_by):
         return resolved
-    if unsigned_warning is not None:
-        warnings = (unsigned_warning, *warnings)
     return replace(
         resolved,
         signed_by="",
         digests={**resolved.digests, "bundle": None, "bundle_manifest": None},
-        warnings=tuple(warnings),
+        warnings=(C.TEXT_WARNING_UNSIGNED + refused, *warnings),
     )
+
+
+def warns_unsigned(warnings: Sequence[str]) -> bool:
+    return any(w.startswith(C.TEXT_WARNING_UNSIGNED) for w in warnings)
 
 
 def _best_entry(
@@ -443,6 +498,28 @@ def _is_json_integer(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+class _Config(dict):
+    """An unsigned build's config blob, the stand-in for its predicate. `texts` has
+    each member's value as the server sent it."""
+
+    texts: dict[str, str]
+
+
+_JSON_INTEGER = re.compile(r"-?(?:0|[1-9][0-9]*)")
+
+
+def _shown(predicate: dict, name: str) -> str:
+    """The value of the member `name` as a refusal prints it: a config blob's as it
+    was received (docs/guides/fetch-v1.md §4), a signed one when it has its field's
+    form (§8)."""
+    value = predicate.get(name)
+    if not isinstance(predicate, _Config):
+        return signed_value(name, value)
+    if value is None or isinstance(value, str):
+        return printable_value(value)
+    return printable_value(predicate.texts[name])
+
+
 def _check_predicate_matches_request(
     predicate: dict, platform_key: str, spelling: str, *, what: str = "signed predicate"
 ) -> None:
@@ -452,14 +529,16 @@ def _check_predicate_matches_request(
     spec = _platform_spec(platform_key)
     want_abi = _channel.abi()  # 2 on the dev channel (rule r6)
     abi = predicate.get("abi")
-    if not _is_json_integer(abi):
+    # An integer is one by how it is written, whatever its size.
+    text = predicate.texts.get("abi", "") if isinstance(predicate, _Config) else None
+    if not (_is_json_integer(abi) if text is None else _JSON_INTEGER.fullmatch(text)):
         raise ArtifactCorruptError(f"{what} abi is not an integer")
     if abi != want_abi:
-        raise ArtifactCorruptError(f"{what} abi={printable_value(abi)}, want {want_abi}")
+        raise ArtifactCorruptError(f"{what} abi={_shown(predicate, 'abi')}, want {want_abi}")
     if predicate.get("os") != spec["os"] or predicate.get("arch") != spec["architecture"]:
         raise ArtifactCorruptError(
-            f"{what} platform {printable_value(predicate.get('os'))}-"
-            f"{printable_value(predicate.get('arch'))} disagreed with requested {platform_key}"
+            f"{what} platform {_shown(predicate, 'os')}-{_shown(predicate, 'arch')} "
+            f"disagreed with requested {platform_key}"
         )
     version = predicate.get("clickhouse_version")
     try:
@@ -468,7 +547,8 @@ def _check_predicate_matches_request(
         within = False
     if not within:
         raise ArtifactCorruptError(
-            f"{what} version {printable_value(version)} does not lie within requested {spelling}"
+            f"{what} version {_shown(predicate, 'clickhouse_version')} does not lie within "
+            f"requested {spelling}"
         )
     for name in ("build", "library", "library_sha256"):
         value = predicate.get(name)
@@ -479,29 +559,24 @@ def _check_predicate_matches_request(
         raise ArtifactCorruptError(f"{what} missing integer field library_bytes")
 
 
-def _check_pin_matches(predicate: dict, pin: LockPin, *, what: str) -> None:
+def _check_pin_matches(predicate: dict, pin: LockPin) -> None:
     """`--frozen`: the artifact's version and build must be the lock's."""
     version = predicate.get("clickhouse_version")
     build = predicate.get("build")
     if version != pin.version or build != pin.build:
         raise ArtifactPinnedError(
-            f"chtypes: --frozen: the {what}'s version/build "
+            "chtypes: --frozen: the signed predicate's version/build "
             f"{printable_value(version)}/{printable_value(build)} disagreed with the lock's "
             f"{printable_value(pin.version)}/{printable_value(pin.build)}"
         )
 
 
-def _duplicate_free(pairs: list[tuple[str, object]]) -> dict:
-    out: dict = {}
-    for key, value in pairs:
-        if key in out:
-            raise ValueError(f"duplicate key {printable_value(key)}")
-        out[key] = value
-    return out
-
-
-def _refuse_constant(name: str) -> object:
-    raise ValueError(f"{name} is not a JSON value")
+def _has_lone_surrogate(value: object) -> bool:
+    if isinstance(value, str):
+        return any("\ud800" <= ch <= "\udfff" for ch in value)
+    if isinstance(value, dict):
+        return any(_has_lone_surrogate(k) or _has_lone_surrogate(v) for k, v in value.items())
+    return isinstance(value, list) and any(_has_lone_surrogate(v) for v in value)
 
 
 def _read_config_blob(
@@ -511,7 +586,8 @@ def _read_config_blob(
     predicate. Missing (no config member, an empty digest or the empty-config
     media type), unparseable, a repeated key and not an object are CORRUPT;
     a config the registry does not serve goes through the normal retries and
-    errors, with no fallback. One whose descriptor names more than
+    errors, with no fallback. An escape that is half a surrogate pair is no text, so
+    a blob that holds one is not JSON either. One whose descriptor names more than
     `limits.manifest_bytes` is CORRUPT before any request, and the read itself
     stops at that cap whatever the descriptor says."""
     config = manifest_doc.get("config")
@@ -527,26 +603,25 @@ def _read_config_blob(
         )
     size = config.get("size")
     if _is_json_integer(size) and size > C.MANIFEST_MAX_BYTES:
-        try:
-            parse_digest(digest)
-        except ArtifactCorruptError:
-            digest = printable_value(digest)
         raise ArtifactCorruptError(
-            f"config blob {digest}'s descriptor names {size} bytes, over the "
+            f"config blob {printable_digest(digest)}'s descriptor names {size} bytes, over the "
             f"{C.MANIFEST_MAX_BYTES}-byte cap"
         )
     body = fetch_blob_bytes(
         bases, digest, policy=policy, retry=retry, max_bytes=C.MANIFEST_MAX_BYTES
     )
     try:
-        doc = json.loads(
-            body.decode("utf-8"), object_pairs_hook=_duplicate_free, parse_constant=_refuse_constant
-        )
-    except (ValueError, RecursionError) as e:  # UnicodeDecodeError is a ValueError
-        raise ArtifactCorruptError(f"config blob is not valid JSON: {e}") from e
+        doc = _strict_json.loads(body)
+        problem = "a lone surrogate escape" if _has_lone_surrogate(doc) else ""
+    except _strict_json.NotJsonError as e:
+        problem = str(e)
+    if problem:
+        raise ArtifactCorruptError(f"config blob is not valid JSON: {problem}")
     if not isinstance(doc, dict):
         raise ArtifactCorruptError("config blob is not a JSON object")
-    return doc
+    config_doc = _Config(doc)
+    config_doc.texts = _strict_json.member_texts(body)
+    return config_doc
 
 
 def _version_key(version: object) -> tuple[int, ...] | None:
@@ -593,7 +668,7 @@ def _newer_installed(
     (`_channel.visible`): a newer build of another fingerprint, installed by
     another dev SDK, is never kept over this one's own.
     """
-    if not re.match(C.SPELLING_REGEX, request_spelling):
+    if not re.fullmatch(C.SPELLING_REGEX, request_spelling):
         return None
     new_version = predicate.get("clickhouse_version")
     new_build = predicate.get("build")
@@ -602,7 +677,7 @@ def _newer_installed(
         return None
     best: tuple[Path, VerifiedRecord] | None = None
     best_key: tuple[bool, tuple[int, ...], str] | None = None
-    for dir_, record in list_verified_records(roots):
+    for dir_, record in list_entry_records(roots):
         if record.platform != platform_key:
             continue
         if not policy.at_least_as_trusted(record.signed_by, signed_by):
@@ -625,8 +700,9 @@ def _newer_installed(
     dir_, record = best
     warning = (
         f"monotonic warning: an already-installed build ({record.version}/"
-        f"{record.build}) within {request_spelling} is newer than the one just "
-        f"resolved ({new_version}/{new_build})"
+        f"{_shown(record.predicate, 'build')}) within {request_spelling} is newer than the "
+        f"one just resolved ({_shown(predicate, 'clickhouse_version')}/"
+        f"{_shown(predicate, 'build')})"
     )
     return dir_, record, warning
 
@@ -651,8 +727,17 @@ def _unread_source(exc: Exception) -> Exception | None:
     return None if exc.not_found else exc
 
 
+def _unread_signature(digest: str, manifest_digest: str) -> str:
+    """The warning for a signature whose own manifest is its listing's and is not
+    one JSON object that repeats no key."""
+    return (
+        f"chtypes: signature {digest} for manifest {manifest_digest} could not be read "
+        f"and is ignored"
+    )
+
+
 def _find_verified_signature(
-    bases: Sequence[str],
+    bases: Sequence[Address],
     manifest_digest: str,
     *,
     policy: FetchPolicy,
@@ -674,7 +759,7 @@ def _find_verified_signature(
 
 
 def _find_verified_signature_listing(
-    bases: Sequence[str],
+    bases: Sequence[Address],
     manifest_digest: str,
     *,
     policy: FetchPolicy,
@@ -718,8 +803,12 @@ def _find_verified_signature_listing(
                 bases, ref.digest, policy=policy, retry=retry
             )
             blob_desc = manifest_single_layer(referrer_doc, expected_media_type=C.MEDIA_TYPE_BUNDLE)
-        except GoneHttpError:
+        except CallEndedError:
             raise
+        except UnreadableDocumentError:
+            skipped.unreadable += 1
+            policy.call.warn(_unread_signature(ref.digest, manifest_digest))
+            continue
         except (TransportError, FetchError) as exc:
             skipped.unreadable += 1
             skipped.unread = skipped.unread or _unread_source(exc)
@@ -734,10 +823,11 @@ def _find_verified_signature_listing(
                 policy=policy,
                 retry=retry,
                 max_bytes=C.BUNDLE_MAX_BYTES,
+                described=False,
             )
             with open(bundle_path, "rb") as f:
                 bundle_bytes = f.read()
-        except GoneHttpError:
+        except CallEndedError:
             raise
         except (TransportError, FetchError) as exc:
             skipped.unreadable += 1
@@ -763,7 +853,7 @@ def _unpack_and_install(
     *,
     cache_root_path: Path,
     scratch_root: Path,
-    bases: Sequence[str],
+    bases: Sequence[Address],
     layer_desc: Descriptor,
     manifest_digest: str,
     layer_digest: str,
@@ -826,6 +916,7 @@ def _unpack_and_install(
                 library_name=predicate["library"],
                 library_sha256=predicate["library_sha256"],
                 library_bytes=predicate["library_bytes"],
+                layer=layer_digest,
                 what="signed predicate" if signed_by is not None else "config blob",
             )
             return write_verified_install(
@@ -887,7 +978,7 @@ def _installed_record(dest_dir: Path) -> VerifiedRecord:
     the result is built from it, never from the record the install wrote."""
     deadline = time.monotonic() + _READ_BACK_S
     while True:
-        record = read_verified_record(dest_dir)
+        record = read_entry_record(dest_dir)
         if record is not None:
             return record
         if time.monotonic() >= deadline:
@@ -956,7 +1047,7 @@ def _resolve_other_platform_pins(
     host_platform_key: str,
     request_spelling: str,
     index_digest: str | None,
-    bases: Sequence[str],
+    bases: Sequence[Address],
     policy: FetchPolicy,
     retry: RetryPolicy,
     trusted_keys: tuple[TrustedKey, ...],
@@ -974,7 +1065,8 @@ def _resolve_other_platform_pins(
     digests alone."""
     pins: dict[str, LockPin] = {}
     for m in index_doc.get("manifests") or []:
-        plat = m.get("platform") or {}
+        other = descriptor_of(m)
+        plat = other.platform or {}
         key = next(
             (
                 p["key"]
@@ -985,7 +1077,7 @@ def _resolve_other_platform_pins(
         )
         if key is None or key == host_platform_key or (only is not None and key not in only):
             continue
-        manifest_digest = m["digest"]
+        manifest_digest = other.digest
         other_manifest_doc, _raw = fetch_manifest_by_digest(
             bases, manifest_digest, policy=policy, retry=retry
         )
@@ -1005,13 +1097,14 @@ def _resolve_other_platform_pins(
                 raise skipped.unread
             raise ArtifactUntrustedError(
                 f"chtypes: --lock: no trusted signature for {request_spelling} ({key})"
-                f"{skipped_detail(skipped.unreadable)}"
+                f"{skipped_detail(skipped.unreadable)}{listing.refused}"
             )
         verified, bundle_digest, _referrer_digest = found
         statement = verified.statement
         if statement.predicate_type != C.PREDICATE_TYPE_ARTIFACT:
             raise ArtifactCorruptError(
-                f"--lock: {key}'s signed predicateType was {statement.predicate_type!r}, want "
+                f"--lock: {key}'s signed predicateType was "
+                f"{signed_value('predicateType', statement.predicate_type)}, want "
                 f"{C.PREDICATE_TYPE_ARTIFACT!r}"
             )
         layer_hex = parse_digest(layer_desc.digest)
@@ -1025,9 +1118,7 @@ def _resolve_other_platform_pins(
             sub = _rev.subject_of_statement(
                 statement.predicate, manifest_digest, layer_desc.digest, key, request_spelling
             )
-            out = _rev.check_candidates(
-                rev_ctx, listing.revocations, sub, policy=policy, retry=retry
-            )
+            out = _rev.outcome_of_listing(rev_ctx, listing, sub, policy=policy, retry=retry)
             _rev.settle(rev_ctx, sub, out, warnings, store=False)
         pins[key] = LockPin(
             version=statement.predicate["clickhouse_version"],
@@ -1050,7 +1141,7 @@ def _maybe_write_lock(
     *,
     index_doc: dict,
     index_digest: str | None,
-    bases: Sequence[str],
+    bases: Sequence[Address],
     policy: FetchPolicy,
     retry: RetryPolicy,
     scratch_root: Path,
@@ -1115,33 +1206,85 @@ def _maybe_write_lock(
     return warnings
 
 
-def _check_used_installed(ctx: _rev.Context, resolved: Resolved) -> Resolved:
+class _RecordGoneError(ArtifactMissingError):
+    """The build a call had looked up is not installed any more."""
+
+
+def _as_its_record_says_now(resolved: Resolved, policy: EntryPolicy) -> Resolved:
+    """`resolved`, an installed build a call is about to use, by the record its entry
+    holds now: another process may have replaced the entry since it was looked up. A
+    record that is missing, unreadable or of another manifest is no installed build
+    any more, `CHTYPES_ARTIFACT_MISSING`; one whose signer this call may not use is
+    `CHTYPES_ARTIFACT_UNTRUSTED` (docs/guides/fetch-v1.md §9, `check_installed`)."""
+    record = read_entry_record(resolved.dir)
+    if record is None or record.manifest != resolved.digests["manifest"]:
+        raise _RecordGoneError(
+            f"chtypes: the build installed for {resolved.request} ({resolved.platform}) at "
+            f"{resolved.dir} is not there any more: its record is gone, cannot be read or "
+            f"names another build"
+        )
+    now = _serve_entry(
+        policy,
+        resolved.dir,
+        record,
+        request_spelling=resolved.request,
+        already_installed=resolved.already_installed,
+        source=resolved.source,
+        warnings=[w for w in resolved.warnings if not warns_unsigned([w])],
+    )
+    if policy.trusts(record.signed_by) or not warns_unsigned(resolved.warnings):
+        return now
+    return replace(now, warnings=resolved.warnings)
+
+
+def _check_used_installed(ctx: _rev.Context, policy: EntryPolicy, resolved: Resolved) -> Resolved:
     """The installed-build revocation check of a build an ensure answers with no
-    download; its warnings join the result's."""
-    warnings: list[str] = []
-    _rev.check_installed_once(ctx, resolved, warnings)
-    return replace(resolved, warnings=(*resolved.warnings, *warnings)) if warnings else resolved
-
-
-def _check_kept_install(
-    check: Callable[[_rev.Context, Resolved, list[str]], None],
-    ctx: _rev.Context,
-    resolved: Resolved,
-) -> Resolved:
-    """`check`, the call's installed-build revocation check, of an entry another
-    process put in place of the build this call downloaded. A warning the
-    download already gave is not given twice."""
+    download, or of an entry another process put in place of the one it downloaded.
+    Its warnings join the result's, each once, and one build's status is said to be
+    unread once."""
+    if not ctx.enabled:
+        return resolved
+    resolved = _as_its_record_says_now(resolved, policy)
     found: list[str] = []
-    check(ctx, resolved, found)
+    _rev.check_installed_once(ctx, resolved, found)
+    return _with_new_warnings(resolved, found)
+
+
+def _with_new_warnings(resolved: Resolved, found: Sequence[str]) -> Resolved:
+    """`resolved` with the warnings of `found` that say something new."""
+    manifest = resolved.digests["manifest"]
+    if _rev.already_unread(resolved.warnings, manifest):
+        found = [w for w in found if not _rev.already_unread([w], manifest)]
     new = [w for w in found if w not in resolved.warnings]
     return replace(resolved, warnings=(*resolved.warnings, *new)) if new else resolved
+
+
+def _refuse_a_revoked_build(
+    ctx: _rev.Context,
+    listing: ReferrerListing,
+    sub: _rev.Subject,
+    *,
+    policy: FetchPolicy,
+    retry: RetryPolicy,
+) -> None:
+    """Before a build none of whose signatures verified is refused as untrusted, or for
+    a signature that could not be read: a verified revocation of it, stored or in the
+    listing already read, is the answer, `CHTYPES_ARTIFACT_REVOKED`. Without one the
+    call's own answer stands and says nothing of a revocation. A 410 and a signed
+    statement that repeats a key are the call's error, as everywhere."""
+    if not ctx.enabled or ctx.allow_revoked:
+        return
+    _rev.check_stored(ctx, sub, [])
+    out = _rev.check_candidates(ctx, listing.revocations, sub, policy=policy, retry=retry)
+    if out.verified is not None:
+        _rev.settle(ctx, sub, out, [], store=True)
 
 
 def _ensure_floating(
     request: Request, platform_key: str, options: Options, lock: Lock | None
 ) -> Resolved:
-    bases = options.resolved_bases()
-    policy = FetchPolicy(token=options.token, clock=options.clock)
+    bases = options.addresses()
+    policy = options.fetch_policy()
     retry = options.retry
     roots = search_roots(options.cache_dir, options.system_dirs)
     cache_root_path = roots[0]
@@ -1168,7 +1311,7 @@ def _ensure_floating(
         )
         return replace(resolved, warnings=(*resolved.warnings, *extra)) if extra else resolved
 
-    def _answer_installed(entry_dir: Path, record: VerifiedRecord) -> Resolved:
+    def _answer_installed(entry_dir: Path, record: VerifiedRecord, refused: str = "") -> Resolved:
         # What the registry offers is installed. A NEWER build within the
         # request, installed beside it, is still the answer
         # ("monotonic-warning", docs/guides/fetch-v1.md §9).
@@ -1192,10 +1335,11 @@ def _ensure_floating(
             already_installed=True,
             source="cache",
             warnings=warnings,
+            refused=refused,
         )
-        # A build used without a download is checked for a revocation, at most
-        # once per process (docs/guides/fetch-v1.md, "Build-level revocation").
-        return _finish(_check_used_installed(rev_ctx, resolved))
+        # A build used without a download is checked for a revocation
+        # (docs/guides/fetch-v1.md, "Build-level revocation").
+        return _finish(_check_used_installed(rev_ctx, entry_policy, resolved))
 
     index_doc, index_bytes, index_digest, alias_absent = fetch_manifest_by_tag(
         bases,
@@ -1208,7 +1352,7 @@ def _ensure_floating(
     manifest_hex = parse_digest(platform_desc.digest)
 
     existing_dir = unpacked_dir_for(cache_root_path, manifest_hex)
-    existing_record = read_verified_record(existing_dir)
+    existing_record = read_entry_record(existing_dir)
     if existing_record is not None and existing_record.platform != platform_key:
         existing_record = None
     if existing_record is not None and entry_policy.trusts(existing_record.signed_by):
@@ -1246,15 +1390,23 @@ def _ensure_floating(
 
     warnings: list[str] = []
     if found is None:
-        if not options.resolved_allow_unsigned():
+        allowed = options.resolved_allow_unsigned()
+        if not allowed or skipped.unread is not None:
+            sub = _rev.subject_of_statement(
+                None, platform_desc.digest, layer_desc.digest, platform_key, request.spelling
+            )
+            if existing_record is not None:
+                sub = replace(sub, dir=existing_dir, writable=True)
+            _refuse_a_revoked_build(rev_ctx, listing, sub, policy=policy, retry=retry)
+        if not allowed:
             raise ArtifactUntrustedError(
                 f"chtypes: no trusted signature for {request.spelling} ({platform_key})"
-                f"{skipped_detail(skipped.unreadable)}"
+                f"{options.unsigned_hint()}{skipped_detail(skipped.unreadable)}{listing.refused}"
             )
         if skipped.unread is not None:
             raise skipped.unread
         if existing_record is not None:
-            return _answer_installed(existing_dir, existing_record)
+            return _answer_installed(existing_dir, existing_record, listing.refused)
         predicate = _read_config_blob(bases, manifest_doc, policy=policy, retry=retry)
         signed_by = None
         bundle_digest = None
@@ -1264,7 +1416,8 @@ def _ensure_floating(
         statement = verified.statement
         if statement.predicate_type != C.PREDICATE_TYPE_ARTIFACT:
             raise ArtifactCorruptError(
-                f"signed predicateType was {statement.predicate_type!r}, want "
+                f"signed predicateType was "
+                f"{signed_value('predicateType', statement.predicate_type)}, want "
                 f"{C.PREDICATE_TYPE_ARTIFACT!r}"
             )
         layer_hex = parse_digest(layer_desc.digest)
@@ -1296,15 +1449,18 @@ def _ensure_floating(
     # is requested: a revoked build is never downloaded. With the override, it is
     # installed, and its revocation stored beside it. A revocation already stored
     # for this build, in any searched root, decides first, as for an installed one.
+    # A build taken unsigned is checked the same way, by its digests alone.
     pending: _rev.Found | None = None
-    if rev_ctx.enabled and found is not None:
+    if rev_ctx.enabled:
         sub = _rev.subject_of_statement(
-            predicate, platform_desc.digest, layer_desc.digest, platform_key, request.spelling
+            predicate if found is not None else None,
+            platform_desc.digest,
+            layer_desc.digest,
+            platform_key,
+            request.spelling,
         )
         if not _rev.check_stored(rev_ctx, sub, warnings):
-            out = _rev.check_candidates(
-                rev_ctx, listing.revocations, sub, policy=policy, retry=retry
-            )
+            out = _rev.outcome_of_listing(rev_ctx, listing, sub, policy=policy, retry=retry)
             _rev.settle(rev_ctx, sub, out, warnings, store=False)
             pending = out.verified
 
@@ -1321,9 +1477,9 @@ def _ensure_floating(
             already_installed=True,
             source="cache",
             warnings=(*warnings, warning),
+            refused=listing.refused,
         )
-        resolved = _check_used_installed(rev_ctx, resolved)
-        return _finish(resolved)
+        return _finish(_check_used_installed(rev_ctx, entry_policy, resolved))
 
     _refuse_unsigned_lock(options, entry_policy, signed_by, platform_key)
     dest_dir, record, kept = _unpack_and_install(
@@ -1365,12 +1521,13 @@ def _ensure_floating(
         record,
         request_spelling=request.spelling,
         already_installed=False,
-        source=bases[0] if bases else "cache",
+        source=printable_url(bases[0]) if bases else "cache",
         warnings=warnings,
+        refused=listing.refused,
     )
     _rev.store_pending(rev_ctx, resolved, pending)
     if kept:
-        resolved = _check_kept_install(_rev.check_installed_once, rev_ctx, resolved)
+        resolved = _check_used_installed(rev_ctx, entry_policy, resolved)
     return _finish(resolved)
 
 
@@ -1389,8 +1546,9 @@ def _lookup_by_pin(
     the pinned manifest, layer and bundle digests (public issues #414, #487).
     `None` when no installed build matches; the flag is true when a record
     exists under the pinned manifest but disagrees with the pin. Trust is asked
-    before the pin: an entry this call may not use neither matches nor
-    disagrees, in any root, and is in what was passed over."""
+    before the pin: an entry this call does not trust neither matches nor
+    disagrees, in any root, whatever the call allows, and is in what was passed
+    over."""
     roots = search_roots(options.cache_dir, options.system_dirs)
     policy = options.entry_policy()
     manifest_hex = parse_digest(pin.manifest)
@@ -1398,10 +1556,10 @@ def _lookup_by_pin(
     passed = PassedOver()
     for root in roots:
         udir = unpacked_dir_for(root, manifest_hex)
-        record = read_verified_record(udir)
+        record = read_entry_record(udir)
         if record is None:
             continue
-        if not policy.serves(record.signed_by):
+        if not policy.trusts(record.signed_by):
             passed.add(record.signed_by)
             continue
         if (
@@ -1433,8 +1591,9 @@ def _resolve_frozen_offline(
     zero network. No lock entry for the request, or an installed record that
     does not match the pin, is `CHTYPES_ARTIFACT_PINNED`; one this call does not
     trust, with no other under the pinned manifest, is
-    `CHTYPES_ARTIFACT_UNTRUSTED`; a pinned build that is not installed is
-    `CHTYPES_ARTIFACT_MISSING`."""
+    `CHTYPES_ARTIFACT_UNTRUSTED`, whatever the call allows; a pinned build that is
+    not installed is `CHTYPES_ARTIFACT_MISSING`."""
+    options = options.for_a_pin()
     if lock is None:
         raise ArtifactPinnedError("chtypes: --frozen requires a lock file; none was given")
     pin = lock.pin_for(request.spelling, platform_key)
@@ -1468,6 +1627,10 @@ def _resolve_frozen_offline(
 def _ensure_frozen(
     request: Request, platform_key: str, options: Options, lock: Lock | None
 ) -> Resolved:
+    """`--frozen`, and a plain fetch that follows a lock's pin: the pinned manifest,
+    bundle and layer by digest. A pin is never taken unsigned, whatever the call
+    allows."""
+    options = options.for_a_pin()
     if lock is None:
         raise ArtifactPinnedError("chtypes: --frozen requires a lock file; none was given")
     pin = lock.pin_for(request.spelling, platform_key)
@@ -1475,8 +1638,8 @@ def _ensure_frozen(
         raise ArtifactPinnedError(
             f"chtypes: --frozen: no pin for {request.spelling!r} ({platform_key}) in the lock"
         )
-    bases = options.resolved_bases()
-    policy = FetchPolicy(token=options.token, clock=options.clock)
+    bases = options.addresses()
+    policy = options.fetch_policy()
     retry = options.retry
     roots = search_roots(options.cache_dir, options.system_dirs)
     cache_root_path = roots[0]
@@ -1487,6 +1650,8 @@ def _ensure_frozen(
     if installed is not None:
         # Under generation 2, the one listing a warm --frozen fetch makes
         # (docs/guides/fetch-v1.md §6, "Build-level revocation").
+        if rev_ctx.enabled:
+            installed = _as_its_record_says_now(installed, options.entry_policy())
         frozen_warnings: list[str] = []
         _rev.check_frozen_installed(rev_ctx, installed, frozen_warnings)
         return (
@@ -1512,36 +1677,29 @@ def _ensure_frozen(
     )
     trusted_keys = options.resolved_trusted_keys()
     # The one bundle the lock pins: unreadable or not verifying, it is UNTRUSTED.
-    checked = check_bundle_bytes(bundle_bytes, trusted_keys)
-    warnings: list[str] = []
-    verified: VerifiedBundle | None = None
-    if isinstance(checked, VerifiedBundle):
-        verified = checked
-    elif not options.resolved_allow_unsigned():
-        raise ArtifactUntrustedError(
-            "chtypes: --frozen: the pinned bundle did not verify under a trusted key"
+    verified = check_bundle_bytes(bundle_bytes, trusted_keys)
+    if not isinstance(verified, VerifiedBundle):
+        raise ArtifactUntrustedError(f"chtypes: {C.TEXT_PINNED_BUNDLE_NOT_VERIFIED}")
+    if verified.statement.predicate_type != C.PREDICATE_TYPE_ARTIFACT:
+        raise ArtifactCorruptError(
+            f"chtypes: --frozen: the pinned bundle's predicateType is "
+            f"{signed_value('predicateType', verified.statement.predicate_type)}, want "
+            f"{C.PREDICATE_TYPE_ARTIFACT!r}"
         )
-    else:
-        warnings.append(WARN_UNSIGNED_LOCKED)
-    if verified is None:
-        predicate = _read_config_blob(bases, manifest_doc, policy=policy, retry=retry)
-    else:
-        predicate = verified.statement.predicate
-    what = "signed predicate" if verified is not None else "config blob"
-    _check_predicate_matches_request(predicate, platform_key, request.spelling, what=what)
-    _check_pin_matches(predicate, pin, what=what)
-    if verified is not None:
-        layer_hex = parse_digest(layer_desc.digest)
-        if layer_hex not in verified.statement.subject_sha256:
-            raise ArtifactCorruptError(
-                "chtypes: --frozen: signed subject digest did not match the pinned layer"
-            )
+    predicate = verified.statement.predicate
+    _check_predicate_matches_request(predicate, platform_key, request.spelling)
+    _check_pin_matches(predicate, pin)
+    layer_hex = parse_digest(layer_desc.digest)
+    if layer_hex not in verified.statement.subject_sha256:
+        raise ArtifactCorruptError(
+            "chtypes: --frozen: signed subject digest did not match the pinned layer"
+        )
 
     # The bundle, then (generation 2) a stored revocation or the one revocation
-    # listing, and only then the layer, so a revoked pin is never downloaded. An
-    # unsigned bundle has no statement to look up a revocation for.
+    # listing, and only then the layer, so a revoked pin is never downloaded.
+    warnings: list[str] = []
     pending: _rev.Found | None = None
-    if rev_ctx.enabled and verified is not None:
+    if rev_ctx.enabled:
         sub = _rev.subject_of_statement(
             predicate, pin.manifest, pin.layer, platform_key, request.spelling
         )
@@ -1558,12 +1716,12 @@ def _ensure_frozen(
         layer_desc=layer_desc,
         manifest_digest=pin.manifest,
         layer_digest=pin.layer,
-        bundle_digest=pin.bundle if verified is not None else None,
+        bundle_digest=pin.bundle,
         bundle_manifest_digest=None,
         index_digest=pin.index,
         platform_key=platform_key,
         predicate=predicate,
-        signed_by=verified.signed_by if verified is not None else None,
+        signed_by=verified.signed_by,
         entry_policy=entry_policy,
         policy=policy,
         retry=retry,
@@ -1574,14 +1732,17 @@ def _ensure_frozen(
         record,
         request_spelling=request.spelling,
         already_installed=False,
-        source=bases[0] if bases else "cache",
+        source=printable_url(bases[0]) if bases else "cache",
         warnings=warnings,
-        # With an unsigned bundle WARN_UNSIGNED_LOCKED is among `warnings`.
-        unsigned_warning=None if verified is None else WARN_UNSIGNED_REFERRER,
     )
     _rev.store_pending(rev_ctx, resolved, pending)
     if kept:
-        resolved = _check_kept_install(_rev.check_frozen_installed, rev_ctx, resolved)
+        # Another process put this entry in place of the build just downloaded.
+        if rev_ctx.enabled:
+            resolved = _as_its_record_says_now(resolved, entry_policy)
+        kept_warnings: list[str] = []
+        _rev.check_frozen_installed(rev_ctx, resolved, kept_warnings)
+        resolved = _with_new_warnings(resolved, kept_warnings)
     return resolved
 
 
@@ -1598,6 +1759,8 @@ def _translate_transport_error(e: TransportError) -> FetchError:
     never `SOURCE_UNREACHABLE`."""
     if isinstance(e, NotFoundHttpError):
         return ArtifactUnpublishedError(f"chtypes: {e}")
+    if isinstance(e, SourceRefusedError):
+        return SourceIncompatibleError(f"chtypes: {e}")
     if isinstance(e, UnauthorizedHttpError):
         return SourceUnauthorizedError(f"chtypes: {e}")
     if isinstance(e, ForbiddenHttpError):
@@ -1611,6 +1774,17 @@ def _translate_transport_error(e: TransportError) -> FetchError:
     if isinstance(e, UnreachableHttpError):
         return SourceUnreachableError(f"chtypes: {e}", retryable=getattr(e, "retryable", True))
     return SourceUnreachableError(f"chtypes: {e}")
+
+
+def typed_failures(run: Callable[[], _T]) -> _T:
+    """`run()`, a transport failure of it as the `FetchError` it means. That is
+    raised with no cause and no context: a transport's own error can hold the
+    request."""
+    try:
+        return run()
+    except TransportError as e:
+        failure = _translate_transport_error(e)
+    raise failure
 
 
 def ensure(request: Request, options: Options) -> Resolved:
@@ -1628,17 +1802,21 @@ def ensure(request: Request, options: Options) -> Resolved:
     of falling back to a floating resolve. `update=True` always ignores
     any existing pin and resolves the floating tag fresh.
     """
-    # The active contract first, the network above all: the dev channel refuses
-    # every pinning request and names each override it ignores (rule r6).
-    _channel.enforce(options)
+    # What was asked for, then the active contract and the addresses, then the lock, and
+    # only then the cache and the network (docs/guides/fetch-v1.md §3): the dev channel
+    # refuses every pinning request and names each override it ignores (rule r6).
     platform_key = options.resolved_platform()
+    options = options.begin_call()
     lock: Lock | None = None
     if options.lock_path is not None and os.path.exists(options.lock_path):
         lock = load_lock(options.lock_path)
 
     roots = search_roots(options.cache_dir, options.system_dirs)
     try:
-        return _ensure(request, platform_key, options, lock, roots)
+        return _with_call_warnings(
+            typed_failures(lambda: _ensure_installed(request, platform_key, options, lock, roots)),
+            options,
+        )
     except OSError as e:
         # A write the fetch layer needed that failed, under the cache: one
         # class in every mode, never a raw OSError (public issue #486).
@@ -1648,44 +1826,67 @@ def ensure(request: Request, options: Options) -> Resolved:
         raise typed from e
 
 
+def _with_call_warnings(resolved: Resolved, options: Options) -> Resolved:
+    """`resolved`, with what the call's requests warned of (`CallState`)."""
+    new = [w for w in options.call.warnings if w not in resolved.warnings]
+    return replace(resolved, warnings=(*resolved.warnings, *new)) if new else resolved
+
+
+def _ensure_installed(
+    request: Request, platform_key: str, options: Options, lock: Lock | None, roots: Sequence[Path]
+) -> Resolved:
+    """`_ensure`, once more from the start when the installed build it was about to use
+    has lost its record meanwhile: the build is fetched and checked as if it had never
+    been there. Lost a second time, it is `CHTYPES_ARTIFACT_MISSING`."""
+    with contextlib.suppress(_RecordGoneError):
+        return _ensure(request, platform_key, options, lock, roots)
+    return _ensure(request, platform_key, options, lock, roots)
+
+
 def _ensure(
     request: Request, platform_key: str, options: Options, lock: Lock | None, roots: Sequence[Path]
 ) -> Resolved:
-    try:
-        if options.resolved_offline() and options.frozen:
-            return _resolve_frozen_offline(request, platform_key, options, lock)
+    if options.resolved_offline() and options.frozen:
+        return _resolve_frozen_offline(request, platform_key, options, lock)
 
-        if options.resolved_offline():
-            resolved = resolve_installed(request, platform_key, options)
-            if resolved is None:
-                raise ArtifactMissingError(
-                    with_notes(
-                        f"chtypes: no installed artifact for {request.spelling} "
-                        f"({platform_key}); offline",
-                        missing_notes(options),
-                    )
+    if options.resolved_offline():
+        resolved = resolve_installed(request, platform_key, options)
+        if resolved is None:
+            raise ArtifactMissingError(
+                with_notes(
+                    f"chtypes: no installed artifact for {request.spelling} "
+                    f"({platform_key}); offline",
+                    missing_notes(options),
                 )
-            # Offline makes no request, so only a stored revocation can refuse it
-            # (docs/guides/fetch-v1.md, "Build-level revocation").
-            stored_warnings: list[str] = []
-            _rev.check_installed_stored(options.revocation_context(), resolved, stored_warnings)
-            if stored_warnings:
-                resolved = replace(resolved, warnings=(*resolved.warnings, *stored_warnings))
-            return resolved
+            )
+        # Offline makes no request, so only a stored revocation can refuse it
+        # (docs/guides/fetch-v1.md, "Build-level revocation").
+        stored_warnings: list[str] = []
+        _rev.check_installed_stored(options.revocation_context(), resolved, stored_warnings)
+        if stored_warnings:
+            resolved = replace(resolved, warnings=(*resolved.warnings, *stored_warnings))
+        return resolved
 
-        if options.resolved_strict():
-            # Strict: the cache is checked before anything is fetched into it.
-            probe_roots(roots, strict=True)
+    if options.resolved_strict():
+        # Strict: the cache is checked before anything is fetched into it.
+        probe_roots(roots, strict=True)
 
-        if options.frozen:
-            return _ensure_frozen(request, platform_key, options, lock)
+    if options.frozen:
+        return _ensure_frozen(request, platform_key, options, lock)
 
-        if lock is not None and not options.update and lock.pin_for(request.spelling, platform_key):
-            return _ensure_frozen(request, platform_key, options, lock)
+    if lock is not None and not options.update and lock.pin_for(request.spelling, platform_key):
+        return _ensure_frozen(request, platform_key, options, lock)
 
-        return _ensure_floating(request, platform_key, options, lock)
-    except TransportError as e:
-        raise _translate_transport_error(e) from e
+    return _ensure_floating(request, platform_key, options, lock)
+
+
+def _local_document(data: bytes) -> dict:
+    """A JSON object of a pre-seeded layout; `ValueError` for anything else, a
+    repeated key included."""
+    doc = _strict_json.loads(data)
+    if not isinstance(doc, dict):
+        raise ValueError("not a JSON object")
+    return doc
 
 
 def _local_bundle_referrers(
@@ -1705,7 +1906,7 @@ def _local_bundle_referrers(
     except OSError:
         return out
     for blob_path in blob_paths:
-        if blob_path.name in skip:
+        if blob_path.name in skip or not _checked.is_digest(f"sha256:{blob_path.name}"):
             continue
         try:
             body = known.get(blob_path.name) if known is not None else None
@@ -1713,10 +1914,10 @@ def _local_bundle_referrers(
                 if blob_path.stat().st_size > C.MANIFEST_MAX_BYTES:
                     continue
                 body = blob_path.read_bytes()
-            doc = json.loads(body)
-        except (ValueError, OSError, UnicodeDecodeError):
+            doc = _local_document(body)
+        except (ValueError, OSError):
             continue
-        if not isinstance(doc, dict) or doc.get("mediaType") != C.MEDIA_TYPE_MANIFEST:
+        if doc.get("mediaType") != C.MEDIA_TYPE_MANIFEST:
             continue
         subject = doc.get("subject") or {}
         subject_digest = subject.get("digest") if isinstance(subject, dict) else None
@@ -1775,7 +1976,7 @@ def _verify_and_install_from_local_blobs(
                 Descriptor(media_type="", digest=manifest_digest, size=manifest_size),
                 what="pre-seeded manifest",
             )
-        manifest_doc = json.loads(manifest_bytes)
+        manifest_doc = _local_document(manifest_bytes)
         layer_desc = manifest_layer_descriptor(manifest_doc)
     except (ValueError, OSError, FetchError):
         return None
@@ -1792,7 +1993,10 @@ def _verify_and_install_from_local_blobs(
             candidate = check_bundle_bytes(bundle_bytes, trusted_keys)
         except (ValueError, OSError, FetchError):
             continue
-        if isinstance(candidate, VerifiedBundle):
+        if (
+            isinstance(candidate, VerifiedBundle)
+            and candidate.statement.predicate_type == C.PREDICATE_TYPE_ARTIFACT
+        ):
             verified = candidate
             bundle_digest = referrer_layer.digest
             bundle_manifest_digest = "sha256:" + referrer_name
@@ -1858,6 +2062,7 @@ def _verify_and_install_from_local_blobs(
                 library_name=predicate["library"],
                 library_sha256=predicate["library_sha256"],
                 library_bytes=predicate["library_bytes"],
+                layer=layer_desc.digest,
             )
             return write_verified_install(
                 cache_write_root,
@@ -1894,7 +2099,7 @@ def _verify_preseeded_entries(
     cache_write_root = roots[0]
     already_verified = {
         record.manifest
-        for _dir, record in list_verified_records(roots)
+        for _dir, record in list_entry_records(roots)
         if entry_policy.trusts(record.signed_by)
     }
     for root in roots:
@@ -1908,10 +2113,11 @@ def _verify_preseeded_entries(
         candidate_layers: set[str] = set()
         manifests_read: dict[str, bytes] = {}
         sizes: dict[str, int] = {}
-        for m in index_doc.get("manifests") or []:
-            digest = m.get("digest")
-            if not digest or digest in already_verified:
-                continue
+        listed = index_doc.get("manifests") if isinstance(index_doc, dict) else None
+        for m in listed if isinstance(listed, list) else []:
+            digest = m.get("digest") if isinstance(m, dict) else None
+            if not _checked.is_digest(digest) or digest in already_verified:
+                continue  # one with no digest is no record
             candidates.append(digest)
             size = m.get("size")
             if isinstance(size, int) and not isinstance(size, bool):
@@ -1920,7 +2126,7 @@ def _verify_preseeded_entries(
                 manifest_hex = parse_digest(digest)
                 manifest_bytes = (blobs_dir / manifest_hex).read_bytes()
                 manifests_read[manifest_hex] = manifest_bytes
-                layer = manifest_layer_descriptor(json.loads(manifest_bytes))
+                layer = manifest_layer_descriptor(_local_document(manifest_bytes))
                 candidate_layers.add(parse_digest(layer.digest))
             except (ValueError, OSError, FetchError):
                 continue
@@ -1974,7 +2180,7 @@ def _cached_own_build(
     (public issue #581)."""
     candidates = [
         (dir_path, record)
-        for dir_path, record in list_verified_records(roots)
+        for dir_path, record in list_entry_records(roots)
         if record.platform == platform_key
         and version_within_request(record.version, request_spelling)
         and _channel.visible(record.predicate)
@@ -2000,14 +2206,15 @@ def resolve_installed(request: Request, platform: str, options: Options) -> Reso
     does and this call may not use it, that is `ArtifactUntrustedError`
     (`EntryNotUsedError`), which a caller that may fetch treats as a miss.
     """
-    _channel.enforce(options)
+    _checked.asked_platform(platform)
+    options = options.begin_call()
     roots = search_roots(options.cache_dir, options.system_dirs)
     warnings = probe_roots(roots, options.resolved_strict())
     policy = options.entry_policy()
     _verify_preseeded_entries(roots, options.resolved_trusted_keys(), policy)
     candidates = [
         (dir_path, record)
-        for dir_path, record in list_verified_records(roots)
+        for dir_path, record in list_entry_records(roots)
         if record.platform == platform
         and version_within_request(record.version, request.spelling)
         # Under the dev channel, only its own fingerprint's builds (_channel.visible).
@@ -2033,7 +2240,7 @@ def resolve_installed(request: Request, platform: str, options: Options) -> Reso
 def list_installed(options: Options) -> list[Resolved]:
     """Every verified install across the cache and the read-only system
     directories, cache-only (docs/guides/fetch-v1.md "The seam")."""
-    _channel.enforce(options)
+    options = options.begin_call()
     roots = search_roots(options.cache_dir, options.system_dirs)
     warnings = probe_roots(roots, options.resolved_strict())
     return [
@@ -2052,7 +2259,7 @@ def list_installed(options: Options) -> list[Resolved]:
 def verify_installed(options: Options) -> list[VerifyResult]:
     """Re-hash every installed library's on-disk bytes against its own
     `verified.json` record, cache-only."""
-    _channel.enforce(options)
+    options = options.begin_call()
     roots = search_roots(options.cache_dir, options.system_dirs)
     probe_roots(roots, options.resolved_strict())
     out = []
@@ -2103,38 +2310,49 @@ def _verify_one(dir_path: Path, record: VerifiedRecord) -> VerifyResult:
 
 def check_installed(resolved: Resolved, options: Options) -> list[str]:
     """The check a registry makes after `resolve_installed` answers and before it
-    loads the build (docs/guides/fetch-v1.md §9, `check_installed`): first that this
-    call may use a build `resolved.signed_by` signed, then the installed-build
-    revocation check, which is the stored record, then, unless offline, at most one
-    check per build per process, one attempt per base and one 5 s deadline. Returns
-    the warnings the open prints beside `resolved.warnings`, or raises
+    loads the build (docs/guides/fetch-v1.md §9, `check_installed`). It judges the
+    build by the record its entry holds now: one that is gone, unreadable or of
+    another manifest is `CHTYPES_ARTIFACT_MISSING`, with no request and in every mode,
+    and the build is not loaded. Then that this call may use a build that record's
+    signer signed, and the installed-build revocation check: the stored record, then,
+    unless offline, the answer this process keeps or one check, shared by the calls
+    that ask the same at the same time, with one attempt per base and one 5 s deadline.
+
+    Returns the warnings the open prints beside `resolved.warnings`: a status that
+    could not be checked is one on every call. Or raises `CHTYPES_ARTIFACT_MISSING`,
     `CHTYPES_ARTIFACT_UNTRUSTED`, `CHTYPES_ARTIFACT_REVOKED`, or in strict mode the
     transport's error (the warnings gathered before a failure are on the error's
-    `warnings`). Under the v1 contract there is no revocation check."""
+    `warnings`). Under the v1 contract there is no revocation check, and the build is
+    judged as it was looked up."""
+    options.check_sources()
+    options = replace(options, call=CallState())
     policy = options.entry_policy()
-    if not policy.serves(resolved.signed_by):
+    ctx = options.revocation_context()
+    warned = resolved.warnings
+    if ctx.enabled:
+        resolved = _as_its_record_says_now(resolved, policy)
+    elif not policy.serves(resolved.signed_by):
         passed = PassedOver()
         passed.add(resolved.signed_by)
         raise passed.error(resolved.request, resolved.platform)
-    ctx = options.revocation_context()
     warnings: list[str] = []
-    if not policy.trusts(resolved.signed_by) and WARN_UNSIGNED_REFERRER not in resolved.warnings:
-        warnings.append(WARN_UNSIGNED_REFERRER)
+    if not policy.trusts(resolved.signed_by) and not warns_unsigned(warned):
+        warnings.append(C.TEXT_WARNING_UNSIGNED)
+
+    def gathered() -> list[str]:
+        return warnings + [w for w in options.call.warnings if w not in warnings]
+
     try:
-        _rev.check_installed_once(ctx, resolved, warnings)
-    except TransportError as e:
-        err: FetchError = _translate_transport_error(e)
-        err.warnings = tuple(warnings)  # type: ignore[attr-defined]
-        raise err from e
+        typed_failures(lambda: _rev.check_installed_once(ctx, resolved, warnings))
     except FetchError as e:
-        e.warnings = tuple(warnings)  # type: ignore[attr-defined]
+        e.warnings = tuple(gathered())  # type: ignore[attr-defined]
         raise
     except OSError as e:
         typed = unwritable(e, search_roots(options.cache_dir, options.system_dirs))
         if typed is None:
             raise
         raise typed from e
-    return warnings
+    return gathered()
 
 
 def fetch_signed(repository: str, ref: str, predicate_type: str, options: Options) -> dict:
@@ -2152,8 +2370,8 @@ def fetch_signed(repository: str, ref: str, predicate_type: str, options: Option
     SECOND goldens referrer of it: this verifies every candidate and returns
     the one with the highest predicate `revision` (§9; `_goldens.py`).
     For every other predicate type (fixtures today), `ref` is the artifact's
-    OWN digest or tag to fetch directly — fixtures are pinned by digest with
-    no tag fallback ever tried (§7.7).
+    OWN digest. It is a digest in either case: a tag is a `SpellingError`, before
+    anything else is looked at.
 
     Returns `{"path": <verified layer bytes on disk>, "statement": <predicate
     dict, or None under allow-unsigned>, "digests": {"manifest", "layer",
@@ -2163,16 +2381,16 @@ def fetch_signed(repository: str, ref: str, predicate_type: str, options: Option
     build does (§4); goldens are not covered by that. Never dlopens or
     interprets the content — that is for the caller.
     """
-    _channel.enforce(options)
-    try:
-        return _fetch_signed_impl(repository, ref, predicate_type, options)
-    except TransportError as e:
-        raise _translate_transport_error(e) from e
+    _checked.asked_digest(ref)
+    options = options.begin_call()
+    out = typed_failures(lambda: _fetch_signed_impl(repository, ref, predicate_type, options))
+    out["warnings"] += [w for w in options.call.warnings if w not in out["warnings"]]
+    return out
 
 
 def _fetch_signed_impl(repository: str, ref: str, predicate_type: str, options: Options) -> dict:
-    bases = tuple(b.rstrip("/") + repository for b in options.resolved_bases())
-    policy = FetchPolicy(token=options.token, clock=options.clock)
+    bases = tuple(b.beside(repository) for b in options.addresses())
+    policy = options.fetch_policy()
     retry = options.retry
     cache_root_path = resolve_cache_root(options.cache_dir)
     scratch_root = _scratch_root(cache_root_path)
@@ -2189,17 +2407,11 @@ def _fetch_signed_impl(repository: str, ref: str, predicate_type: str, options: 
             cache_root_path=cache_root_path,
             scratch_root=scratch_root,
         )
-    if ref.startswith("sha256:"):
-        doc, _raw = fetch_manifest_by_digest(bases, ref, policy=policy, retry=retry)
-        manifest_digest = ref
-    else:
-        doc, _raw, manifest_digest, _alias_absent = fetch_manifest_by_tag(
-            bases, ref, policy=policy, retry=retry
-        )
-
+    doc, _raw = fetch_manifest_by_digest(bases, ref, policy=policy, retry=retry)
+    manifest_digest = ref
     layer_desc = manifest_single_layer(doc)
     skipped = SkippedReferrers()
-    found = _find_verified_signature(
+    found, listing = _find_verified_signature_listing(
         bases,
         manifest_digest,
         policy=policy,
@@ -2215,16 +2427,17 @@ def _fetch_signed_impl(repository: str, ref: str, predicate_type: str, options: 
         if not options.resolved_allow_unsigned():
             raise ArtifactUntrustedError(
                 f"chtypes: no trusted signature for {repository}@{ref}"
-                f"{skipped_detail(skipped.unreadable)}"
+                f"{skipped_detail(skipped.unreadable)}{listing.refused}"
             )
         if skipped.unread is not None:
             raise skipped.unread
-        warnings.append(WARN_UNSIGNED_SIGNED)
+        warnings.append(C.TEXT_WARNING_UNSIGNED + listing.refused)
     else:
         verified, bundle_digest, _referrer_digest = found
         if verified.statement.predicate_type != predicate_type:
             raise ArtifactCorruptError(
-                f"signed predicateType was {verified.statement.predicate_type!r}, want "
+                f"signed predicateType was "
+                f"{signed_value('predicateType', verified.statement.predicate_type)}, want "
                 f"{predicate_type!r}"
             )
         layer_hex = parse_digest(layer_desc.digest)
@@ -2251,7 +2464,7 @@ def _fetch_signed_impl(repository: str, ref: str, predicate_type: str, options: 
 
 
 def _fetch_goldens(
-    bases: Sequence[str],
+    bases: Sequence[Address],
     subject: str,
     *,
     policy: FetchPolicy,
@@ -2275,10 +2488,6 @@ def _fetch_goldens(
     A candidate with a bundle that verified is never an unsigned one: when the
     bundle is not about this document and no other candidate verifies, the call
     is CORRUPT, whatever the order and whatever the call allows."""
-    if not subject.startswith("sha256:"):
-        raise ArtifactCorruptError(
-            f"a goldens fetch names a platform manifest by digest, not {subject!r}"
-        )
     listed = discover_referrers(bases, subject, C.GOLDENS_ARTIFACT_TYPE, policy=policy, retry=retry)
     if not listed:
         raise ArtifactUnpublishedError(f"chtypes: no goldens referrer for {subject}")
@@ -2299,6 +2508,11 @@ def _fetch_goldens(
                     bases, referrer.digest, policy=policy, retry=retry
                 )
                 blob_desc = manifest_single_layer(doc)
+                if blob_desc.size > C.GOLDENS_MAX_BYTES:
+                    raise ArtifactCorruptError(
+                        f"goldens blob {blob_desc.digest}'s descriptor names {blob_desc.size} "
+                        f"bytes, over the {C.GOLDENS_MAX_BYTES}-byte cap"
+                    )
                 blob_path = os.path.join(tmp_dir, parse_digest(blob_desc.digest))
                 fetch_blob_to_path(
                     bases,
@@ -2306,9 +2520,9 @@ def _fetch_goldens(
                     blob_path,
                     policy=policy,
                     retry=retry,
-                    max_bytes=C.MAX_UNPACKED_BYTES,
+                    max_bytes=C.GOLDENS_MAX_BYTES,
                 )
-            except GoneHttpError:
+            except CallEndedError:
                 raise
             except (TransportError, FetchError) as e:
                 first_failure = first_failure or e
@@ -2379,12 +2593,12 @@ def _fetch_goldens(
         "path": dest_path,
         "statement": statement,
         "digests": {"manifest": manifest_digest, "layer": blob_digest, "bundle": bundle_out},
-        "warnings": [] if verified else [WARN_UNSIGNED_SIGNED],
+        "warnings": [] if verified else [C.TEXT_WARNING_UNSIGNED],
     }
 
 
 def _verify_goldens_signature(
-    bases: Sequence[str],
+    bases: Sequence[Address],
     goldens_manifest_digest: str,
     blob_digest: str,
     *,
@@ -2421,11 +2635,15 @@ def _verify_goldens_signature(
                 policy=policy,
                 retry=retry,
                 max_bytes=C.BUNDLE_MAX_BYTES,
+                described=False,
             )
             with open(bundle_path, "rb") as f:
                 bundle_bytes = f.read()
-        except GoneHttpError:
+        except CallEndedError:
             raise
+        except UnreadableDocumentError:
+            policy.call.warn(_unread_signature(ref.digest, goldens_manifest_digest))
+            continue
         except (TransportError, FetchError):
             continue
         finally:
@@ -2439,7 +2657,8 @@ def _verify_goldens_signature(
             continue
         if verified.statement.predicate_type != C.PREDICATE_TYPE_GOLDENS:
             failure = failure or ArtifactCorruptError(
-                f"signed predicateType was {verified.statement.predicate_type!r}, want "
+                f"signed predicateType was "
+                f"{signed_value('predicateType', verified.statement.predicate_type)}, want "
                 f"{C.PREDICATE_TYPE_GOLDENS!r}"
             )
             continue

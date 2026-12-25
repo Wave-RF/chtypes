@@ -18,7 +18,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from types import TracebackType
 
-from . import _decode, _setup
+from . import _decode, _setup, _verdicts
 from ._abi2 import _decls, _loader
 from ._abi2._vocab import EXPORT_NONE, DocFlags, Format, Posture
 from ._cancel import CancelToken, armed, check_source
@@ -41,6 +41,7 @@ from ._input import (
     string_map_json,
     to_bytes,
 )
+from .errors import _misuse as misuse
 from .results import (
     BatchResult,
     BuildInfo,
@@ -131,13 +132,32 @@ def open_unverified(path: str | os.PathLike[str], *, allow: bool = False) -> Lib
         raise
 
 
+def _live(obj: _Handle) -> CloseGuard:
+    """The close guard of one of this module's objects, or a `UsageError` for one
+    that never had a handle: made without `__init__`, or given None as its handle.
+    Whether it is closed is the guard's to say."""
+    guard = getattr(obj, "_guard", None)
+    if not isinstance(guard, CloseGuard) or not isinstance(
+        getattr(obj, "_handle", None), _decls.Handle
+    ):
+        raise misuse(f"{type(obj)._what} has no handle: it was not made by this package")
+    return guard
+
+
 @contextlib.contextmanager
-def _hold(*guards: CloseGuard) -> Iterator[None]:
-    """Enter several close guards for one call; each is released on the way out,
-    including when a later one refuses."""
+def _hold(*objects: _Handle | None) -> Iterator[None]:
+    """Hold every object one call uses: its receiver, its parameters and its
+    options (None, an option left out, holds nothing). The one way to an object's
+    handle: each is entered through its close guard, so a closed one, or one with
+    no live handle, is a `UsageError` before any C call, and `close` waits for the
+    call. Each is released on the way out, including when a later one refuses."""
     with contextlib.ExitStack() as stack:
-        for guard in guards:
-            stack.enter_context(guard)
+        for obj in objects:
+            if obj is None:
+                continue
+            stack.enter_context(_live(obj))
+            if not obj._handle.value:
+                raise misuse(f"{type(obj)._what} has no live handle")
         yield
 
 
@@ -165,8 +185,15 @@ class _Handle:
     def close(self) -> None:
         """Release this object's reference. Idempotent, any order is safe: the
         library counts references, so a filter or block outlives a closed
-        schema. Waits for calls already inside this object."""
-        self._guard.close(self._handle.close)
+        schema. Waits for calls already inside this object. An object this package
+        did not make is a `UsageError`."""
+        _live(self).close(self._handle.close)
+
+    @property
+    def _api(self) -> _decls.Api:
+        """The library's calls, for an object that has a handle."""
+        _live(self)
+        return self._library._api
 
     def __enter__(self):  # noqa: ANN204 - returns the concrete subclass
         return self
@@ -247,8 +274,8 @@ class Filter(_Handle):
         )
         base = options()
         source = check_source(cancel)
-        api = self._library._api
-        with _hold(self._guard), armed(api, source) as cid:
+        api = self._api
+        with _hold(self), armed(api, source) as cid:
             raw = api.filter_eval_body(
                 self._handle,
                 int(format),
@@ -257,16 +284,16 @@ class Filter(_Handle):
                 columns_bytes,
                 _opts(options, base, cid),
             )
-        return _decode.decode_filter_result(raw)
+        return _verdicts.evaluation(_decode.decode_filter_result(raw))
 
     def eval(self, block: Block) -> FilterResult:
         """Evaluate over a parsed block. It takes no settings: the filter brings
         its zone, and the block brought its parse zone when it was parsed."""
         if not isinstance(block, Block):
             raise TypeError(f"block must be a Block, not {type(block).__name__}")
-        with _hold(self._guard, block._guard):
-            raw = self._library._api.filter_eval_block(self._handle, block._handle)
-        return _decode.decode_filter_result(raw)
+        with _hold(self, block):
+            raw = self._api.filter_eval_block(self._handle, block._handle)
+        return _verdicts.evaluation(_decode.decode_filter_result(raw))
 
 
 class Schema(_Handle):
@@ -284,8 +311,8 @@ class Schema(_Handle):
     _what = "Schema"
 
     def describe(self) -> SchemaDescription:
-        with _hold(self._guard):
-            raw = self._library._api.schema_describe(self._handle)
+        with _hold(self):
+            raw = self._api.schema_describe(self._handle)
         return _decode.decode_schema_description(raw)
 
     def row(
@@ -323,8 +350,8 @@ class Schema(_Handle):
         )
         base = options()
         source = check_source(cancel)
-        api = self._library._api
-        with _hold(self._guard), armed(api, source) as cid:
+        api = self._api
+        with _hold(self), armed(api, source) as cid:
             raw = api.preview_row(
                 self._handle,
                 int(format),
@@ -359,7 +386,11 @@ class Schema(_Handle):
         `default_generated` column, insert `payload`, never the original input.
 
         `doc_flags` chooses the document groups; absent means 0, the lean result
-        (no per-value documents). Pass `DocFlags.ALL` for every group."""
+        (no per-value documents). Pass `DocFlags.ALL` for every group.
+
+        `row_filter` adds each row's verdict. A filter that can't be used (closed, or
+        not made by `compile_filter`) is a `UsageError` before any call; leave the
+        keyword out, or pass None, for no filter."""
         payload = body_bytes(body)
         settings_bytes = settings_json(settings, session_timezone)
         columns_bytes = columns_json(columns)
@@ -374,11 +405,13 @@ class Schema(_Handle):
         )
         base = options()
         source = check_source(cancel)
+        # None is the filter left out. It can be, because a compile that failed
+        # raises and leaves no None behind; in Go, where it returns nil, a nil
+        # filter is an error.
         if row_filter is not None and not isinstance(row_filter, Filter):
             raise TypeError(f"row_filter must be a Filter, not {type(row_filter).__name__}")
-        guards = [self._guard] + ([] if row_filter is None else [row_filter._guard])
-        api = self._library._api
-        with _hold(*guards), armed(api, source) as cid:
+        api = self._api
+        with _hold(self, row_filter), armed(api, source) as cid:
             raw, exported = api.preview_batch(
                 self._handle,
                 int(format),
@@ -390,7 +423,8 @@ class Schema(_Handle):
                 int(doc_flags),
                 _opts(options, base, cid),
             )
-        return _decode.decode_batch(raw, exported if export is not None else None)
+        payload = exported if export is not None else None
+        return _decode.decode_batch(raw, payload, filtered=row_filter is not None)
 
     def insert(
         self,
@@ -416,7 +450,8 @@ class Schema(_Handle):
 
         `row_filter` judges each row as the INSERT computes it, with its `DEFAULT`
         and `MATERIALIZED` values: only its `t` rows are output, in body order;
-        with none, every accepted row is. `out_format=None` validates only
+        with none, every accepted row is. A filter that can't be used is a
+        `UsageError`, as for `rows`. `out_format=None` validates only
         (`CHS_EXPORT_NONE`): no output and no `export_columns`. The other keywords
         are `rows`'. The output exists only when the whole call is accepted; a
         refusal or a decline (a `rejected` outcome, an `e` row, a memory limit
@@ -436,11 +471,13 @@ class Schema(_Handle):
         )
         base = options()
         source = check_source(cancel)
+        # None is the filter left out. It can be, because a compile that failed
+        # raises and leaves no None behind; in Go, where it returns nil, a nil
+        # filter is an error.
         if row_filter is not None and not isinstance(row_filter, Filter):
             raise TypeError(f"row_filter must be a Filter, not {type(row_filter).__name__}")
-        guards = [self._guard] + ([] if row_filter is None else [row_filter._guard])
-        api = self._library._api
-        with _hold(*guards), armed(api, source) as cid:
+        api = self._api
+        with _hold(self, row_filter), armed(api, source) as cid:
             raw, output = api.preview_insert(
                 self._handle,
                 int(format),
@@ -451,7 +488,8 @@ class Schema(_Handle):
                 EXPORT_NONE if out_format is None else int(out_format),
                 _opts(options, base, cid),
             )
-        return _decode.decode_insert_result(raw, output)
+        result = _decode.decode_insert_result(raw, output)
+        return result if row_filter is None else _verdicts.insert(result)
 
     def compile_filter(
         self,
@@ -475,8 +513,8 @@ class Schema(_Handle):
         options = filter_options_json(
             param_encoding=param_encoding, filter_options_extra=filter_options_extra
         )
-        with _hold(self._guard):
-            handle = self._library._api.filter_create(
+        with _hold(self):
+            handle = self._api.filter_create(
                 self._handle, expr_bytes, params_bytes, settings_bytes, options
             )
         return Filter(self._library, handle)
@@ -513,8 +551,8 @@ class Schema(_Handle):
         )
         base = options()
         source = check_source(cancel)
-        api = self._library._api
-        with _hold(self._guard), armed(api, source) as cid:
+        api = self._api
+        with _hold(self), armed(api, source) as cid:
             handle = api.block_create(
                 self._handle,
                 int(format),
@@ -633,10 +671,10 @@ class Library:
         `server` (from `new_server`) compiles the table on that server: the
         schema's home zone is the server's timezone, the server's settings layer
         under the schema's own, and a Replicated engine's ZooKeeper path and
-        replica name expand the server's macros. A closed server is a
-        `UsageError`, raised before any call; a server from another library is
-        that library's own refusal, also a `UsageError`. `None` is no server: the
-        schema is on the image's own server.
+        replica name expand the server's macros. A server that can't be used
+        (closed, or not made by `new_server`) is a `UsageError`, raised before any
+        call; a server from another library is that library's own refusal, also a
+        `UsageError`. `None` is no server: the schema is on the image's own server.
 
         `posture` (`Posture.CREATE`, the default, or `Posture.LOAD`) and
         `schema_options_extra` (JSON text by key, for a member this binding has no
@@ -647,6 +685,8 @@ class Library:
         compile raises `CallCanceledError` and returns no schema."""
         statement = to_bytes(create_table, "create_table")
         settings_bytes = settings_json(settings, session_timezone)
+        # None is the server left out, as with row_filter: a new_server that
+        # failed raises, and leaves no None behind.
         if server is not None and not isinstance(server, Server):
             raise TypeError(f"server must be a Server, not {type(server).__name__}")
         options = functools.partial(
@@ -654,10 +694,9 @@ class Library:
         )
         base = options()
         source = check_source(cancel)
-        # A closed server is refused here, before the call, because its freed
-        # handle would cross as NULL and the library would compile on the
-        # image's server instead of refusing.
-        with _hold(*(() if server is None else (server._guard,))), armed(self._api, source) as cid:
+        # A server that cannot be used is refused here, before the call: NULL
+        # means the image's own server, so it must never stand for one given.
+        with _hold(server), armed(self._api, source) as cid:
             handle = self._api.schema_create(
                 None if server is None else server._handle,
                 statement,

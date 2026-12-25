@@ -13,7 +13,7 @@ import pytest
 
 from chtypes._ocifetch import _constants as C
 from chtypes._ocifetch._dsse import TrustedKey
-from chtypes._ocifetch._ensure import WARN_UNSIGNED_SIGNED, Options, fetch_signed
+from chtypes._ocifetch._ensure import Options, fetch_signed
 from chtypes._ocifetch._errors import ArtifactCorruptError, ArtifactUntrustedError
 from chtypes._ocifetch._http import RetryPolicy
 
@@ -136,4 +136,20 @@ def test_one_unsigned_document_still_needs_the_opt_in(tmp_path: Path) -> None:
     with pytest.raises(ArtifactUntrustedError):
         goldens.fetch(tmp_path / "cache", False)
     out = goldens.fetch(tmp_path / "cache", True)
-    assert out["warnings"] == [WARN_UNSIGNED_SIGNED] and out["statement"] is None
+    assert out["warnings"] == [C.TEXT_WARNING_UNSIGNED] and out["statement"] is None
+
+
+def test_a_signature_manifest_that_cannot_be_read_is_a_warning(tmp_path: Path) -> None:
+    goldens = _Goldens(tmp_path / "registry")
+    goldens.add("only", "good")
+    document = goldens.listed[0]["digest"]
+    listing = goldens.root / "referrers" / document
+    good = json.loads(listing.read_text())["manifests"]
+    broken = {**good[0], **goldens._put("manifests", b'{"layers":[],"layers":[]}')}
+    goldens._list(document, [broken, *good])
+    out = goldens.fetch(tmp_path / "cache", False)
+    assert out["statement"] == {"revision": 1}
+    assert out["warnings"] == [
+        f"chtypes: signature {broken['digest']} for manifest {document} could not be read "
+        "and is ignored"
+    ]

@@ -15,6 +15,8 @@ import itertools
 import threading
 from collections.abc import Callable, Iterator
 
+from .errors import _misuse
+
 __all__ = ["CancelToken"]
 
 
@@ -94,7 +96,11 @@ class CancelToken:
 
 def check_source(cancel: object) -> CancelToken | None:
     """A `cancel=` argument: None or a `CancelToken`, checked before any call."""
-    if cancel is None or isinstance(cancel, CancelToken):
+    if cancel is None:
+        return None
+    if isinstance(cancel, CancelToken):
+        if not hasattr(cancel, "_serial"):
+            raise _misuse("the CancelToken was made without its __init__")
         return cancel
     raise TypeError(f"cancel must be a CancelToken, not {type(cancel).__name__}")
 

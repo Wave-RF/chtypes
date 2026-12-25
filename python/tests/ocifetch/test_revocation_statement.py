@@ -28,6 +28,8 @@ from chtypes._ocifetch._errors import ArtifactRevokedError
 from chtypes._ocifetch._layout import resolve_cache_root
 from chtypes._ocifetch._revocation import Subject, revoked_text, verify_revocation
 
+from ._entry_support import write_record
+
 DIR = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "revocation-statement"
 TABLE = DIR / "cases.json"
 FIELDS = ("id", "url", "class", "summary", "superseded_by", "revoked_at")
@@ -82,9 +84,7 @@ def test_statement_case(case: dict) -> None:
         manifest=_BUILD["manifest"],
         layer=_BUILD["layer"],
         predicate=_BUILD["predicate"],
-        version="26.8.15.10",
         platform="linux-amd64",
-        build="20260101.000000",
         request="26.8",
         dir=None,
         writable=False,
@@ -206,6 +206,7 @@ def test_listing_case(prod_v2: None, listing: dict, tmp_path: Path) -> None:
             source="cache",
             already_installed=True,
         )
+        write_record(res)
         opts = Options(
             bases=(registry.base,), cache_dir=tmp_path, system_dirs=(), trusted_keys=_KEYS
         )

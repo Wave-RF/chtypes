@@ -25,99 +25,130 @@ from dataclasses import dataclass, field
 from urllib.parse import quote
 
 from chtypes._ocifetch import _constants as C
-from chtypes._ocifetch._dsse import loads_no_duplicate_keys
+from chtypes._ocifetch._checked import Address, is_digest
 from chtypes._ocifetch._errors import ArtifactCorruptError
 from chtypes._ocifetch._http import (
+    CallEndedError,
     FetchPolicy,
-    GoneHttpError,
+    HttpResponse,
     NotFoundHttpError,
+    RefusedHttpError,
     RetryPolicy,
     TransportError,
     UnreachableHttpError,
-    fetch_from_bases,
-    get_json,
+    fetch_from_base,
+    json_object,
+    over_bases,
+    unresolved_among,
 )
-from chtypes._ocifetch._oci import Descriptor
+from chtypes._ocifetch._oci import Descriptor, descriptor_of, parse_digest
 
 __all__ = ["ReferrerListing", "discover_referrers", "read_listing"]
 
 
-def _parse_descriptor_list(doc: dict, *, what: str) -> list[Descriptor]:
+def _entries(resp: HttpResponse) -> list[Descriptor]:
+    """What a referrers listing lists. Raises `ArtifactCorruptError` for a body that
+    is none, a repeated key anywhere in it included."""
+    doc = json_object(resp.body, "a referrers listing")
     manifests = doc.get("manifests")
-    if not isinstance(manifests, list):
-        raise ArtifactCorruptError(f"{what}: no manifests array")
-    if len(manifests) > C.MAX_REFERRERS:
-        raise ArtifactCorruptError(
-            f"{what}: {len(manifests)} entries exceeds the {C.MAX_REFERRERS} this fetcher accepts"
-        )
-    out = []
-    for m in manifests:
-        out.append(
-            Descriptor(
-                media_type=m.get("mediaType", ""),
-                digest=m.get("digest", ""),
-                size=m.get("size", -1),
-                artifact_type=m.get("artifactType"),
-                annotations=m.get("annotations"),
+    if manifests is not None and not isinstance(manifests, list):
+        raise ArtifactCorruptError("its manifests are not an array")
+    if not all(isinstance(m, dict) for m in manifests or []):
+        raise ArtifactCorruptError("one of its entries is not an object")
+    return [descriptor_of(m) for m in manifests or []]
+
+
+def _listed(
+    bases, path: str, *, accept, query: str | None, policy: FetchPolicy, retry: RetryPolicy
+) -> list[Descriptor]:
+    """The entries of the first listing at `path`, in the bases' order. A 404 and a
+    body that is no listing go on to the next base, and when that is what the last
+    one gave there are none; any other failure of the last base is raised, and a
+    401, a 403 or what ends the call at once."""
+    entries: list[Descriptor] | None = None
+    failures: list[TransportError | None] = [None] * len(bases)
+    final: TransportError | None = None
+
+    def ask(i: int, base: Address | str) -> TransportError | None:
+        nonlocal entries, final
+        try:
+            resp = fetch_from_base(
+                base,
+                path,
+                accept=accept,
+                max_bytes=C.MANIFEST_MAX_BYTES,
+                policy=policy,
+                retry=retry,
+                query=query,
             )
+            entries = _entries(resp)
+            return None
+        except ArtifactCorruptError:
+            failures[i] = NotFoundHttpError(f"{path} is no referrers listing")
+        except (NotFoundHttpError, UnreachableHttpError) as exc:
+            failures[i] = exc
+        except TransportError as exc:
+            final = exc
+        return None if final is not None else failures[i]
+
+    over_bases(bases, ask, policy=policy, retry=retry)
+    if final is not None:
+        raise final
+    failure = unresolved_among(failures) or (failures[-1] if failures else None)
+    if entries is None:
+        if failure is None or isinstance(failure, NotFoundHttpError):
+            return []
+        raise UnreachableHttpError(
+            f"{path}: unreachable on every configured base ({failure})", kind=failure.kind
         )
-    return out
+    if len(entries) > C.MAX_REFERRERS:
+        raise ArtifactCorruptError(
+            f"a referrers listing of {len(entries)} entries exceeds the {C.MAX_REFERRERS} this "
+            f"fetcher accepts"
+        )
+    return entries
 
 
 def _referrers_api(
     bases, subject_digest: str, artifact_type: str, *, policy: FetchPolicy, retry: RetryPolicy
 ) -> list[Descriptor]:
-    try:
-        doc, _resp = get_json(
-            bases,
-            f"/referrers/{subject_digest}",
-            # Not "digest" mode: a 404 here means "no referrers API answer",
-            # which is this function's own normal "fall back to the tag"
-            # case, not a host fault to retry through as if a content
-            # digest had vanished. `mode="tag"` gives the right shape: an
-            # immediate NotFoundHttpError on 404, with a genuine transient
-            # failure (5xx, connection error) still propagating as
-            # UnreachableHttpError rather than being swallowed.
-            mode="tag",
-            accept=(C.MEDIA_TYPE_INDEX,),
-            max_bytes=C.MANIFEST_MAX_BYTES,
-            policy=policy,
-            retry=retry,
-            # Never sent to a `file://` base (PLAN §3.2); server-side
-            # filtering here is a convenience on top of our own client-side
-            # filter below, never something a fixture tree must honor.
-            # Percent-encoded: a raw `+` (in `...bundle.v0.3+json`) is a
-            # space to the real host, which then filters everything out.
-            query="artifactType=" + quote(artifact_type, safe=""),
-        )
-    except NotFoundHttpError:
-        return []
-    return _parse_descriptor_list(doc, what="referrers API response")
+    return _listed(
+        bases,
+        f"/referrers/{subject_digest}",
+        accept=(C.MEDIA_TYPE_INDEX,),
+        # Never sent to a `file://` base (PLAN §3.2); server-side
+        # filtering here is a convenience on top of our own client-side
+        # filter below, never something a fixture tree must honor.
+        # Percent-encoded: a raw `+` (in `...bundle.v0.3+json`) is a
+        # space to the real host, which then filters everything out.
+        query="artifactType=" + quote(artifact_type, safe=""),
+        policy=policy,
+        retry=retry,
+    )
+
+
+def _fallback_path(subject_digest: str) -> str:
+    # layout-v2 spec §7.2 / §10 A4: the tag-schema fallback, `sha256-<hex>`,
+    # for a mirror (or edge cache) that does not serve the referrers API.
+    return f"/manifests/sha256-{parse_digest(subject_digest)}"
+
+
+# A `GET …/manifests/<ref>` is always sent with both media types in Accept, by tag
+# and by digest: our host ignores it, but a mirror may not.
+_FALLBACK_ACCEPT = (C.MEDIA_TYPE_INDEX, C.MEDIA_TYPE_MANIFEST)
 
 
 def _fallback_tag(
     bases, subject_digest: str, *, policy: FetchPolicy, retry: RetryPolicy
 ) -> list[Descriptor]:
-    # layout-v2 spec §7.2 / §10 A4: the tag-schema fallback, `sha256-<hex>`,
-    # for a mirror (or edge cache) that does not serve the referrers API.
-    hex_digest = subject_digest.split(":", 1)[1] if ":" in subject_digest else subject_digest
-    tag = f"sha256-{hex_digest}"
-    try:
-        doc, _resp = get_json(
-            bases,
-            f"/manifests/{tag}",
-            mode="tag",
-            # A `GET …/manifests/<ref>` is always sent with both media types
-            # in Accept, by tag and by digest — our host ignores it, but a
-            # mirror may not (relayed from the delivery side, 2026-10-01).
-            accept=(C.MEDIA_TYPE_INDEX, C.MEDIA_TYPE_MANIFEST),
-            max_bytes=C.MANIFEST_MAX_BYTES,
-            policy=policy,
-            retry=retry,
-        )
-    except NotFoundHttpError:
-        return []
-    return _parse_descriptor_list(doc, what="fallback tag response")
+    return _listed(
+        bases,
+        _fallback_path(subject_digest),
+        accept=_FALLBACK_ACCEPT,
+        query=None,
+        policy=policy,
+        retry=retry,
+    )
 
 
 def discover_referrers(
@@ -153,40 +184,41 @@ class ReferrerListing:
     """One platform manifest's referrers listing: the first answer that names a
     signature referrer (the referrers API on every base in order, then the fallback
     tag on every base), its signature and revocation referrers, and, when no answer
-    named a signature, the last failure that kept a base from answering (None when
-    every base answered 404 or a listing without one).
+    named a signature, the failure that kept a base from answering (None when every
+    base answered 404 or a listing without one): the first that asking again would
+    not change, a 401 or a 403 above all, else the last.
+
+    `skipped` has the bases that gave no listing before the one that did, `decided`, in
+    the order they were asked, and `failure` is then theirs. The base that decided is
+    among them when its referrers API failed and its fallback tag answered. A 404, or a
+    listing that names no signature, is an answer. When no listing names a signature,
+    `decided` is empty and `skipped` has every base that gave none.
 
     `unread` is the failure of the first of the two lookups, the referrers API and
     the fallback tag, that no base answered with a listing or a 404. A 404 for the
-    tag says only that there is no tag, never what the API would have listed."""
+    tag says only that there is no tag, never what the API would have listed.
+
+    `refused` ends the text that says that no signature verified, when a base
+    answered a request for the listing 401 or 403: the first one's URL and status."""
 
     found: bool = False
     signatures: list[Descriptor] = field(default_factory=list)
     revocations: list[Descriptor] = field(default_factory=list)
     failure: TransportError | None = None
     unread: TransportError | None = None
+    refused: str = ""
+    skipped: list[Address | str] = field(default_factory=list, repr=False)
+    decided: Address | str = field(default="", repr=False)
 
 
-def _parse_listing(body: bytes) -> list[Descriptor]:
-    doc = loads_no_duplicate_keys(body)
-    manifests = doc.get("manifests") if isinstance(doc, dict) else None
-    if not isinstance(doc, dict) or (manifests is not None and not isinstance(manifests, list)):
-        raise ArtifactCorruptError("not a referrers listing")
-    out = []
-    for m in manifests or []:
-        if not isinstance(m, dict):
-            raise ArtifactCorruptError("a listing entry is not an object")
-        artifact_type = m.get("artifactType")
-        out.append(
-            Descriptor(
-                media_type=m.get("mediaType", ""),
-                digest=m.get("digest", ""),
-                size=m.get("size", -1),
-                artifact_type=artifact_type if isinstance(artifact_type, str) else None,
-                annotations=m.get("annotations"),
-            )
-        )
-    return out
+def _names_a_signature(entry: Descriptor) -> bool:
+    """Whether a listing's entry can be read as a signature: the signature's
+    `artifactType` and a sha256 digest. The signature behind it is not asked for."""
+    return entry.artifact_type == C.MEDIA_TYPE_BUNDLE and is_digest(entry.digest)
+
+
+def _temporary(failure: TransportError | None) -> bool:
+    return failure is None or isinstance(failure, UnreachableHttpError)
 
 
 def _listing_index(
@@ -201,45 +233,69 @@ def _listing_index(
     """The entries of the first listing at `path` that names a signature referrer.
     Any other answer goes on to the next base, a listing without one included: a
     mirror that has the build but not its signature says nothing about the bases
-    after it. None when no base has such a listing. `listing` records the last
-    failure, and, when no base answered with a listing or a 404, the failure the
-    lookup ends with: the first 401, 403 or body over the cap, else the last. A 410
-    is raised."""
-    answered = False
-    refused: TransportError | None = None
-    for base in bases:
+    after it. None when no base has such a listing. `listing` records the failures
+    (`ReferrerListing`). What ends the call is raised."""
+    found: list[Descriptor] | None = None
+    ended: CallEndedError | None = None
+    answered = False  # by a 404, or by a listing that names no signature
+    failures: list[TransportError | None] = [None] * len(bases)
+    asked = len(bases)  # how many bases come before the one that decides
+    no_signature = NotFoundHttpError(f"{path} lists no signature")
+
+    def ask(i: int, base: Address | str) -> TransportError | None:
+        nonlocal found, ended, answered, asked
+        failures[i] = None
         try:
-            resp = fetch_from_bases(
-                [base],
+            resp = fetch_from_base(
+                base,
                 path,
-                mode="tag",
                 accept=accept,
                 max_bytes=C.MANIFEST_MAX_BYTES,
                 policy=policy,
                 retry=retry,
             )
-        except GoneHttpError:
-            raise
-        except NotFoundHttpError:
+            entries = _entries(resp)
+        except CallEndedError as exc:
+            ended = exc
+            return None
+        except NotFoundHttpError as exc:
             answered = True
-            continue
+            return exc
         except TransportError as exc:
-            listing.failure = exc
-            if refused is None and not isinstance(exc, UnreachableHttpError):
-                refused = exc
-            continue
-        try:
-            entries = _parse_listing(resp.body)
+            if isinstance(exc, RefusedHttpError) and not listing.refused:
+                listing.refused = f"; the signature listing at {exc.url} answered {exc.status}"
+            failures[i] = exc
+            return exc
         except ArtifactCorruptError as exc:
-            listing.failure = UnreachableHttpError(
+            failures[i] = UnreachableHttpError(
                 f"{resp.url} is not a referrers listing: {exc}", retryable=False
             )
-            continue
-        if any(d.artifact_type == C.MEDIA_TYPE_BUNDLE for d in entries):
-            return entries
+            return failures[i]
+        if any(_names_a_signature(d) for d in entries):
+            found, asked = entries, i
+            listing.decided = base
+            return None
         answered = True
+        return no_signature
+
+    over_bases(bases, ask, policy=policy, retry=retry)
+    if ended is not None:
+        raise ended
+    failures = failures[:asked]
+    for base, failed in zip(bases, failures, strict=False):
+        if failed is not None and base not in listing.skipped:
+            listing.skipped.append(base)
+    failure: TransportError | None = None
+    for failed in failures:
+        if failed is not None and _temporary(failure):
+            failure = failed
+    failure = unresolved_among(failures) or failure
+    if failure is not None and _temporary(listing.failure):
+        listing.failure = failure
+    if found is not None:
+        return found
     if not answered and listing.unread is None:
-        listing.unread = refused or listing.failure
+        listing.unread = failure
     return None
 
 
@@ -256,14 +312,13 @@ def read_listing(
     signature referrer, the `sha256-<hex>` fallback tag on the bases in order. The
     first listing that names a signature referrer is the one read; its signature
     and revocation referrers are capped at `MAX_REFERRERS` each. A retry policy of
-    one attempt makes the installed-build check's budget. Raises only a 410's
-    `GoneHttpError`."""
-    hex_digest = subject_digest.split(":", 1)[1] if ":" in subject_digest else subject_digest
+    one attempt makes the installed-build check's budget. Raises only what ends the
+    call, `CallEndedError`: a 410, and what this package does not read from."""
     listing = ReferrerListing()
     for path, accept in (
         # The referrers API is not a manifests/<ref> GET, so it sends no Accept.
         (f"/referrers/{subject_digest}", None),
-        (f"/manifests/sha256-{hex_digest}", (C.MEDIA_TYPE_INDEX, C.MEDIA_TYPE_MANIFEST)),
+        (_fallback_path(subject_digest), _FALLBACK_ACCEPT),
     ):
         entries = _listing_index(bases, path, accept, listing, policy=policy, retry=retry)
         if entries is None:

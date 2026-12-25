@@ -113,6 +113,7 @@ from .errors import (
     SourceRetiredError,
     SourceUnauthorizedError,
     SourceUnreachableError,
+    SpellingError,
     UnsupportedError,
     UsageError,
 )
@@ -232,6 +233,7 @@ __all__ = [
     "SourceRetiredError",
     "SourceUnauthorizedError",
     "SourceUnreachableError",
+    "SpellingError",
     "Span",
     "Status",
     "Transform",

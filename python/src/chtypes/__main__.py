@@ -4,10 +4,11 @@
     chtypes fetch <spelling>... | --all  [--platform <os-arch>] [--cache <dir>] [--lock <file>]
                                          [--frozen] [--offline] [--update] [--strict]
                                          [--allow-revoked] [--require-revocation-check]
+                                         [--allow-unsigned]
     chtypes verify [--cache <dir>] [--strict]   re-verify every installed build
     chtypes list   [--cache <dir>] [--offline] [--strict]
     chtypes where  [--cache <dir>] [--strict] [--all]   the cache root; --all: every search dir
-    chtypes resolve <spelling> [--json] [--cache <dir>] [--offline] [--strict]
+    chtypes resolve <spelling> [--json] [--cache <dir>] [--offline] [--strict] [--allow-unsigned]
                    the build and manifest each platform resolves to, verified; installs nothing
     chtypes prune  [--line <line>] [--keep <n>] [--dry-run] [--cache <dir>] [--strict]
                    remove the builds of each line newer ones supersede, keeping the newest n
@@ -22,8 +23,8 @@ stdout.
 v2 dev channel (spec/abi-v2/docs.md, rules r5 and r6): it fetches only from
 https://registry-staging.wavehouse.dev/chtypes/v2-dev and trusts only the
 staging key; CHTYPES_ARTIFACTS_URL, CHTYPES_TRUSTED_KEYS and
-CHTYPES_ALLOW_UNSIGNED are ignored, each with one warning; --lock, --frozen and
---update are refused before any network call; its default cache is
+CHTYPES_ALLOW_UNSIGNED, and --allow-unsigned, are ignored, each with one warning;
+--lock, --frozen and --update are refused before any network call; its default cache is
 ${XDG_CACHE_HOME:-~/.cache}/chtypes/v2-dev, and an explicit one (--cache,
 CHTYPES_CACHE) is used through its v2-dev subroot.
 """
@@ -43,15 +44,14 @@ from ._codes import CODE_ARTIFACT_CORRUPT, CODE_ARTIFACT_REVOKED
 from ._ocifetch import _channel
 from ._ocifetch import _constants as C
 from ._ocifetch._ensure import (
-    _translate_transport_error,
-    detect_host_platform,
     missing_notes,
+    typed_failures,
     with_notes,
 )
 from ._ocifetch._entrypolicy import EntryNotUsedError
 from ._ocifetch._errors import ArtifactCorruptError, ArtifactMissingError, FetchError
 from ._ocifetch._faults import probe_roots
-from ._ocifetch._http import FetchPolicy, RetryPolicy, TransportError, fetch_from_bases
+from ._ocifetch._http import fetch_from_bases, json_object
 from ._ocifetch._layout import resolve_cache_root, search_roots
 from ._ocifetch._lock import load_lock
 from ._ocifetch._prune import is_line, line_of
@@ -72,6 +72,13 @@ _EXIT_INTERRUPTED = 130
 def _say(line: str) -> None:
     sys.stderr.write(printed(line) + "\n")
     sys.stderr.flush()
+
+
+def _say_warning(text: str) -> None:
+    """One line with one prefix: the fetch layer's own warnings begin `chtypes: `,
+    some with `WARNING: ` after it, for a program that prints them as they are."""
+    text = text.removeprefix("chtypes: ").removeprefix("WARNING: ")
+    _say(f"chtypes: warning: {text}")
 
 
 def _print(line: str) -> None:
@@ -118,13 +125,21 @@ def build_parser() -> argparse.ArgumentParser:
         epilog=(
             "2.0.0-dev: UNSTABLE, staging only, not for production. Fetches only from the staging "
             "dev channel and trusts only its key; --lock, --frozen and --update are refused; "
-            "CHTYPES_ARTIFACTS_URL, CHTYPES_TRUSTED_KEYS and CHTYPES_ALLOW_UNSIGNED are ignored "
-            "(spec/abi-v2/docs.md, rule r6)."
+            "CHTYPES_ARTIFACTS_URL, CHTYPES_TRUSTED_KEYS and CHTYPES_ALLOW_UNSIGNED, and "
+            "--allow-unsigned, are ignored (spec/abi-v2/docs.md, rule r6)."
         ),
     )
     parser.add_argument("--version", action="version", version=f"chtypes {_display_version()}")
     sub = parser.add_subparsers(dest="command", metavar="<command>")
     sub.required = True
+
+    def allow_unsigned_option(p: argparse.ArgumentParser) -> None:
+        p.add_argument(
+            "--allow-unsigned",
+            action="store_true",
+            help="use a build no trusted signature covers, with one warning "
+            "(this call only; never a lock's pin)",
+        )
 
     def cache_option(p: argparse.ArgumentParser) -> None:
         p.add_argument(
@@ -194,6 +209,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="a revocation status that cannot be read is the transport's error, not a warning",
     )
+    allow_unsigned_option(fetch)
 
     verify = sub.add_parser(
         "verify",
@@ -250,6 +266,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="answer from the cache; no network (or set CHTYPES_OFFLINE=1)",
     )
+    allow_unsigned_option(resolving)
 
     pruning = sub.add_parser(
         "prune",
@@ -297,12 +314,13 @@ def _options(args: argparse.Namespace, *, platform: str | None = None):
         update=getattr(args, "update", False),
         allow_revoked=getattr(args, "allow_revoked", False),
         require_revocation_check=getattr(args, "require_revocation_check", False),
+        allow_unsigned=getattr(args, "allow_unsigned", False),
     )
     return fetch._to_options(platform)
 
 
 # The published lines: exactly two parts, no leading zeros (Go's `lineTag`).
-_LINE_SPELLING = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
+_LINE_SPELLING = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 
 
 def _published_tags(options) -> list[str]:
@@ -310,22 +328,21 @@ def _published_tags(options) -> list[str]:
     in numeric order: three- and four-part versions, aliases, the referrers
     fallback tags (`sha256-<hex>`) and anything else a repository carries are
     dropped (docs/guides/fetch-v1.md section 3)."""
-    try:
-        resp = fetch_from_bases(
-            options.resolved_bases(),
+    options.check_sources()
+    resp = typed_failures(
+        lambda: fetch_from_bases(
+            options.addresses(),
             "/tags/list",
             mode="tag",
             accept=("application/json",),
             max_bytes=C.TAGS_LIST_MAX_BYTES,
-            policy=FetchPolicy(token=options.token),
-            retry=RetryPolicy(),
+            policy=options.fetch_policy(),
+            retry=options.retry,
         )
-    except TransportError as exc:
-        raise _translate_transport_error(exc) from exc
-    try:
-        tags = json.loads(resp.body.decode("utf-8")).get("tags") or []
-    except (ValueError, AttributeError) as exc:
-        raise ArtifactCorruptError(f"chtypes: tags/list was not a tag list ({exc})") from exc
+    )
+    tags = json_object(resp.body, "chtypes: tags/list").get("tags") or []
+    if not isinstance(tags, list):
+        raise ArtifactCorruptError("chtypes: tags/list was not a tag list")
     keep = [t for t in tags if isinstance(t, str) and _LINE_SPELLING.fullmatch(t)]
     return _in_order(keep)
 
@@ -366,13 +383,12 @@ def _cmd_fetch(args: argparse.Namespace) -> int:
         raise ValueError("chtypes: --update requires --lock")
     if args.update and (args.frozen or args.offline):
         raise ValueError("chtypes: --update cannot be combined with --frozen or --offline")
-    platform = args.platform or detect_host_platform()
-    if platform not in {p["key"] for p in C.PLATFORMS}:
-        raise ValueError(f"chtypes: unknown platform {platform!r}")
-    options = _options(args, platform=platform)
-    if args.update and not args.spellings and not args.all:
-        spellings = list(load_lock(options.lock_path).requests)
-        args.spellings = spellings
+    # What was asked for comes first, all of it, then the registry's addresses, and only
+    # then a lock.
+    asked = [fetch_layer.Request(s) for s in args.spellings]
+    options = _options(args, platform=args.platform)
+    platform = options.resolved_platform()
+    options.check_sources()
     if args.all:
         if args.frozen or args.update:
             lock = load_lock(options.lock_path)
@@ -383,9 +399,11 @@ def _cmd_fetch(args: argparse.Namespace) -> int:
             spellings = _published_tags(options)
             if not spellings:
                 _say("chtypes: the registry publishes no lines")
+    elif args.update and not asked:
+        spellings = list(load_lock(options.lock_path).requests)
     else:
-        spellings = list(args.spellings)
-    requests = [fetch_layer.Request(s) for s in spellings]  # spelling errors: usage, before any I/O
+        spellings = []
+    requests = asked or [fetch_layer.Request(s) for s in spellings]
     # `--all --offline`: a line only builds this call may not use would answer is a
     # failure of that line alone; the others are still answered.
     every_line = args.all and options.resolved_offline() and not args.frozen
@@ -400,7 +418,7 @@ def _cmd_fetch(args: argparse.Namespace) -> int:
             not_used = exc
             continue
         for warning in resolved.warnings:
-            _say(f"chtypes: warning: {warning}")
+            _say_warning(warning)
         state = "already installed" if resolved.already_installed else "installed"
         _say(f"chtypes: {request.spelling} -> {resolved.version} ({resolved.platform}) {state}")
         _print_dir(resolved.dir)
@@ -486,11 +504,11 @@ def _cmd_where(args: argparse.Namespace) -> int:
 
 
 def _cmd_resolve(args: argparse.Namespace) -> int:
-    options = _options(args)
     request = fetch_layer.Request(args.spelling)  # a spelling error: usage, before any I/O
+    options = _options(args)
     rows, warnings = fetch_layer.resolve(request, options)
     for warning in warnings:
-        _say(f"chtypes: warning: {warning}")
+        _say_warning(warning)
     if args.json:
         doc = [
             {"platform": r.platform, "version": r.version, "build": r.build, "manifest": r.manifest}

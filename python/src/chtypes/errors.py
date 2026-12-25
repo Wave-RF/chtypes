@@ -56,6 +56,7 @@ __all__ = [
     "SourceRetiredError",
     "SourceUnauthorizedError",
     "SourceUnreachableError",
+    "SpellingError",
     "UnsupportedError",
     "UsageError",
 ]
@@ -78,6 +79,7 @@ from ._codes import (
     CODE_SOURCE_UNAUTHORIZED,
     CODE_SOURCE_UNREACHABLE,
 )
+from ._spelling import SpellingError
 
 # `chs_status` value of CHS_INVALID_ARGUMENT. The binding's own misuse errors
 # carry it so a handler sees one shape whichever side caught the misuse. It is

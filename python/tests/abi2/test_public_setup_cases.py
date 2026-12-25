@@ -105,7 +105,8 @@ def test_setup_case(
     servers: dict = {}
     schemas: dict = {}
     filters: dict = {}
-    batch_rows_passed: int | None = None
+    rows_passed: int | str | None = None
+    verdicts = ""
     described = None
 
     def image(variant: str | None) -> str:
@@ -147,12 +148,28 @@ def test_setup_case(
             elif step["op"] == "filter_new":
                 filters[step["as"]] = schemas[step["schema"]].compile_filter(step["expression"])
             elif step["op"] == "rows":
-                batch_rows_passed = None
+                rows_passed = "no result"
                 row_filter = filters[step["filter"]] if "filter" in step else None
                 batch = schemas[step["schema"]].rows(
                     Format.CSV, step["body"].encode(), row_filter=row_filter
                 )
-                batch_rows_passed = batch.rows_passed
+                rows_passed = batch.rows_passed
+            elif step["op"] == "insert":
+                rows_passed = "no result"
+                row_filter = filters[step["filter"]] if "filter" in step else None
+                inserted = schemas[step["schema"]].insert(
+                    Format.CSV, step["body"].encode(), Format.CSV, row_filter=row_filter
+                )
+                rows_passed = inserted.rows_passed
+            elif step["op"] == "filter_rows":
+                result = filters[step["filter"]].rows(Format.CSV, step["body"].encode())
+                verdicts = "".join(result.verdicts)
+            elif step["op"] == "filter_eval":
+                with schemas[step["schema"]].parse_block(
+                    Format.CSV, step["body"].encode()
+                ) as block:
+                    result = filters[step["filter"]].eval(block)
+                verdicts = "".join(result.verdicts)
             elif step["op"] == "server_new":
                 servers[step["as"]] = current.new_server(ServerProfile(timezone="UTC"))
             elif step["op"] == "compile":
@@ -201,11 +218,13 @@ def test_setup_case(
             # answered, never a value the case sets by hand. A describe the
             # case expects to fail has no list.
             diff = _declined(described, step["declined"])
-        if not diff and "rows_passed" in step and step["rows_passed"] != batch_rows_passed:
+        if not diff and "rows_passed" in step and step["rows_passed"] != rows_passed:
             diff = (
-                f"rows_passed {batch_rows_passed}, want {step['rows_passed']}: "
+                f"rows_passed {rows_passed}, want {step['rows_passed']}: "
                 "the stub says whether the filter reached the library"
             )
+        if not diff and "verdicts" in step and step["verdicts"] != verdicts:
+            diff = f"verdicts {verdicts!r}, want {step['verdicts']!r}"
         if not diff and "image_zone" in step["expect"]:
             zone = opened.validate_type(IMAGE_ZONE_PROBE)
             want_zone = step["expect"]["image_zone"]

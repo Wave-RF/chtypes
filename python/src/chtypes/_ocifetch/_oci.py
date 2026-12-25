@@ -5,13 +5,13 @@ shared with `_referrers.py` (layout-v2 spec §5.1, §7.1).
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import re
 import tempfile
 from dataclasses import dataclass
 
 from chtypes._ocifetch import _constants as C
+from chtypes._ocifetch._checked import is_digest, is_known_platform, is_platform, platform_name
 from chtypes._ocifetch._errors import (
     ArtifactCorruptError,
     ArtifactUnpublishedError,
@@ -23,12 +23,15 @@ from chtypes._ocifetch._http import (
     RetryPolicy,
     fetch_from_bases,
     get_json,
+    json_object,
 )
+from chtypes._ocifetch._printed import length_and_hash, printable_digest
 
 __all__ = [
     "Descriptor",
     "WrongBytesError",
     "copy_blob_verified",
+    "descriptor_of",
     "fetch_blob_bytes",
     "fetch_blob_to_path",
     "fetch_manifest_by_digest",
@@ -40,13 +43,10 @@ __all__ = [
     "parse_digest",
     "resolve_platform_manifest",
     "spelling_components",
-    "validate_spelling",
     "verify_body_matches_digest",
     "verify_json_descriptor",
     "version_within_request",
 ]
-
-_DIGEST_RE = re.compile(r"^sha256:([0-9a-f]{64})$")
 
 
 @dataclass(frozen=True)
@@ -61,37 +61,35 @@ class Descriptor:
 
 def parse_digest(digest: str) -> str:
     """Validate `sha256:<64 hex>` and return the raw hex part."""
-    m = _DIGEST_RE.match(digest)
-    if not m:
-        raise ArtifactCorruptError(f"malformed digest {digest!r}, want sha256:<64 hex>")
-    return m.group(1)
-
-
-def validate_spelling(spelling: str) -> None:
-    """Refuse a v0-era, decorated spelling before any network call
-    (constants: `refuse_hint_regex` — a leading `v` or a `-lts`/`-stable`
-    suffix). This is a client-side input error, not a fetch-layer error
-    code.
-
-    `spelling.regex` (the dotted N/N.N/N.N.N/N.N.N.N shape) is NOT enforced
-    here as a rejection gate: a request is, at the wire level, simply the
-    tag `GET manifests/<tag>` names, and an opaque, non-version-shaped tag
-    (a mirror's own `b<build>` convention, §7.7; this suite's own mnemonic
-    fixture tags) is a legitimate tag to resolve — refusing it would be
-    rejecting something the server might perfectly well serve. Component
-    matching for such a tag is simply skipped (`version_within_request`
-    below), the same way a digest-pinned `fetch_signed` ref has nothing to
-    cross-check either."""
-    # re.search, not re.match: the pattern is "^v|-(lts|stable)$" — each
-    # alternative carries its OWN anchor, so re.match's own start-anchoring
-    # would require the second alternative's leading "-" to sit at index 0,
-    # which it never does ("26.8.15.10-lts" would silently NOT match).
-    if re.search(C.SPELLING_REFUSE_HINT_REGEX, spelling):
-        raise ValueError(
-            f"chtypes: {spelling!r} is not a v1 version spelling. "
-            f"Use the bare ClickHouse version, e.g. '26.8', '26.8.15' or "
-            f"'26.8.15.10' — no leading 'v', no '-lts'/'-stable' suffix."
+    if not is_digest(digest):
+        raise ArtifactCorruptError(
+            f"malformed digest {printable_digest(digest)}, want sha256:<64 hex>"
         )
+    return digest.removeprefix("sha256:")
+
+
+def _text(value: object) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def _object(value: object) -> dict | None:
+    return value if isinstance(value, dict) else None
+
+
+def descriptor_of(entry: object) -> Descriptor:
+    """The descriptor a server's document holds, each member of its own type: one
+    that is missing or of another type is empty, and the size -1, so that no request
+    is made for it and nothing matches it."""
+    doc = _object(entry) or {}
+    size = doc.get("size")
+    return Descriptor(
+        media_type=_text(doc.get("mediaType")),
+        digest=_text(doc.get("digest")),
+        size=size if isinstance(size, int) and not isinstance(size, bool) else -1,
+        artifact_type=_text(doc.get("artifactType")) or None,
+        platform=_object(doc.get("platform")),
+        annotations=_object(doc.get("annotations")),
+    )
 
 
 def spelling_components(spelling: str) -> tuple[int, ...]:
@@ -104,11 +102,11 @@ def version_within_request(predicate_version: str, requested_spelling: str) -> b
     A four-part request is exact; fewer parts is a prefix match.
 
     A request that is not itself a recognizable N/N.N/N.N.N/N.N.N.N spelling
-    (an opaque tag — see `validate_spelling`) has no numeric structure to
+    (an opaque tag — see `_checked.asked_tag`) has no numeric structure to
     cross-check against, so this returns `True` unconditionally: trust for
     an opaque tag rests entirely on the signature, exactly as it does for a
     digest-pinned `fetch_signed` ref."""
-    if not re.match(C.SPELLING_REGEX, requested_spelling):
+    if not re.fullmatch(C.SPELLING_REGEX, requested_spelling):
         return True
     pred = spelling_components(predicate_version)
     req = spelling_components(requested_spelling)
@@ -190,50 +188,48 @@ def copy_blob_verified(src_path: str, descriptor: Descriptor, dest_path: str, *,
         raise
 
 
+def _index_manifests(index_doc: dict) -> dict[str, list[Descriptor]]:
+    """The manifests an OCI image index lists, by the name of their platform. A digest
+    or a platform anywhere in it that is malformed is `ArtifactCorruptError`
+    (docs/guides/fetch-v1.md §3, "Checked names"), and a well-formed platform this SDK
+    does not know is one like another."""
+    media_type = index_doc.get("mediaType")
+    if media_type != C.MEDIA_TYPE_INDEX:
+        raise SourceIncompatibleError(
+            f"the document's mediaType is not a recognized image index ({C.MEDIA_TYPE_INDEX!r})"
+        )
+    manifests = index_doc.get("manifests")
+    if not isinstance(manifests, list):
+        raise ArtifactCorruptError("image index had no manifests array")
+    listed: dict[str, list[Descriptor]] = {}
+    for entry in map(descriptor_of, manifests):
+        platform = entry.platform or {}
+        name = platform_name(platform.get("os"), platform.get("architecture"))
+        if not is_platform(name):
+            raise ArtifactCorruptError(
+                f"image index listed a malformed platform {length_and_hash(name)}"
+            )
+        parse_digest(entry.digest)
+        listed.setdefault(name, []).append(entry)
+    return listed
+
+
 def resolve_platform_manifest(index_doc: dict, platform_key: str) -> Descriptor:
     """Pick the one manifest descriptor in an OCI image index matching
     `platform_key` (e.g. "linux-arm64"), refusing a duplicate or absent
     platform (layout-v2 spec §7.1; PLAN §3.2 "index-duplicate-platform")."""
-    media_type = index_doc.get("mediaType")
-    if media_type != C.MEDIA_TYPE_INDEX:
-        raise SourceIncompatibleError(
-            f"manifest mediaType {media_type!r} is not a recognized image index "
-            f"({C.MEDIA_TYPE_INDEX!r})"
-        )
-    platform_spec = next((p for p in C.PLATFORMS if p["key"] == platform_key), None)
-    if platform_spec is None:
-        raise ValueError(f"chtypes: unknown platform {platform_key!r}")
-    manifests = index_doc.get("manifests")
-    if not isinstance(manifests, list):
-        raise ArtifactCorruptError("image index had no manifests array")
-    matches = []
-    offered: list[str] = []
-    for m in manifests:
-        plat = m.get("platform") or {}
-        key = f"{plat.get('os')}-{plat.get('architecture')}"
-        offered.append(key)
-        if (
-            plat.get("os") == platform_spec["os"]
-            and plat.get("architecture") == platform_spec["architecture"]
-        ):
-            matches.append(m)
+    listed = _index_manifests(index_doc)
+    matches = listed.get(platform_key, [])
     if not matches:
+        offered = sorted({p if is_known_platform(p) else "another platform" for p in listed})
         raise ArtifactUnpublishedError(
-            f"no manifest for platform {platform_key!r}; index offers {sorted(set(offered))}"
+            f"no manifest for platform {platform_key!r}; index offers {offered}"
         )
     if len(matches) > 1:
         raise ArtifactCorruptError(
             f"image index listed {len(matches)} manifests for platform {platform_key!r}"
         )
-    m = matches[0]
-    return Descriptor(
-        media_type=m.get("mediaType", ""),
-        digest=m.get("digest", ""),
-        size=m.get("size", -1),
-        artifact_type=m.get("artifactType"),
-        platform=m.get("platform"),
-        annotations=m.get("annotations"),
-    )
+    return matches[0]
 
 
 def manifest_single_layer(
@@ -248,7 +244,7 @@ def manifest_single_layer(
     media_type = manifest_doc.get("mediaType")
     if media_type != C.MEDIA_TYPE_MANIFEST:
         raise SourceIncompatibleError(
-            f"manifest mediaType {media_type!r} is not a recognized image manifest "
+            f"the document's mediaType is not a recognized image manifest "
             f"({C.MEDIA_TYPE_MANIFEST!r})"
         )
     layers = manifest_doc.get("layers")
@@ -257,17 +253,14 @@ def manifest_single_layer(
             f"manifest had {len(layers) if isinstance(layers, list) else 'no'} "
             f"layers, want exactly 1"
         )
-    layer = layers[0]
-    if expected_media_type is not None and layer.get("mediaType") != expected_media_type:
-        raise SourceIncompatibleError(
-            f"layer mediaType {layer.get('mediaType')!r} is not {expected_media_type!r}"
-        )
-    return Descriptor(
-        media_type=layer.get("mediaType", ""),
-        digest=layer["digest"],
-        size=layer["size"],
-        annotations=layer.get("annotations"),
-    )
+    layer = descriptor_of(layers[0])
+    if expected_media_type is not None and layer.media_type != expected_media_type:
+        raise SourceIncompatibleError(f"the layer's mediaType is not {expected_media_type!r}")
+    parse_digest(layer.digest)
+    config = manifest_doc.get("config")
+    if isinstance(config, dict) and "digest" in config:
+        parse_digest(config["digest"])
+    return layer
 
 
 def manifest_layer_descriptor(manifest_doc: dict) -> Descriptor:
@@ -283,9 +276,7 @@ def manifest_config_descriptor(manifest_doc: dict) -> Descriptor | None:
         return None
     if config.get("mediaType") == C.MEDIA_TYPE_EMPTY_CONFIG:
         return None
-    return Descriptor(
-        media_type=config.get("mediaType", ""), digest=config["digest"], size=config["size"]
-    )
+    return descriptor_of(config)
 
 
 def fetch_manifest_by_tag(
@@ -345,8 +336,12 @@ def fetch_blob_to_path(
     policy: FetchPolicy,
     retry: RetryPolicy,
     max_bytes: int,
+    described: bool = True,
 ) -> None:
-    """`GET blobs/<digest>`, verified against `descriptor` (size and
+    """`GET blobs/<digest>`, read no further than the size `descriptor` states, and
+    never past `max_bytes` (which alone counts with `described` false: a
+    signature's bundle); a body that goes on is `OversizeHttpError`, and no other
+    base is asked. It is verified against `descriptor` (size and
     sha256) BEFORE the caller does anything else with the bytes — in
     particular, before any decompression (layout-v2 spec §7.3: "Check size
     and sha256 before decompressing").
@@ -355,6 +350,9 @@ def fetch_blob_to_path(
     and removes the temp file on any verification failure, so a tampered
     download never leaves a partial artifact for a later step to trip over
     (PLAN §3.2 "tampered-layer": "the temp is removed")."""
+    parse_digest(descriptor.digest)
+    if described:
+        max_bytes = min(max_bytes, max(descriptor.size, 0))
     resp = fetch_from_bases(
         bases,
         f"/blobs/{descriptor.digest}",
@@ -385,6 +383,7 @@ def fetch_blob_bytes(
     """`GET blobs/<digest>`, verified by content hash alone (no separately
     known size — used for `--frozen`, where the lock pins only the digest,
     never a size)."""
+    parse_digest(digest)
     resp = fetch_from_bases(
         bases,
         f"/blobs/{digest}",
@@ -406,9 +405,11 @@ def fetch_manifest_by_digest(
     retry: RetryPolicy,
     max_bytes: int = C.MANIFEST_MAX_BYTES,
 ) -> tuple[dict, bytes]:
-    """GET manifests/<digest>, verified against the digest requested."""
+    """GET manifests/<digest>, verified against the digest requested before it is
+    parsed."""
+    parse_digest(digest)
     accept = (C.MEDIA_TYPE_INDEX, C.MEDIA_TYPE_MANIFEST)
-    doc, resp = get_json(
+    resp = fetch_from_bases(
         bases,
         f"/manifests/{digest}",
         mode="digest",
@@ -418,7 +419,7 @@ def fetch_manifest_by_digest(
         retry=retry,
     )
     verify_body_matches_digest(resp.body, digest, what="manifest")
-    return doc, resp.body
+    return json_object(resp.body, f"manifest {digest}"), resp.body
 
 
 def fetch_referrer_manifest(
@@ -426,7 +427,9 @@ def fetch_referrer_manifest(
 ) -> tuple[dict, bytes]:
     """The manifest of a listed signature or revocation, by digest. Its bytes are
     checked before they are parsed, so a page that is not this document is
-    `WrongBytesError` whether or not it is JSON."""
+    `WrongBytesError` whether or not it is JSON, and one that is and does not read
+    as one JSON object is `UnreadableDocumentError`."""
+    parse_digest(digest)
     resp = fetch_from_bases(
         bases,
         f"/manifests/{digest}",
@@ -437,10 +440,4 @@ def fetch_referrer_manifest(
         retry=retry,
     )
     verify_body_matches_digest(resp.body, digest, what="manifest")
-    try:
-        doc = json.loads(resp.body.decode("utf-8"))
-    except (ValueError, RecursionError) as e:  # UnicodeDecodeError is a ValueError
-        raise ArtifactCorruptError(f"manifest {digest} is not JSON: {e}") from e
-    if not isinstance(doc, dict):
-        raise ArtifactCorruptError(f"manifest {digest} is not a JSON object")
-    return doc, resp.body
+    return json_object(resp.body, f"manifest {digest}"), resp.body

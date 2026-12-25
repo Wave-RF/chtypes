@@ -21,6 +21,7 @@ from pathlib import Path
 
 from chtypes._ocifetch import _channel
 from chtypes._ocifetch import _constants as C
+from chtypes._ocifetch._checked import is_digest
 from chtypes._ocifetch._ensure import Options
 from chtypes._ocifetch._faults import probe_roots, unwritable
 from chtypes._ocifetch._hold import CLAIM_GONE, CLAIM_IN_USE, claim
@@ -34,9 +35,7 @@ from chtypes._ocifetch._oci import spelling_components
 
 __all__ = ["Superseded", "is_line", "line_of", "prune"]
 
-_LINE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
-_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
-_HEX64 = re.compile(r"^[0-9a-f]{64}$")
+_LINE = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 
 
 def is_line(spelling: str) -> bool:
@@ -83,7 +82,7 @@ def prune(
         )
     if line is not None and not is_line(line):
         raise ValueError(f"chtypes: --line takes a two-part line such as 26.8, not {line!r}")
-    _channel.enforce(options)
+    options = options.begin_call()
     cache = search_roots(options.cache_dir, options.system_dirs)[0]
     try:
         return _prune(cache, options, line, keep, dry_run)
@@ -173,7 +172,7 @@ def _prune(
     blobs = _blobs_of(cache, {manifest for _, manifest, _ in removed})
     for record, _, _ in removed:
         for digest in (record.layer, record.bundle, record.bundle_manifest):
-            if digest and _DIGEST.match(digest):
+            if is_digest(digest):
                 blobs.add(digest)
     # Never a blob a remaining build names, whatever its fingerprint.
     for entry_dir, record in list_verified_records([cache]):
@@ -206,11 +205,7 @@ def _own_blobs(cache: Path, manifest: str) -> list[str]:
     if not isinstance(doc, dict):
         return out
     config = doc.get("config")
-    if (
-        isinstance(config, dict)
-        and isinstance(config.get("digest"), str)
-        and _DIGEST.match(config["digest"])
-    ):
+    if isinstance(config, dict) and is_digest(config.get("digest")):
         out.append(config["digest"])
     out.extend(_layer_digests(doc))
     return out
@@ -223,9 +218,7 @@ def _layer_digests(doc: dict) -> list[str]:
     return [
         layer["digest"]
         for layer in layers
-        if isinstance(layer, dict)
-        and isinstance(layer.get("digest"), str)
-        and _DIGEST.match(layer["digest"])
+        if isinstance(layer, dict) and is_digest(layer.get("digest"))
     ]
 
 
@@ -243,7 +236,7 @@ def _blobs_of(cache: Path, manifests: set[str]) -> set[str]:
     except OSError:
         return out
     for name in names:
-        if not _HEX64.match(name):
+        if not is_digest(f"sha256:{name}"):
             continue
         path = blob_dir / name
         try:

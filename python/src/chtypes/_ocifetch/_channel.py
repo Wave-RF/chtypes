@@ -53,6 +53,8 @@ from chtypes._abi2._decls import CHS_ABI_FINGERPRINT
 from chtypes._ocifetch import _constants as C
 from chtypes._ocifetch._dsse import TrustedKey
 from chtypes._ocifetch._errors import ArtifactUnpublishedError
+from chtypes._ocifetch._printed import signed_value
+from chtypes._ocifetch._urls import split_bases
 
 __all__ = [
     "ALIAS_SEPARATOR",
@@ -262,17 +264,21 @@ def _ahead_message(own: str, predicate: object) -> str:
     fingerprint <own>; newest published on this channel is <fp> (build <id>)",
     each fingerprint 64 lowercase hex without its `sha256:` prefix, the
     parenthesis dropped when the predicate names no build, and "unnamed" for a
-    predicate that names no fingerprint."""
+    predicate that names no fingerprint. A value of another form is not shown."""
     fields = predicate if isinstance(predicate, dict) else {}
     theirs = fields.get("abi_fingerprint")
-    theirs = theirs.removeprefix("sha256:") if isinstance(theirs, str) else ""
+    theirs = (
+        signed_value("abi_fingerprint", theirs).removeprefix("sha256:")
+        if isinstance(theirs, str) and theirs
+        else ""
+    )
     message = (
         f"no published build for this SDK's fingerprint {own}; "
         f"newest published on this channel is {theirs or 'unnamed'}"
     )
     build = fields.get("build")
     if isinstance(build, str) and build:
-        message += f" (build {build})"
+        message += f" (build {signed_value('build', build)})"
     return message
 
 
@@ -292,19 +298,31 @@ _warn_lock = threading.Lock()
 _warned: set[str] = set()
 
 
-def _warn_ignored(setting: str) -> None:
-    """Say, once per process per setting, that a dev SDK ignores it (rule r6:
-    "a dev SDK says so, once and loudly")."""
+def _warn_once(setting: str, text: str) -> None:
+    """Print `text`, the line about `setting`, once per process per setting."""
     with _warn_lock:
         if setting in _warned:
             return
         _warned.add(setting)
-    sys.stderr.write(
+    sys.stderr.write(text + "\n")
+    sys.stderr.flush()
+
+
+def _warn_ignored(setting: str) -> None:
+    """Say, once per process per setting, that a dev SDK ignores it (rule r6:
+    "a dev SDK says so, once and loudly")."""
+    _warn_once(
+        setting,
         f"chtypes: WARNING: {setting} is set and IGNORED: this is a 2.0.0-dev SDK, which fetches "
         f"only from {DEV_CHANNEL_BASE} and trusts only the staging key {DEV_KEY_ID} "
-        "(spec/abi-v2/docs.md, rule r6)\n"
+        "(spec/abi-v2/docs.md, rule r6)",
     )
-    sys.stderr.flush()
+
+
+def _warn_not_read(name: str) -> None:
+    """Say, once per process per variable, that a channel that honors the
+    overrides does not read the environment variable `name`."""
+    _warn_once(name, C.TEXT_WARNING_VARIABLE_NOT_READ.format(name=name))
 
 
 def ignored_settings_warned() -> list[str]:
@@ -357,18 +375,22 @@ class PinningRefusedError(ValueError):
 def enforce(options: _OverrideOptions) -> None:
     """What the active contract does with `options` before anything else, the
     network above all: the dev channel refuses every pinning request, and names
-    each override it ignores, once, loudly (rule r6). The v1 contract does
-    neither."""
+    each override it ignores, once, loudly (rule r6). A channel that honors the
+    overrides (the v1 contract, the production channel) does neither, but no
+    channel reads CHTYPES_ALLOW_UNSIGNED: any non-empty value, a space included,
+    is named, once. Every entry point of the fetch layer calls this first."""
     channel = active()
     if not channel.pinnable:
         requested = pinning_requested(options)
         if requested:
             raise PinningRefusedError(requested)
     if channel.overridable:
+        if os.environ.get(C.ENV_ALLOW_UNSIGNED_NAME, "") != "":
+            _warn_not_read(C.ENV_ALLOW_UNSIGNED_NAME)
         return
     if options.bases:
         _warn_ignored("the bases option")
-    if os.environ.get(C.ENV_BASES_NAME, "").strip():
+    if split_bases(os.environ.get(C.ENV_BASES_NAME, "")):
         _warn_ignored(C.ENV_BASES_NAME)
     if options.trusted_keys is not None:
         _warn_ignored("the trusted_keys option")

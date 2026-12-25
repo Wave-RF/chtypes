@@ -9,10 +9,9 @@ library file against the signed predicate.
 
 from __future__ import annotations
 
+import errno
 import hashlib
-import json
 import os
-import re
 import tarfile
 from pathlib import PurePosixPath
 
@@ -23,8 +22,17 @@ except ImportError:  # Python 3.11-3.13
 
 from chtypes._ocifetch import _constants as C
 from chtypes._ocifetch._errors import ArtifactCorruptError
+from chtypes._ocifetch._printed import length_and_hash, printable_value, signed_value
 
-__all__ = ["printable_value", "unpack_tar_zst"]
+__all__ = ["unpack_tar_zst"]
+
+# What a layer that cannot be read is, wherever it fails: the decoders' own errors
+# can hold what the archive says.
+_UNREADABLE = "the layer is not a readable zstd-compressed tar stream"
+
+# What writing an entry fails with where another entry of the archive is in its way:
+# a file where a directory is needed, or the reverse.
+_ENTRIES_CLASH = {errno.EEXIST, errno.ENOTDIR, errno.EISDIR, errno.ENOTEMPTY}
 
 
 def _is_safe_member_name(name: str) -> bool:
@@ -39,37 +47,15 @@ def _is_safe_member_name(name: str) -> bool:
 
 
 def _reject_unsafe(member: tarfile.TarInfo) -> None:
+    shown = length_and_hash(member.name)
     if not _is_safe_member_name(member.name):
-        raise ArtifactCorruptError(f"unsafe tar member path {member.name!r}")
+        raise ArtifactCorruptError(f"unsafe tar member path {shown}")
     if member.islnk() or member.issym():
-        raise ArtifactCorruptError(f"tar member {member.name!r} is a link, refused")
+        raise ArtifactCorruptError(f"tar member {shown} is a link, refused")
     if member.ischr() or member.isblk() or member.isfifo():
-        raise ArtifactCorruptError(f"tar member {member.name!r} is a device/fifo, refused")
+        raise ArtifactCorruptError(f"tar member {shown} is a device/fifo, refused")
     if not (member.isreg() or member.isdir()):
-        raise ArtifactCorruptError(
-            f"tar member {member.name!r} is neither a regular file nor a directory"
-        )
-
-
-def printable_value(value: object) -> str:
-    """A value read from a server document, as a refusal may print it.
-
-    It prints bare only when its text (a string's contents, or the compact
-    JSON of anything else) is at most 64 characters, all from
-    `[A-Za-z0-9._+-]`. Anything else prints as `(<N> bytes, sha256 <16 hex>)`
-    over its UTF-8 bytes, so a value can never carry a control sequence into a
-    message. An absent or null value prints as `null`.
-    """
-    if value is None:
-        return "null"
-    if isinstance(value, str):
-        text = value
-    else:
-        text = json.dumps(value, separators=(",", ":"), ensure_ascii=False)
-    if len(text) <= 64 and re.fullmatch(r"[A-Za-z0-9._+-]*", text):
-        return text
-    raw = text.encode("utf-8", "surrogatepass")
-    return f"({len(raw)} bytes, sha256 {hashlib.sha256(raw).hexdigest()[:16]})"
+        raise ArtifactCorruptError(f"tar member {shown} is neither a regular file nor a directory")
 
 
 def unpack_tar_zst(
@@ -79,6 +65,7 @@ def unpack_tar_zst(
     library_name: str,
     library_sha256: str,
     library_bytes: int,
+    layer: str = "(not named)",
     what: str = "signed predicate",
     max_unpacked_bytes: int = C.MAX_UNPACKED_BYTES,
     window_log_max: int = C.ZSTD_WINDOW_LOG_MAX,
@@ -91,8 +78,10 @@ def unpack_tar_zst(
     Raises `ArtifactCorruptError` for: a zstd window above
     `window_log_max`, any tar member that is not a plain file or
     directory, an absolute or `..`-escaping path, a duplicate entry, total
-    extracted bytes over `max_unpacked_bytes`, or a library whose own
-    content disagrees with `library_sha256`/`library_bytes`.
+    extracted bytes over `max_unpacked_bytes`, an entry in another's way (the
+    error names `layer`, the archive's digest), or a library whose own content
+    disagrees with `library_sha256`/`library_bytes`. Any other failure to write is
+    an `OSError` of `dest_dir`: no error names an entry.
     """
     os.makedirs(dest_dir, exist_ok=True)
     seen_names: set[str] = set()
@@ -101,6 +90,8 @@ def unpack_tar_zst(
     library_size = 0
     found_library = False
 
+    unreadable = ""
+    failure: OSError | None = None
     options = {zstd.DecompressionParameter.window_log_max: window_log_max}
     try:
         with open(compressed_path, "rb") as raw:
@@ -109,7 +100,9 @@ def unpack_tar_zst(
                     for member in tar:
                         _reject_unsafe(member)
                         if member.name in seen_names:
-                            raise ArtifactCorruptError(f"duplicate tar entry {member.name!r}")
+                            raise ArtifactCorruptError(
+                                f"duplicate tar entry {length_and_hash(member.name)}"
+                            )
                         seen_names.add(member.name)
                         dest_path = os.path.join(dest_dir, member.name)
                         if member.isdir():
@@ -123,7 +116,9 @@ def unpack_tar_zst(
                             )
                         src = tar.extractfile(member)
                         if src is None:
-                            raise ArtifactCorruptError(f"tar member {member.name!r} had no data")
+                            raise ArtifactCorruptError(
+                                f"tar member {length_and_hash(member.name)} had no data"
+                            )
                         is_library = member.name == library_name
                         hasher = hashlib.sha256() if is_library else None
                         with open(dest_path, "wb") as out:
@@ -138,21 +133,30 @@ def unpack_tar_zst(
                             found_library = True
                             library_hash = hasher
                             library_size = member.size
-    except zstd.ZstdError as e:
-        raise ArtifactCorruptError(f"zstd decode failed: {e}") from e
-    except tarfile.TarError as e:
-        raise ArtifactCorruptError(f"tar extraction failed: {e}") from e
+    except (zstd.ZstdError, tarfile.TarError, EOFError, ValueError):
+        unreadable = _UNREADABLE
+    except OSError as e:
+        failure = OSError(e.errno, e.strerror, dest_dir)
+    if failure is not None:
+        if failure.errno in _ENTRIES_CLASH:
+            raise ArtifactCorruptError(f"chtypes: layer {layer} could not be unpacked")
+        raise failure
+    if unreadable:
+        raise ArtifactCorruptError(unreadable)
+
+    def shown(field: str, value: object) -> str:
+        return printable_value(value) if what == "config blob" else signed_value(field, value)
 
     if not found_library:
-        raise ArtifactCorruptError(f"the tarball had no entry named {library_name!r}")
+        raise ArtifactCorruptError(f"the tarball had no file at the {what}'s library path")
     actual_sha256 = library_hash.hexdigest()
     if actual_sha256 != library_sha256:
         raise ArtifactCorruptError(
             f"library sha256 {actual_sha256} disagreed with the {what}'s "
-            f"{printable_value(library_sha256)}"
+            f"{shown('library_sha256', library_sha256)}"
         )
     if library_size != library_bytes:
         raise ArtifactCorruptError(
             f"library size {library_size} disagreed with the {what}'s "
-            f"{printable_value(library_bytes)}"
+            f"{shown('library_bytes', library_bytes)}"
         )

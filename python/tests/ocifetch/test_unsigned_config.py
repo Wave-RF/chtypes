@@ -95,8 +95,19 @@ def test_missing_config_is_corrupt(manifest_doc) -> None:
         b'{"a":NaN}',
         b'{"build":"x","build":"y"}',
         b"",
+        b'{"build":"\\ud800"}',
+        b'{"other":[{"\\udc00":1}]}',
     ],
-    ids=["text", "bad-utf8", "deep-nesting", "nan", "duplicate-key", "empty"],
+    ids=[
+        "text",
+        "bad-utf8",
+        "deep-nesting",
+        "nan",
+        "duplicate-key",
+        "empty",
+        "half-a-pair",
+        "half-a-pair-in-a-key",
+    ],
 )
 def test_unparseable_config_is_corrupt(monkeypatch, body) -> None:
     _blob(monkeypatch, body)
@@ -105,11 +116,11 @@ def test_unparseable_config_is_corrupt(monkeypatch, body) -> None:
     assert str(e.value).startswith("config blob is not valid JSON: ")
 
 
-def test_duplicate_key_detail_names_the_key(monkeypatch) -> None:
+def test_a_repeated_key_is_named_by_its_class_only(monkeypatch) -> None:
     _blob(monkeypatch, b'{"build":"x","build":"y"}')
     with pytest.raises(ArtifactCorruptError) as e:
         _read(_manifest())
-    assert str(e.value) == "config blob is not valid JSON: duplicate key build"
+    assert str(e.value) == "config blob is not valid JSON: duplicate key"
 
 
 @pytest.mark.parametrize("body", [b"[{}]", b"null", b'"s"', b"3"])
@@ -129,8 +140,9 @@ def test_a_good_config_is_returned(monkeypatch) -> None:
 
 
 @pytest.mark.parametrize("what", ["config blob", "signed predicate"])
-def test_request_check_texts(what) -> None:
+def test_request_check_texts(monkeypatch, what) -> None:
     WANT_ABI = _channel.abi()
+    signed = what == "signed predicate"  # a signed value is printed in its field's form only
     cases = [
         (_predicate(abi=WANT_ABI + 5), f"{what} abi={WANT_ABI + 5}, want {WANT_ABI}"),
         (_predicate(abi=True), f"{what} abi is not an integer"),
@@ -147,11 +159,13 @@ def test_request_check_texts(what) -> None:
         ),
         (
             _predicate(clickhouse_version="not-a-number"),
-            f"{what} version not-a-number does not lie within requested 26.9.1.8",
+            f"{what} version {'a string of another form' if signed else 'not-a-number'} "
+            "does not lie within requested 26.9.1.8",
         ),
         (
             _predicate(clickhouse_version=...),
-            f"{what} version null does not lie within requested 26.9.1.8",
+            f"{what} version {'absent or null' if signed else 'null'} "
+            "does not lie within requested 26.9.1.8",
         ),
         (_predicate(build=...), f"{what} missing string field build"),
         (_predicate(library=7), f"{what} missing string field library"),
@@ -165,6 +179,9 @@ def test_request_check_texts(what) -> None:
         (_predicate(library_bytes="3"), f"{what} missing integer field library_bytes"),
     ]
     for predicate, text in cases:
+        if not signed:
+            _blob(monkeypatch, json.dumps(predicate).encode())
+            predicate = _read(_manifest())
         with pytest.raises(ArtifactCorruptError) as e:
             _check(predicate, what)
         assert str(e.value) == text
@@ -181,29 +198,25 @@ def test_a_value_with_a_terminal_escape_prints_as_length_and_checksum() -> None:
         _check_pin_matches(
             _predicate(build=build),
             LockPin("26.9.1.8", "20260901.000008", "m", "l", "b"),
-            what="config blob",
         )
     raw = build.encode()
     shown = f"({len(raw)} bytes, sha256 {hashlib.sha256(raw).hexdigest()[:16]})"
     assert str(e.value) == (
-        "chtypes: --frozen: the config blob's version/build "
+        "chtypes: --frozen: the signed predicate's version/build "
         f"26.9.1.8/{shown} disagreed with the lock's 26.9.1.8/20260901.000008"
     )
     assert "\x1b" not in str(e.value)
 
 
-@pytest.mark.parametrize("what", ["config blob", "signed predicate"])
-def test_pin_disagreement_is_pinned(what) -> None:
+def test_pin_disagreement_is_pinned() -> None:
     pin = LockPin("26.9.1.19", "20260901.000019", "m", "l", "b")
     with pytest.raises(ArtifactPinnedError) as e:
-        _check_pin_matches(_predicate(), pin, what=what)
+        _check_pin_matches(_predicate(), pin)
     assert str(e.value) == (
-        f"chtypes: --frozen: the {what}'s version/build 26.9.1.8/20260901.000008 "
+        "chtypes: --frozen: the signed predicate's version/build 26.9.1.8/20260901.000008 "
         "disagreed with the lock's 26.9.1.19/20260901.000019"
     )
-    _check_pin_matches(
-        _predicate(), LockPin("26.9.1.8", "20260901.000008", "m", "l", "b"), what=what
-    )
+    _check_pin_matches(_predicate(), LockPin("26.9.1.8", "20260901.000008", "m", "l", "b"))
 
 
 # --- printing a server value ------------------------------------------------
@@ -290,3 +303,22 @@ def test_library_text_defaults_to_the_signed_predicate(tmp_path) -> None:
             library_sha256=hashlib.sha256(LIBRARY_BYTES).hexdigest(),
             library_bytes=99,
         )
+
+
+@pytest.mark.parametrize(
+    ("member", "text"),
+    [
+        ('"clickhouse_version": 1e2', "version 1e2 does not lie within requested 26.9.1.8"),
+        ('"clickhouse_version": 1.50', "version 1.50 does not lie within requested 26.9.1.8"),
+        ('"abi": -0', "abi=-0, want 2"),
+        ('"abi": 123456789012345678901', "abi=123456789012345678901, want 2"),
+        ('"abi": 2e0', "abi is not an integer"),
+    ],
+)
+def test_a_config_value_is_printed_as_it_was_received(monkeypatch, member: str, text: str) -> None:
+    name = member.split(":")[0].strip('"')
+    rest = json.dumps({k: v for k, v in _predicate().items() if k != name})
+    _blob(monkeypatch, ("{" + member + ", " + rest[1:]).encode())
+    with pytest.raises(ArtifactCorruptError) as e:
+        _check(_read(_manifest()))
+    assert str(e.value) == "config blob " + text.replace("want 2", f"want {_channel.abi()}")

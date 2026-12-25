@@ -533,5 +533,5 @@ def test_ensure_frozen_unreadable_pinned_bundle_is_untrusted(tmp_path: Path, kin
         frozen=True,
         cache_dir=tmp_path / "cold-cache",
     )
-    with pytest.raises(ArtifactUntrustedError, match="pinned bundle"):
+    with pytest.raises(ArtifactUntrustedError, match=C.TEXT_PINNED_BUNDLE_NOT_VERIFIED):
         ensure(Request("26.8"), frozen_options)

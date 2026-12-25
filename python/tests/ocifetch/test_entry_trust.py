@@ -8,6 +8,7 @@ so each test reads the library's bytes back, not only the record beside them.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import io
 import json
@@ -29,11 +30,9 @@ from _fetch_seams import (
 )
 from chtypes._abi2._decls import CHS_ABI_FINGERPRINT
 from chtypes._ocifetch import _constants as C
-from chtypes._ocifetch import _ensure
+from chtypes._ocifetch import _ensure, _unpack
 from chtypes._ocifetch._dsse import TrustedKey
 from chtypes._ocifetch._ensure import (
-    WARN_UNSIGNED_REFERRER,
-    WARN_UNSIGNED_SIGNED,
     Options,
     Request,
     check_installed,
@@ -58,7 +57,7 @@ from chtypes._ocifetch._errors import (
     SourceUnreachableError,
 )
 from chtypes._ocifetch._layout import _install_dir, read_verified_record, resolve_cache_root
-from chtypes._ocifetch._lock import LockPin, new_lock, save_lock
+from chtypes._ocifetch._lock import LockPin, load_lock, new_lock, save_lock
 from chtypes._ocifetch._prune import prune
 from chtypes._ocifetch._resolve import resolve
 
@@ -204,7 +203,7 @@ def test_the_opt_in_serves_it_with_one_warning(
         assert resolved.signed_by == ""
         assert resolved.digests["bundle"] is None and resolved.digests["bundle_manifest"] is None
         assert resolved.digests["layer"] == tree.layer_digest
-        assert resolved.warnings == (WARN_UNSIGNED_REFERRER,)
+        assert resolved.warnings == (C.TEXT_WARNING_UNSIGNED,)
 
 
 @OPT_IN
@@ -233,7 +232,7 @@ def test_the_opt_in_serves_the_newest_untrusted_install(tmp_path: Path) -> None:
     opts = options(tree, cache, system_dirs=(system,), allow_unsigned=True)
     resolved = resolve_installed(Request("26.8"), PLATFORM, opts)
     assert resolved is not None and resolved.dir == newest
-    assert resolved.warnings == (WARN_UNSIGNED_REFERRER,)
+    assert resolved.warnings == (C.TEXT_WARNING_UNSIGNED,)
 
 
 def test_the_development_channel_ignores_the_opt_in(tmp_path: Path) -> None:
@@ -342,7 +341,7 @@ def test_the_installed_check_judges_the_signer(
         check_installed(listed, options(tree, cache))
     assert str(caught.value) == refusal(detail)
     opted = options(tree, cache, allow_unsigned=True)
-    assert check_installed(listed, opted) == [WARN_UNSIGNED_REFERRER]
+    assert check_installed(listed, opted) == [C.TEXT_WARNING_UNSIGNED]
     served = resolve_installed(Request("26.8"), PLATFORM, opted)
     assert served is not None and check_installed(served, opted) == [], "the warning came twice"
 
@@ -381,7 +380,9 @@ def test_an_entry_stays_as_it_is_when_no_signature_verifies(
     opts = options(tree, cache, bases=(server.base,))
     with pytest.raises(ArtifactUntrustedError) as caught:
         ensure(Request("26.8"), opts)
-    assert str(caught.value) == f"chtypes: no trusted signature for 26.8 ({PLATFORM})"
+    assert str(caught.value) == (
+        f"chtypes: no trusted signature for 26.8 ({PLATFORM}) ({C.TEXT_HINT_ALLOW_UNSIGNED})"
+    )
     assert files(entry) == before
     assert server.asked("referrers/"), "the signature was not looked for"
     assert not server.asked("blobs/")
@@ -398,7 +399,7 @@ def test_the_opt_in_serves_the_entry_when_no_signature_verifies(tmp_path: Path, 
     )
     assert resolved.dir == entry and resolved.already_installed
     assert resolved.signed_by == "" and resolved.digests["bundle"] is None
-    assert resolved.warnings == (WARN_UNSIGNED_REFERRER,)
+    assert resolved.warnings == (C.TEXT_WARNING_UNSIGNED,)
     assert files(entry) == before
     assert server.asked("referrers/") and not server.asked("blobs/")
 
@@ -528,7 +529,7 @@ def test_one_base_that_answers_is_enough(
     hosts = (down, mirror) if down_first else (mirror, down)
     resolved = _opted_fetch(tmp_path, tree, installed, *hosts)
     assert resolved.already_installed is installed
-    assert resolved.signed_by == "" and resolved.warnings == (WARN_UNSIGNED_REFERRER,)
+    assert resolved.signed_by == "" and resolved.warnings == (C.TEXT_WARNING_UNSIGNED,)
     expected = PLANTED if installed else tree.library_bytes
     assert resolved.library_path.read_bytes() == expected
 
@@ -567,7 +568,7 @@ def test_a_listed_signature_one_base_does_not_have_is_skipped(
     tree = build_tree(tmp_path / "registry", config_blob=True)
     hosts = [host(tree.root, {_route(tree, part): status}) for status in answers]
     resolved = _opted_fetch(tmp_path, tree, installed, *hosts)
-    assert resolved.signed_by == "" and resolved.warnings == (WARN_UNSIGNED_REFERRER,)
+    assert resolved.signed_by == "" and resolved.warnings == (C.TEXT_WARNING_UNSIGNED,)
     assert all(h.asked(_route(tree, part)) for h in hosts)
 
 
@@ -629,8 +630,30 @@ def test_a_listing_one_base_answers_and_another_fails_is_answered(
     answers = (answered, failed) if answered_first else (failed, answered)
     hosts = [host(tree.root, {route: answer}) for answer in answers]
     resolved = _opted_fetch(tmp_path, tree, False, *hosts)
-    assert resolved.signed_by == "" and resolved.warnings == (WARN_UNSIGNED_REFERRER,)
+    refused = f" answered {failed}" if failed == 403 else ""
+    assert resolved.signed_by == "" and len(resolved.warnings) == 1
+    assert resolved.warnings[0].startswith(C.TEXT_WARNING_UNSIGNED)
+    assert resolved.warnings[0].endswith(refused or C.TEXT_WARNING_UNSIGNED)
+    assert ("; the signature listing at " in resolved.warnings[0]) == bool(refused)
     assert all(h.asked(route) for h in hosts)
+
+
+@LISTING_STEP
+def test_every_unsigned_warning_names_a_refused_listing(tmp_path: Path, host, route: str) -> None:
+    """An installed entry's, a lookup's and a signed document's as a fetch's."""
+    tree = _unsigned(tmp_path)
+    first, second = host(tree.root, {route: 403}), host(tree.root, {route: EMPTY_LISTING})
+    warnings = [_opted_fetch(tmp_path, tree, True, first, second).warnings]
+    opts = options(tree, tmp_path / "other", bases=(first.base, second.base), allow_unsigned=True)
+    warnings.append(resolve(Request("26.8"), opts)[1])
+    out = fetch_signed("", tree.manifest_digest, C.PREDICATE_TYPE_ARTIFACT, opts)
+    warnings.append(out["warnings"])
+    listing = first.base.replace("/chtypes/", "/v2/chtypes/") + f"/{route[:-1]}"
+    for said in warnings:
+        assert len(said) == 1 and said[0].startswith(
+            f"{C.TEXT_WARNING_UNSIGNED}; the signature listing at {listing}"
+        )
+        assert said[0].endswith(" answered 403")
 
 
 def test_the_first_unread_lookup_names_the_failure(tmp_path: Path, host) -> None:
@@ -818,7 +841,7 @@ def test_a_signed_document_no_base_has_a_signature_for_needs_the_opt_in(
         fetch_signed("", tree.manifest_digest, C.PREDICATE_TYPE_ARTIFACT, opts)
     opts = replace(opts, allow_unsigned=True)
     out = fetch_signed("", tree.manifest_digest, C.PREDICATE_TYPE_ARTIFACT, opts)
-    assert out["warnings"] == [WARN_UNSIGNED_SIGNED] and out["statement"] is None
+    assert out["warnings"] == [C.TEXT_WARNING_UNSIGNED] and out["statement"] is None
 
 
 def test_a_signed_document_is_signed_whatever_else_is_unread(tmp_path: Path, host) -> None:
@@ -1010,7 +1033,7 @@ def test_a_newer_trusted_install_is_kept_over_an_unsigned_candidate(tmp_path: Pa
     )
     assert resolved.dir == kept and resolved.signed_by == tree.keyid
     (warning,) = resolved.warnings
-    assert warning != WARN_UNSIGNED_REFERRER and NEWER["version"] in warning
+    assert warning != C.TEXT_WARNING_UNSIGNED and NEWER["version"] in warning
     assert not server.asked(f"blobs/{tree.layer_digest}")
 
 
@@ -1024,7 +1047,7 @@ def test_a_newer_untrusted_install_is_kept_over_an_unsigned_candidate(tmp_path: 
     resolved = ensure(Request("26.8"), opts)
     assert resolved.dir == kept and resolved.signed_by == ""
     first, second = resolved.warnings
-    assert first == WARN_UNSIGNED_REFERRER and NEWEST["version"] in second
+    assert first == C.TEXT_WARNING_UNSIGNED and NEWEST["version"] in second
     assert not server.asked(f"blobs/{tree.layer_digest}")
     # The same beside an untrusted entry at the candidate's own manifest.
     plant(cache, tree, None)
@@ -1040,7 +1063,7 @@ def test_a_newer_unsigned_candidate_installs_beside_an_older_signed_install(
     plant(cache, older, tree.keyid, library=older.library_bytes)
     resolved = ensure(Request("26.8"), options(tree, cache, allow_unsigned=True))
     assert resolved.dir == entry_dir(cache, tree) and resolved.signed_by == ""
-    assert resolved.warnings == (WARN_UNSIGNED_REFERRER,)
+    assert resolved.warnings == (C.TEXT_WARNING_UNSIGNED,)
     assert resolved.library_path.read_bytes() == tree.library_bytes
 
 
@@ -1314,7 +1337,7 @@ def test_installers_of_one_unsigned_build_do_not_replace_each_other(
     for resolved in results:
         assert not isinstance(resolved, BaseException), resolved
         assert resolved.library_path.read_bytes() == tree.library_bytes
-        assert resolved.signed_by == "" and resolved.warnings == (WARN_UNSIGNED_REFERRER,)
+        assert resolved.signed_by == "" and resolved.warnings == (C.TEXT_WARNING_UNSIGNED,)
     assert renames.moved_aside == 0
 
 
@@ -1463,7 +1486,9 @@ def _taken_after_installs(
 
 
 @SIGNERS
-@pytest.mark.parametrize("kind", ["fetch", "pinned", "pre-seeded", "pre-seeded-opt-in"])
+@pytest.mark.parametrize(
+    "kind", ["fetch", "pinned", "pinned-opt-in", "pre-seeded", "pre-seeded-opt-in"]
+)
 def test_a_signed_build_an_untrusted_one_replaced_goes_in_again(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1473,14 +1498,17 @@ def test_a_signed_build_an_untrusted_one_replaced_goes_in_again(
     detail: str,
 ) -> None:
     """Up to seven times, from the one layer this call downloaded; the eighth time
-    is an error of its own, and the untrusted build is never the answer."""
+    is an error of its own, and the untrusted build is never the answer: not to a
+    pinned call that allows unsigned builds either."""
     tree = build_tree(tmp_path / "registry")
     server = host(tree.root)
-    lock = {"lock_path": _locked(tree, tmp_path), "frozen": True} if kind == "pinned" else {}
+    lock = {}
+    if kind.startswith("pinned"):
+        lock = {"lock_path": _locked(tree, tmp_path), "frozen": True}
     for times in (1, 7, 8):
         cache = tmp_path / f"cache-{times}"
         entry = entry_dir(cache, tree)
-        opt_in, seeded = kind == "pre-seeded-opt-in", kind.startswith("pre-seeded")
+        opt_in, seeded = kind.endswith("-opt-in"), kind.startswith("pre-seeded")
         opts = options(tree, cache, bases=(server.base,), allow_unsigned=opt_in, **lock)
         server.requests.clear()
         if seeded:
@@ -1493,7 +1521,7 @@ def test_a_signed_build_an_untrusted_one_replaced_goes_in_again(
                 if times == 8 and opt_in:  # the lookup goes on, and may use the untrusted one
                     resolved = resolve_installed(Request("26.8"), PLATFORM, opts)
                     assert resolved is not None and resolved.signed_by == ""
-                    assert resolved.warnings == (WARN_UNSIGNED_REFERRER,)
+                    assert resolved.warnings == (C.TEXT_WARNING_UNSIGNED,)
                     continue
                 if times == 8:  # the lookup goes on, and answers as with no such blobs
                     with pytest.raises(ArtifactUntrustedError) as caught:
@@ -1638,30 +1666,75 @@ def test_a_file_in_place_of_the_entries_directory_is_unwritable(tmp_path: Path) 
     assert (error.path, error.reason, error.os_error) == (str(entries), "unwritable", "EEXIST")
 
 
-def test_a_layer_with_a_file_where_it_needs_a_directory_is_not_contended(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The unpacking fails, before any install: the error names what it could not
-    write, not the entry."""
+ENTRY_NAMES = ["a", "sub/a", "a b", "a\x1b[31m", "é", "a" * 200]
+
+
+def _layer_of(monkeypatch: pytest.MonkeyPatch, *names: str) -> None:
+    """Every tree built from here on has a layer of the library, then `names`: a file
+    each, or a directory for one that ends in a slash."""
 
     def layer(library_name: str, library_bytes: bytes) -> bytes:
         buffer = io.BytesIO()
         with tarfile.open(fileobj=buffer, mode="w") as tar:
-            for name, data in ((library_name, library_bytes), ("a", b"x"), ("a/b", b"x")):
-                member = tarfile.TarInfo(name)
+            for name in (library_name, *names):
+                member = tarfile.TarInfo(name.rstrip("/"))
+                data = library_bytes if name == library_name else b"x"
+                if name.endswith("/"):
+                    member.type, data = tarfile.DIRTYPE, b""
                 member.size = len(data)
                 tar.addfile(member, io.BytesIO(data))
         return _registry_support.zstd.compress(buffer.getvalue())
 
     monkeypatch.setattr(_registry_support, "_tar_zst", layer)
+
+
+@pytest.mark.parametrize("name", ENTRY_NAMES)
+@pytest.mark.parametrize("then", ["{}/b", "{}/b/c", "./{}/", "a directory first"])
+def test_a_layer_whose_entries_clash_is_corrupt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, then: str
+) -> None:
+    """A file where a directory is needed, or the reverse. The error names the layer
+    and no entry, in no field and no wrapped error."""
+    if then == "a directory first":
+        _layer_of(monkeypatch, f"{name}/", f"./{name}")
+    else:
+        _layer_of(monkeypatch, name, then.format(name))
     tree = build_tree(tmp_path / "registry")
     cache = tmp_path / "cache"
-    with pytest.raises(CacheUnusableError) as caught:
+    with pytest.raises(ArtifactCorruptError) as caught:
         ensure(Request("26.8"), options(tree, cache))
     error = caught.value
-    assert (error.reason, error.os_error) == ("unwritable", "EEXIST")
-    assert Path(error.path).name == "a"
+    assert str(error) == f"chtypes: layer {tree.layer_digest} could not be unpacked"
+    assert error.__cause__ is None and error.__context__ is None
     assert not entry_dir(cache, tree).exists()
+
+
+@pytest.mark.parametrize("name", [*ENTRY_NAMES, "a" * 300])
+def test_an_entry_that_cannot_be_written_is_not_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """The cache is at fault, and the error names the directory unpacked into."""
+    _layer_of(monkeypatch, name)
+    tree = build_tree(tmp_path / "registry")
+    code = "ENAMETOOLONG"
+    if len(name) < 255:
+        code = "ENOSPC"
+
+        def full(path, mode="r", *args):  # noqa: ANN001, ANN002, ANN202
+            if "w" in mode and str(path).endswith(name):
+                raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), path)
+            return open(path, mode, *args)
+
+        monkeypatch.setattr(_unpack, "open", full, raising=False)
+    with pytest.raises(CacheUnusableError) as caught:
+        ensure(Request("26.8"), options(tree, tmp_path / "cache"))
+    error = caught.value
+    assert (error.reason, error.os_error) == ("unwritable", code)
+    assert Path(error.path).name == "unpacked"
+    assert str(error) == f"chtypes: {error.path} is unusable as a cache: unwritable ({code})"
+    wrapped = error.__cause__
+    assert isinstance(wrapped, OSError) and wrapped.filename == error.path
+    assert wrapped.__cause__ is None and wrapped.__context__ is None
 
 
 @pytest.mark.parametrize("times", [7, 8])
@@ -1789,6 +1862,29 @@ def test_a_pinned_fetch_checks_the_entry_it_keeps(
     assert sum("TEST-0001" in w for w in resolved.warnings) == 1, resolved.warnings
 
 
+def test_a_pinned_fetch_whose_kept_entry_is_gone_installs_the_build_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prod_v2: None
+) -> None:
+    tree = build_tree(tmp_path / "registry", abi=2)
+    lock = _locked(tree, tmp_path)
+    cache, other = tmp_path / "cache", tmp_path / "other"
+    ensure(Request("26.8"), options(tree, other, lock_path=lock, frozen=True))
+    entry = entry_dir(cache, tree)
+    renames = _Renames(monkeypatch, entry)
+    renames.before_install.append(lambda: shutil.copytree(entry_dir(other, tree), entry))
+    again, removed = _ensure._as_its_record_says_now, []
+
+    def removed_first(resolved, policy):  # noqa: ANN001, ANN202
+        removed.append(resolved.dir)
+        shutil.rmtree(resolved.dir)
+        return again(resolved, policy)
+
+    monkeypatch.setattr(_ensure, "_as_its_record_says_now", removed_first)
+    resolved = ensure(Request("26.8"), options(tree, cache, lock_path=lock, frozen=True))
+    assert removed == [entry] and not resolved.already_installed
+    assert _library(entry, tree) == tree.library_bytes
+
+
 # --- locks -----------------------------------------------------------------
 
 
@@ -1861,7 +1957,15 @@ OTHER_LAYER = {"layer": "sha256:" + "c" * 64}
         (None, None, ArtifactMissingError),
     ],
 )
-def test_the_lookup_by_lock_pin_asks_for_trust_first(tmp_path: Path, cached, system, want) -> None:  # noqa: ANN001
+@pytest.mark.parametrize("opt_in", [False, True], ids=["", "opt-in"])
+def test_the_lookup_by_lock_pin_asks_for_trust_first(
+    tmp_path: Path,
+    cached,  # noqa: ANN001
+    system,  # noqa: ANN001
+    want,  # noqa: ANN001
+    opt_in: bool,
+) -> None:
+    """For trust, never for what the call allows: the opt-in changes no answer."""
     tree = build_tree(tmp_path / "registry")
     lock = _locked(tree, tmp_path)
     roots = {"cache": tmp_path / "cache", "system": tmp_path / "system"}
@@ -1876,6 +1980,7 @@ def test_the_lookup_by_lock_pin_asks_for_trust_first(tmp_path: Path, cached, sys
         lock_path=lock,
         frozen=True,
         offline=True,
+        allow_unsigned=opt_in,
     )
     if want in roots:
         resolved = ensure(Request("26.8"), opts)
@@ -1899,6 +2004,77 @@ def test_a_pinned_fetch_replaces_an_untrusted_entry(
     resolved = ensure(Request("26.8"), options(tree, cache, lock_path=lock, frozen=True))
     assert resolved.dir == entry and resolved.signed_by == tree.keyid
     assert _library(entry, tree) == tree.library_bytes
+
+
+@SIGNERS
+def test_a_pin_lookup_asks_for_trust_even_of_a_call_that_allows_unsigned_builds(
+    tmp_path: Path, signer: str | None, detail: str
+) -> None:
+    """The lookup itself, before any caller has dropped the allowance."""
+    tree = build_tree(tmp_path / "registry")
+    lock = load_lock(_locked(tree, tmp_path))
+    pin = lock.pin_for("26.8", PLATFORM)
+    assert pin is not None
+    cache = tmp_path / "cache"
+    plant(cache, tree, signer)
+    opts = options(tree, cache, allow_unsigned=True)
+    found, mismatch, passed = _ensure._lookup_by_pin(Request("26.8"), PLATFORM, opts, pin)
+    assert found is None and not mismatch and passed.detail() == detail
+
+
+PINNED_NOT_VERIFIED = f"chtypes: {C.TEXT_PINNED_BUNDLE_NOT_VERIFIED}"
+
+
+@pytest.mark.parametrize("installed", ["cold", "no-signer", "signer-of-the-lock"])
+@pytest.mark.parametrize("opt_in", [False, True], ids=["", "opt-in"])
+@pytest.mark.parametrize("frozen", [False, True], ids=["follows-the-lock", "frozen"])
+def test_a_pin_is_never_taken_unsigned(
+    tmp_path: Path, host, frozen: bool, opt_in: bool, installed: str
+) -> None:
+    """A plain fetch that follows a lock's pin, and `--frozen`, by a call that does
+    not trust the pinned bundle's signer: refused whatever the call allows, with no
+    hint, before the config blob or the layer is requested, and an entry already
+    installed is neither the answer nor changed."""
+    tree = build_tree(tmp_path / "registry", config_blob=True)
+    lock = _locked(tree, tmp_path)
+    before_lock = lock.read_bytes()
+    cache = tmp_path / "cache"
+    entry = None
+    if installed != "cold":
+        entry = plant(cache, tree, None if installed == "no-signer" else tree.keyid)
+    before = files(entry) if entry else {}
+    _seed, other_key = generate_keypair()
+    server = host(tree.root)
+    opts = options(
+        tree,
+        cache,
+        bases=(server.base,),
+        trusted_keys=(TrustedKey(keyid=UNKNOWN_KEYID, public_key=other_key),),
+        lock_path=lock,
+        frozen=frozen,
+        allow_unsigned=opt_in,
+    )
+    with pytest.raises(ArtifactUntrustedError) as caught:
+        ensure(Request("26.8"), opts)
+    assert str(caught.value) == PINNED_NOT_VERIFIED
+    assert server.requests == [f"manifests/{tree.manifest_digest}", f"blobs/{tree.bundle_digest}"]
+    assert lock.read_bytes() == before_lock
+    assert (files(entry) if entry else {}) == before
+    assert entry is not None or not entry_dir(cache, tree).exists()
+
+
+def test_a_fetch_that_follows_a_lock_replaces_an_untrusted_entry_under_the_opt_in(
+    tmp_path: Path,
+) -> None:
+    """The option could have served the entry: a pinned call installs the signed
+    build in its place instead."""
+    tree = build_tree(tmp_path / "registry")
+    lock = _locked(tree, tmp_path)
+    cache = tmp_path / "cache"
+    entry = plant(cache, tree, None)
+    resolved = ensure(Request("26.8"), options(tree, cache, lock_path=lock, allow_unsigned=True))
+    assert resolved.dir == entry and resolved.signed_by == tree.keyid
+    assert resolved.warnings == () and _library(entry, tree) == tree.library_bytes
 
 
 # --- this SDK's own fingerprint --------------------------------------------
@@ -1954,7 +2130,7 @@ def test_offline_resolve_passes_over_a_platform_it_may_not_answer(tmp_path: Path
     opted = options(tree, cache, offline=True, allow_unsigned=True)
     rows, warnings = resolve(Request("26.8"), opted)
     assert [r.platform for r in rows] == ["linux-amd64", PLATFORM, "darwin-arm64"]
-    assert warnings == [WARN_UNSIGNED_REFERRER] * 2
+    assert warnings == [C.TEXT_WARNING_UNSIGNED] * 2
 
     with pytest.raises(ArtifactMissingError):
         resolve(Request("26.9"), strict)
@@ -2162,16 +2338,15 @@ def test_a_signature_bundle_has_a_size_limit(
     assert (resolved.signed_by, resolved.warnings) == (tree.keyid, ())
 
 
-@pytest.mark.parametrize("pinned", [False, True], ids=["fetch", "pinned"])
 def test_a_signed_install_replaced_by_an_untrusted_entry_is_warned_about(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pinned: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Another process's entry, by a key this call does not trust, takes the place
     of the build whose signature verified, just before this call reads it back.
-    Under the opt-in it is served as what it is."""
+    Under the opt-in it is served as what it is, unless a lock pins the build
+    (test_a_signed_build_an_untrusted_one_replaced_goes_in_again)."""
     tree = build_tree(tmp_path / "registry")
     cache = tmp_path / "cache"
-    fields = {"lock_path": _locked(tree, tmp_path), "frozen": True} if pinned else {}
     install = _ensure.write_verified_install
 
     def replaced(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
@@ -2181,6 +2356,6 @@ def test_a_signed_install_replaced_by_an_untrusted_entry_is_warned_about(
         return entry
 
     monkeypatch.setattr(_ensure, "write_verified_install", replaced)
-    resolved = ensure(Request("26.8"), options(tree, cache, allow_unsigned=True, **fields))
+    resolved = ensure(Request("26.8"), options(tree, cache, allow_unsigned=True))
     assert resolved.signed_by == ""
-    assert resolved.warnings == (WARN_UNSIGNED_REFERRER,)
+    assert resolved.warnings == (C.TEXT_WARNING_UNSIGNED,)
