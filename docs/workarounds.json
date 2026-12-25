@@ -839,7 +839,7 @@
       "place": "datetime-forms",
       "kind": "where",
       "quotes": [
-        "typed `{p:DateTime}` parameter"
+        "typed `{p:DateTime}` parameter compared with a `DateTime` column"
       ],
       "table": "CREATE TABLE t (id UInt32, dt DateTime('UTC')) ENGINE = MergeTree ORDER BY id",
       "rows": [
@@ -853,6 +853,62 @@
       "expect": {
         "server": "tf",
         "library": "tf"
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "datetime64-typed-parameter-after",
+      "place": "datetime-forms",
+      "kind": "where",
+      "quotes": [
+        "compare a `DateTime64` column with a `DateTime64` value, for example `{p:DateTime64(3)}`"
+      ],
+      "table": "CREATE TABLE t (id UInt32, dt DateTime64(3, 'UTC')) ENGINE = MergeTree ORDER BY dt",
+      "rows": [
+        "{\"id\":1,\"dt\":\"2024-06-01 11:59:59.500\"}",
+        "{\"id\":2,\"dt\":\"2024-06-01 12:00:00.000\"}",
+        "{\"id\":3,\"dt\":\"2024-06-01 12:00:00.500\"}"
+      ],
+      "filter": "dt > {p:DateTime64(3)}",
+      "params": {
+        "p": "2024-06-01 12:00:00"
+      },
+      "expect": {
+        "server": "fft",
+        "library": "fft"
+      },
+      "same": [
+        [
+          "server",
+          "library"
+        ]
+      ]
+    },
+    {
+      "id": "datetime64-typed-parameter-before",
+      "place": "datetime-forms",
+      "kind": "where",
+      "quotes": [
+        "compare a `DateTime64` column with a `DateTime64` value, for example `{p:DateTime64(3)}`"
+      ],
+      "table": "CREATE TABLE t (id UInt32, dt DateTime64(3, 'UTC')) ENGINE = MergeTree ORDER BY dt",
+      "rows": [
+        "{\"id\":1,\"dt\":\"2024-06-01 11:59:59.500\"}",
+        "{\"id\":2,\"dt\":\"2024-06-01 12:00:00.000\"}",
+        "{\"id\":3,\"dt\":\"2024-06-01 12:00:00.500\"}"
+      ],
+      "filter": "dt < {p:DateTime64(3)}",
+      "params": {
+        "p": "2024-06-01 12:00:00"
+      },
+      "expect": {
+        "server": "tff",
+        "library": "tff"
       },
       "same": [
         [
