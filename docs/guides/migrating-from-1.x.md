@@ -145,8 +145,8 @@ Then, for every binding:
   <!-- TODO(2.0.0): when the same change merges, add: "**A lock is read only with `--frozen`.** A lock path alone, without `--frozen`, `--lock` or `--update`, is a configuration error, and so is `--offline` with `--lock`. With `--frozen`, opening a library answers only with the build the lock pins." -->
 - **From 2.0.0, `--frozen` needs the network, for one request, even when the build is installed**: it asks whether the pinned build has been revoked. On a machine with no network, add `--offline`.
 - **An installed build is checked against your keys.** From 2.0.0, one that was installed without a signature opens only when the call allows unsigned builds, with the fetch option or `--allow-unsigned` on the command line. One signed by a key that is not in your trust list is not used. Development versions trust one key of their own, and ignore these options with a warning.
-- **Two environment variables no longer change what is trusted.** `CHTYPES_ALLOW_UNSIGNED` and `CHTYPES_TRUSTED_KEYS` are ignored, with a warning. From 2.0.0, to allow unsigned builds, use the fetch option or `--allow-unsigned`. To trust other keys, use the fetch option or `--trusted-keys <file>`.
-  <!-- TODO(2.0.0): both items wait for the production channel (`CHTYPES_ALLOW_UNSIGNED` and `--allow-unsigned`) and for the hybrid signature (`CHTYPES_TRUSTED_KEYS`, `--trusted-keys <file>` and the form of a key). Run them then. -->
+- **Two environment variables no longer change what is trusted.** `CHTYPES_ALLOW_UNSIGNED` and `CHTYPES_TRUSTED_KEYS` are ignored, with a warning. From 2.0.0, to allow unsigned builds, use the fetch option or `--allow-unsigned`. To trust other keys, use the fetch option or `--trusted-keys <file>` ([the form of both](fetch-v1.md#the-trust-list)).
+  <!-- TODO(2.0.0): both items wait for the production channel. Run them then. -->
 - **Check your line.** From 2.0.0, chtypes serves 26.3, 26.8 and 26.10. [`support-v2.md`](../support-v2.md) says when a new line is supported.
 - **On a Mac, use a Linux container at first.** 2.0.0 has builds for Linux only ([`install.md`](../install.md#on-a-mac)).
   <!-- TODO(2.0.0): true once the production registry holds the 2.0 builds of the three lines. -->
@@ -809,8 +809,7 @@ fmt.Println(chtypes.JSONEachRow.ChName())
 
 ### Python
 
-- `FetchOptions.trusted_keys` takes each key as a string of hex digits. `TrustedKey` is gone, and the key id is worked out for you. The option has an effect from 2.0.0: development versions trust one key of their own.
-  <!-- TODO(2.0.0): check the form of a key, and the sample below, when the hybrid signature merges. -->
+- `FetchOptions.trusted_keys` takes each key as a string: its hex digits, or `<algorithm>:` and its hex digits. The key has to be of the signature algorithm that the registry's channel uses ([the trust list](fetch-v1.md#the-trust-list)). `TrustedKey` is gone, and the key id is worked out for you. The option has an effect from 2.0.0: development versions trust one key of their own.
 - `SourceUnreachableError.retryable` and `.retry_after` are gone. The fetch has already used its retries when it raises.
 - `chtypes.errors.misuse` and `chtypes.errors.internal` are gone. They only built errors: catch `UsageError` and `InternalError`.
 - The result classes have new fields, so a test that builds a `RowResult` or a `BatchResult` by hand must name every field.
@@ -831,15 +830,13 @@ options = FetchOptions(trusted_keys=[key_hex])
 - `LoaderCorruptError` is `ArtifactCorruptError`, and the type `LoaderErrorFields` is gone. The fields `reason`, `path`, `want` and `got` are on `ArtifactError`.
 - `ArtifactError.exitStatus` and `SourceUnreachableError.retryAfterRefused` are gone.
 - `BatchOutcome` is `Outcome`.
-- In `FetchOptions`, `trustedKeys` takes each key as a string of hex digits. It has an effect from 2.0.0: development versions trust one key of their own. `platform` is gone: a registry opens libraries for the machine it runs on. `lockAllPlatforms` is gone: a lock always pins every platform.
+- In `FetchOptions`, `trustedKeys` takes each key as a string: its hex digits, or `<algorithm>:` and its hex digits. The key has to be of the signature algorithm that the registry's channel uses ([the trust list](fetch-v1.md#the-trust-list)). The option has an effect from 2.0.0: development versions trust one key of their own. `platform` is gone: a registry opens libraries for the machine it runs on. `lockAllPlatforms` is gone: a lock always pins every platform.
 - A value in `Settings` can be a `Uint8Array` as well as a string. Code that reads one back must allow for both.
 - `Outcome`, `Verdict`, `Format` and the other value types also allow a value this version does not know. An exhaustive `switch` needs a `default` branch.
 - `sourceIsStored`, `reasonLossy` and `verdictAnswered` return `false` for an unknown value. They returned `undefined`.
 - SQL text with a lone surrogate, half of a UTF-16 pair, is a usage error.
 
 <!-- TODO(2.0.0): when it merges, add: "`CHTYPES_AUTOFETCH` turns autofetch on only when it is exactly `1`. 1.x also took `true`, `yes` and `on`." -->
-
-<!-- TODO(2.0.0): check the form of a key, and the sample below, when the hybrid signature merges. -->
 
 ```ts
 // 1.x
