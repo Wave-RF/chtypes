@@ -154,6 +154,8 @@ jobs:
         run: python3 scripts/fetch-v1/schema_check.py --selftest && python3 scripts/fetch-v1/schema_check.py
       - name: "server.py --selftest — a real loopback server, driven by urllib.request"
         run: python3 scripts/fetch-v1/server.py --selftest
+      - name: "selftest — loopback-production.py passes a command line that follows the trust-list contract and catches each planted fault"
+        run: scripts/fetch-v1/loopback-production.py --selftest
 
   v1-sandbox:
     name: "v1-sandbox — the no-network sandbox, proven on every pull request"

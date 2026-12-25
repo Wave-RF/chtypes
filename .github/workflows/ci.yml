@@ -556,6 +556,10 @@ jobs:
           grep -q -- '^--- PASS: TestDefaultTrustIsThePinnedKeys (' "$RUNNER_TEMP/default-trust.log" || { echo "::error::TestDefaultTrustIsThePinnedKeys did not pass by name"; exit 1; }
       - name: CLI parity — this binding's chtypes command line matches the shared expectation
         run: scripts/check-cli-parity.sh go
+      # Each check is one line of the script's header. It builds this binding's
+      # sources with their test-only channel selector and talks to loopback alone.
+      - name: the production channel on loopback — the command line trusts only the keys it is given
+        run: scripts/fetch-v1/loopback-production.py go
       # The census JSON is diagnostic: it is how a failure is READ, never how a
       # verdict is reached — scripts/check-standalone.sh already decided, and
       # this job's result does not depend on the upload landing. So the upload
@@ -660,6 +664,10 @@ jobs:
           leg 3.14 "$newest"
       - name: CLI parity — this binding's chtypes command line matches the shared expectation
         run: scripts/check-cli-parity.sh python
+      # Each check is one line of the script's header. It builds this binding's
+      # sources with their test-only channel selector and talks to loopback alone.
+      - name: the production channel on loopback — the command line trusts only the keys it is given
+        run: scripts/fetch-v1/loopback-production.py python
 
   ts:
     name: "ts — build, typecheck, suite (no artifacts)"
@@ -723,6 +731,10 @@ jobs:
           sed -n -E 's/^ +✓ (.*) [0-9]+ms$/\1/p' "$RUNNER_TEMP/composite.log" | LC_ALL=C sort | diff "$RUNNER_TEMP/composite.want" - || { echo "::error::the composite tests that passed are not the ones this step names (< did not pass, > not named)"; exit 1; }
       - name: CLI parity — this binding's chtypes command line matches the shared expectation
         run: scripts/check-cli-parity.sh ts
+      # Each check is one line of the script's header. It builds this binding's
+      # sources with their test-only channel selector and talks to loopback alone.
+      - name: the production channel on loopback — the command line trusts only the keys it is given
+        run: scripts/fetch-v1/loopback-production.py ts
 
   rust:
     name: "rust — build, clippy, fmt, suite (no artifacts)"
@@ -770,6 +782,10 @@ jobs:
           grep -E '^test .* \.\.\. ok$' "$RUNNER_TEMP/composite.log" | LC_ALL=C sort | diff "$RUNNER_TEMP/composite.want" - || { echo "::error::the composite tests that passed are not the ones this step names (< did not pass, > not named)"; exit 1; }
       - name: CLI parity — this binding's chtypes command line matches the shared expectation
         run: scripts/check-cli-parity.sh rust
+      # Each check is one line of the script's header. It builds this binding's
+      # sources with their test-only channel selector and talks to loopback alone.
+      - name: the production channel on loopback — the command line trusts only the keys it is given
+        run: scripts/fetch-v1/loopback-production.py rust
 
   examples:
     name: "examples — every binding's tour runs every section (skips by name until enrolled)"
