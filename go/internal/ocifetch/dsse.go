@@ -1,15 +1,14 @@
 package ocifetch
 
 // dsse.go — trust (docs/guides/fetch-v1.md §4): the Sigstore bundle v0.3
-// shape, DSSE's pre-authentication encoding, ed25519 verification against
-// the trusted key list using crypto/ed25519 (never a new Sigstore client
+// shape, DSSE's pre-authentication encoding, verification against the
+// trusted key list, each key by its own algorithm (trustlist.go; never a new Sigstore client
 // library — a key-only bundle is outside what sigstore-go's Go counterpart
 // would need here, and this package has no such dependency), and the
 // in-toto Statement v1 checks against the request.
 
 import (
 	"bytes"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -72,10 +71,10 @@ func pae(payloadType string, payload []byte) []byte {
 }
 
 // keyIDFor computes a public key's key id: the first 16 hex characters of
-// sha256 over the raw 32-byte key (constants_gen.go's KeyIDAlgorithm,
+// sha256 over the raw key (constants_gen.go's KeyIDAlgorithm,
 // "sha256-first16hex" — the same derivation v0 uses, copied independently
 // per binding rather than shared, per the v1 fetch-layer plan).
-func keyIDFor(pub ed25519.PublicKey) string {
+func keyIDFor(pub []byte) string {
 	sum := sha256.Sum256(pub)
 	return hex.EncodeToString(sum[:8])
 }
@@ -113,8 +112,9 @@ type bundleVerifyResult struct {
 // can say how many it skipped; an error is returned only once a
 // signature DID verify but the payload underneath it fails to parse, which
 // is CHTYPES_ARTIFACT_CORRUPT rather than CHTYPES_ARTIFACT_UNTRUSTED,
-// because a trusted key signed it.
-func verifyBundle(body []byte, trustedKeys []ed25519.PublicKey) (bundleVerifyResult, error) {
+// because a trusted key signed it. The one other error is that the check could
+// not be made at all (cannotVerify), which every caller returns as it is.
+func verifyBundle(body []byte, trustedKeys []trustedKey) (bundleVerifyResult, error) {
 	unreadable := bundleVerifyResult{unreadable: true}
 	var bundle sigstoreBundle
 	if err := strictUnmarshal(body, &bundle); err != nil {
@@ -133,23 +133,27 @@ func verifyBundle(body []byte, trustedKeys []ed25519.PublicKey) (bundleVerifyRes
 	}
 	message := pae(bundle.DSSEEnvelope.PayloadType, payload)
 
-	var matched ed25519.PublicKey
+	matched := ""
 	for _, sig := range sigs {
 		raw, err := base64.StdEncoding.DecodeString(sig.Sig)
-		if err != nil || len(raw) != ed25519.SignatureSize {
+		if err != nil {
 			continue
 		}
 		for _, k := range trustedKeys {
-			if ed25519.Verify(k, message, raw) {
-				matched = k
+			ok, err := k.verify(message, raw)
+			if err != nil {
+				return bundleVerifyResult{}, err
+			}
+			if ok {
+				matched = k.id
 				break
 			}
 		}
-		if matched != nil {
+		if matched != "" {
 			break
 		}
 	}
-	if matched == nil {
+	if matched == "" {
 		return bundleVerifyResult{}, nil
 	}
 
@@ -157,7 +161,7 @@ func verifyBundle(body []byte, trustedKeys []ed25519.PublicKey) (bundleVerifyRes
 	if err := strictUnmarshal(payload, &stmt); err != nil {
 		return bundleVerifyResult{}, fmt.Errorf("signed statement payload is not valid JSON: %w", err)
 	}
-	return bundleVerifyResult{verified: true, keyID: keyIDFor(matched), statement: &stmt, payload: payload}, nil
+	return bundleVerifyResult{verified: true, keyID: matched, statement: &stmt, payload: payload}, nil
 }
 
 // skippedDetail is what a CHTYPES_ARTIFACT_UNTRUSTED message ends with when

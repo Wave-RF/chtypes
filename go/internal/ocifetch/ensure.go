@@ -8,8 +8,6 @@ package ocifetch
 
 import (
 	"context"
-	"crypto/ed25519"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -39,7 +37,7 @@ type Options struct {
 	Bases                  []string // CHTYPES_ARTIFACTS_URL, comma-separated; ignored by the dev channel
 	CacheDir               string   // CHTYPES_CACHE; the dev channel uses <dir>/v2-dev (rule r5)
 	SystemDirs             []string // defaults to the contract's system dirs
-	TrustedKeys            []string // raw hex ed25519 public keys; CHTYPES_TRUSTED_KEYS; ignored by the dev channel
+	TrustedKeys            []string // the whole trust list, each [<algorithm>:]<hex>; ignored by the dev channel
 	Token                  string   // CHTYPES_DOWNLOAD_TOKEN
 	AllowUnsigned          bool     // per call, never an environment variable; ignored by the dev channel, and for a lock's pin
 	Offline                bool
@@ -55,6 +53,7 @@ type Options struct {
 	IdleReadTimeout        time.Duration       // 0 means IdleReadTimeoutSeconds
 	HookBeforeIndexRename  func()              // test-only: simulates a concurrent cache writer
 	OnRequest              func(*http.Request) // test-only: observes every outgoing request
+	Operation              *Operation          // what the calls of one public operation share; nil for a call of its own
 }
 
 // Resolved is what every successful resolution returns (§1.3).
@@ -107,7 +106,9 @@ type resolvedOptions struct {
 	bases                  []string
 	cacheDir               string
 	systemDirs             []string
-	trustedKeys            []ed25519.PublicKey
+	trustedKeys            []trustedKey
+	trustSource            string // the text that names where trustedKeys came from, "" for the default list
+	op                     *Operation
 	token                  string
 	allowUnsigned          bool
 	offline                bool
@@ -139,7 +140,20 @@ func settingsBases(setting string) []string {
 	return bases
 }
 
-func resolveOptions(o *Options) (ro resolvedOptions, err error) {
+// resolveOptions is what every call that judges a signature or a stored record
+// works from: the settings, then requireTrust.
+func resolveOptions(o *Options) (resolvedOptions, error) {
+	ro, err := resolveSettings(o)
+	if err != nil {
+		return ro, err
+	}
+	return ro, ro.requireTrust()
+}
+
+// resolveSettings is the call's options, each of them checked. Alone, it is for a
+// call that judges nothing: where the caches are, what they hold, and the names a
+// registry lists.
+func resolveSettings(o *Options) (ro resolvedOptions, err error) {
 	if o == nil {
 		o = &Options{}
 	}
@@ -157,6 +171,9 @@ func resolveOptions(o *Options) (ro resolvedOptions, err error) {
 	if ch.overridable && os.Getenv(EnvAllowUnsignedName) != "" {
 		warnNotRead(EnvAllowUnsignedName)
 	}
+	if ch.overridable && !ch.readsTrustVariable && os.Getenv(EnvTrustedKeysName) != "" {
+		warnNotRead(EnvTrustedKeysName)
+	}
 	if !ch.overridable {
 		// No override (rule r6): each one set is named once, loudly, and
 		// ignored.
@@ -166,7 +183,7 @@ func resolveOptions(o *Options) (ro resolvedOptions, err error) {
 		if len(settingsBases(os.Getenv(EnvBasesName))) > 0 {
 			warnIgnored(EnvBasesName)
 		}
-		if len(o.TrustedKeys) > 0 {
+		if len(o.TrustedKeys) > 0 || o.Operation != nil && o.Operation.trustFile != nil {
 			warnIgnored("the TrustedKeys option")
 		}
 		if strings.TrimSpace(os.Getenv(EnvTrustedKeysName)) != "" {
@@ -246,33 +263,8 @@ func resolveOptions(o *Options) (ro resolvedOptions, err error) {
 		ro.systemDirs = append([]string(nil), ch.systemDirs...)
 	}
 
-	var hexKeys []string
-	if ch.overridable {
-		hexKeys = o.TrustedKeys
-	}
-	if len(hexKeys) == 0 {
-		if env := strings.TrimSpace(os.Getenv(EnvTrustedKeysName)); ch.overridable && env != "" {
-			for _, k := range strings.Split(env, ",") {
-				if k = strings.TrimSpace(k); k != "" {
-					hexKeys = append(hexKeys, k)
-				}
-			}
-		}
-	}
-	if len(hexKeys) > 0 {
-		keys, err := parseHexKeys(hexKeys)
-		if err != nil {
-			return ro, err
-		}
-		ro.trustedKeys = keys
-	} else {
-		for _, rk := range ch.keys {
-			pk, err := hexToPublicKey(rk.Ed25519Hex)
-			if err != nil {
-				return ro, err
-			}
-			ro.trustedKeys = append(ro.trustedKeys, pk)
-		}
+	if err := ro.resolveTrust(o); err != nil {
+		return ro, err
 	}
 
 	// The option alone: no environment variable allows an unsigned artifact.
@@ -334,32 +326,6 @@ func expandCacheRoot(leaf string) (string, error) {
 		base = filepath.Join(home, ".cache")
 	}
 	return filepath.Join(base, "chtypes", leaf), nil
-}
-
-func hexToPublicKey(h string) (ed25519.PublicKey, error) {
-	b, err := hex.DecodeString(h)
-	if err != nil {
-		return nil, fmt.Errorf("chtypes: %q is not hex: %w", h, err)
-	}
-	if len(b) != ed25519.PublicKeySize {
-		return nil, fmt.Errorf("chtypes: %q is %d bytes, an ed25519 public key is %d", h, len(b), ed25519.PublicKeySize)
-	}
-	if smallOrderKey(b) {
-		return nil, fmt.Errorf("chtypes: %q is an ed25519 public key of small order: anyone can sign for it", h)
-	}
-	return ed25519.PublicKey(b), nil
-}
-
-func parseHexKeys(hexes []string) ([]ed25519.PublicKey, error) {
-	out := make([]ed25519.PublicKey, 0, len(hexes))
-	for _, h := range hexes {
-		pk, err := hexToPublicKey(h)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, pk)
-	}
-	return out, nil
 }
 
 // hostPlatformKey maps runtime.GOOS/GOARCH onto a Platforms[] key.
@@ -600,7 +566,7 @@ func resolveFrozenOffline(ro resolvedOptions, req Request, platform Platform) (*
 // the same notes as the offline fetch's, and the CLI's list and verify print
 // them.
 func MissingNotes(opts *Options) []string {
-	ro, err := resolveOptions(opts)
+	ro, err := resolveSettings(opts)
 	if err != nil {
 		return nil
 	}
@@ -1190,7 +1156,9 @@ func resolveInstalledInternal(ro resolvedOptions, req Request, platformKey strin
 			dst = cacheLayout
 			source = "system:" + dir + " (pre-seeded, installed into the cache)"
 		}
-		if res, err := verifyPreseededEntry(l, dst, ro, req, platformKey, source); err == nil && res != nil {
+		if res, err := verifyPreseededEntry(l, dst, ro, req, platformKey, source); cannotVerify(err) {
+			return nil, err
+		} else if err == nil && res != nil {
 			res.Warnings = append(warnings, res.Warnings...)
 			return res, nil
 		}
@@ -1242,7 +1210,7 @@ func NothingInstalled(opts *Options, platform string) error {
 
 // ListInstalled implements the seam's list_installed.
 func ListInstalled(opts *Options) ([]Resolved, error) {
-	ro, err := resolveOptions(opts)
+	ro, err := resolveSettings(opts)
 	if err != nil {
 		return nil, err
 	}
@@ -1289,7 +1257,9 @@ func VerifyInstalled(opts *Options) ([]VerifyResult, error) {
 		for _, e := range entries {
 			r := verifyOne(e)
 			if ro.ch.revocation {
-				reportStoredRevocation(ro, e, &r)
+				if err := reportStoredRevocation(ro, e, &r); err != nil {
+					return nil, err
+				}
 			}
 			out = append(out, r)
 		}
@@ -1298,17 +1268,21 @@ func VerifyInstalled(opts *Options) ([]VerifyResult, error) {
 }
 
 // reportStoredRevocation reports e's stored revocation on r, when one verifies
-// (storedRevocation).
-func reportStoredRevocation(ro resolvedOptions, e installedEntry, r *VerifyResult) {
+// (storedRevocation). The error is that no signature can be checked at all
+// (cannotVerify).
+func reportStoredRevocation(ro resolvedOptions, e installedEntry, r *VerifyResult) error {
 	sub := subjectOf(ro, recordToResolved(&e.rec, e.dir, e.rec.Platform, e.rec.Version, "", true, "", nil))
 	stored, _, err := ro.storedRevocation(sub)
 	switch {
+	case cannotVerify(err):
+		return err
 	case err != nil:
 		r.OK, r.Detail = false, err.Error()
 	case stored != nil:
 		r.Revocation = stored.rev
 		r.Detail = revokedText(sub, stored)
 	}
+	return nil
 }
 
 func verifyOne(e installedEntry) VerifyResult {
@@ -1392,7 +1366,10 @@ func verifyPreseededEntry(srcLayout, dstLayout *layout, ro resolvedOptions, req 
 	for _, c := range candidates {
 		desc, layerDesc := c.desc, c.layer
 		manifestDigest := desc.Digest
-		stmt := verifyLocalBundle(srcLayout, refs[manifestDigest], ro.trustedKeys, layerDesc.Digest, &platform, req.Spelling)
+		stmt, err := verifyLocalBundle(srcLayout, refs[manifestDigest], ro.trustedKeys, layerDesc.Digest, &platform, req.Spelling)
+		if err != nil {
+			return nil, err
+		}
 		if stmt == nil {
 			continue
 		}
@@ -1465,7 +1442,7 @@ func trustedInstall(ro resolvedOptions, l *layout, manifest Digest) bool {
 // manifest digests, in its own installed.json, that must already be
 // installed (not merely present) before a case's clock starts
 // (docs/guides/fetch-v1.md §10, "Cache fixtures and installed.json").
-func installPreseededByDigest(l *layout, manifestDigest Digest, trustedKeys []ed25519.PublicKey) error {
+func installPreseededByDigest(l *layout, manifestDigest Digest, trustedKeys []trustedKey) error {
 	entries := l.readIndexEntries()
 	var target *Descriptor
 	for i := range entries {
@@ -1503,7 +1480,10 @@ func installPreseededByDigest(l *layout, manifestDigest Digest, trustedKeys []ed
 	if target.Platform != nil {
 		platformKey = target.Platform.key()
 	}
-	stmt := findLocalBundle(l, trustedKeys, target.Digest, layerDesc.Digest, nil, "")
+	stmt, err := findLocalBundle(l, trustedKeys, target.Digest, layerDesc.Digest, nil, "")
+	if err != nil {
+		return err
+	}
 	if stmt == nil {
 		return fmt.Errorf("chtypes: no local referrer verifies manifest %s", target.Digest)
 	}
@@ -1542,7 +1522,7 @@ func installPreseededByDigest(l *layout, manifestDigest Digest, trustedKeys []ed
 // from local blobs. platform nil skips the platform/version check (§4's
 // validateStatement), for installing a pre-seeded entry by its own digest
 // rather than against a live request.
-func findLocalBundle(l *layout, trustedKeys []ed25519.PublicKey, manifestDigest, layerDigest Digest, platform *Platform, request string) *verifiedStatement {
+func findLocalBundle(l *layout, trustedKeys []trustedKey, manifestDigest, layerDigest Digest, platform *Platform, request string) (*verifiedStatement, error) {
 	return verifyLocalBundle(l, l.bundleReferrers(map[Digest]bool{layerDigest: true})[manifestDigest], trustedKeys, layerDigest, platform, request)
 }
 
@@ -1590,8 +1570,9 @@ func (l *layout) bundleReferrers(layers map[Digest]bool) map[Digest][]localRefer
 // verifyLocalBundle returns the first of refs whose one layer, of the bundle
 // media type, is a bundle that verifies under trustedKeys and whose statement
 // validates against layerDigest (and against platform and request, when
-// platform is not nil).
-func verifyLocalBundle(l *layout, refs []localReferrer, trustedKeys []ed25519.PublicKey, layerDigest Digest, platform *Platform, request string) *verifiedStatement {
+// platform is not nil), or nil when none does. The error is that no signature
+// can be checked at all (cannotVerify).
+func verifyLocalBundle(l *layout, refs []localReferrer, trustedKeys []trustedKey, layerDigest Digest, platform *Platform, request string) (*verifiedStatement, error) {
 	for _, ref := range refs {
 		if len(ref.manifest.Layers) != 1 || ref.manifest.Layers[0].MediaType != MediaTypeBundle {
 			continue
@@ -1601,15 +1582,18 @@ func verifyLocalBundle(l *layout, refs []localReferrer, trustedKeys []ed25519.Pu
 			continue
 		}
 		vr, verr := verifyBundle(bundleBody, trustedKeys)
+		if cannotVerify(verr) {
+			return nil, verr
+		}
 		if verr != nil || !vr.verified {
 			continue
 		}
 		if cerr := validateStatement(vr.statement, PredicateTypeArtifact, layerDigest, platform, request); cerr != nil {
 			continue
 		}
-		return &verifiedStatement{KeyID: vr.keyID, Statement: *vr.statement, BundleDigest: ref.manifest.Layers[0].Digest, BundleManifestDigest: ref.digest}
+		return &verifiedStatement{KeyID: vr.keyID, Statement: *vr.statement, BundleDigest: ref.manifest.Layers[0].Digest, BundleManifestDigest: ref.digest}, nil
 	}
-	return nil
+	return nil, nil
 }
 
 // FetchSigned implements the seam's fetch_signed: fetch ref, a digest and nothing
@@ -1708,6 +1692,9 @@ func (s *session) fetchOwnManifest(ctx context.Context, ro resolvedOptions, base
 			continue
 		}
 		vr, verr := verifyBundle(body, ro.trustedKeys)
+		if cannotVerify(verr) {
+			return nil, verr
+		}
 		if verr != nil {
 			return nil, newError(CodeArtifactCorrupt, ref, "", base, verr, "signed statement is corrupt: %v", verr)
 		}
@@ -1800,6 +1787,9 @@ func (s *session) ensureFrozen(ctx context.Context, ro resolvedOptions, l *layou
 		return nil, newError(CodeArtifactCorrupt, req.Spelling, platform.Key, bundleResult.url, nil, "bundle does not match the locked digest %s", printableDigest(pin.Bundle))
 	}
 	vr, verr := verifyBundle(bundleResult.body, ro.trustedKeys)
+	if cannotVerify(verr) {
+		return nil, verr
+	}
 	if verr != nil {
 		return nil, newError(CodeArtifactCorrupt, req.Spelling, platform.Key, bundleResult.url, verr, "signed statement is corrupt: %v", verr)
 	}
