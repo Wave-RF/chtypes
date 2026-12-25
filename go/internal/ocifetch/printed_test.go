@@ -198,7 +198,7 @@ func TestChecksDoNotRepeatWhatWasSent(t *testing.T) {
 }
 
 // signedPayload is a bundle over payload, signed by key.
-func signedPayload(t *testing.T, key ed25519.PrivateKey, payload string) []byte {
+func signedPayload(t *testing.T, key testSigner, payload string) []byte {
 	t.Helper()
 	var bundle sigstoreBundle
 	bundle.MediaType = MediaTypeBundle
@@ -207,7 +207,7 @@ func signedPayload(t *testing.T, key ed25519.PrivateKey, payload string) []byte 
 	bundle.DSSEEnvelope.Signatures = append(bundle.DSSEEnvelope.Signatures, struct {
 		Sig   string `json:"sig"`
 		KeyID string `json:"keyid,omitempty"`
-	}{Sig: base64.StdEncoding.EncodeToString(ed25519.Sign(key, pae(DSSEPayloadType, []byte(payload))))})
+	}{Sig: base64.StdEncoding.EncodeToString(signWith(key, pae(DSSEPayloadType, []byte(payload))))})
 	b, err := json.Marshal(bundle)
 	if err != nil {
 		t.Fatal(err)
@@ -227,7 +227,7 @@ func TestARevocationsReasonsAndRepeatedKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	keys := []ed25519.PublicKey{pub}
+	keys := trusting(t, pub)
 	manifest, layer := digestOf([]byte("a manifest")), digestOf([]byte("a layer"))
 	predicate := map[string]any{
 		"abi": 2.0, "abi_fingerprint": "sha256:" + strings.Repeat("0a", 32), "os": "linux", "arch": "arm64",

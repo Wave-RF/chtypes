@@ -1,6 +1,7 @@
 package ocifetch
 
 import (
+	"crypto"
 	"crypto/ed25519"
 	"crypto/x509"
 	"encoding/base64"
@@ -50,6 +51,65 @@ func loadTestKey(t *testing.T) (ed25519.PrivateKey, ed25519.PublicKey) {
 	return priv, pub
 }
 
+// testSigner is a key a test signs with: an ed25519.PrivateKey, or a type that
+// has SignMessage.
+type testSigner interface{ Public() crypto.PublicKey }
+
+// severalSigners put one signature each into one bundle, in their order.
+type severalSigners []testSigner
+
+func (s severalSigners) Public() crypto.PublicKey { return nil }
+
+func signWith(key testSigner, message []byte) []byte {
+	if s, ok := key.(interface{ SignMessage([]byte) []byte }); ok {
+		return s.SignMessage(message)
+	}
+	return ed25519.Sign(key.(ed25519.PrivateKey), message)
+}
+
+// testSignerOf is the key pair of algorithm called name. It skips where this build
+// cannot sign with it.
+func testSignerOf(t *testing.T, algorithm, name string) *SignerForTest {
+	t.Helper()
+	s, err := NewSignerForTest(algorithm, name)
+	if err != nil {
+		t.Skipf("SKIPPED: this build has no crypto/mldsa (%v)", err)
+	}
+	return s
+}
+
+// trusting is the trust list of the raw public keys given, each of the algorithm
+// its length says.
+func trusting(t *testing.T, publicKeys ...[]byte) []trustedKey {
+	t.Helper()
+	var keys []trustedKey
+	for _, raw := range publicKeys {
+		algorithm := SignatureAlgorithmEd25519
+		if len(raw) != Ed25519PublicKeyBytes {
+			algorithm = SignatureAlgorithmMLDSA65Ed25519SHA512
+		}
+		keys = append(keys, trustingHex(t, algorithm, hex.EncodeToString(raw))...)
+	}
+	return keys
+}
+
+// trustingHex is the trust list the option's entries give on a channel of
+// algorithm.
+func trustingHex(t *testing.T, algorithm string, entries ...string) []trustedKey {
+	t.Helper()
+	keys, err := optionKeys(entries, algorithm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return keys
+}
+
+// parseHexKeys is the trust list of raw public keys of the active channel's
+// algorithm.
+func parseHexKeys(hexes []string) ([]trustedKey, error) {
+	return optionKeys(hexes, active().algorithm)
+}
+
 func trimNewline(b []byte) []byte {
 	for len(b) > 0 && (b[len(b)-1] == '\n' || b[len(b)-1] == '\r' || b[len(b)-1] == ' ') {
 		b = b[:len(b)-1]
@@ -68,14 +128,21 @@ func TestPAEKnownVector(t *testing.T) {
 }
 
 // signBundle builds a minimal but complete Sigstore bundle, DSSE-signing
-// statement with priv, for tests to feed to verifyBundle.
-func signBundle(t *testing.T, priv ed25519.PrivateKey, statement any) []byte {
+// statement with key, for tests to feed to verifyBundle.
+func signBundle(t *testing.T, key testSigner, statement any) []byte {
 	t.Helper()
 	payload, err := json.Marshal(statement)
 	if err != nil {
 		t.Fatalf("marshal statement: %v", err)
 	}
-	sig := ed25519.Sign(priv, pae(DSSEPayloadType, payload))
+	keys, several := key.(severalSigners)
+	if !several {
+		keys = severalSigners{key}
+	}
+	var signatures []map[string]any
+	for _, k := range keys {
+		signatures = append(signatures, map[string]any{"sig": base64.StdEncoding.EncodeToString(signWith(k, pae(DSSEPayloadType, payload)))})
+	}
 	bundle := map[string]any{
 		"mediaType": MediaTypeBundle,
 		"verificationMaterial": map[string]any{
@@ -84,9 +151,7 @@ func signBundle(t *testing.T, priv ed25519.PrivateKey, statement any) []byte {
 		"dsseEnvelope": map[string]any{
 			"payload":     base64.StdEncoding.EncodeToString(payload),
 			"payloadType": DSSEPayloadType,
-			"signatures": []map[string]any{
-				{"sig": base64.StdEncoding.EncodeToString(sig)},
-			},
+			"signatures":  signatures,
 		},
 	}
 	b, err := json.Marshal(bundle)
@@ -126,7 +191,7 @@ func TestVerifyBundleAcceptsTrustedKey(t *testing.T) {
 	layerDigest := Digest("sha256:" + hex64('a'))
 	bundle := signBundle(t, priv, sampleArtifactStatement(layerDigest.Hex()))
 
-	vr, err := verifyBundle(bundle, []ed25519.PublicKey{pub})
+	vr, err := verifyBundle(bundle, trusting(t, pub))
 	if err != nil {
 		t.Fatalf("verifyBundle: %v", err)
 	}
@@ -153,7 +218,7 @@ func TestVerifyBundleRejectsUntrustedKey(t *testing.T) {
 		t.Fatalf("generating a key: %v", err)
 	}
 	bundle := signBundle(t, priv, sampleArtifactStatement(hex64('a')))
-	vr, err := verifyBundle(bundle, []ed25519.PublicKey{otherPub})
+	vr, err := verifyBundle(bundle, trusting(t, otherPub))
 	if err != nil {
 		t.Fatalf("verifyBundle returned an error for a bundle that simply does not verify: %v", err)
 	}
@@ -191,7 +256,7 @@ func TestVerifyBundleReportsAnUnreadableBundle(t *testing.T) {
 		"no signatures":                edit(func(e map[string]any) { e["signatures"] = []any{} }),
 	}
 	for name, body := range unreadable {
-		vr, err := verifyBundle(body, []ed25519.PublicKey{pub})
+		vr, err := verifyBundle(body, trusting(t, pub))
 		if err != nil || vr.verified || !vr.unreadable {
 			t.Errorf("%s: verified=%v unreadable=%v err=%v, want an unreadable bundle and no error", name, vr.verified, vr.unreadable, err)
 		}
@@ -199,14 +264,14 @@ func TestVerifyBundleReportsAnUnreadableBundle(t *testing.T) {
 
 	// A bundle this fetcher reads is never reported as unreadable, whether a
 	// trusted key signed it or not.
-	if vr, err := verifyBundle(good, []ed25519.PublicKey{pub}); err != nil || !vr.verified || vr.unreadable {
+	if vr, err := verifyBundle(good, trusting(t, pub)); err != nil || !vr.verified || vr.unreadable {
 		t.Errorf("signed by a trusted key: verified=%v unreadable=%v err=%v", vr.verified, vr.unreadable, err)
 	}
 	_, otherPub, err := ed25519GenerateForTest(t)
 	if err != nil {
 		t.Fatalf("generating a key: %v", err)
 	}
-	if vr, err := verifyBundle(good, []ed25519.PublicKey{otherPub}); err != nil || vr.verified || vr.unreadable {
+	if vr, err := verifyBundle(good, trusting(t, otherPub)); err != nil || vr.verified || vr.unreadable {
 		t.Errorf("signed by another key: verified=%v unreadable=%v err=%v", vr.verified, vr.unreadable, err)
 	}
 }
@@ -229,7 +294,7 @@ func TestVerifyBundleIgnoresHint(t *testing.T) {
 	// because the hint is never used to select which key to try.
 	priv, pub := loadTestKey(t)
 	bundle := signBundle(t, priv, sampleArtifactStatement(hex64('a')))
-	vr, err := verifyBundle(bundle, []ed25519.PublicKey{pub})
+	vr, err := verifyBundle(bundle, trusting(t, pub))
 	if err != nil || !vr.verified {
 		t.Fatalf("verifyBundle should ignore the bundle's hint and still verify: ok=%v err=%v", vr.verified, err)
 	}
@@ -239,7 +304,7 @@ func TestValidateStatementRejectsWrongPredicateType(t *testing.T) {
 	priv, pub := loadTestKey(t)
 	layerDigest := Digest("sha256:" + hex64('a'))
 	bundle := signBundle(t, priv, sampleArtifactStatement(layerDigest.Hex()))
-	vr, _ := verifyBundle(bundle, []ed25519.PublicKey{pub})
+	vr, _ := verifyBundle(bundle, trusting(t, pub))
 	if err := validateStatement(vr.statement, PredicateTypeGoldens, layerDigest, nil, ""); err == nil {
 		t.Fatalf("validateStatement accepted the wrong predicateType")
 	}
@@ -248,7 +313,7 @@ func TestValidateStatementRejectsWrongPredicateType(t *testing.T) {
 func TestValidateStatementRejectsSubjectMismatch(t *testing.T) {
 	priv, pub := loadTestKey(t)
 	bundle := signBundle(t, priv, sampleArtifactStatement(hex64('a')))
-	vr, _ := verifyBundle(bundle, []ed25519.PublicKey{pub})
+	vr, _ := verifyBundle(bundle, trusting(t, pub))
 	wrongLayer := Digest("sha256:" + hex64('b'))
 	platform := Platform{Key: "linux-arm64", OS: "linux", Architecture: "arm64"}
 	if err := validateStatement(vr.statement, PredicateTypeArtifact, wrongLayer, &platform, "26.8"); err == nil {

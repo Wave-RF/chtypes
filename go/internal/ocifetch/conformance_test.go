@@ -18,7 +18,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -68,15 +67,19 @@ type confSetup struct {
 }
 
 type confRequest struct {
-	Spelling      string   `json:"spelling"`
-	Platform      string   `json:"platform"`
-	Offline       bool     `json:"offline"`
-	Frozen        bool     `json:"frozen"`
-	LockWrite     bool     `json:"lock_write"`
-	Update        bool     `json:"update"`
-	AllowUnsigned bool     `json:"allow_unsigned"`
-	Trust         string   `json:"trust"`
-	Bases         []string `json:"bases"`
+	Spelling      string `json:"spelling"`
+	Platform      string `json:"platform"`
+	Offline       bool   `json:"offline"`
+	Frozen        bool   `json:"frozen"`
+	LockWrite     bool   `json:"lock_write"`
+	Update        bool   `json:"update"`
+	AllowUnsigned bool   `json:"allow_unsigned"`
+	Trust         string `json:"trust"`
+	// TrustedKeys is the trust list of trust "listed", for the option word for word.
+	TrustedKeys []string `json:"trusted_keys"`
+	// SignatureAlgorithm, when set, is what the channel verifies for this case.
+	SignatureAlgorithm string   `json:"signature_algorithm"`
+	Bases              []string `json:"bases"`
 	// OwnFingerprint, when set, runs the case with the dev channel's
 	// alias step under that fixture fingerprint (UseOwnFingerprintForTests);
 	// null runs it under the v1 contract exactly, which never tries an alias.
@@ -1027,7 +1030,15 @@ func runOneCase(t confT, fixturesDir, subroot string, port, port2 int, registryB
 	}
 
 	trustedKeysHex := confTrustedKeys(t, fixturesDir, c.Request.Trust)
-	preInstallKeys, err := resolvePreInstallKeys(trustedKeysHex)
+	if c.Request.Trust == "listed" {
+		trustedKeysHex = c.Request.TrustedKeys
+	}
+	preInstallHex := trustedKeysHex
+	if c.Request.Trust == "listed" || c.Request.Trust == "release" {
+		// What is installed before the call is no part of it: the corpus's own keys.
+		preInstallHex = confTrustedKeys(t, fixturesDir, "test-and-other")
+	}
+	preInstallKeys, err := parseHexKeys(preInstallHex)
 	if err != nil {
 		row.Verdict, row.Detail = "fail", err.Error()
 		return row
@@ -1155,6 +1166,9 @@ func runOneCase(t confT, fixturesDir, subroot string, port, port2 int, registryB
 	// case's fixture fingerprint; a null one leaves the v1 contract as it is.
 	if fp := c.Request.OwnFingerprint; fp != nil {
 		defer UseOwnFingerprintForTests(*fp)()
+	}
+	if a := c.Request.SignatureAlgorithm; a != "" {
+		defer UseSignatureAlgorithmForTests(a)()
 	}
 
 	// untouched: everything under the cache directory (the lock file is in it)
@@ -1329,7 +1343,7 @@ func runOneCase(t confT, fixturesDir, subroot string, port, port2 int, registryB
 	}
 	notices := ""
 	if os.Getenv(envPiped) == "" {
-		notices = checkNotices(c.Expect.Notices, stdout, stderr)
+		notices = checkNotices(c.Expect.Notices, stdout, withoutLines(stderr, ownTrustLines(t, ChannelName(), fixturesDir, listsOf(c.Request)...)))
 	}
 	// A row that fails for another reason says what was wrongly printed too.
 	defer func() {
@@ -1475,30 +1489,10 @@ func runOneCase(t confT, fixturesDir, subroot string, port, port2 int, registryB
 	return row
 }
 
-// resolvePreInstallKeys resolves the trust list a case's installed.json
-// pre-install step verifies against: the same keys Options.TrustedKeys will
-// carry for the real call, falling back to the default release keys when
-// none are configured (an installed.json fixture under "trust": "release"
-// never occurs today, but this keeps the two trust resolutions consistent).
-func resolvePreInstallKeys(hexKeys []string) ([]ed25519.PublicKey, error) {
-	if len(hexKeys) > 0 {
-		return parseHexKeys(hexKeys)
-	}
-	keys := make([]ed25519.PublicKey, 0, len(ReleaseKeys))
-	for _, rk := range ReleaseKeys {
-		pk, err := hexToPublicKey(rk.Ed25519Hex)
-		if err != nil {
-			return nil, err
-		}
-		keys = append(keys, pk)
-	}
-	return keys, nil
-}
-
 // preInstallFromDir reads dir/installed.json, if present, and verifies and
 // unpacks every manifest digest it names, offline, from dir's own local
 // blobs (docs/guides/fetch-v1.md §10).
-func preInstallFromDir(dir string, trustedKeys []ed25519.PublicKey) error {
+func preInstallFromDir(dir string, trustedKeys []trustedKey) error {
 	data, err := os.ReadFile(filepath.Join(dir, "installed.json"))
 	if os.IsNotExist(err) {
 		return nil
@@ -1621,6 +1615,10 @@ func compareOutcome(expect confExpect, runErr error, version, build *string, man
 		if string(fe.Code) != *expect.Code {
 			return fmt.Sprintf("code = %s, want %s: %v", fe.Code, *expect.Code, runErr)
 		}
+	} else if isTrustListText(expect.MessageContains) {
+		if !isTrustListError(runErr, *expect.MessageContains) {
+			return fmt.Sprintf("expected the trust list refused with exactly %q, got: %v", *expect.MessageContains, runErr)
+		}
 	} else if !isUsageError(runErr) {
 		return fmt.Sprintf("expected a usage error, got: %v", runErr)
 	}
@@ -1670,6 +1668,20 @@ func isUsageError(err error) bool {
 	var fe *FetchError
 	var refused *SpellingError
 	return !fetchErrorAs(err, &fe) && errors.As(err, &refused)
+}
+
+// isTrustListError is whether err refuses the call's trust list as the case says
+// it must: its whole text is the case's own, one of the shared texts about the
+// trusted-keys option or an empty default list, and it carries no code. The type
+// of that error is each binding's own.
+func isTrustListError(err error, want string) bool {
+	var fe *FetchError
+	return !fetchErrorAs(err, &fe) && err.Error() == want
+}
+
+// isTrustListText is whether a case's message is one of those shared texts.
+func isTrustListText(want *string) bool {
+	return want != nil && (*want == TextTrustNoDefault || strings.HasPrefix(*want, "chtypes: "+TextTrustListOption+": "))
 }
 
 // The process's own streams, taken as the package loads: under `go test -json`
@@ -2552,6 +2564,7 @@ func runConformancePlants(t *testing.T) {
 	t.Run("plant-touched", plantTouched)
 	t.Run("plant-wrote-outside", plantWroteOutside)
 	t.Run("plant-not-a-usage-error", plantNotAUsageError)
+	t.Run("plant-trust-list-rules", plantTrustListRules)
 }
 
 // confRecorder stands in for *testing.T in a planted run: it keeps what the
@@ -3435,6 +3448,37 @@ func plantWroteOutside(t *testing.T) {
 
 // A failure that carries a code, and one that is only an error, are not the
 // refusal of a request that `code: null` asks for.
+// The runner leaves out the line about its own trust list alone, and takes a
+// refused trust list only by its whole text.
+func plantTrustListRules(t *testing.T) {
+	fixturesDir := repoCorpusOf(t, "fetch-v2")
+	own := ownTrustLines(t, "v2", fixturesDir, "listed", "release", "test")
+	if len(own) != 1 || !strings.Contains(own[0], corpusKeyID(t, "fetch-v2")) {
+		t.Fatalf("the harness's own lines are %q, want one, for its own list alone", own)
+	}
+	if v1 := ownTrustLines(t, "v1", fixturesDir, "test"); v1 != nil {
+		t.Fatalf("the v1 contract prints no such line, and the harness leaves out %q", v1)
+	}
+	if got, want := withoutLines(own[0]+"\n"+own[0]+" more\n", own), own[0]+" more\n"; got != want {
+		t.Fatalf("NOT CAUGHT: left %q, want %q", got, want)
+	}
+	want := TextTrustNoDefault
+	other := "a spelling is refused"
+	if !isTrustListText(&want) || isTrustListText(&other) || isTrustListText(nil) || !isTrustListError(errors.New(want), want) {
+		t.Fatal("the shared text is not taken as a refused trust list, or another text is")
+	}
+	for name, err := range map[string]error{
+		"a longer text":     errors.New(want + " more"),
+		"a wrapped text":    fmt.Errorf("fetch: %w", errors.New(want)),
+		"an error's code":   newError(CodeArtifactUntrusted, "", "", "", nil, "%s", want),
+		"another list text": errors.New("chtypes: " + TextTrustListOption + ": entry 1: planted"),
+	} {
+		if isTrustListError(err, want) {
+			t.Errorf("NOT CAUGHT: %s read as the refused trust list", name)
+		}
+	}
+}
+
 func plantNotAUsageError(t *testing.T) {
 	plantedPair{
 		ids:  []string{"tampered-layer"},
@@ -3501,10 +3545,16 @@ func plantSignerOnARefusal(t *testing.T) {
 // the fixture key's id is wrong for a build nothing signed.
 const plantedSigner = "0000000000000000"
 
+// corpusKeyID is the id of a corpus's own test key.
+func corpusKeyID(t *testing.T, corpus string) string {
+	t.Helper()
+	return keyIDOfHex(t, confKeyHex(t, repoCorpusOf(t, corpus), "test-key"))
+}
+
 // The signer a call returns with a build is judged, and null and a key id are
 // never taken for each other.
 func plantWrongSigner(t *testing.T) {
-	key := TestKeys[0].KeyID
+	key := corpusKeyID(t, "fetch-v1")
 	for _, p := range []struct {
 		id     string
 		signer any
@@ -3521,13 +3571,13 @@ func plantWrongSigner(t *testing.T) {
 		spec: plantSpec{v2: true},
 		ids:  []string{"open-warm-offline-zero"},
 		edit: setExpect("signed_by", nil),
-		want: "the returned build's signed_by = " + key + ", want null",
+		want: "the returned build's signed_by = " + corpusKeyID(t, "fetch-v2") + ", want null",
 	}.run(t)
 }
 
 // The record on disk is judged beside what the call returned.
 func plantWrongRecordSigner(t *testing.T) {
-	key := TestKeys[0].KeyID
+	key := corpusKeyID(t, "fetch-v1")
 	for _, p := range []struct {
 		id     string
 		signer any

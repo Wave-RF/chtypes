@@ -196,10 +196,7 @@ func TestOfflineMissReadsNoLayerWhateverTheCacheHolds(t *testing.T) {
 func TestOfflineMissOverInstalledBuildsReadsNoBlob(t *testing.T) {
 	for _, n := range []int{2, 20} {
 		dir, key, digests := seedClones(t, n)
-		keys, err := parseHexKeys([]string{key})
-		if err != nil {
-			t.Fatal(err)
-		}
+		keys := trustingHex(t, active().algorithm, key)
 		l := newLayout(dir, false)
 		for _, d := range digests {
 			if err := installPreseededByDigest(l, d, keys); err != nil {
@@ -208,6 +205,7 @@ func TestOfflineMissOverInstalledBuildsReadsNoBlob(t *testing.T) {
 		}
 		opts := &Options{CacheDir: dir, SystemDirs: []string{}, TrustedKeys: []string{key}}
 		var res *Resolved
+		var err error
 		reads := blobReads(t, dir, func() {
 			res, err = ResolveInstalled(Request{Spelling: "26.3"}, "linux-arm64", opts)
 		})

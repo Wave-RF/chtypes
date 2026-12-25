@@ -48,19 +48,18 @@ func captureIgnored(t *testing.T) *bytes.Buffer {
 	return &buf
 }
 
+// The staging key, written here by hand (rule r6).
+const (
+	stagingKeyID  = "824345f9bcf8e5bf"
+	stagingKeyHex = "5cd30c53c65a1ebc2d85836a41deb06661bb0ae7b658adb9eb116ec2db8e9b1c"
+)
+
 // r6: the base, the key and its id are the ones the rule pins, and the release
 // key is not in the dev trust list.
 func TestDevChannelPinsTheStagingBaseAndKey(t *testing.T) {
 	devChannelForTest(t)
 	if DevChannelBase != "https://registry-staging.wavehouse.dev/chtypes/v2-dev" {
 		t.Errorf("DevChannelBase = %q", DevChannelBase)
-	}
-	pub, err := hexToPublicKey(DevKeyHex)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := keyIDFor(pub); got != DevKeyID || DevKeyID != "824345f9bcf8e5bf" {
-		t.Errorf("the staging key's id is %q (KeyIDAlgorithm), the rule names %q (DevKeyID %q)", got, "824345f9bcf8e5bf", DevKeyID)
 	}
 	ro, err := resolveOptions(nil)
 	if err != nil {
@@ -69,12 +68,12 @@ func TestDevChannelPinsTheStagingBaseAndKey(t *testing.T) {
 	if len(ro.bases) != 1 || ro.bases[0] != DevChannelBase {
 		t.Errorf("default bases = %v, want only %s", ro.bases, DevChannelBase)
 	}
-	if len(ro.trustedKeys) != 1 || hex.EncodeToString(ro.trustedKeys[0]) != DevKeyHex {
+	if len(ro.trustedKeys) != 1 || hex.EncodeToString(ro.trustedKeys[0].raw) != stagingKeyHex || ro.trustedKeys[0].id != stagingKeyID {
 		t.Errorf("default trust = %d key(s), want only the staging key", len(ro.trustedKeys))
 	}
 	for _, rk := range ReleaseKeys {
 		for _, k := range ro.trustedKeys {
-			if hex.EncodeToString(k) == rk.Ed25519Hex {
+			if hex.EncodeToString(k.raw) == rk.Ed25519Hex {
 				t.Errorf("the release key %s is in the dev trust list", rk.KeyID)
 			}
 		}
@@ -85,25 +84,24 @@ func TestDevChannelPinsTheStagingBaseAndKey(t *testing.T) {
 }
 
 // The trust each channel's fetch path uses by default, against key ids written
-// here by hand: the dev channel trusts the staging key alone; the release list,
-// the v1 contract and the production-v2 channel exactly the release key. Each
+// here by hand: the dev channel trusts the staging key alone, the release list and
+// the v1 contract exactly the release key, and the production-v2 channel none yet. Each
 // channel is read as the fetch layer reads it at run time (its own key list,
-// and the trusted keys resolveOptions builds for a call with no options); each
+// and the trusted keys resolveSettings builds for a call with no options); each
 // id is derived from the key's bytes as well as read from the list; and each
-// whole list is compared, so a key appended at load fails. A release key
-// changes only with these pins and scripts/fetch-v1/gen-constants.py's
-// PINNED_RELEASE_KEY_IDS.
+// whole list is compared, so a key appended at load fails. A key
+// changes only with these pins and those of scripts/fetch-v1/gen-constants.py.
 func TestDefaultTrustIsThePinnedKeys(t *testing.T) {
-	stagingKeyIDs := []string{"824345f9bcf8e5bf"}
+	stagingKeyIDs := []string{stagingKeyID}
 	releaseKeyIDs := []string{"deb275922dbff76e"}
 	idOf := func(key []byte) string {
 		sum := sha256.Sum256(key)
 		return hex.EncodeToString(sum[:8])
 	}
 	// The ids a list declares, and the ids derived from its keys' bytes.
-	listed := func(keys []ReleaseKey) (declared, derived []string) {
+	listed := func(keys []TrustEntry) (declared, derived []string) {
 		for _, k := range keys {
-			raw, err := hex.DecodeString(k.Ed25519Hex)
+			raw, err := hex.DecodeString(k.PublicKeyHex)
 			if err != nil {
 				t.Fatalf("key %s is not hex: %v", k.KeyID, err)
 			}
@@ -119,7 +117,7 @@ func TestDefaultTrustIsThePinnedKeys(t *testing.T) {
 		}
 	}
 
-	declared, derived := listed(ReleaseKeys)
+	declared, derived := listed(releaseEntries())
 	check("the release list, as declared", declared, releaseKeyIDs)
 	check("the release list, derived from its keys", derived, releaseKeyIDs)
 
@@ -130,7 +128,7 @@ func TestDefaultTrustIsThePinnedKeys(t *testing.T) {
 	}{
 		{"the dev channel", UseDevChannelForTests, stagingKeyIDs},
 		{"the v1 contract", UseFetchV1ForTests, releaseKeyIDs},
-		{"the production-v2 channel", UseProdV2ForTests, releaseKeyIDs},
+		{"the production-v2 channel", UseProdV2ForTests, nil},
 	} {
 		restore := c.use()
 		for _, k := range []string{EnvBasesName, EnvTrustedKeysName, EnvAllowUnsignedName, EnvCacheName, EnvCacheStrictName, EnvOfflineName} {
@@ -139,24 +137,16 @@ func TestDefaultTrustIsThePinnedKeys(t *testing.T) {
 		declared, derived := listed(active().keys)
 		check(c.name+"'s key list, as declared", declared, c.want)
 		check(c.name+"'s key list, derived from its keys", derived, c.want)
-		ro, err := resolveOptions(nil)
+		ro, err := resolveSettings(nil)
 		restore()
 		if err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
 		var trusted []string
 		for _, k := range ro.trustedKeys {
-			trusted = append(trusted, idOf(k))
+			trusted = append(trusted, idOf(k.raw))
 		}
 		check(c.name+"'s trusted keys for a call with no options", trusted, c.want)
-	}
-
-	// The production-v2 channel trusts exactly the release list, key for key.
-	restore := UseProdV2ForTests()
-	prod := slices.Clone(active().keys)
-	restore()
-	if !slices.Equal(prod, ReleaseKeys) {
-		t.Errorf("the production-v2 channel's key list is not the release list")
 	}
 }
 
@@ -179,7 +169,7 @@ func TestDevChannelIgnoresEveryOverrideLoudlyOnce(t *testing.T) {
 		if len(ro.bases) != 1 || ro.bases[0] != DevChannelBase {
 			t.Errorf("bases = %v: an override was honored", ro.bases)
 		}
-		if len(ro.trustedKeys) != 1 || hex.EncodeToString(ro.trustedKeys[0]) != DevKeyHex {
+		if len(ro.trustedKeys) != 1 || hex.EncodeToString(ro.trustedKeys[0].raw) != stagingKeyHex {
 			t.Errorf("a trust override was honored")
 		}
 		if ro.allowUnsigned {
@@ -197,7 +187,7 @@ func TestDevChannelIgnoresEveryOverrideLoudlyOnce(t *testing.T) {
 			t.Errorf("%s was warned about %d times, want exactly once:\n%s", s, n, text)
 		}
 	}
-	if !strings.Contains(text, DevChannelBase) || !strings.Contains(text, DevKeyID) {
+	if !strings.Contains(text, DevChannelBase) || !strings.Contains(text, stagingKeyID) {
 		t.Errorf("the warning does not name the base and the key it uses instead:\n%s", text)
 	}
 }
@@ -271,7 +261,7 @@ func TestDevChannelRecordsAreSchema2(t *testing.T) {
 		Platform: "linux-amd64", Version: "26.8.15.10", Build: "20261001.000000", LibraryPath: "libchtypes.so",
 		LibrarySHA256: strings.Repeat("a", 64), LibraryBytes: 1,
 		Digests:   Digests{Manifest: Digest("sha256:" + strings.Repeat("b", 64)), Layer: Digest("sha256:" + strings.Repeat("c", 64))},
-		Predicate: map[string]any{"abi": float64(2)}, SignedBy: DevKeyID,
+		Predicate: map[string]any{"abi": float64(2)}, SignedBy: stagingKeyID,
 	}
 	b, err := encodeRecord(rec)
 	if err != nil {

@@ -1,7 +1,6 @@
 package ocifetch
 
 import (
-	"crypto/ed25519"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -212,8 +211,8 @@ func TestVersionLess(t *testing.T) {
 // trustingReleaseKey is the install step's trust comparison for a call with
 // the default trust list, which testRecord's signer is on.
 var trustingReleaseKey = func(existing, incoming string) bool {
-	k, err := hexToPublicKey(ReleaseKeys[0].Ed25519Hex)
-	return err == nil && resolvedOptions{trustedKeys: []ed25519.PublicKey{k}}.atLeastAsTrusted(existing, incoming)
+	keys, err := optionKeys([]string{ReleaseKeys[0].Ed25519Hex}, SignatureAlgorithmEd25519)
+	return err == nil && resolvedOptions{trustedKeys: keys}.atLeastAsTrusted(existing, incoming)
 }
 
 // testRecord is an installed build's record, signed by the release key.

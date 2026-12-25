@@ -145,11 +145,11 @@ func plantInstalled(t *testing.T, cache string, rec verifiedRecord) *Resolved {
 }
 
 // installedBuild is a Resolved for a build installed in a fresh cache, signed by
-// the release key.
+// the channel's default key.
 func installedBuild(t *testing.T, cache, seed string) *Resolved {
 	t.Helper()
 	return plantInstalled(t, cache, verifiedRecord{
-		Platform: "linux-arm64", Version: "26.13.1.1", Build: "20261013.000001", SignedBy: ReleaseKeys[0].KeyID,
+		Platform: "linux-arm64", Version: "26.13.1.1", Build: "20261013.000001", SignedBy: active().keys[0].KeyID,
 		Digests:   Digests{Manifest: digestOf([]byte("manifest " + seed)), Layer: digestOf([]byte("layer " + seed))},
 		Predicate: map[string]any{"abi": float64(2), "os": "linux", "arch": "arm64", "clickhouse_version": "26.13.1.1", "build": "20261013.000001"},
 	})
@@ -165,7 +165,7 @@ func notChecked(w []string, res *Resolved) bool {
 // signature answers no check, so every open asks it, the API and then the
 // fallback tag, and every open warns; a strict one is refused.
 func TestInstalledCheckThatIsNotCompletedIsNotKept(t *testing.T) {
-	defer UseProdV2ForTests()()
+	prodV2ForTest(t)
 	ResetRevocationMemoForTests()
 	defer ResetRevocationMemoForTests()
 	srv, n := listingServer(t, nil)
@@ -193,7 +193,7 @@ func TestInstalledCheckThatIsNotCompletedIsNotKept(t *testing.T) {
 // TestInstalledCheckConcurrentShareOne: concurrent checks of one build in one
 // process share one check, and when it could not be completed each of them warns.
 func TestInstalledCheckConcurrentShareOne(t *testing.T) {
-	defer UseProdV2ForTests()()
+	prodV2ForTest(t)
 	ResetRevocationMemoForTests()
 	defer ResetRevocationMemoForTests()
 	const calls = 8
@@ -224,7 +224,7 @@ func TestInstalledCheckConcurrentShareOne(t *testing.T) {
 // with the warning. The deadline is shortened here; the production one is
 // RevocationCheckSeconds.
 func TestInstalledCheckDeadline(t *testing.T) {
-	defer UseProdV2ForTests()()
+	prodV2ForTest(t)
 	ResetRevocationMemoForTests()
 	defer ResetRevocationMemoForTests()
 	if RevocationCheckSeconds != 5 || RevocationRetrySeconds != 30 {
@@ -279,7 +279,7 @@ func TestInstalledCheckV1ContractNone(t *testing.T) {
 
 // TestInstalledCheckOfflineMakesNoRequest: offline skips the network check.
 func TestInstalledCheckOfflineMakesNoRequest(t *testing.T) {
-	defer UseProdV2ForTests()()
+	prodV2ForTest(t)
 	ResetRevocationMemoForTests()
 	defer ResetRevocationMemoForTests()
 	srv, n := listingServer(t, nil)
@@ -294,7 +294,7 @@ func TestInstalledCheckOfflineMakesNoRequest(t *testing.T) {
 // TestAllowRevokedNeverPinsALock: the override is dropped for a lock and an
 // update, whatever the caller set.
 func TestAllowRevokedNeverPinsALock(t *testing.T) {
-	defer UseProdV2ForTests()()
+	prodV2ForTest(t)
 	for _, o := range []Options{{AllowRevoked: true, LockWrite: true}, {AllowRevoked: true, Update: true}} {
 		ro, err := resolveOptions(&o)
 		if err != nil {
