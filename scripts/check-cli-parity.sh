@@ -60,6 +60,14 @@ usage-prune-positional prune 26.8
 usage-prune-keep-zero prune --keep 0
 usage-prune-line prune --line 26.8.15
 usage-prune-offline prune --offline
+usage-prune-line-parent prune --line ../26.8 --cache @EMPTY@
+usage-fetch-version-parent fetch ../manifests/26.8 --offline --cache @EMPTY@
+usage-fetch-version-query fetch 26.8?a=b --offline --cache @EMPTY@
+usage-fetch-version-fragment fetch 26.8#a --offline --cache @EMPTY@
+usage-fetch-version-dash-first fetch --offline --cache @EMPTY@ -- -26.8
+usage-fetch-second-version-parent fetch 26.8 ../manifests/26.8 --offline --cache @EMPTY@
+usage-fetch-platform-parent fetch --platform ../linux-arm64 26.8 --offline --cache @EMPTY@
+usage-resolve-version-parent resolve ../manifests/26.8 --offline --cache @EMPTY@
 CASES
 }
 
@@ -69,8 +77,10 @@ transcript() {
   mkdir -p "$scratch/empty" "$scratch/cache"
   while IFS= read -r line; do
     [ -n "$line" ] || continue
+    set -f # a word such as 26.8?a=b is a text, not a pattern for file names
     # shellcheck disable=SC2086 # the case line is split into words on purpose
     set -- $line
+    set +f
     name="$1"
     shift
     args=()
@@ -174,6 +184,11 @@ bad() { echo "chtypes: usage" >&2; exit 2; }
 case "${1:-}" in
   "") bad ;;
 esac
+name() { # name <text> <characters>: a name that may stand in a request
+  case "$1" in
+    "" | [.-]* | *[!$2]*) [ "$brk" = name-unchecked ] || bad ;;
+  esac
+}
 for a in "$@"; do
   if [ "$a" = "-h" ] || [ "$a" = "--help" ]; then
     if [ "$brk" = help-stderr ]; then echo "$usage" >&2; exit 2; fi
@@ -190,14 +205,18 @@ case "$1" in
     while [ $# -gt 0 ]; do
       case "$1" in
         --update) update=1 ;; --lock) lock=1; shift ;; --frozen) frozen=1 ;; --offline) offline=1 ;;
+        --cache) shift ;;
+        --platform) name "$2" "a-z0-9-"; shift ;;
+        --) name "$2" "A-Za-z0-9._-"; n=$((n + 1)); shift ;;
         --base) shift; bad ;;
         -*) bad ;;
-        *) n=$((n + 1)) ;;
+        *) name "$1" "A-Za-z0-9._-"; n=$((n + 1)) ;;
       esac
       shift
     done
     if [ "$update" = 1 ] && { [ "$lock" = 0 ] || [ "$frozen" = 1 ] || [ "$offline" = 1 ]; }; then bad; fi
     [ "$update" = 1 ] || [ "$n" -gt 0 ] || bad
+    if [ "$offline" = 1 ]; then echo "chtypes: CHTYPES_ARTIFACT_MISSING" >&2; exit 1; fi
     exit 0 ;;
   verify | list | where)
     cmd="$1"; shift
@@ -233,7 +252,7 @@ case "$1" in
       case "$1" in
         --json | --strict) ;; --offline) offline=1 ;; --cache) shift ;;
         -*) bad ;;
-        *) n=$((n + 1)) ;;
+        *) name "$1" "A-Za-z0-9._-"; n=$((n + 1)) ;;
       esac
       shift
     done
@@ -247,7 +266,7 @@ case "$1" in
       case "$1" in
         --dry-run | --strict) ;; --cache) shift ;;
         --keep) { [ "$2" -ge 1 ] 2>/dev/null || [ "$brk" = keep-zero-accepted ]; } || bad; shift ;;
-        --line) case "$2" in *.*.*) bad ;; esac; shift ;;
+        --line) name "$2" "0-9."; case "$2" in *.*.*) [ "$brk" = name-unchecked ] || bad ;; esac; shift ;;
         *) bad ;;
       esac
       shift
@@ -268,7 +287,7 @@ selftest() {
   # would prove nothing.
   FAKE_BREAK="" compare fake "$scratch" >/dev/null || { echo "check-cli-parity --selftest: the conforming fake CLI does not match the expectation" >&2; cat "$scratch/diff-fake.txt" >&2; exit 1; }
   local brk
-  for brk in help-stderr version-bare list-header platform-accepted where-all-root-only keep-zero-accepted; do
+  for brk in help-stderr version-bare list-header platform-accepted where-all-root-only keep-zero-accepted name-unchecked; do
     if FAKE_BREAK="$brk" compare fake "$scratch" >/dev/null 2>&1; then
       echo "check-cli-parity --selftest: the planted mismatch '$brk' was NOT caught" >&2
       exit 1

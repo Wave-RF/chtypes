@@ -400,10 +400,10 @@ HOOK_ALLOWLIST: dict[str, dict[str, tuple[str, str]]] = {
     "ts": {
         "resetSetupForTests": (
             "forgets the process setup record (image zone, default settings), its latch and unlock",
-            "ts/src/setup.ts:109-113 (assigns recorded, latched, replaceable only)"),
+            "ts/src/setup.ts:112-116 (assigns recorded, latched, replaceable only)"),
         "onFetchWaitForTests": (
             "an observer called with the request when a caller starts waiting on a fetch already started",
-            "ts/src/registry.ts:185-188 (a WeakMap of callbacks), called at :369 after the fetch is started or "
+            "ts/src/registry.ts:190-191 (a WeakMap of callbacks), called at :406 after the fetch is started or "
             "joined, its return value discarded"),
         "finalizersForTest": (
             "counts handles a finalizer freed",
@@ -413,9 +413,9 @@ HOOK_ALLOWLIST: dict[str, dict[str, tuple[str, str]]] = {
             "ts/src/cancel.ts:89-98, called at :152 after the call returned"),
         "onRequestForTests": (
             "an observer called with the method and URL of each request made while its channel is the active one",
-            "ts/src/ocifetch/http.ts:250-282 (a WeakMap of observers keyed by channel), called at :289 (rawRequest) "
-            "and :697 (readFileUrl) before the request is made, its return value discarded and an error it throws "
-            "handed back on a microtask, never changing the request"),
+            "ts/src/ocifetch/transport.ts:236-268 (a WeakMap of observers keyed by channel), called by observeRequest at "
+            ":304 (send) and from http.ts's readFileUrl (:527) before the request is made, its return value discarded and "
+            "an error it throws handed back on a microtask, never changing the request"),
     },
     "rust": {},
 }

@@ -84,6 +84,14 @@
       "binding": "python",
       "kind": "extra",
       "names": [
+        "SpellingError"
+      ],
+      "reason": "The ValueError that Python's fetch calls raise for a version, a tag, a platform or a digest that is no such name (fetch-v1.md §3, 'Checked names'). A registry raises §4's UsageError, and this is its `__cause__`. Go, TypeScript and Rust have the same refusal without a public type of its own."
+    },
+    {
+      "binding": "python",
+      "kind": "extra",
+      "names": [
         "Outcome.of",
         "FilterOutcome.of",
         "Verdict.of",

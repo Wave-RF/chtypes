@@ -109,6 +109,7 @@ conformance.test.ts :: abi v2 conformance (ts) loader loader.build-info-null
 conformance.test.ts :: abi v2 conformance (ts) loader loader.ctor-marker.darwin
 conformance.test.ts :: abi v2 conformance (ts) loader loader.ctor-marker.linux
 conformance.test.ts :: abi v2 conformance (ts) loader loader.declined-settings
+conformance.test.ts :: abi v2 conformance (ts) loader loader.filter-answers
 conformance.test.ts :: abi v2 conformance (ts) loader loader.filter-observable
 conformance.test.ts :: abi v2 conformance (ts) loader loader.fingerprint-other
 conformance.test.ts :: abi v2 conformance (ts) loader loader.fingerprint-other-missing-symbol
@@ -325,6 +326,303 @@ loader-step7.test.ts :: loader step 7 and the re-check of an open image opens on
 loader-step7.test.ts :: loader step 7 and the re-check of an open image refuses a new request whose signed statement disagrees with the open image, and leaves the image open for the requests it matches
 null-input.test.ts :: null_input: a NULL literal into a non-Nullable column (stub null-input) every row and batch entry exposes nullInput, false where the member is false or absent
 null-input.test.ts :: poison and dup_dropped: an Enum8 NULL read, a canned dup_dropped entry (stub value-flags) every row and batch entry exposes both members, each false where it is false or absent
+objects.test.ts :: a method of an object Block: closed twice, it is released once
+objects.test.ts :: a method of an object Block: closed: every method is a UsageError before any call
+objects.test.ts :: a method of an object Block: constructed around a hand-made handle with an open one's pointer: every method is a UsageError before any call
+objects.test.ts :: a method of an object Block: constructed around a hand-made handle with the null pointer: every method is a UsageError before any call
+objects.test.ts :: a method of an object Block: constructed around a hand-made handle without ptr and lease: every method is a UsageError before any call
+objects.test.ts :: a method of an object Block: constructed around null: every method is a UsageError before any call
+objects.test.ts :: a method of an object Block: constructed around undefined: every method is a UsageError before any call
+objects.test.ts :: a method of an object Block: every method has a case
+objects.test.ts :: a method of an object Block: made from its prototype: every method is a UsageError before any call
+objects.test.ts :: a method of an object Filter: closed twice, it is released once
+objects.test.ts :: a method of an object Filter: closed: every method is a UsageError before any call
+objects.test.ts :: a method of an object Filter: constructed around a hand-made handle with an open one's pointer: every method is a UsageError before any call
+objects.test.ts :: a method of an object Filter: constructed around a hand-made handle with the null pointer: every method is a UsageError before any call
+objects.test.ts :: a method of an object Filter: constructed around a hand-made handle without ptr and lease: every method is a UsageError before any call
+objects.test.ts :: a method of an object Filter: constructed around null: every method is a UsageError before any call
+objects.test.ts :: a method of an object Filter: constructed around undefined: every method is a UsageError before any call
+objects.test.ts :: a method of an object Filter: every method has a case
+objects.test.ts :: a method of an object Filter: made from its prototype: every method is a UsageError before any call
+objects.test.ts :: a method of an object Schema: closed twice, it is released once
+objects.test.ts :: a method of an object Schema: closed: every method is a UsageError before any call
+objects.test.ts :: a method of an object Schema: constructed around a hand-made handle with an open one's pointer: every method is a UsageError before any call
+objects.test.ts :: a method of an object Schema: constructed around a hand-made handle with the null pointer: every method is a UsageError before any call
+objects.test.ts :: a method of an object Schema: constructed around a hand-made handle without ptr and lease: every method is a UsageError before any call
+objects.test.ts :: a method of an object Schema: constructed around null: every method is a UsageError before any call
+objects.test.ts :: a method of an object Schema: constructed around undefined: every method is a UsageError before any call
+objects.test.ts :: a method of an object Schema: every method has a case
+objects.test.ts :: a method of an object Schema: made from its prototype: every method is a UsageError before any call
+objects.test.ts :: a method of an object Server: closed twice, it is released once
+objects.test.ts :: a method of an object Server: closed: every method is a UsageError before any call
+objects.test.ts :: a method of an object Server: constructed around a hand-made handle with an open one's pointer: every method is a UsageError before any call
+objects.test.ts :: a method of an object Server: constructed around a hand-made handle with the null pointer: every method is a UsageError before any call
+objects.test.ts :: a method of an object Server: constructed around a hand-made handle without ptr and lease: every method is a UsageError before any call
+objects.test.ts :: a method of an object Server: constructed around null: every method is a UsageError before any call
+objects.test.ts :: a method of an object Server: constructed around undefined: every method is a UsageError before any call
+objects.test.ts :: a method of an object Server: every method has a case
+objects.test.ts :: a method of an object Server: made from its prototype: every method is a UsageError before any call
+objects.test.ts :: an answer without its verdicts is an InternalError in the synchronous and the asynchronous call, an export asked for included
+objects.test.ts :: an object closed while a call runs compileTableAsync, its server: is released once, after the call
+objects.test.ts :: an object closed while a call runs insertAsync, its rowFilter: is released once, after the call
+objects.test.ts :: an object closed while a call runs rowsAsync, its rowFilter: is released once, after the call
+objects.test.ts :: an object closed while a call runs the filter's own rowsAsync: is released once, after the call
+objects.test.ts :: an object closed while a call runs the schema's own rowsAsync: is released once, after the call
+objects.test.ts :: an object given to a call Filter.eval(block): 0 is a UsageError before any call
+objects.test.ts :: an object given to a call Filter.eval(block): Object.assign of an open one to its prototype is a UsageError before any call
+objects.test.ts :: an object given to a call Filter.eval(block): a Proxy of an open one is a UsageError before any call
+objects.test.ts :: an object given to a call Filter.eval(block): a spread of an open one is a UsageError before any call
+objects.test.ts :: an object given to a call Filter.eval(block): a string is a UsageError before any call
+objects.test.ts :: an object given to a call Filter.eval(block): an object of another kind is a UsageError before any call
+objects.test.ts :: an object given to a call Filter.eval(block): closed is a UsageError before any call
+objects.test.ts :: an object given to a call Filter.eval(block): constructed around a hand-made handle with an open one's pointer is a UsageError before any call
+objects.test.ts :: an object given to a call Filter.eval(block): constructed around a hand-made handle with the null pointer is a UsageError before any call
+objects.test.ts :: an object given to a call Filter.eval(block): constructed around a hand-made handle without ptr and lease is a UsageError before any call
+objects.test.ts :: an object given to a call Filter.eval(block): constructed around a handle with the null pointer is a UsageError before any call
+objects.test.ts :: an object given to a call Filter.eval(block): constructed around null is a UsageError before any call
+objects.test.ts :: an object given to a call Filter.eval(block): constructed around undefined is a UsageError before any call
+objects.test.ts :: an object given to a call Filter.eval(block): false is a UsageError before any call
+objects.test.ts :: an object given to a call Filter.eval(block): made from its prototype is a UsageError before any call
+objects.test.ts :: an object given to a call Filter.eval(block): structuredClone of an open one is a UsageError before any call
+objects.test.ts :: an object given to a call Filter.eval(block): the control, an open one, is answered
+objects.test.ts :: an object given to a call Filter.eval(block): {} is a UsageError before any call
+objects.test.ts :: an object given to a call Library.compileTable({ server }): 0 is a UsageError before any call
+objects.test.ts :: an object given to a call Library.compileTable({ server }): Object.assign of an open one to its prototype is a UsageError before any call
+objects.test.ts :: an object given to a call Library.compileTable({ server }): a Proxy of an open one is a UsageError before any call
+objects.test.ts :: an object given to a call Library.compileTable({ server }): a spread of an open one is a UsageError before any call
+objects.test.ts :: an object given to a call Library.compileTable({ server }): a string is a UsageError before any call
+objects.test.ts :: an object given to a call Library.compileTable({ server }): an object of another kind is a UsageError before any call
+objects.test.ts :: an object given to a call Library.compileTable({ server }): closed is a UsageError before any call
+objects.test.ts :: an object given to a call Library.compileTable({ server }): constructed around a hand-made handle with an open one's pointer is a UsageError before any call
+objects.test.ts :: an object given to a call Library.compileTable({ server }): constructed around a hand-made handle with the null pointer is a UsageError before any call
+objects.test.ts :: an object given to a call Library.compileTable({ server }): constructed around a hand-made handle without ptr and lease is a UsageError before any call
+objects.test.ts :: an object given to a call Library.compileTable({ server }): constructed around a handle with the null pointer is a UsageError before any call
+objects.test.ts :: an object given to a call Library.compileTable({ server }): constructed around null is a UsageError before any call
+objects.test.ts :: an object given to a call Library.compileTable({ server }): constructed around undefined is a UsageError before any call
+objects.test.ts :: an object given to a call Library.compileTable({ server }): false is a UsageError before any call
+objects.test.ts :: an object given to a call Library.compileTable({ server }): made from its prototype is a UsageError before any call
+objects.test.ts :: an object given to a call Library.compileTable({ server }): structuredClone of an open one is a UsageError before any call
+objects.test.ts :: an object given to a call Library.compileTable({ server }): the control, an open one, is answered
+objects.test.ts :: an object given to a call Library.compileTable({ server }): {} is a UsageError before any call
+objects.test.ts :: an object given to a call Library.compileTableAsync({ server }): 0 is a UsageError before any call
+objects.test.ts :: an object given to a call Library.compileTableAsync({ server }): Object.assign of an open one to its prototype is a UsageError before any call
+objects.test.ts :: an object given to a call Library.compileTableAsync({ server }): a Proxy of an open one is a UsageError before any call
+objects.test.ts :: an object given to a call Library.compileTableAsync({ server }): a spread of an open one is a UsageError before any call
+objects.test.ts :: an object given to a call Library.compileTableAsync({ server }): a string is a UsageError before any call
+objects.test.ts :: an object given to a call Library.compileTableAsync({ server }): an object of another kind is a UsageError before any call
+objects.test.ts :: an object given to a call Library.compileTableAsync({ server }): closed is a UsageError before any call
+objects.test.ts :: an object given to a call Library.compileTableAsync({ server }): constructed around a hand-made handle with an open one's pointer is a UsageError before any call
+objects.test.ts :: an object given to a call Library.compileTableAsync({ server }): constructed around a hand-made handle with the null pointer is a UsageError before any call
+objects.test.ts :: an object given to a call Library.compileTableAsync({ server }): constructed around a hand-made handle without ptr and lease is a UsageError before any call
+objects.test.ts :: an object given to a call Library.compileTableAsync({ server }): constructed around a handle with the null pointer is a UsageError before any call
+objects.test.ts :: an object given to a call Library.compileTableAsync({ server }): constructed around null is a UsageError before any call
+objects.test.ts :: an object given to a call Library.compileTableAsync({ server }): constructed around undefined is a UsageError before any call
+objects.test.ts :: an object given to a call Library.compileTableAsync({ server }): false is a UsageError before any call
+objects.test.ts :: an object given to a call Library.compileTableAsync({ server }): made from its prototype is a UsageError before any call
+objects.test.ts :: an object given to a call Library.compileTableAsync({ server }): structuredClone of an open one is a UsageError before any call
+objects.test.ts :: an object given to a call Library.compileTableAsync({ server }): the control, an open one, is answered
+objects.test.ts :: an object given to a call Library.compileTableAsync({ server }): {} is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.insert({ rowFilter }): 0 is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.insert({ rowFilter }): Object.assign of an open one to its prototype is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.insert({ rowFilter }): a Proxy of an open one is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.insert({ rowFilter }): a spread of an open one is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.insert({ rowFilter }): a string is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.insert({ rowFilter }): an object of another kind is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.insert({ rowFilter }): closed is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.insert({ rowFilter }): constructed around a hand-made handle with an open one's pointer is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.insert({ rowFilter }): constructed around a hand-made handle with the null pointer is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.insert({ rowFilter }): constructed around a hand-made handle without ptr and lease is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.insert({ rowFilter }): constructed around a handle with the null pointer is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.insert({ rowFilter }): constructed around null is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.insert({ rowFilter }): constructed around undefined is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.insert({ rowFilter }): false is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.insert({ rowFilter }): made from its prototype is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.insert({ rowFilter }): structuredClone of an open one is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.insert({ rowFilter }): the control, an open one, is answered
+objects.test.ts :: an object given to a call Schema.insert({ rowFilter }): {} is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.insertAsync({ rowFilter }): 0 is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.insertAsync({ rowFilter }): Object.assign of an open one to its prototype is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.insertAsync({ rowFilter }): a Proxy of an open one is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.insertAsync({ rowFilter }): a spread of an open one is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.insertAsync({ rowFilter }): a string is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.insertAsync({ rowFilter }): an object of another kind is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.insertAsync({ rowFilter }): closed is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.insertAsync({ rowFilter }): constructed around a hand-made handle with an open one's pointer is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.insertAsync({ rowFilter }): constructed around a hand-made handle with the null pointer is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.insertAsync({ rowFilter }): constructed around a hand-made handle without ptr and lease is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.insertAsync({ rowFilter }): constructed around a handle with the null pointer is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.insertAsync({ rowFilter }): constructed around null is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.insertAsync({ rowFilter }): constructed around undefined is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.insertAsync({ rowFilter }): false is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.insertAsync({ rowFilter }): made from its prototype is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.insertAsync({ rowFilter }): structuredClone of an open one is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.insertAsync({ rowFilter }): the control, an open one, is answered
+objects.test.ts :: an object given to a call Schema.insertAsync({ rowFilter }): {} is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rows({ rowFilter }): 0 is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rows({ rowFilter }): Object.assign of an open one to its prototype is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rows({ rowFilter }): a Proxy of an open one is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rows({ rowFilter }): a spread of an open one is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rows({ rowFilter }): a string is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rows({ rowFilter }): an object of another kind is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rows({ rowFilter }): closed is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rows({ rowFilter }): constructed around a hand-made handle with an open one's pointer is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rows({ rowFilter }): constructed around a hand-made handle with the null pointer is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rows({ rowFilter }): constructed around a hand-made handle without ptr and lease is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rows({ rowFilter }): constructed around a handle with the null pointer is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rows({ rowFilter }): constructed around null is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rows({ rowFilter }): constructed around undefined is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rows({ rowFilter }): false is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rows({ rowFilter }): made from its prototype is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rows({ rowFilter }): structuredClone of an open one is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rows({ rowFilter }): the control, an open one, is answered
+objects.test.ts :: an object given to a call Schema.rows({ rowFilter }): {} is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rows({ rowFilter, exportFormat }): 0 is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rows({ rowFilter, exportFormat }): Object.assign of an open one to its prototype is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rows({ rowFilter, exportFormat }): a Proxy of an open one is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rows({ rowFilter, exportFormat }): a spread of an open one is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rows({ rowFilter, exportFormat }): a string is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rows({ rowFilter, exportFormat }): an object of another kind is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rows({ rowFilter, exportFormat }): closed is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rows({ rowFilter, exportFormat }): constructed around a hand-made handle with an open one's pointer is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rows({ rowFilter, exportFormat }): constructed around a hand-made handle with the null pointer is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rows({ rowFilter, exportFormat }): constructed around a hand-made handle without ptr and lease is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rows({ rowFilter, exportFormat }): constructed around a handle with the null pointer is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rows({ rowFilter, exportFormat }): constructed around null is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rows({ rowFilter, exportFormat }): constructed around undefined is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rows({ rowFilter, exportFormat }): false is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rows({ rowFilter, exportFormat }): made from its prototype is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rows({ rowFilter, exportFormat }): structuredClone of an open one is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rows({ rowFilter, exportFormat }): the control, an open one, is answered
+objects.test.ts :: an object given to a call Schema.rows({ rowFilter, exportFormat }): {} is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rowsAsync({ rowFilter }): 0 is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rowsAsync({ rowFilter }): Object.assign of an open one to its prototype is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rowsAsync({ rowFilter }): a Proxy of an open one is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rowsAsync({ rowFilter }): a spread of an open one is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rowsAsync({ rowFilter }): a string is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rowsAsync({ rowFilter }): an object of another kind is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rowsAsync({ rowFilter }): closed is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rowsAsync({ rowFilter }): constructed around a hand-made handle with an open one's pointer is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rowsAsync({ rowFilter }): constructed around a hand-made handle with the null pointer is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rowsAsync({ rowFilter }): constructed around a hand-made handle without ptr and lease is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rowsAsync({ rowFilter }): constructed around a handle with the null pointer is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rowsAsync({ rowFilter }): constructed around null is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rowsAsync({ rowFilter }): constructed around undefined is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rowsAsync({ rowFilter }): false is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rowsAsync({ rowFilter }): made from its prototype is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rowsAsync({ rowFilter }): structuredClone of an open one is a UsageError before any call
+objects.test.ts :: an object given to a call Schema.rowsAsync({ rowFilter }): the control, an open one, is answered
+objects.test.ts :: an object given to a call Schema.rowsAsync({ rowFilter }): {} is a UsageError before any call
+objects.test.ts :: an object given to a call an open filter reaches the library in every call that takes one, and none does when it is left out
+objects.test.ts :: an object given to a call an open server reaches the library in both compiles, and none does when it is left out
+objects.test.ts :: an object given to a call null is a UsageError in every call that takes an object
+objects.test.ts :: an object given to a call undefined leaves the option out: the library receives no filter and no server
+objects.test.ts :: an optional handle of the generated calls chs_preview_batch filter: one that holds the null pointer never crosses
+objects.test.ts :: an optional handle of the generated calls chs_preview_insert filter: one that holds the null pointer never crosses
+objects.test.ts :: an optional handle of the generated calls chs_schema_create server: one that holds the null pointer never crosses
+objects.test.ts :: an optional handle of the generated calls has a case for every one of the description
+objects.test.ts :: the table of object parameters has a case for every member and parameter of the source that takes an object
+options.test.ts :: the options of library.ts compileTable an argument that is no option object is a UsageError
+options.test.ts :: the options of library.ts compileTable an on/off option takes true, false or undefined, and nothing else
+options.test.ts :: the options of library.ts compileTable an unknown name is a UsageError that names it, and the option it is closest to
+options.test.ts :: the options of library.ts compileTable another call's option is a UsageError
+options.test.ts :: the options of library.ts compileTable every option of its own is taken, and undefined is the option left out
+options.test.ts :: the options of library.ts compileTableAsync an argument that is no option object is a UsageError
+options.test.ts :: the options of library.ts compileTableAsync an on/off option takes true, false or undefined, and nothing else
+options.test.ts :: the options of library.ts compileTableAsync an unknown name is a UsageError that names it, and the option it is closest to
+options.test.ts :: the options of library.ts compileTableAsync another call's option is a UsageError
+options.test.ts :: the options of library.ts compileTableAsync every option of its own is taken, and undefined is the option left out
+options.test.ts :: the options of library.ts newServer an argument that is no option object is a UsageError
+options.test.ts :: the options of library.ts newServer an on/off option takes true, false or undefined, and nothing else
+options.test.ts :: the options of library.ts newServer an unknown name is a UsageError that names it, and the option it is closest to
+options.test.ts :: the options of library.ts newServer another call's option is a UsageError
+options.test.ts :: the options of library.ts newServer every option of its own is taken, and undefined is the option left out
+options.test.ts :: the options of library.ts openUnverified an argument that is no option object is a UsageError
+options.test.ts :: the options of library.ts openUnverified an on/off option takes true, false or undefined, and nothing else
+options.test.ts :: the options of library.ts openUnverified an unknown name is a UsageError that names it, and the option it is closest to
+options.test.ts :: the options of library.ts openUnverified another call's option is a UsageError
+options.test.ts :: the options of library.ts openUnverified every option of its own is taken, and undefined is the option left out
+options.test.ts :: the options of registry.ts cacheRoot an argument that is no option object is a UsageError
+options.test.ts :: the options of registry.ts cacheRoot an on/off option takes true, false or undefined, and nothing else
+options.test.ts :: the options of registry.ts cacheRoot an unknown name is a UsageError that names it, and the option it is closest to
+options.test.ts :: the options of registry.ts cacheRoot another call's option is a UsageError
+options.test.ts :: the options of registry.ts cacheRoot every option of its own is taken, and undefined is the option left out
+options.test.ts :: the options of registry.ts open an argument that is no option object is a UsageError
+options.test.ts :: the options of registry.ts open an on/off option takes true, false or undefined, and nothing else
+options.test.ts :: the options of registry.ts open an unknown name is a UsageError that names it, and the option it is closest to
+options.test.ts :: the options of registry.ts open another call's option is a UsageError
+options.test.ts :: the options of registry.ts open every option of its own is taken, and undefined is the option left out
+options.test.ts :: the options of registry.ts open, its fetch an argument that is no option object is a UsageError
+options.test.ts :: the options of registry.ts open, its fetch an on/off option takes true, false or undefined, and nothing else
+options.test.ts :: the options of registry.ts open, its fetch an unknown name is a UsageError that names it, and the option it is closest to
+options.test.ts :: the options of registry.ts open, its fetch another call's option is a UsageError
+options.test.ts :: the options of registry.ts open, its fetch every option of its own is taken, and undefined is the option left out
+options.test.ts :: the options of registry.ts searchDirs an argument that is no option object is a UsageError
+options.test.ts :: the options of registry.ts searchDirs an on/off option takes true, false or undefined, and nothing else
+options.test.ts :: the options of registry.ts searchDirs an unknown name is a UsageError that names it, and the option it is closest to
+options.test.ts :: the options of registry.ts searchDirs another call's option is a UsageError
+options.test.ts :: the options of registry.ts searchDirs every option of its own is taken, and undefined is the option left out
+options.test.ts :: the options of schema.ts Filter.rows an argument that is no option object is a UsageError
+options.test.ts :: the options of schema.ts Filter.rows an on/off option takes true, false or undefined, and nothing else
+options.test.ts :: the options of schema.ts Filter.rows an unknown name is a UsageError that names it, and the option it is closest to
+options.test.ts :: the options of schema.ts Filter.rows another call's option is a UsageError
+options.test.ts :: the options of schema.ts Filter.rows every option of its own is taken, and undefined is the option left out
+options.test.ts :: the options of schema.ts Filter.rowsAsync an argument that is no option object is a UsageError
+options.test.ts :: the options of schema.ts Filter.rowsAsync an on/off option takes true, false or undefined, and nothing else
+options.test.ts :: the options of schema.ts Filter.rowsAsync an unknown name is a UsageError that names it, and the option it is closest to
+options.test.ts :: the options of schema.ts Filter.rowsAsync another call's option is a UsageError
+options.test.ts :: the options of schema.ts Filter.rowsAsync every option of its own is taken, and undefined is the option left out
+options.test.ts :: the options of schema.ts Schema.rows an argument that is no option object is a UsageError
+options.test.ts :: the options of schema.ts Schema.rows an on/off option takes true, false or undefined, and nothing else
+options.test.ts :: the options of schema.ts Schema.rows an unknown name is a UsageError that names it, and the option it is closest to
+options.test.ts :: the options of schema.ts Schema.rows another call's option is a UsageError
+options.test.ts :: the options of schema.ts Schema.rows every option of its own is taken, and undefined is the option left out
+options.test.ts :: the options of schema.ts Schema.rowsAsync an argument that is no option object is a UsageError
+options.test.ts :: the options of schema.ts Schema.rowsAsync an on/off option takes true, false or undefined, and nothing else
+options.test.ts :: the options of schema.ts Schema.rowsAsync an unknown name is a UsageError that names it, and the option it is closest to
+options.test.ts :: the options of schema.ts Schema.rowsAsync another call's option is a UsageError
+options.test.ts :: the options of schema.ts Schema.rowsAsync every option of its own is taken, and undefined is the option left out
+options.test.ts :: the options of schema.ts compileFilter an argument that is no option object is a UsageError
+options.test.ts :: the options of schema.ts compileFilter an on/off option takes true, false or undefined, and nothing else
+options.test.ts :: the options of schema.ts compileFilter an unknown name is a UsageError that names it, and the option it is closest to
+options.test.ts :: the options of schema.ts compileFilter another call's option is a UsageError
+options.test.ts :: the options of schema.ts compileFilter every option of its own is taken, and undefined is the option left out
+options.test.ts :: the options of schema.ts insert an argument that is no option object is a UsageError
+options.test.ts :: the options of schema.ts insert an on/off option takes true, false or undefined, and nothing else
+options.test.ts :: the options of schema.ts insert an unknown name is a UsageError that names it, and the option it is closest to
+options.test.ts :: the options of schema.ts insert another call's option is a UsageError
+options.test.ts :: the options of schema.ts insert every option of its own is taken, and undefined is the option left out
+options.test.ts :: the options of schema.ts insertAsync an argument that is no option object is a UsageError
+options.test.ts :: the options of schema.ts insertAsync an on/off option takes true, false or undefined, and nothing else
+options.test.ts :: the options of schema.ts insertAsync an unknown name is a UsageError that names it, and the option it is closest to
+options.test.ts :: the options of schema.ts insertAsync another call's option is a UsageError
+options.test.ts :: the options of schema.ts insertAsync every option of its own is taken, and undefined is the option left out
+options.test.ts :: the options of schema.ts parseBlock an argument that is no option object is a UsageError
+options.test.ts :: the options of schema.ts parseBlock an on/off option takes true, false or undefined, and nothing else
+options.test.ts :: the options of schema.ts parseBlock an unknown name is a UsageError that names it, and the option it is closest to
+options.test.ts :: the options of schema.ts parseBlock another call's option is a UsageError
+options.test.ts :: the options of schema.ts parseBlock every option of its own is taken, and undefined is the option left out
+options.test.ts :: the options of schema.ts parseBlockAsync an argument that is no option object is a UsageError
+options.test.ts :: the options of schema.ts parseBlockAsync an on/off option takes true, false or undefined, and nothing else
+options.test.ts :: the options of schema.ts parseBlockAsync an unknown name is a UsageError that names it, and the option it is closest to
+options.test.ts :: the options of schema.ts parseBlockAsync another call's option is a UsageError
+options.test.ts :: the options of schema.ts parseBlockAsync every option of its own is taken, and undefined is the option left out
+options.test.ts :: the options of schema.ts row an argument that is no option object is a UsageError
+options.test.ts :: the options of schema.ts row an on/off option takes true, false or undefined, and nothing else
+options.test.ts :: the options of schema.ts row an unknown name is a UsageError that names it, and the option it is closest to
+options.test.ts :: the options of schema.ts row another call's option is a UsageError
+options.test.ts :: the options of schema.ts row every option of its own is taken, and undefined is the option left out
+options.test.ts :: the options of schema.ts rowAsync an argument that is no option object is a UsageError
+options.test.ts :: the options of schema.ts rowAsync an on/off option takes true, false or undefined, and nothing else
+options.test.ts :: the options of schema.ts rowAsync an unknown name is a UsageError that names it, and the option it is closest to
+options.test.ts :: the options of schema.ts rowAsync another call's option is a UsageError
+options.test.ts :: the options of schema.ts rowAsync every option of its own is taken, and undefined is the option left out
+options.test.ts :: the options of setup.ts setup an argument that is no option object is a UsageError
+options.test.ts :: the options of setup.ts setup an on/off option takes true, false or undefined, and nothing else
+options.test.ts :: the options of setup.ts setup an unknown name is a UsageError that names it, and the option it is closest to
+options.test.ts :: the options of setup.ts setup another call's option is a UsageError
+options.test.ts :: the options of setup.ts setup every option of its own is taken, and undefined is the option left out
+options.test.ts :: the table of calls that take options has a value for every option of every type, and no other name
+options.test.ts :: the table of calls that take options has every one in the source, with its option type
 public-api.test.ts :: the public API over the stub library asks for the export it was given, attaches the filter, and returns the export payload only when one was asked for
 public-api.test.ts :: the public API over the stub library counts zero live handles after every handle is closed
 public-api.test.ts :: the public API over the stub library decodes the stub's discovery document with a non-UTF-8 name and joined declarations
@@ -410,7 +708,10 @@ server.test.ts :: the server handle over the stub library the stub's description
 server.test.ts :: the server handle over the stub library without a server the stub receives NULL and holds nothing
 setup-cases.test.ts :: the setup cases file is not empty: a suite that ran nothing must not pass
 setup-cases.test.ts :: the shared setup cases, through the public API filter.a_closed_filter_is_never_passed_as_null
+setup-cases.test.ts :: the shared setup cases, through the public API filter.a_closed_filter_is_never_passed_as_null_to_insert
+setup-cases.test.ts :: the shared setup cases, through the public API filter.an_answer_without_its_verdicts_is_an_error
 setup-cases.test.ts :: the shared setup cases, through the public API filter.declined_when_only_the_schema_layer_declines
+setup-cases.test.ts :: the shared setup cases, through the public API handle.one_of_another_library_is_refused
 setup-cases.test.ts :: the shared setup cases, through the public API schema.compile_rejects_a_deep_input_306
 setup-cases.test.ts :: the shared setup cases, through the public API schema.filter_declined_settings_empty
 setup-cases.test.ts :: the shared setup cases, through the public API schema.filter_declined_settings_in_layer_order
