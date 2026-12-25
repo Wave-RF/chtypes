@@ -3,11 +3,9 @@ package main
 import (
 	"crypto/ed25519"
 	"encoding/base64"
-	"encoding/hex"
 	"fmt"
 	"slices"
 	"strconv"
-	"strings"
 )
 
 // compositecases.go — the cases only a corpus with composite signatures has
@@ -53,6 +51,19 @@ var compositeFaults = []compositeFault{
 	}},
 	{"trailing-byte", func(k compositeSigner, m []byte) []byte {
 		return append(k.sign(m), 0)
+	}},
+	// One byte before them, and one between them.
+	{"leading-byte", func(k compositeSigner, m []byte) []byte {
+		return append([]byte{0}, k.sign(m)...)
+	}},
+	{"byte-between-halves", func(k compositeSigner, m []byte) []byte {
+		mldsaHalf, ed25519Half := k.halves(m)
+		return slices.Concat(mldsaHalf, []byte{0}, ed25519Half)
+	}},
+	// An Ed25519 signature by a key that is no part of the composite one: the v1
+	// corpus's test key.
+	{"signed-by-an-ed25519-key", func(_ compositeSigner, m []byte) []byte {
+		return ed25519TestKey.Private.sign(m)
 	}},
 	// One algorithm's own signature of the message, by that half of the key: the
 	// Ed25519 one is what a channel's signatures were before composite ones.
@@ -136,10 +147,9 @@ func buildCompositeSignatureCases(fs *FileSet) []Case {
 		return func(c *Case, art PlatformArtifact) {
 			var list []string
 			for _, k := range keys {
-				list = append(list, hex.EncodeToString(k.Public))
+				list = append(list, publicHex(k))
 			}
-			c.Request.Trust = "release"
-			c.Env["CHTYPES_TRUSTED_KEYS"] = strings.Join(list, ",")
+			c.trusts(keys, list...)
 			expect(c, art)
 		}
 	}
@@ -161,17 +171,18 @@ func buildCompositeSignatureCases(fs *FileSet) []Case {
 	// An Ed25519 key in the channel's trust list is a mistake in the call's own
 	// configuration, alone or beside a composite key that signed the build: an
 	// error before any request, and none of the codes a fetch fails with.
-	misconfigured := func(c *Case, _ PlatformArtifact) {
-		c.Expect.OK = false
-		c.Expect.Requests.Max = intp(0)
-		c.Expect.MessageExcludes = []string{"under a trusted key", "CHTYPES_ARTIFACT_", "CHTYPES_SOURCE_"}
+	misconfigured := func(n int) func(*Case, PlatformArtifact) {
+		return func(c *Case, _ PlatformArtifact) {
+			c.misconfigured(filled(C.Texts.TrustWrongLength, "where", C.Texts.TrustListOption, "n", strconv.Itoa(n),
+				"got", strconv.Itoa(len(ed25519TestKey.Public)), "algorithm", algorithmComposite, "want", strconv.Itoa(len(testKey.Public))))
+		}
 	}
 	add("composite-trust-list-ed25519-key", func(m []byte) []dsseSignature {
 		return []dsseSignature{entry(ed25519TestKey.KeyID, ed25519TestKey.Private.sign(m))}
-	}, trusting([]SigningKey{ed25519TestKey}, misconfigured))
+	}, trusting([]SigningKey{ed25519TestKey}, misconfigured(1)))
 	genuine := func(m []byte) []dsseSignature { return []dsseSignature{entry(testKey.KeyID, composite.sign(m))} }
-	add("composite-trust-list-ed25519-key-first", genuine, trusting([]SigningKey{ed25519TestKey, testKey}, misconfigured))
-	add("composite-trust-list-ed25519-key-last", genuine, trusting([]SigningKey{testKey, ed25519TestKey}, misconfigured))
+	add("composite-trust-list-ed25519-key-first", genuine, trusting([]SigningKey{ed25519TestKey, testKey}, misconfigured(1)))
+	add("composite-trust-list-ed25519-key-last", genuine, trusting([]SigningKey{testKey, ed25519TestKey}, misconfigured(2)))
 
 	// Revocations: one build, and one revocation of it under each fault. Each is
 	// ignored with its warning, and the build is served.
@@ -222,6 +233,62 @@ func buildCompositeSignatureCases(fs *FileSet) []Case {
 	c.refuses("CHTYPES_ARTIFACT_UNTRUSTED", "")
 	cases = append(cases, c)
 
-	flushTrees(fs, tree, fixtures)
+	// Every kind of statement needs both halves by one key, though the call
+	// trusts two: halves by different ones are no signature.
+	halves := func(m []byte) []byte {
+		mldsaHalf, _ := composite.halves(m)
+		_, ed25519Half := other.halves(m)
+		return slices.Concat(mldsaHalf, ed25519Half)
+	}
+	reversed := func(m []byte) []byte {
+		mldsaHalf, _ := other.halves(m)
+		_, ed25519Half := composite.halves(m)
+		return slices.Concat(mldsaHalf, ed25519Half)
+	}
+	crossed := []func([]byte) []byte{halves, reversed}
+	twoKeys := func(c *Case) { c.trusts(both, publicHex(testKey), publicHex(otherKey)) }
+
+	art = unsigned()
+	attachSignatureReferrer(tree, art.ManifestDesc, signBundle(testKey.KeyID, testKey.Private, statementOf(art)))
+	tree.PutManifest("t-composite-crossed-revocations", ociManifestMediaType, artifactIndexBytes(tree, art))
+	c = newCase("revocation-composite-halves-of-two-trusted-keys", tree.Name, "file", "http")
+	c.Request.Spelling = "t-composite-crossed-revocations"
+	c.serves(art, signedBy(testKey))
+	twoKeys(&c)
+	for i, sign := range crossed {
+		referrer, _ := attachRevocation(tree, art, advisoryN(40+i, "other", ""), revocationVariant{sign: sign})
+		c.Expect.Warnings = append(c.Expect.Warnings, ignoredWarning(referrer, art.ManifestDesc.Digest))
+	}
+	c.Expect.WarningsMax = intp(len(crossed))
+	cases = append(cases, c)
+
+	art = unsigned()
+	attachSignatureReferrer(tree, art.ManifestDesc, signBundle(testKey.KeyID, testKey.Private, statementOf(art)))
+	signed = attachGoldensSpec(tree, art.ManifestDesc, GoldensSpec{Seed: "composite-crossed-signed", PredicateType: C.PredicateTypes.Goldens, Revision: 1})
+	for i, sign := range crossed {
+		attachGoldensSpec(tree, art.ManifestDesc, GoldensSpec{Seed: "composite-crossed-" + strconv.Itoa(i), PredicateType: C.PredicateTypes.Goldens,
+			Revision: 2 + i, Sign: sign})
+	}
+	c = newCase("goldens-composite-halves-of-two-trusted-keys", tree.Name, "file", "http")
+	c.Request.Spelling = art.ManifestDesc.Digest
+	c.Expect.Manifest = strp(signed.Digest)
+	c.Expect.LibrarySHA256 = strp(sha256Hex(mustGetBlob(tree, goldensOnlyLayerDigest(tree, signed))))
+	c.Expect.WarningsMax = intp(0)
+	twoKeys(&c)
+	cases = append(cases, c)
+
+	crossedFixtures := NewFixturesRepoTree("fixtures-composite-crossed")
+	contentDesc = crossedFixtures.PutBlob(C.MediaTypes.Layer, content)
+	manifest = buildReferrerManifestStandalone(crossedFixtures, C.MediaTypes.FixturesArtifactType, contentDesc)
+	for _, sign := range crossed {
+		attachSignatureReferrer(crossedFixtures, manifest, bundleSignedBy(sign, statement))
+	}
+	c = newCase("fixtures-composite-halves-of-two-trusted-keys", crossedFixtures.Name, "file", "http")
+	c.Request.Spelling = manifest.Digest
+	c.refuses("CHTYPES_ARTIFACT_UNTRUSTED", "")
+	twoKeys(&c)
+	cases = append(cases, c)
+
+	flushTrees(fs, tree, fixtures, crossedFixtures)
 	return cases
 }

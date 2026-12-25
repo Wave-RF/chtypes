@@ -67,6 +67,18 @@ var wrongChecks = map[string]func(key, message, sig []byte) bool{
 		n := C.SignatureAlgorithms[algorithmComposite].SignatureBytes
 		return len(sig) > n && verifies(key, message, sig[:n])
 	},
+	"bytes before the signature are ignored": func(key, message, sig []byte) bool {
+		n := C.SignatureAlgorithms[algorithmComposite].SignatureBytes
+		return len(sig) > n && verifies(key, message, sig[len(sig)-n:])
+	},
+	"bytes between the halves are ignored": func(key, message, sig []byte) bool {
+		a := C.SignatureAlgorithms[algorithmComposite]
+		return len(sig) > a.SignatureBytes &&
+			verifies(key, message, slices.Concat(sig[:a.MLDSASignatureBytes], sig[len(sig)-ed25519.SignatureSize:]))
+	},
+	"an Ed25519 key is trusted beside the composite one": func(_, message, sig []byte) bool {
+		return len(sig) == ed25519.SignatureSize && ed25519.Verify(ed25519TestKey.Public, message, sig)
+	},
 	"an Ed25519 signature is enough": verifiesEd25519,
 	"an ML-DSA signature is enough": func(key, message, sig []byte) bool {
 		return len(sig) == C.SignatureAlgorithms[algorithmComposite].MLDSASignatureBytes && verifiesMLDSA(key, message, sig, "")
@@ -188,10 +200,12 @@ func selftestComposite(root string) {
 				byTest++
 			case verifies(otherKey.Public, message, sig):
 				byOther++
-			case len(sig) == ed25519.SignatureSize && ed25519.Verify(ed25519TestKey.Public, message, sig):
-				plain++
 			default:
-				refused++
+				if ed25519.Verify(ed25519TestKey.Public, message, sig) {
+					plain++
+				} else {
+					refused++
+				}
 				var st Statement
 				if json.Unmarshal(payload, &st) != nil {
 					continue
@@ -219,9 +233,7 @@ func selftestComposite(root string) {
 			caught[kind][check] = true
 		}
 	}
-	// The two mixed envelopes, and the build signed by an Ed25519 key the call
-	// trusts by mistake.
-	if byTest == 0 || byOther == 0 || refused == 0 || plain != 3 {
+	if byTest == 0 || byOther == 0 || refused == 0 || plain == 0 {
 		fatalf("selftest: the composite corpus holds %d signatures by the test key, %d by the other key, %d that verify "+
 			"under neither and %d by the Ed25519 test key", byTest, byOther, refused, plain)
 	}

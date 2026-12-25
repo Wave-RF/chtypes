@@ -1,0 +1,334 @@
+{
+  "schema": 1,
+  "cases": [
+    {
+      "name": "one-key",
+      "file": "one-key.json",
+      "ok": true,
+      "keyids": [
+        "6c3468e4ec653ac0"
+      ],
+      "text": "chtypes: WARNING: trusting 1 key(s) from the --trusted-keys file instead of the default trust list: 6c3468e4ec653ac0"
+    },
+    {
+      "name": "two-keys",
+      "file": "two-keys.json",
+      "ok": true,
+      "keyids": [
+        "2b6f5b17bda4d575",
+        "6c3468e4ec653ac0"
+      ],
+      "text": "chtypes: WARNING: trusting 2 key(s) from the --trusted-keys file instead of the default trust list: 2b6f5b17bda4d575, 6c3468e4ec653ac0"
+    },
+    {
+      "name": "at-the-size-limit",
+      "file": "at-the-size-limit.json",
+      "ok": true,
+      "keyids": [
+        "6c3468e4ec653ac0"
+      ],
+      "text": "chtypes: WARNING: trusting 1 key(s) from the --trusted-keys file instead of the default trust list: 6c3468e4ec653ac0"
+    },
+    {
+      "name": "missing",
+      "file": null,
+      "ok": false,
+      "keyids": [],
+      "text": "chtypes: the --trusted-keys file: it cannot be read"
+    },
+    {
+      "name": "over-the-size-limit",
+      "file": "over-the-size-limit.json",
+      "ok": false,
+      "keyids": [],
+      "text": "chtypes: the --trusted-keys file: it is over 65536 bytes"
+    },
+    {
+      "name": "empty",
+      "file": "empty.json",
+      "ok": false,
+      "keyids": [],
+      "text": "chtypes: the --trusted-keys file: it is not one JSON document in UTF-8 that names each member once"
+    },
+    {
+      "name": "not-json",
+      "file": "not-json.json",
+      "ok": false,
+      "keyids": [],
+      "text": "chtypes: the --trusted-keys file: it is not one JSON document in UTF-8 that names each member once"
+    },
+    {
+      "name": "two-documents",
+      "file": "two-documents.json",
+      "ok": false,
+      "keyids": [],
+      "text": "chtypes: the --trusted-keys file: it is not one JSON document in UTF-8 that names each member once"
+    },
+    {
+      "name": "comma-after-the-last-key",
+      "file": "comma-after-the-last-key.json",
+      "ok": false,
+      "keyids": [],
+      "text": "chtypes: the --trusted-keys file: it is not one JSON document in UTF-8 that names each member once"
+    },
+    {
+      "name": "byte-order-mark",
+      "file": "byte-order-mark.json",
+      "ok": false,
+      "keyids": [],
+      "text": "chtypes: the --trusted-keys file: it is not one JSON document in UTF-8 that names each member once"
+    },
+    {
+      "name": "not-utf-8",
+      "file": "not-utf-8.json",
+      "ok": false,
+      "keyids": [],
+      "text": "chtypes: the --trusted-keys file: it is not one JSON document in UTF-8 that names each member once"
+    },
+    {
+      "name": "schema-twice",
+      "file": "schema-twice.json",
+      "ok": false,
+      "keyids": [],
+      "text": "chtypes: the --trusted-keys file: it is not one JSON document in UTF-8 that names each member once"
+    },
+    {
+      "name": "keyid-twice",
+      "file": "keyid-twice.json",
+      "ok": false,
+      "keyids": [],
+      "text": "chtypes: the --trusted-keys file: it is not one JSON document in UTF-8 that names each member once"
+    },
+    {
+      "name": "a-list",
+      "file": "a-list.json",
+      "ok": false,
+      "keyids": [],
+      "text": "chtypes: the --trusted-keys file: it does not hold exactly schema (the integer, written 1) and keys, a list whose entries hold exactly keyid, algorithm and public_key_hex, in lowercase hex"
+    },
+    {
+      "name": "schema-2",
+      "file": "schema-2.json",
+      "ok": false,
+      "keyids": [],
+      "text": "chtypes: the --trusted-keys file: it does not hold exactly schema (the integer, written 1) and keys, a list whose entries hold exactly keyid, algorithm and public_key_hex, in lowercase hex"
+    },
+    {
+      "name": "schema-1.0",
+      "file": "schema-1.0.json",
+      "ok": false,
+      "keyids": [],
+      "text": "chtypes: the --trusted-keys file: it does not hold exactly schema (the integer, written 1) and keys, a list whose entries hold exactly keyid, algorithm and public_key_hex, in lowercase hex"
+    },
+    {
+      "name": "schema-1e0",
+      "file": "schema-1e0.json",
+      "ok": false,
+      "keyids": [],
+      "text": "chtypes: the --trusted-keys file: it does not hold exactly schema (the integer, written 1) and keys, a list whose entries hold exactly keyid, algorithm and public_key_hex, in lowercase hex"
+    },
+    {
+      "name": "schema-true",
+      "file": "schema-true.json",
+      "ok": false,
+      "keyids": [],
+      "text": "chtypes: the --trusted-keys file: it does not hold exactly schema (the integer, written 1) and keys, a list whose entries hold exactly keyid, algorithm and public_key_hex, in lowercase hex"
+    },
+    {
+      "name": "schema-a-string",
+      "file": "schema-a-string.json",
+      "ok": false,
+      "keyids": [],
+      "text": "chtypes: the --trusted-keys file: it does not hold exactly schema (the integer, written 1) and keys, a list whose entries hold exactly keyid, algorithm and public_key_hex, in lowercase hex"
+    },
+    {
+      "name": "schema-missing",
+      "file": "schema-missing.json",
+      "ok": false,
+      "keyids": [],
+      "text": "chtypes: the --trusted-keys file: it does not hold exactly schema (the integer, written 1) and keys, a list whose entries hold exactly keyid, algorithm and public_key_hex, in lowercase hex"
+    },
+    {
+      "name": "keys-missing",
+      "file": "keys-missing.json",
+      "ok": false,
+      "keyids": [],
+      "text": "chtypes: the --trusted-keys file: it does not hold exactly schema (the integer, written 1) and keys, a list whose entries hold exactly keyid, algorithm and public_key_hex, in lowercase hex"
+    },
+    {
+      "name": "keys-an-object",
+      "file": "keys-an-object.json",
+      "ok": false,
+      "keyids": [],
+      "text": "chtypes: the --trusted-keys file: it does not hold exactly schema (the integer, written 1) and keys, a list whose entries hold exactly keyid, algorithm and public_key_hex, in lowercase hex"
+    },
+    {
+      "name": "unknown-member",
+      "file": "unknown-member.json",
+      "ok": false,
+      "keyids": [],
+      "text": "chtypes: the --trusted-keys file: it does not hold exactly schema (the integer, written 1) and keys, a list whose entries hold exactly keyid, algorithm and public_key_hex, in lowercase hex"
+    },
+    {
+      "name": "entry-a-string",
+      "file": "entry-a-string.json",
+      "ok": false,
+      "keyids": [],
+      "text": "chtypes: the --trusted-keys file: it does not hold exactly schema (the integer, written 1) and keys, a list whose entries hold exactly keyid, algorithm and public_key_hex, in lowercase hex"
+    },
+    {
+      "name": "entry-unknown-member",
+      "file": "entry-unknown-member.json",
+      "ok": false,
+      "keyids": [],
+      "text": "chtypes: the --trusted-keys file: it does not hold exactly schema (the integer, written 1) and keys, a list whose entries hold exactly keyid, algorithm and public_key_hex, in lowercase hex"
+    },
+    {
+      "name": "entry-without-keyid",
+      "file": "entry-without-keyid.json",
+      "ok": false,
+      "keyids": [],
+      "text": "chtypes: the --trusted-keys file: it does not hold exactly schema (the integer, written 1) and keys, a list whose entries hold exactly keyid, algorithm and public_key_hex, in lowercase hex"
+    },
+    {
+      "name": "entry-without-algorithm",
+      "file": "entry-without-algorithm.json",
+      "ok": false,
+      "keyids": [],
+      "text": "chtypes: the --trusted-keys file: it does not hold exactly schema (the integer, written 1) and keys, a list whose entries hold exactly keyid, algorithm and public_key_hex, in lowercase hex"
+    },
+    {
+      "name": "entry-algorithm-null",
+      "file": "entry-algorithm-null.json",
+      "ok": false,
+      "keyids": [],
+      "text": "chtypes: the --trusted-keys file: it does not hold exactly schema (the integer, written 1) and keys, a list whose entries hold exactly keyid, algorithm and public_key_hex, in lowercase hex"
+    },
+    {
+      "name": "key-upper-case",
+      "file": "key-upper-case.json",
+      "ok": false,
+      "keyids": [],
+      "text": "chtypes: the --trusted-keys file: it does not hold exactly schema (the integer, written 1) and keys, a list whose entries hold exactly keyid, algorithm and public_key_hex, in lowercase hex"
+    },
+    {
+      "name": "key-not-hex",
+      "file": "key-not-hex.json",
+      "ok": false,
+      "keyids": [],
+      "text": "chtypes: the --trusted-keys file: it does not hold exactly schema (the integer, written 1) and keys, a list whose entries hold exactly keyid, algorithm and public_key_hex, in lowercase hex"
+    },
+    {
+      "name": "key-odd-digits",
+      "file": "key-odd-digits.json",
+      "ok": false,
+      "keyids": [],
+      "text": "chtypes: the --trusted-keys file: it does not hold exactly schema (the integer, written 1) and keys, a list whose entries hold exactly keyid, algorithm and public_key_hex, in lowercase hex"
+    },
+    {
+      "name": "key-line-break",
+      "file": "key-line-break.json",
+      "ok": false,
+      "keyids": [],
+      "text": "chtypes: the --trusted-keys file: it does not hold exactly schema (the integer, written 1) and keys, a list whose entries hold exactly keyid, algorithm and public_key_hex, in lowercase hex"
+    },
+    {
+      "name": "keyid-upper-case",
+      "file": "keyid-upper-case.json",
+      "ok": false,
+      "keyids": [],
+      "text": "chtypes: the --trusted-keys file: it does not hold exactly schema (the integer, written 1) and keys, a list whose entries hold exactly keyid, algorithm and public_key_hex, in lowercase hex"
+    },
+    {
+      "name": "keyid-too-long",
+      "file": "keyid-too-long.json",
+      "ok": false,
+      "keyids": [],
+      "text": "chtypes: the --trusted-keys file: it does not hold exactly schema (the integer, written 1) and keys, a list whose entries hold exactly keyid, algorithm and public_key_hex, in lowercase hex"
+    },
+    {
+      "name": "no-keys",
+      "file": "no-keys.json",
+      "ok": false,
+      "keyids": [],
+      "text": "chtypes: the --trusted-keys file: it lists no key"
+    },
+    {
+      "name": "unknown-algorithm",
+      "file": "unknown-algorithm.json",
+      "ok": false,
+      "keyids": [],
+      "text": "chtypes: the --trusted-keys file: entry 1 names an algorithm that is not one of Ed25519, MLDSA65-Ed25519-SHA512"
+    },
+    {
+      "name": "other-algorithm",
+      "file": "other-algorithm.json",
+      "ok": false,
+      "keyids": [],
+      "text": "chtypes: the --trusted-keys file: entry 1 is of algorithm MLDSA65-Ed25519-SHA512; this channel requires Ed25519"
+    },
+    {
+      "name": "wrong-length",
+      "file": "wrong-length.json",
+      "ok": false,
+      "keyids": [],
+      "text": "chtypes: the --trusted-keys file: entry 1 is 31 bytes; an Ed25519 public key is 32"
+    },
+    {
+      "name": "small-order",
+      "file": "small-order.json",
+      "ok": false,
+      "keyids": [],
+      "text": "chtypes: the --trusted-keys file: entry 1 holds an Ed25519 public key of small order: anyone can sign for it"
+    },
+    {
+      "name": "wrong-keyid",
+      "file": "wrong-keyid.json",
+      "ok": false,
+      "keyids": [],
+      "text": "chtypes: the --trusted-keys file: entry 1 has a keyid that is not the id of its key"
+    },
+    {
+      "name": "wrong-keyid-second",
+      "file": "wrong-keyid-second.json",
+      "ok": false,
+      "keyids": [],
+      "text": "chtypes: the --trusted-keys file: entry 2 has a keyid that is not the id of its key"
+    },
+    {
+      "name": "shape-after-other-algorithm",
+      "file": "shape-after-other-algorithm.json",
+      "ok": false,
+      "keyids": [],
+      "text": "chtypes: the --trusted-keys file: it does not hold exactly schema (the integer, written 1) and keys, a list whose entries hold exactly keyid, algorithm and public_key_hex, in lowercase hex"
+    },
+    {
+      "name": "wrong-keyid-before-other-algorithm",
+      "file": "wrong-keyid-before-other-algorithm.json",
+      "ok": false,
+      "keyids": [],
+      "text": "chtypes: the --trusted-keys file: entry 1 has a keyid that is not the id of its key"
+    },
+    {
+      "name": "other-algorithm-and-wrong-length",
+      "file": "other-algorithm-and-wrong-length.json",
+      "ok": false,
+      "keyids": [],
+      "text": "chtypes: the --trusted-keys file: entry 1 is of algorithm MLDSA65-Ed25519-SHA512; this channel requires Ed25519"
+    },
+    {
+      "name": "wrong-length-and-wrong-keyid",
+      "file": "wrong-length-and-wrong-keyid.json",
+      "ok": false,
+      "keyids": [],
+      "text": "chtypes: the --trusted-keys file: entry 1 is 31 bytes; an Ed25519 public key is 32"
+    },
+    {
+      "name": "small-order-and-wrong-keyid",
+      "file": "small-order-and-wrong-keyid.json",
+      "ok": false,
+      "keyids": [],
+      "text": "chtypes: the --trusted-keys file: entry 1 holds an Ed25519 public key of small order: anyone can sign for it"
+    }
+  ]
+}

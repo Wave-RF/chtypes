@@ -73,7 +73,7 @@ func copyStaticKeys(fs *FileSet, root string) {
 	if corpusAlgorithm() == algorithmComposite {
 		for _, files := range []map[string][]byte{
 			compositeKeyFiles("test-key", "test key",
-				"It signs this corpus's bundles, and a case trusts it only when its `request.trust` is `\"test\"`.", testKey),
+				"It signs this corpus's bundles, and a case trusts it only when its `request.trust` is `\"test\"`: the runner then hands `public.hex` over in the trusted-keys option.", testKey),
 			compositeKeyFiles("other-key", "other key",
 				"It signs the bundles of a signer the call does not trust; the two `*-other-signer-*trusted` cases trust it, alone.", otherKey),
 		} {
