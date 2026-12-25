@@ -13,7 +13,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use ed25519_dalek::{Signer as _, SigningKey};
@@ -339,9 +339,29 @@ pub(crate) struct Site {
 
 impl Site {
     pub(crate) fn start() -> Site {
+        Site::on(TcpListener::bind("127.0.0.1:0").unwrap())
+    }
+
+    /// The same at the address of a server that is gone, once it is free.
+    pub(crate) fn at_the_address_of(gone: Site) -> Site {
+        let address = gone._server.address;
+        drop(gone);
+        let started = Instant::now();
+        loop {
+            match TcpListener::bind(address) {
+                Ok(listener) => return Site::on(listener),
+                Err(e) if started.elapsed() > Duration::from_secs(10) => {
+                    panic!("this test cannot begin: {address} is not free again: {e}")
+                }
+                Err(_) => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
+    }
+
+    fn on(listener: TcpListener) -> Site {
         let routes = Arc::new(Mutex::new(Routes::default()));
         let shared = routes.clone();
-        let server = Loopback::start(move |stream| {
+        let server = Loopback::on(listener, move |stream| {
             let shared = shared.clone();
             std::thread::spawn(move || answer(stream, &shared));
         });

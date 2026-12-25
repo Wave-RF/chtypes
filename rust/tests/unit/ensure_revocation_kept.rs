@@ -19,8 +19,8 @@ use super::super::http::{AuthConfig, Budget, Client};
 use super::super::oci::Source;
 use super::super::referrers::artifact_statement;
 use super::super::revocation::{
-    self, CheckDeadline, CheckRetry, MEMO_TEST_LOCK, use_check_deadline_for_tests,
-    use_check_retry_for_tests,
+    self, CheckDeadline, CheckRetry, ForgetDeadlines, MEMO_TEST_LOCK,
+    remembers_a_deadline_for_tests, use_check_deadline_for_tests, use_check_retry_for_tests,
 };
 use super::entry_trust_support::{Build, Key, Loopback, PLATFORM, Scratch, Site, digest};
 use super::*;
@@ -77,16 +77,17 @@ fn assert_not_checked(warnings: &[String], build: &Build, cause: &str) {
 }
 
 /// Has the check of `resolved` run into its deadline once, and gives how long the
-/// deadline and its memory last until the guards are dropped. The registry holds
-/// the request until the check has ended; it is over, and out of the log, when this
-/// returns.
+/// deadline and its memory last until the guards are dropped, which is to be before
+/// `site` is. The registry holds the request until the check has ended; it is over,
+/// and out of the log, when this returns.
 fn run_into_the_deadline(
     site: &Site,
     build: &Build,
     resolved: &Resolved,
     options: Options,
-) -> (CheckDeadline, CheckRetry) {
+) -> (ForgetDeadlines, CheckDeadline, CheckRetry) {
     let guards = (
+        ForgetDeadlines,
         use_check_deadline_for_tests(Duration::from_millis(300)),
         use_check_retry_for_tests(Duration::from_secs(600)),
     );
@@ -156,6 +157,43 @@ fn the_record_comes_before_a_remembered_deadline() {
     assert_eq!(site.requests(), Vec::<String>::new());
 }
 
+/// A remembered address is not asked again until its time is up, and is asked where
+/// the check is required.
+#[test]
+fn a_remembered_address_is_not_checked_and_is_asked_where_the_check_is_required() {
+    let _v2 = channel::use_prod_v2_for_tests();
+    let _serial = alone();
+    let (key, name) = (Key::new(1), "deadline-address");
+    let build = Build::new(name, "26.8.1.1", "20260801.000001");
+    let gone = registry(&build, &key);
+    let (scratch, resolved) = installed(name, &build, &key);
+    let options = scratch.options(&[&gone], &key);
+    let _guards = run_into_the_deadline(&gone, &build, &resolved, options);
+    let _deadline = use_check_deadline_for_tests(Duration::from_secs(5));
+
+    let base = gone.base.clone();
+    let site = Site::at_the_address_of(gone);
+    assert_eq!(site.base, base);
+    let digests = site.publish_with(
+        &build,
+        &[
+            (constants::MEDIA_TYPE_BUNDLE, build.signature(&key)),
+            (constants::REVOCATION_ARTIFACT_TYPE, build.revocation(&key)),
+        ],
+    );
+    let options = || scratch.options(&[&site], &key);
+    for _ in 0..2 {
+        let warnings = check_installed(&resolved, options()).unwrap();
+        assert_not_checked(&warnings, &build, "ran into its deadline");
+        assert_eq!(site.requests(), Vec::<String>::new());
+    }
+    let err = check_installed(&resolved, required(options())).expect_err("revoked");
+    assert_eq!(err.code(), Some("CHTYPES_ARTIFACT_REVOKED"), "{err}");
+    let bundle = format!("blobs/{}", digest(&build.revocation(&key)));
+    let asked = [api(&build), format!("manifests/{}", digests[1]), bundle];
+    assert_eq!(site.requests(), asked);
+}
+
 /// A check over the same servers that ends in time ends the memory of a deadline,
 /// also when it has no answer: the next call asks.
 #[test]
@@ -167,7 +205,7 @@ fn a_check_that_ends_in_time_without_an_answer_ends_a_remembered_deadline() {
     let site = registry(&build, &key);
     let (scratch, resolved) = installed(name, &build, &key);
     let options = || scratch.options(&[&site], &key);
-    let (_deadline, _retry) = run_into_the_deadline(&site, &build, &resolved, options());
+    let (_forget, _deadline, _retry) = run_into_the_deadline(&site, &build, &resolved, options());
     let _deadline = use_check_deadline_for_tests(Duration::from_secs(5));
 
     // Remembered: nothing is asked.
@@ -865,10 +903,35 @@ fn behind_a_login(site: &Site, path: &str) -> (String, Arc<AtomicUsize>, [Loopba
     (base, asked, [realm, front])
 }
 
+/// What `start` makes, at an address where this process remembers no deadline, which
+/// is what `remembered` says of it. The servers at other addresses last meanwhile,
+/// so that the system gives another one each time.
+fn at_a_new_address<S>(start: impl Fn() -> S, remembered: impl Fn(&S) -> bool) -> S {
+    let mut passed_over = Vec::new();
+    while passed_over.len() < 50 {
+        let server = start();
+        if !remembered(&server) {
+            return server;
+        }
+        passed_over.push(server);
+    }
+    panic!(
+        "this test cannot begin: a check of this process ran into its deadline at each of the \
+         {} addresses the system gave, so none would be made there",
+        passed_over.len()
+    );
+}
+
 /// A deadline that ends at any request of a check is reported as the deadline:
 /// at the listing, at the manifest of a revocation and at its bundle, whether the
 /// server stalls or its token server does. It is never a build that is not
 /// trusted. No other call of the fetch layer has a deadline or a cancel.
+///
+/// Every round has to make its check. A call that does not require one makes none
+/// at an address where a check ran into its deadline a short time ago (above), and
+/// the system gives an address again once its server is gone. So the servers of all
+/// rounds last until the end, and each round's address is one where this process
+/// remembers no deadline.
 #[test]
 fn a_deadline_at_any_request_of_a_check_is_the_deadline() {
     let _v2 = channel::use_prod_v2_for_tests();
@@ -876,13 +939,25 @@ fn a_deadline_at_any_request_of_a_check_is_the_deadline() {
     let (key, name) = (Key::new(1), "deadline-anywhere");
     let limit = Duration::from_millis(300);
     let _limit = use_check_deadline_for_tests(limit);
+    let (mut sites, mut logins) = (Vec::new(), Vec::new());
+    let _forget = ForgetDeadlines;
     for (n, at) in ["listing", "manifest", "bundle"].into_iter().enumerate() {
         for login in [false, true] {
             for strict in [false, true] {
                 let what = format!("{at}, login {login}, strict {strict}");
                 let id = format!("20260801.1{n}{}{}", u8::from(login), u8::from(strict));
                 let build = Build::new(name, "26.8.1.1", &id);
-                let site = Site::start();
+                let (scratch, resolved) = installed(name, &build, &key);
+                let at_base = |base: &str| Options {
+                    bases: Some(vec![base.to_string()]),
+                    require_revocation_check: strict,
+                    ..scratch.options(&[], &key)
+                };
+                let remembered = |base: &str| {
+                    let res = resources(&mut at_base(base)).unwrap();
+                    remembers_a_deadline_for_tests(&res)
+                };
+                let site = at_a_new_address(Site::start, |site| remembered(&site.base));
                 let revocation = build.revocation(&key);
                 let digests = site.publish_with(
                     &build,
@@ -896,17 +971,20 @@ fn a_deadline_at_any_request_of_a_check_is_the_deadline() {
                     "manifest" => format!("manifests/{}", digests[1]),
                     _ => format!("blobs/{}", digest(&revocation)),
                 };
-                let (scratch, resolved) = installed(name, &build, &key);
-                let mut options = scratch.options(&[&site], &key);
-                options.require_revocation_check = strict;
                 let mut asked = None;
-                if login {
-                    let (base, count, servers) = behind_a_login(&site, &path);
-                    options.bases = Some(vec![base]);
-                    asked = Some((count, servers));
+                let base = if login {
+                    let (base, count, servers) = at_a_new_address(
+                        || behind_a_login(&site, &path),
+                        |login| remembered(&login.0),
+                    );
+                    asked = Some(count);
+                    logins.push(servers);
+                    base
                 } else {
                     site.before(&path, || std::thread::sleep(Duration::from_millis(1500)));
-                }
+                    site.base.clone()
+                };
+                let options = at_base(&base);
                 let started = Instant::now();
                 let got = check_installed(&resolved, options);
                 let took = started.elapsed();
@@ -923,9 +1001,12 @@ fn a_deadline_at_any_request_of_a_check_is_the_deadline() {
                 } else {
                     assert_not_checked(&got.expect(&what), &build, late);
                 }
-                if let Some((asked, _servers)) = asked {
+                if let Some(asked) = asked {
                     assert_eq!(asked.load(Ordering::SeqCst), 1, "{what}");
                 }
+                // What the round's address was chosen by does know of a deadline.
+                assert!(remembered(&base), "{what}: the deadline is not remembered");
+                sites.push(site);
             }
         }
     }

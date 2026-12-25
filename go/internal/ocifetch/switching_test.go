@@ -219,14 +219,15 @@ func TestAnUnfinishedSwitchHoldsNoCall(t *testing.T) {
 			})
 			cancel()
 		}
-		// The check's own deadline.
+		// The check's own deadline, which no status takes the place of. The text holds
+		// the base's port, so the status is looked for in its words.
 		was := revocationCheckDeadline
 		revocationCheckDeadline = 100 * time.Millisecond
 		for _, required := range []bool{false, true} {
 			ResetRevocationMemoForTests()
 			inTime(t, 5*time.Second, func() {
 				w, err := CheckInstalled(context.Background(), installed, r.opts(only, func(o *Options) { o.RequireRevocationCheck = required }))
-				if text := strings.Join(w, "\n"); !required && (err != nil || !strings.Contains(text, "revocation status not checked for ") || strings.Contains(text, "401")) ||
+				if text := strings.Join(w, "\n"); !required && (err != nil || !strings.Contains(text, "revocation status not checked for ") || strings.Contains(text, " returned 401")) ||
 					required && fetchErrorOf(err) != CodeSourceUnreachable {
 					t.Errorf("the check's deadline at %s, required %v: %q, %v", from, required, w, err)
 				}
