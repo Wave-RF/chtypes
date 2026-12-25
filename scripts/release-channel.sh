@@ -223,14 +223,39 @@ PY
 }
 
 # channel_key: refuse unless the selected channel has a key that can sign for
-# it: there is one, it is of the channel's algorithm, and its id is its own.
-# What verifies a release calls this first, so no check compares with nothing.
+# it: there is one, it is of the channel's algorithm, its id is its own, and
+# its private key is not published. What verifies a release calls this first,
+# so no check compares with nothing.
 channel_key() {
-  local id
+  local id public
   [ -n "${KEY:-}" ] && [ -n "${KEY_ID:-}" ] || rc_fail "the $CHANNEL channel has no key: its list in spec/fetch-v1/constants.json is empty, so no signature can be held to it"
   [ "$KEY_ALGORITHM" = "$ALGORITHM" ] || rc_fail "the key $KEY_ID is of algorithm $KEY_ALGORITHM, and the $CHANNEL channel requires $ALGORITHM"
   id="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(bytes.fromhex(sys.argv[1])).hexdigest()[:16])' "$KEY" 2>/dev/null)" || rc_fail "the key with id $KEY_ID is not hex"
   [ "$id" = "$KEY_ID" ] || rc_fail "the key id is $KEY_ID, and the key's own id is $id"
+  public="$(published_key "$KEY")" || rc_fail "could not compare the key $KEY_ID with the test keys and the known answers of spec/fetch-v1/constants.json"
+  [ -z "$public" ] || rc_fail "the key $KEY_ID is, or shares a half with, $public, whose private key is published: anyone can sign for it"
+}
+
+# published_key <public key hex>: which key of spec/fetch-v1/constants.json
+# with a published private key it is, or shares a half with: one of `test_keys`
+# or an algorithm's known answer. Nothing when it is none of them; a failure
+# when the file names no test key or no known answer to compare with.
+published_key() {
+  python3 - "$RC_ROOT/spec/fetch-v1/constants.json" "$1" <<'PY'
+import json, sys
+def parts(text):
+    raw = bytes.fromhex(text)
+    return {raw} | ({raw[:-32], raw[-32:]} if len(raw) > 32 else set())
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+tests = [k["public_key_hex"] if "public_key_hex" in k else k["ed25519_hex"] for k in d["test_keys"]]
+answers = [a["known_answer"]["public_key_hex"] for a in d["signature_algorithms"].values() if "known_answer" in a]
+if not tests or not answers:
+    sys.exit("no test key or no known answer")
+for what, keys in (("a test key", tests), ("the known answer's key", answers)):
+    if any(parts(sys.argv[2]) & parts(k) for k in keys):
+        print(what)
+        break
+PY
 }
 
 # channel_trusted_keys <file>: write the file `--trusted-keys` reads
@@ -953,7 +978,33 @@ PY
   refused "stable, a real run, a production key with the wrong id" "and the key's own id is" stable_gate false "$fp" "$fp" locked
   KEY_ID="$(python3 -c 'import hashlib; print(hashlib.sha256(b"1" * 32).hexdigest()[:16])')" KEY_ALGORITHM=another
   refused "stable, a real run, a production key of another algorithm" "is of algorithm another" stable_gate false "$fp" "$fp" locked
-  KEY_ALGORITHM="$ALGORITHM"
+  # Keys whose private keys are published, each with its own id: every test key,
+  # the known answer's, and a key that has one half of the known answer's.
+  own_key="$KEY" own_id="$KEY_ID"; KEY_ALGORITHM="$ALGORITHM"
+  published="$(python3 - "$ROOT/spec/fetch-v1/constants.json" <<'PY'
+import hashlib, json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+rows = [("a test key", k.get("public_key_hex") or k["ed25519_hex"]) for k in d["test_keys"]]
+answer = d["signature_algorithms"]["MLDSA65-Ed25519-SHA512"]["known_answer"]["public_key_hex"]
+rows += [("the known answer's key", k) for k in (answer, answer[:-64] + "31" * 32, "31" * 1952 + answer[-64:])]
+for what, key in rows:
+    print(hashlib.sha256(bytes.fromhex(key)).hexdigest()[:16], key, what)
+PY
+)"
+  planted=0
+  while read -r KEY_ID KEY what; do
+    refused "stable, a real run, a production key that is $what ($KEY_ID)" "the key $KEY_ID is, or shares a half with, $what, whose private key is published" stable_gate false "$fp" "$fp" locked
+    planted=$((planted + 1))
+  done <<<"$published"
+  [ "$planted" -ge 4 ] || { echo "selftest FAIL: only $planted published keys were tried" >&2; exit 1; }
+  KEY="$own_key" KEY_ID="$own_id"
+  t="$(mktemp -d)"; mkdir -p "$t/spec/fetch-v1"
+  for list in test_keys signature_algorithms; do
+    plant "d['$list'] = type(d['$list'])()"
+    # shellcheck disable=SC2016 # expanded by the bash it starts
+    refused "a constants.json with an empty $list, so there is nothing to compare a key with" "could not compare the key" bash -c '. "$1"; RC_ROOT="$2"; MODE=stable CHANNEL=v2 ALGORITHM="$3" KEY_ALGORITHM="$3" KEY_ID="$4" KEY="$5"; stable_gate false "$6" "$6" locked' _ "$me" "$t" "$ALGORITHM" "$KEY_ID" "$KEY" "$fp"
+  done
+  rm -rf "$t"
   passes "stable, dry run, the variable unset: allowed to the dry run's end" "allowed to run to the dry run's end" stable_gate true "" "$fp" unstable
   passes "stable, dry run, the variable on another fingerprint: allowed to the dry run's end" "allowed to run to the dry run's end" stable_gate true "$other" "$fp" unstable
   refused "stable, a real run, the variable unset" "$LOCKED_FP_VARIABLE is not set" stable_gate false "" "$fp" locked
