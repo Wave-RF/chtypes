@@ -12,13 +12,12 @@ from pathlib import Path
 import pytest
 
 from chtypes._ocifetch import _constants as C
-from chtypes._ocifetch._dsse import TrustedKey
 from chtypes._ocifetch._ensure import Options, fetch_signed
 from chtypes._ocifetch._errors import ArtifactCorruptError, ArtifactUntrustedError
 from chtypes._ocifetch._http import RetryPolicy
 
 from ._bundle_support import build_bundle
-from ._sign_support import generate_keypair
+from ._sign_support import generate_keypair, trusted_key
 
 SUBJECT = "sha256:" + "5" * 64
 KEYID = "test-key"
@@ -30,7 +29,7 @@ class _Goldens:
     def __init__(self, root: Path) -> None:
         self.root = root / "v2" / "chtypes" / "v1"
         self.seed, public = generate_keypair()
-        self.keys = (TrustedKey(keyid=KEYID, public_key=public),)
+        self.keys = (trusted_key(KEYID, public),)
         self.listed: list[dict] = []
         for name in ("manifests", "blobs", "referrers"):
             (self.root / name).mkdir(parents=True)

@@ -22,7 +22,6 @@ from _fetch_seams import reset_revocation_memo_for_tests, use_prod_v2_for_tests
 from chtypes import FetchOptions, Registry, errors
 from chtypes._ocifetch import _constants as C
 from chtypes._ocifetch import _ensure, _revocation
-from chtypes._ocifetch._dsse import TrustedKey
 from chtypes._ocifetch._ensure import (
     Options,
     Request,
@@ -58,7 +57,7 @@ from ._entry_support import (
     trust,
 )
 from ._registry_support import BuiltTree, build_tree
-from ._sign_support import generate_keypair
+from ._sign_support import generate_keypair, option_entry, trusted_key
 from .test_transport import FakeClock, _resolver
 
 NOT_CHECKED = "revocation status not checked for manifest "
@@ -131,6 +130,13 @@ def _bounded(call: Callable[[], object]) -> object:
 # --- the warning -----------------------------------------------------------------
 
 
+def _replaced(tree: BuiltTree) -> str:
+    """What an operation that trusts `tree`'s key instead of the default list prints."""
+    return C.TEXT_WARNING_TRUST_REPLACED.format(
+        n=1, source=C.TEXT_TRUST_LIST_OPTION, keyids=tree.keyid
+    )
+
+
 def test_every_registry_open_prints_that_the_status_is_unread(
     tree: BuiltTree,
     tmp_path: Path,
@@ -139,6 +145,7 @@ def test_every_registry_open_prints_that_the_status_is_unread(
 ) -> None:
     opts = options(tree, tmp_path / "cache", bases=(_refusing(),))
     _installed(tree, opts)
+    capsys.readouterr()
     monkeypatch.setattr(registry_module, "detect_host_platform", lambda: PLATFORM)
     monkeypatch.setattr(registry_module, "open_image", lambda *_a: object())
     monkeypatch.setattr(registry_module, "_check_within_request", lambda *_a: None)
@@ -146,12 +153,13 @@ def test_every_registry_open_prints_that_the_status_is_unread(
         bases=opts.bases,
         cache_dir=opts.cache_dir,
         system_dirs=(),
-        trusted_keys=(tree.public_key.hex(),),
+        trusted_keys=(option_entry(tree.public_key),),
     )
     monkeypatch.setattr(FetchOptions, "_trusted_keys", lambda _self: trust(tree))
     for _ in range(3):
         Registry(fetch=fetch, autofetch=False).for_version("26.8")
-        lines = capsys.readouterr().err.splitlines()
+        replaced, *lines = capsys.readouterr().err.splitlines()
+        assert replaced == _replaced(tree)
         assert [NOT_CHECKED + tree.manifest_digest in line for line in lines] == [True], lines
 
 
@@ -167,12 +175,14 @@ def test_an_open_that_a_revocation_refuses_prints_what_the_check_said(
     publish_revocation(tree)
     opts = options(tree, tmp_path / "cache", bases=(host(tree.root).base,))
     _installed(tree, opts)
+    capsys.readouterr()
     monkeypatch.setattr(registry_module, "detect_host_platform", lambda: PLATFORM)
     monkeypatch.setattr(FetchOptions, "_trusted_keys", lambda _self: trust(tree))
     fetch = FetchOptions(bases=opts.bases, cache_dir=opts.cache_dir, system_dirs=())
     with pytest.raises(errors.ArtifactRevokedError):
         Registry(fetch=fetch, autofetch=False).for_version("26.8")
-    (line,) = capsys.readouterr().err.splitlines()
+    replaced, line = capsys.readouterr().err.splitlines()
+    assert replaced == _replaced(tree)
     assert f"revocation {forged} for manifest" in line and "is ignored" in line
 
 
@@ -405,7 +415,7 @@ def test_a_kept_answer_is_one_trust_lists_own(
     assert "does not verify and is ignored" in ignored
     server.requests.clear()
     assert check_installed(build, opts) == [] and server.requests == []
-    theirs = replace(opts, trusted_keys=(TrustedKey(keyid=tree.keyid, public_key=public_key),))
+    theirs = replace(opts, trusted_keys=(trusted_key(tree.keyid, public_key),))
     with pytest.raises(ArtifactRevokedError):
         check_installed(build, theirs)
 
@@ -578,11 +588,12 @@ def test_a_revocation_of_an_untrusted_entry_is_stored_beside_it(
 ) -> None:
     """The next call reads it there and asks for no build."""
     tree, named = _signed_by_another(tmp_path)
-    publish_revocation(named)
+    published = json.loads((tree.root / "manifests" / publish_revocation(named)).read_bytes())
     server = host(tree.root)
     entry = plant(resolve_cache_root(tmp_path / "cache"), tree, UNKNOWN_KEYID)
     assert isinstance(_fetch(named, tmp_path / "cache", server), ArtifactRevokedError)
-    assert (entry / C.CACHE_REVOCATION_RECORD).read_bytes() == revocation_bundle(named)
+    bundle = tree.root / "blobs" / published["layers"][0]["digest"]
+    assert (entry / C.CACHE_REVOCATION_RECORD).read_bytes() == bundle.read_bytes()
 
 
 def test_a_revocation_is_looked_for_when_the_signature_cannot_be_read(

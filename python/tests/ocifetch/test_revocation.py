@@ -33,6 +33,7 @@ from chtypes._ocifetch._layout import resolve_cache_root
 from chtypes.errors import ArtifactRevokedError as PublicArtifactRevokedError
 
 from ._entry_support import write_record
+from ._sign_support import generate_keypair, trusted_key
 
 ROOT = Path(__file__).resolve().parents[3]
 TABLE = ROOT / "tests" / "fixtures" / "revoked-410" / "cases.json"
@@ -43,7 +44,10 @@ URL = "https://registry.example/v2/chtypes/v2/manifests/26.13"
 @pytest.fixture
 def prod_v2() -> Iterator[None]:
     """The production generation-2 contract, over the autouse v1 one."""
-    restore = use_prod_v2_for_tests()
+    key = trusted_key(
+        C.RELEASE_KEYS[0]["keyid"], generate_keypair(C.PROD_V2_SIGNATURE_ALGORITHM)[1]
+    )
+    restore = use_prod_v2_for_tests(trusting=(key,))
     reset_revocation_memo_for_tests()
     try:
         yield

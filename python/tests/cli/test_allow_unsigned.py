@@ -5,6 +5,7 @@ loudly."""
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -18,6 +19,7 @@ from _fetch_seams import (
 )
 from chtypes import __main__ as cli
 from chtypes._ocifetch import _constants as C
+from ocifetch._sign_support import trusted_key
 
 FIXTURES = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "fetch-v2"
 TREE = FIXTURES / "trees" / "trust" / "v2" / "chtypes" / "v1"
@@ -48,9 +50,9 @@ def production(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     if not TREE.is_dir():
         pytest.skip(f"SKIPPED: the shared fetch fixtures ({FIXTURES}) are not beside this package")
     monkeypatch.setenv(C.ENV_BASES_NAME, TREE.as_uri())
-    key = (FIXTURES / "test-key" / "public.hex").read_text().strip()
-    monkeypatch.setenv(C.ENV_TRUSTED_KEYS_NAME, key)
-    restore = use_prod_v2_for_tests()
+    raw = bytes.fromhex((FIXTURES / "test-key" / "public.hex").read_text().strip())
+    key = trusted_key(hashlib.sha256(raw).hexdigest()[:16], raw)
+    restore = use_prod_v2_for_tests(trusting=(key,))
     try:
         yield
     finally:
