@@ -7,10 +7,13 @@ package ocifetch
 // list. An entry is trusted when its record names a key of that list. Every
 // other entry is untrusted, whether its record names no signer or a signer the
 // call does not know: the two are one case. An untrusted entry is used only by
-// a call that allows unsigned artifacts, and then always with warning
-// warnUnsignedReferrer and never with a signer's name.
+// a call that allows unsigned artifacts, and then always with the warning
+// TextWarningUnsigned and never with a signer's name.
 
-import "slices"
+import (
+	"slices"
+	"strings"
+)
 
 // trusts reports whether signedBy, the signer a record names ("" for none), is
 // a key of this call's trust list.
@@ -31,6 +34,25 @@ func (ro resolvedOptions) trusts(signedBy string) bool {
 // artifacts.
 func (ro resolvedOptions) admits(signedBy string) bool {
 	return ro.trusts(signedBy) || ro.allowUnsigned
+}
+
+// pinned is ro for a call a lock pins, asked for before anything else: a lock
+// pins a signed build, so the call gives up its unsigned allowance as a whole.
+// Every step then uses trusted builds alone, the install step included, which
+// may find an entry another process put in place.
+func (ro resolvedOptions) pinned() resolvedOptions {
+	ro.allowUnsigned = false
+	return ro
+}
+
+// unsignedHint ends the refusal of a build none of whose signatures verifies:
+// how to use it all the same, on a channel where a call can. A call that writes
+// or updates a lock gets none, since a lock never pins an unsigned build.
+func (ro resolvedOptions) unsignedHint() string {
+	if !ro.ch.overridable || ro.lockWrite || ro.update {
+		return ""
+	}
+	return " (" + TextHintAllowUnsigned + ")"
 }
 
 // splitByTrust sorts entries into those this call trusts and the others.
@@ -63,7 +85,7 @@ func (ro resolvedOptions) serve(rec *verifiedRecord, dir, platform, request stri
 	res := recordToResolved(rec, dir, platform, request, indexDigest, already, source, nil)
 	if ro.trusts(rec.SignedBy) {
 		// Nothing unsigned is used, whatever the registry's own build was.
-		res.Warnings = slices.DeleteFunc(slices.Clone(warnings), func(w string) bool { return w == warnUnsignedReferrer })
+		res.Warnings = slices.DeleteFunc(slices.Clone(warnings), isUnsignedWarning)
 		return res
 	}
 	res.SignedBy, res.Digests.Bundle, res.Digests.BundleManifest = "", "", ""
@@ -71,15 +93,18 @@ func (ro resolvedOptions) serve(rec *verifiedRecord, dir, platform, request stri
 	return res
 }
 
+// isUnsignedWarning reports whether w says that a build is used unsigned: the
+// text alone, or with the listing that a base refused after it.
+func isUnsignedWarning(w string) bool { return strings.HasPrefix(w, TextWarningUnsigned) }
+
 // withUnsignedWarning is warnings, in a slice of its own, saying once that the
-// build is used unsigned. An unsigned install of a locked build says so in its
-// own words (warnUnsignedLocked), which stand.
+// build is used unsigned.
 func withUnsignedWarning(warnings []string) []string {
 	out := slices.Clone(warnings)
-	if slices.Contains(out, warnUnsignedReferrer) || slices.Contains(out, warnUnsignedLocked) {
+	if slices.ContainsFunc(out, isUnsignedWarning) {
 		return out
 	}
-	return append(out, warnUnsignedReferrer)
+	return append(out, TextWarningUnsigned)
 }
 
 // passedOver remembers which kinds of installed entry a call found for its
@@ -102,29 +127,23 @@ func (p passedOver) any() bool { return p.noSigner || p.unknownSigner }
 // refusal is the CHTYPES_ARTIFACT_UNTRUSTED of a call whose request only
 // entries it does not use could have answered.
 func (p passedOver) refusal(request, platform string) *FetchError {
-	what := "an entry whose signer this call does not trust was not used"
+	entry := TextEntryUnknownSigner
 	switch {
 	case p.noSigner && p.unknownSigner:
-		what = "an entry installed without a signature and an entry whose signer this call does not trust were not used"
+		entry = TextEntryBothSigners
 	case p.noSigner:
-		what = "an entry installed without a signature was not used"
+		entry = TextEntryNoSigner
 	}
-	return newError(CodeArtifactUntrusted, request, platform, "", nil,
-		"%s, and no other installed artifact satisfies %s for %s", what, request, platform)
+	// One pass over the text, so a slot's name inside a value stays as it is.
+	text := strings.NewReplacer("{entry}", entry, "{request}", request, "{platform}", platform).Replace(TextEntryNotUsed)
+	return newError(CodeArtifactUntrusted, request, platform, "", nil, "%s", text)
 }
 
-// checkEntry is the trust step of CheckInstalled, made on the record now on
-// disk where res says the build is (a record that cannot be read leaves res's
-// own signer). A trusted entry gives nothing, an untrusted one this call may
+// checkEntry is the trust step of the installed-build check, made on signedBy,
+// the signer that the record now on disk names. A trusted entry gives nothing, an untrusted one this call may
 // use gives the unsigned warning unless res carries it already, and any other
 // is CHTYPES_ARTIFACT_UNTRUSTED.
-func (ro resolvedOptions) checkEntry(res *Resolved) ([]string, error) {
-	signedBy := res.SignedBy
-	if res.Dir != "" {
-		if rec, err := readVerifiedRecord(res.Dir); err == nil {
-			signedBy = rec.SignedBy
-		}
-	}
+func (ro resolvedOptions) checkEntry(res *Resolved, signedBy string) ([]string, error) {
 	switch {
 	case ro.trusts(signedBy):
 		return nil, nil
@@ -132,10 +151,10 @@ func (ro resolvedOptions) checkEntry(res *Resolved) ([]string, error) {
 		var over passedOver
 		over.note(signedBy)
 		return nil, over.refusal(res.Request, res.Platform)
-	case slices.Contains(res.Warnings, warnUnsignedReferrer):
+	case slices.ContainsFunc(res.Warnings, isUnsignedWarning):
 		return nil, nil
 	}
-	return []string{warnUnsignedReferrer}, nil
+	return []string{TextWarningUnsigned}, nil
 }
 
 // checkLockable is --lock's refusal, on the platform the call resolves, of a

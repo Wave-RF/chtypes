@@ -6,9 +6,9 @@ package ocifetch
 // this package's own code never constructs it.
 
 import (
+	"context"
 	"errors"
 	"fmt"
-	"net/url"
 	"strings"
 )
 
@@ -94,7 +94,7 @@ type FetchError struct {
 	Code     ErrorCode
 	Request  string // the spelling as requested: "26.8", "26.8.15.10", …
 	Platform string // "<os>-<arch>"
-	Source   string // the base URL or path being read; "" for a cache-only lookup
+	Source   string // the base URL (scheme, host and path) or path being read; "" for a cache-only lookup
 	// Path, Reason and OSError describe a CHTYPES_CACHE_UNUSABLE: the exact
 	// path that failed, one of the Reason* values, and the errno name
 	// ("EACCES") when there is one. They are empty for every other code.
@@ -112,6 +112,9 @@ type FetchError struct {
 	// answer for it: with a 404, so that base was read and does not have it, or
 	// with the bytes its digest names, which are no such document.
 	answered bool
+	// endsCall is set on a refusal of what the call was configured with, which no
+	// other base mends.
+	endsCall bool
 }
 
 func (e *FetchError) Error() string { return e.Msg }
@@ -144,8 +147,13 @@ func ExitCode(err error) int {
 // the error concerns (the public package's ArtifactError keeps only the
 // message; public issue #500); the code is appended in brackets so a log
 // line carries the shared vocabulary without the reader unwrapping anything.
+//
+// Whatever holds text a server sent is not passed here: not in args, and not as
+// cause, which every error's object carries (docs/guides/fetch-v1.md §8, "What
+// an error may print").
 func newError(code ErrorCode, request, platform, source string, cause error, format string, args ...any) *FetchError {
 	text := fmt.Sprintf(format, args...)
+	source = printableURL(source)
 	return &FetchError{
 		Code:     code,
 		Request:  request,
@@ -156,14 +164,23 @@ func newError(code ErrorCode, request, platform, source string, cause error, for
 	}
 }
 
+// callEnded is the error of a call whose own context has ended while it did what
+// doing says ("the signatures of … were not read"), nil while it has not. It is
+// the one shape a canceled call's error has: CHTYPES_SOURCE_UNREACHABLE, wrapping
+// ctx's error. What the call did not get to read is no finding about a build, so
+// every step that would report one from an incomplete read asks this first.
+func callEnded(ctx context.Context, request, platform, format string, args ...any) error {
+	err := ctx.Err()
+	if err == nil {
+		return nil
+	}
+	return newError(CodeSourceUnreachable, request, platform, "", err, "%s: %v", fmt.Sprintf(format, args...), err)
+}
+
 // contextClause is newError's " (request …, platform …, source …)": each of
 // the three that is set and that text does not already contain, or "" when
-// there is none to add. A source URL's password, if it carries one, is
-// redacted.
+// there is none to add.
 func contextClause(text, request, platform, source string) string {
-	if u, err := url.Parse(source); err == nil && u.User != nil {
-		source = u.Redacted()
-	}
 	var parts []string
 	for _, p := range [...]struct{ name, value string }{
 		{"request", request}, {"platform", platform}, {"source", source},

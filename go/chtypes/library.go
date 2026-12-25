@@ -108,15 +108,43 @@ func OpenUnverified(path string, allow bool) (l *Library, err error) {
 }
 
 // BuildInfo is the library's own account of itself, read once at load.
-func (l *Library) BuildInfo() BuildInfo { return l.info }
+// An empty BuildInfo comes from a Library that was never opened (nil, or a zero
+// value), and describes no library.
+func (l *Library) BuildInfo() BuildInfo {
+	if l == nil {
+		return BuildInfo{}
+	}
+	return l.info
+}
 
 // Resolved is the fetch record this library was opened by: nil when it was
 // opened unverified or linked. When several registries open the same file it
-// is the record that first opened it.
-func (l *Library) Resolved() *Resolved { return l.resolved }
+// is the record that first opened it. It is nil as well for a Library that was
+// never opened (nil, or a zero value).
+func (l *Library) Resolved() *Resolved {
+	if l == nil {
+		return nil
+	}
+	return l.resolved
+}
+
+// opened refuses a Library no registry opened (nil, or a zero value) with a
+// *UsageError. Every method that makes a call asks it first.
+func (l *Library) opened() error {
+	if l == nil {
+		return usageError("the library is nil")
+	}
+	if l.tbl == nil {
+		return usageError("the library was not opened by this package")
+	}
+	return nil
+}
 
 // text runs one call that returns a byte string.
 func (l *Library) text(call func() (*abi2.Buf, *abi2.CallError)) (string, error) {
+	if err := l.opened(); err != nil {
+		return "", err
+	}
 	buf, cerr := call()
 	if cerr != nil {
 		return "", callError(cerr)
@@ -126,6 +154,9 @@ func (l *Library) text(call func() (*abi2.Buf, *abi2.CallError)) (string, error)
 
 // document runs one call that returns a JSON document.
 func (l *Library) document(call func() (*abi2.Buf, *abi2.CallError)) ([]byte, error) {
+	if err := l.opened(); err != nil {
+		return nil, err
+	}
 	buf, cerr := call()
 	if cerr != nil {
 		return nil, callError(cerr)
@@ -159,12 +190,15 @@ func (l *Library) QuoteLiteral(text string) (string, error) {
 // built on the first successful call and kept for the library's life; a failure
 // is never cached.
 func (l *Library) ErrorCodes() (*ErrorCodeTable, error) {
+	if err := l.opened(); err != nil {
+		return nil, err
+	}
 	l.codesMu.Lock()
 	defer l.codesMu.Unlock()
 	if l.codes != nil {
 		return l.codes, nil
 	}
-	raw, err := l.document(l.tbl.ErrorCodes)
+	raw, err := l.document(func() (*abi2.Buf, *abi2.CallError) { return l.tbl.ErrorCodes() })
 	if err != nil {
 		return nil, err
 	}
@@ -181,7 +215,7 @@ func (l *Library) ErrorCodes() (*ErrorCodeTable, error) {
 // the ClickHouse query parameters {database:String} and {table:String}. The
 // caller binds them its own way; no binding builds SQL.
 func (l *Library) DiscoverQuery() (string, error) {
-	return l.text(l.tbl.DiscoverQuery)
+	return l.text(func() (*abi2.Buf, *abi2.CallError) { return l.tbl.DiscoverQuery() })
 }
 
 // DiscoverColumns reads a server's system.columns rows, the JSONEachRow answer
@@ -199,7 +233,7 @@ func (l *Library) DiscoverColumns(rows []byte) (Discovery, error) {
 // (chs_live_handles): a diagnostic, and what the test suites prove their
 // finalizers with.
 func (l *Library) LiveHandles() (map[string]uint64, error) {
-	raw, err := l.document(l.tbl.LiveHandles)
+	raw, err := l.document(func() (*abi2.Buf, *abi2.CallError) { return l.tbl.LiveHandles() })
 	if err != nil {
 		return nil, err
 	}
@@ -217,23 +251,22 @@ func (l *Library) CompileTable(createTable string, opts ...CompileOption) (*Sche
 // the call returns a *CanceledError whose Cause is context.Cause(ctx), and no
 // schema. A ctx that can never be done makes it exactly CompileTable.
 func (l *Library) CompileTableContext(ctx context.Context, createTable string, opts ...CompileOption) (*Schema, error) {
+	if err := l.opened(); err != nil {
+		return nil, err
+	}
 	c := compileConfig(opts)
 	settings, err := callSettings(c.settings, c.timezone)
 	if err != nil {
 		return nil, err
 	}
-	// The server, or NULL: the schema is then on the image's own server,
-	// exactly as before the server profile existed. A closed server is refused
-	// here, before the call, because its freed handle would cross as NULL and
-	// the library would compile on the image's server instead of refusing.
-	var server *abi2.Server
-	if c.server != nil {
-		if err := c.server.enter(); err != nil {
-			return nil, err
-		}
-		defer c.server.g.leave()
-		server = c.server.h
+	// The server, or NULL when OnServer was not given: the schema is then on
+	// the image's own server. A server that was given and cannot be used is
+	// refused here, before the call.
+	server, err := holdOption(c.server)
+	if err != nil {
+		return nil, err
 	}
+	defer server.leave()
 	// The options document (posture, and any member passed through), or length
 	// 0, which the library reads as {}.
 	arm, err := armCancel(ctx, l.tbl, &c.schemaOpts)
@@ -244,7 +277,7 @@ func (l *Library) CompileTableContext(ctx context.Context, createTable string, o
 	if err != nil {
 		return nil, arm.finish(err)
 	}
-	h, cerr := l.tbl.SchemaCreate(server, []byte(createTable), settings, options)
+	h, cerr := l.tbl.SchemaCreate(server.native(), []byte(createTable), settings, options)
 	if err := arm.finish(callError(cerr)); err != nil {
 		_ = h.Close()
 		return nil, err

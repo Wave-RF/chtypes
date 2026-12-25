@@ -1,11 +1,8 @@
 package ocifetch
 
-// http.go — the v1 HTTP stack (docs/guides/fetch-v1.md §2, §7): one retry
-// table, Retry-After in both forms, redirects with cross-origin Authorization
-// stripping, the anonymous Bearer-token flow for mirrors, the static
-// CHTYPES_DOWNLOAD_TOKEN bearer, and HTTPS_PROXY/NO_PROXY plus the system CA
-// store via net/http's own defaults. Nothing here is a bespoke TLS or proxy
-// implementation; it is net/http configured the way the guide asks.
+// http.go — one request with its redirects, its credentials and its retries
+// (docs/guides/fetch-v1.md §2, "Redirects and credentials", and §7). redirect.go
+// decides where a request may go, transport.go makes it and names its failure.
 //
 // Every attempt goes through a single retrying core so the retry table (§7,
 // constants_gen.go) has exactly one implementation. A Clock lets the
@@ -14,13 +11,17 @@ package ocifetch
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math"
-	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -118,11 +119,14 @@ func parseRetryAfter(h http.Header, baseline time.Time) (time.Duration, bool) {
 	if v == "" {
 		return 0, false
 	}
-	if secs, err := strconv.Atoi(v); err == nil {
-		if secs < 0 {
-			secs = 0
+	if strings.Trim(v, "0123456789") == "" {
+		// A number too large for a Duration is the largest one: over any budget.
+		const most = int64(math.MaxInt64 / time.Second)
+		secs, err := strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			secs = most
 		}
-		return time.Duration(secs) * time.Second, true
+		return time.Duration(min(secs, most)) * time.Second, true
 	}
 	if t, err := http.ParseTime(v); err == nil {
 		d := t.Sub(baseline)
@@ -143,85 +147,70 @@ func retryAfterBaseline(h http.Header, now time.Time) time.Time {
 	return now
 }
 
-// httpResult is one successful (non-transport-error) HTTP round trip: the
-// response has been fully read and its body closed.
+// httpResult is one answer, of any status. Only a 200's body is read.
 type httpResult struct {
-	status  int
-	headers http.Header
-	body    []byte
-	url     string // the URL this response actually came from, after redirects
+	status int
+	body   []byte
+	url    string // the URL the request started at, as a message shows it
+	// why is what a 401 stands for beside its status, "" for nothing: that the
+	// challenge, or the token server's answer to it, could not be read.
+	why string
 }
 
-// client wraps *http.Client with this package's redirect, retry, auth and
-// size-cap rules. One client is shared across every request a session makes.
+// client makes this package's requests: the redirect, retry, credential and
+// size rules in one place. One client is shared across a session.
 type client struct {
-	http            *http.Client
+	transport       http.RoundTripper
 	clock           Clock
 	connectTimeout  time.Duration
 	idleReadTimeout time.Duration
-	token           string   // CHTYPES_DOWNLOAD_TOKEN, sent only to tokenHosts
-	tokenHosts      []string // exact host:port matches (the configured bases)
+	token           string     // CHTYPES_DOWNLOAD_TOKEN, sent only to tokenOrigins
+	tokenOrigins    []*url.URL // the configured bases
 	// onRequest, when set, is called with every outgoing request just
-	// before it is sent (after auth/Accept headers are attached, before
-	// redirects are followed) — test-only, for a conformance runner to
-	// count requests and inspect headers without a server-side log.
+	// before it is sent, and with every read of a file base: test-only, for a
+	// conformance runner to count requests and inspect headers without a
+	// server-side log.
 	onRequest func(*http.Request)
+	// warnings are what the call's result has to say of what its requests were
+	// answered (warn), and tokenWarned that a token server's answer is in them.
+	warnings    []string
+	tokenWarned bool
 	// revocation reads a 410 whose body says the tag is revoked as
 	// CHTYPES_ARTIFACT_REVOKED (generation 2; revocation.go). Off, every 410
 	// is a retired repository.
 	revocation bool
 }
 
-func newClient(clock Clock, connectTimeout, idleReadTimeout time.Duration, token string, tokenHosts []string, onRequest func(*http.Request)) *client {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = http.ProxyFromEnvironment
-	transport.DialContext = (&net.Dialer{Timeout: connectTimeout}).DialContext
-	// file:// bases (the conformance suite's file transport, §2 of the
-	// guide) are served through the same retry/redirect/Accept-header
-	// pipeline as http(s): registering it here, rather than special-casing
-	// the scheme anywhere else, is what keeps every other file in this
-	// package transport-agnostic. The root is "/": a file base is already
-	// an absolute path (file:///abs/...), and http.Dir resolves the
-	// request's URL.Path against it unchanged.
-	transport.RegisterProtocol("file", http.NewFileTransport(http.Dir("/")))
-	return &client{
-		http: &http.Client{
-			Transport: transport,
-			// Redirects are followed by this package's own loop (dropping
-			// Authorization cross-origin), never by net/http's default
-			// policy, which would resend every header unchanged.
-			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		},
+// environmentsProxy is what HTTPS_PROXY, HTTP_PROXY and NO_PROXY say, which
+// net/http reads once in a process: a test sets another one here.
+var environmentsProxy = http.ProxyFromEnvironment
+
+func newClient(clock Clock, connectTimeout, idleReadTimeout time.Duration, token string, bases []string, onRequest func(*http.Request)) *client {
+	c := &client{
+		transport:       registryTransport(connectTimeout, environmentsProxy),
 		clock:           clock,
 		connectTimeout:  connectTimeout,
 		idleReadTimeout: idleReadTimeout,
 		token:           token,
-		tokenHosts:      tokenHosts,
 		onRequest:       onRequest,
 	}
-}
-
-func sameOrigin(a, b *url.URL) bool {
-	return a.Scheme == b.Scheme && a.Host == b.Host
-}
-
-func (c *client) sendsTokenTo(host string) bool {
-	for _, h := range c.tokenHosts {
-		if h == host {
-			return true
+	for _, b := range bases {
+		if u, why := parseHTTPURL(b); why == "" {
+			c.tokenOrigins = append(c.tokenOrigins, u)
 		}
 	}
-	return false
+	return c
 }
 
-// bearerToken, when set on the initial request, carries an anonymous
-// registry bearer token obtained from a 401 challenge (the "anon-token-flow"
-// case) rather than the static CHTYPES_DOWNLOAD_TOKEN.
+// requestOptions is what one request asks for beside its URL.
 type requestOptions struct {
-	bearerToken string // overrides the static token for this one request, when set
-	maxBytes    int64  // 0 means no cap
+	// maxBytes is the most of a 200's body that is read; one byte more is
+	// CHTYPES_ARTIFACT_CORRUPT. No request is without a limit: 0 is no body.
+	maxBytes int64
+	// described says that maxBytes is the size the body's own descriptor states
+	// (describedBy): a longer body is not the one described, which is a
+	// verification failure and no reason to ask the next base.
+	described bool
 	// extraRetryStatuses adds to RetryStatuses for this one request; used
 	// only by the digest-fetch-on-last-base path (§7 A5: digest 404 retries
 	// on the last base rather than failing immediately).
@@ -239,30 +228,24 @@ type requestOptions struct {
 	// bytes that do not match their digest do, and when no base serves the
 	// document the error is the first that is not temporary, not the last.
 	signature bool
+	// folder is the folder of the file base the request is made to, which every
+	// file that is read lies in; "" is none, so nothing is read.
+	folder string
+}
+
+// describedBy limits the body to the size desc states, when that is less than
+// the limit o already has: a layer has no limit of its own that is worth
+// reading up to.
+func (o requestOptions) describedBy(desc Descriptor) requestOptions {
+	if size := max(desc.Size, 0); size < o.maxBytes {
+		o.maxBytes, o.described = size, true
+	}
+	return o
 }
 
 // manifestAccept is the Accept header every GET …/manifests/<ref> sends,
 // whether <ref> is a tag or a digest.
 var manifestAccept = MediaTypeIndex + ", " + MediaTypeManifest
-
-// doGet performs one logical GET against rawURL: redirects, retries,
-// Retry-After and the token policy, all in one place. It returns the final
-// result whose status may be any value the caller must interpret (200, 401,
-// 403, 404, …) — only a transport failure or an exhausted retry budget
-// produces an error, always a *FetchError.
-// permanentTransportError marks a failure that retrying the SAME base will
-// never fix: a connection refused (nothing is listening), a redirect with
-// no Location, or more hops than limits.max_redirects. doGet returns on the
-// first one of these, consuming none of the retry schedule.
-type permanentTransportError struct{ err error }
-
-func (e *permanentTransportError) Error() string { return e.err.Error() }
-func (e *permanentTransportError) Unwrap() error { return e.err }
-
-func isPermanentTransportError(err error) bool {
-	var perm *permanentTransportError
-	return errors.As(err, &perm)
-}
 
 // statusError is the last attempt's HTTP status, under an error that says the
 // retry schedule ran out on it.
@@ -270,314 +253,394 @@ type statusError int
 
 func (e statusError) Error() string { return fmt.Sprintf("status %d", int(e)) }
 
+// redirectError is a redirect that was not followed. It never holds the
+// Location.
+type redirectError struct{ why refusal }
+
+func (e *redirectError) Error() string {
+	if e.why == "" {
+		return fmt.Sprintf("more than %d redirects", MaxRedirects)
+	}
+	return "a redirect was not followed: " + string(e.why)
+}
+
+// retriedOnSchedule reports whether a chain's failure is tried again on the
+// same base after the retry table's wait. A redirect that is not followed and a
+// body over its limit would be the same again; a host that does not resolve is
+// overBases' to try again.
+func retriedOnSchedule(err error) bool {
+	var te *transportError
+	return errors.As(err, &te) && transportClasses[te.class].retry == retrySchedule
+}
+
+// doGet performs one logical GET: rawURL, its redirects, its retries, its
+// Retry-After and its credentials. It returns the answer whatever its status
+// (200, 401, 403, 404, …); a transport failure, an exhausted retry budget, a
+// redirect not followed, a body over its limit and a retired repository are
+// errors, always a *FetchError.
+//
+// A retry starts a new chain at rawURL, with a new count and the credentials of
+// a first request.
 func (c *client) doGet(ctx context.Context, rawURL string, opts requestOptions) (*httpResult, error) {
+	shown := printableURL(rawURL)
+	fail := func(cause error, format string, args ...any) (*httpResult, error) {
+		return nil, newError(CodeSourceUnreachable, "", "", shown, cause, format, args...)
+	}
+	var first *url.URL
+	if !strings.HasPrefix(rawURL, "file://") {
+		var why refusal
+		if first, why = parseHTTPURL(rawURL); why != "" {
+			return fail(nil, "%s was not requested: %s", shown, why)
+		}
+	}
 	policy := defaultRetryPolicy()
 	if opts.single {
 		policy.attempts = 1
 	}
-	var lastErr error
-	triedAnonToken := false
-	for attempt := 0; attempt < policy.attempts; attempt++ {
+	anonymous, exchanged, why := "", false, ""
+	for attempt := 0; ; attempt++ {
 		attemptCtx, cancel := context.WithTimeout(ctx, c.connectTimeout+c.idleReadTimeout)
-		result, status, retryAfter, err := c.attemptWithRedirects(attemptCtx, rawURL, opts)
+		var a *answer
+		var err error
+		if first == nil {
+			a, err = c.readLocal(attemptCtx, rawURL, opts)
+		} else {
+			a, err = c.chain(attemptCtx, first, anonymous, opts)
+		}
 		cancel()
 
-		// A permanent, base-specific condition (connection refused — no
-		// server to retry against; too many redirects or a malformed
-		// Location — a protocol violation that will recur identically on
-		// every retry) is never worth sleeping for: it fails this base
-		// immediately, consuming no part of the retry schedule, so
-		// fetchAcrossBases moves on to the next base (if any) without
-		// delay — same treatment as a 404 (§2: "tried in order on a
-		// temporary error … never on a verification failure", and a
-		// permanent local error is not something retrying the same base
-		// could ever fix).
-		if isPermanentTransportError(err) {
-			if errors.Is(err, errBodyTooLarge) {
-				return nil, newError(CodeArtifactCorrupt, "", "", rawURL, err, "fetching %s: %v", rawURL, err)
+		var lastErr error
+		switch {
+		case err == nil:
+			// A 410 (§2, RetiredStatuses) is permanent: never retried, and the
+			// error tells every base loop to stop here. Under generation 2 one
+			// whose body says the tag is revoked is CHTYPES_ARTIFACT_REVOKED.
+			// Only the origin that was asked can say either.
+			if isRetiredStatus(a.status) && !a.elsewhere {
+				return nil, goneError(shown, a.status, a.body, c.revocation)
 			}
-			return nil, newError(CodeSourceUnreachable, "", "", rawURL, err, "fetching %s: %v", rawURL, err)
-		}
-
-		// A 410 (§2, RetiredStatuses) is permanent: never retried, and the
-		// error tells every base loop to stop here. Under generation 2 one whose
-		// body says the tag is revoked is CHTYPES_ARTIFACT_REVOKED.
-		if err == nil && isRetiredStatus(status) {
-			return nil, goneError(result.url, status, result.body, c.revocation)
-		}
-
-		// The anonymous Bearer-token flow (mirrors): a 401 with no static
-		// CHTYPES_DOWNLOAD_TOKEN configured and a Bearer challenge is an
-		// invitation to fetch a token and retry, not a final failure. A 401
-		// with a static token already attached is a real auth failure
-		// (download-token-401) and skips straight to CHTYPES_SOURCE_
-		// UNAUTHORIZED in the caller, never this exchange.
-		if err == nil && status == http.StatusUnauthorized && !triedAnonToken && c.token == "" && opts.bearerToken == "" {
-			if challenge := result.headers.Get("WWW-Authenticate"); strings.HasPrefix(strings.TrimSpace(challenge), "Bearer ") {
-				if tok, terr := c.anonymousToken(ctx, challenge); terr == nil && tok != "" {
-					opts.bearerToken = tok
-					triedAnonToken = true
+			// A 401 with no download token configured may be answered with an
+			// anonymous one, once. With one configured the 401 stands
+			// (download-token-401), and so it does when there is no token to be
+			// had.
+			if a.status == http.StatusUnauthorized && !exchanged && c.token == "" && a.mayExchange {
+				exchanged = true
+				if anonymous, why = c.anonymousToken(ctx, a); anonymous != "" {
 					attempt--
 					continue
 				}
+				if ctx.Err() != nil { // the call has ended, and the 401 is not why
+					return fail(ctx.Err(), "fetching %s: %v", shown, ctx.Err())
+				}
 			}
-		}
-
-		if err == nil {
-			if !retryableStatus(status, opts.extraRetryStatuses...) {
-				return result, nil
+			if !retryableStatus(a.status, opts.extraRetryStatuses...) {
+				return &httpResult{status: a.status, body: a.body, url: shown, why: why}, nil
 			}
-			lastErr = statusError(status)
-		} else {
+			lastErr = statusError(a.status)
+		case ctx.Err() != nil:
+			return fail(ctx.Err(), "fetching %s: %v", shown, ctx.Err())
+		case errors.Is(err, errOutsideFolder):
+			outside := newError(CodeSourceIncompatible, "", "", shown, err, "%s was not read: %v", shown, err)
+			outside.endsCall = true
+			return nil, outside
+		case errors.Is(err, errBodyTooLarge):
+			return nil, newError(CodeArtifactCorrupt, "", "", shown, err, "fetching %s: %v", shown, err)
+		case !retriedOnSchedule(err):
+			return fail(err, "fetching %s: %v", shown, err)
+		default:
 			lastErr = err
 		}
 		if attempt == policy.attempts-1 {
-			return nil, newError(CodeSourceUnreachable, "", "", rawURL, lastErr,
-				"exhausted %d attempts fetching %s: %v", policy.attempts, rawURL, lastErr)
+			return fail(lastErr, "exhausted %d attempts fetching %s: %v", policy.attempts, shown, lastErr)
 		}
 		wait := policy.wait(attempt)
-		if retryAfter != nil {
-			if *retryAfter > policy.totalBudget() {
-				return nil, newError(CodeSourceUnreachable, "", "", rawURL, nil,
-					"refusing Retry-After of %s for %s: exceeds the %s retry budget",
-					*retryAfter, rawURL, policy.totalBudget())
+		if a != nil && a.retryAfter != nil {
+			if *a.retryAfter > policy.totalBudget() {
+				return fail(nil, "refusing Retry-After of %s for %s: exceeds the %s retry budget",
+					*a.retryAfter, shown, policy.totalBudget())
 			}
-			wait = *retryAfter
+			wait = *a.retryAfter
 		}
 		c.clock.Sleep(ctx, wait)
 	}
-	return nil, newError(CodeSourceUnreachable, "", "", rawURL, lastErr, "exhausted retries fetching %s", rawURL)
 }
 
-// attemptWithRedirects performs exactly one attempt of doGet's retry loop,
-// following up to MaxRedirects hops and stripping Authorization on any
-// cross-origin hop. It returns the status code and, when the status asks for
-// one, a parsed Retry-After even when the caller will not retry on it
-// (harmless: doGet only consults retryAfter when it has already decided to
-// retry).
-func (c *client) attemptWithRedirects(ctx context.Context, rawURL string, opts requestOptions) (*httpResult, int, *time.Duration, error) {
-	current := rawURL
-	includeAuth := true
-	for hop := 0; ; hop++ {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, current, nil)
+// answer is what a chain ended on.
+type answer struct {
+	status     int
+	body       []byte         // a 200's, and a 410's from the origin asked
+	retryAfter *time.Duration // a Retry-After, on a status that honors one
+	// elsewhere is true of an answer from another origin than the chain started
+	// at.
+	elsewhere bool
+	from      *url.URL // the URL that sent it
+	// mayExchange is true of a 401 whose challenges, its WWW-Authenticate
+	// fields, are read: the chain never left its first origin, and that is https
+	// or loopback.
+	mayExchange bool
+	challenges  []string
+}
+
+// chain makes one attempt at first: the request and the redirects that follow
+// it, at most MaxRedirects of them (§2). A credential goes only to the origin
+// the chain started at, and never again once a redirect has left it.
+func (c *client) chain(ctx context.Context, first *url.URL, anonymous string, opts requestOptions) (*answer, error) {
+	credential := anonymous
+	if credential == "" && c.sendsTokenTo(first) {
+		credential = c.token
+	}
+	current, left := first, false
+	for followed := 0; ; followed++ {
+		resp, p, err := c.send(ctx, current, credential, opts.accept)
 		if err != nil {
-			return nil, 0, nil, err
+			return nil, atHost(err, first, current)
 		}
-		u, err := url.Parse(current)
-		if err != nil {
-			return nil, 0, nil, err
-		}
-		if includeAuth {
-			c.setAuth(req, u, opts)
-		}
-		if opts.accept != "" {
-			req.Header.Set("Accept", opts.accept)
-		}
-		// Every hop (first request, redirects, token exchanges) is built
-		// here, so this is the one place the agent is set.
-		req.Header.Set("User-Agent", userAgent())
-		if c.onRequest != nil {
-			c.onRequest(req)
-		}
-		resp, err := c.http.Do(req)
-		if err != nil {
-			if errors.Is(err, syscall.ECONNREFUSED) {
-				return nil, 0, nil, &permanentTransportError{err}
-			}
-			return nil, 0, nil, err
-		}
-		if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-			loc := resp.Header.Get("Location")
+		if isRedirect(resp.StatusCode) {
 			_ = resp.Body.Close()
-			if loc == "" {
-				return nil, 0, nil, &permanentTransportError{errors.New("redirect response with no Location header")}
+			if followed == MaxRedirects {
+				return nil, &redirectError{}
 			}
-			if hop+1 >= MaxRedirects {
-				return nil, 0, nil, &permanentTransportError{fmt.Errorf("more than %d redirects", MaxRedirects)}
+			next, why := nextHop(current, locationOf(resp.Header))
+			if why != "" {
+				return nil, &redirectError{why}
 			}
-			next, err := u.Parse(loc)
-			if err != nil {
-				return nil, 0, nil, err
+			if !sameOrigin(first, next) {
+				left, credential = true, ""
 			}
-			includeAuth = sameOrigin(u, next)
-			current = next.String()
+			current = next
 			continue
 		}
-		if isRetiredStatus(resp.StatusCode) {
-			// Only the registry's message is wanted from a retired
-			// repository's answer: at most RetiredBodyMaxBytes of it, and a
-			// body that fails part way is simply a shorter one.
-			body, _ := io.ReadAll(io.LimitReader(resp.Body, RetiredBodyMaxBytes))
-			_ = resp.Body.Close()
-			return &httpResult{status: resp.StatusCode, headers: resp.Header, body: body, url: current}, resp.StatusCode, nil, nil
-		}
-		body, readErr := readLimited(resp.Body, opts.maxBytes)
-		closeErr := resp.Body.Close()
-		if readErr != nil {
-			if errors.Is(readErr, errBodyTooLarge) {
-				// A real response the server sent, just oversized — a
-				// content problem, never a connection one. Retrying would
-				// read the identical oversized body again, so this is
-				// permanent, but it is CHTYPES_ARTIFACT_CORRUPT rather
-				// than CHTYPES_SOURCE_UNREACHABLE: doGet checks for this
-				// sentinel before applying the generic permanent-transport
-				// classification.
-				return nil, 0, nil, &permanentTransportError{readErr}
+		a := &answer{status: resp.StatusCode, from: current, elsewhere: !sameOrigin(first, current)}
+		switch {
+		case a.status == http.StatusOK:
+			if a.body, err = readAnswer(resp, p, opts.maxBytes); err != nil {
+				return nil, atHost(err, first, current)
 			}
-			return nil, 0, nil, readErr
-		}
-		if closeErr != nil {
-			return nil, 0, nil, closeErr
-		}
-		var retryAfter *time.Duration
-		if honorsRetryAfter(resp.StatusCode) {
+			return a, nil
+		case isRetiredStatus(a.status) && !a.elsewhere:
+			// Only the registry's message is wanted: at most
+			// RetiredBodyMaxBytes, and a body that fails part way is no body.
+			if body, err := io.ReadAll(io.LimitReader(resp.Body, RetiredBodyMaxBytes)); err == nil {
+				a.body = body
+			}
+		case a.status == http.StatusUnauthorized && !left:
+			a.mayExchange, a.challenges = mayExchange(current), resp.Header.Values("WWW-Authenticate")
+		case honorsRetryAfter(a.status):
 			if ra, ok := parseRetryAfter(resp.Header, retryAfterBaseline(resp.Header, c.clock.Now())); ok {
-				retryAfter = &ra
+				a.retryAfter = &ra
 			}
 		}
-		return &httpResult{status: resp.StatusCode, headers: resp.Header, body: body, url: current}, resp.StatusCode, retryAfter, nil
+		_ = resp.Body.Close()
+		return a, nil
 	}
 }
 
-// setAuth attaches exactly one bearer credential, in priority order: a
-// per-request anonymous token (opts.bearerToken), else the static
-// CHTYPES_DOWNLOAD_TOKEN when this host is a configured base (exact match),
-// never across a redirect (callers only pass includeAuth through same-origin
-// hops) and never to an unconfigured mirror.
-func (c *client) setAuth(req *http.Request, u *url.URL, opts requestOptions) {
-	if opts.bearerToken != "" {
-		req.Header.Set("Authorization", "Bearer "+opts.bearerToken)
-		return
+// isRedirect reports whether status sends a request elsewhere. Any other 3xx is
+// an unexpected status.
+func isRedirect(status int) bool {
+	switch status {
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther,
+		http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+		return true
 	}
-	if c.token != "" && c.sendsTokenTo(u.Host) {
-		req.Header.Set("Authorization", "Bearer "+c.token)
-	}
+	return false
 }
+
+// atHost names on a transport failure what it concerns: the host that did not
+// resolve, or the origin a redirect led to.
+func atHost(err error, first, current *url.URL) error {
+	var te *transportError
+	if !errors.As(err, &te) {
+		return err
+	}
+	host, elsewhere := current.Hostname(), !sameOrigin(first, current)
+	switch {
+	case te.class == classDNS && hostForm.MatchString(host):
+		te.at = host
+	case elsewhere:
+		te.at = originText(current)
+	}
+	return err
+}
+
+// sendsTokenTo reports whether u is on a configured base's origin.
+func (c *client) sendsTokenTo(u *url.URL) bool {
+	for _, base := range c.tokenOrigins {
+		if sameOrigin(base, u) {
+			return true
+		}
+	}
+	return false
+}
+
+// readLocal reads one object of a file base: a path that is not there is a 404,
+// as a registry answers. Only doGet calls it, for a URL built from a configured
+// base; no Location and no realm leads here. The file lies in the base's folder,
+// opts.folder, once every link on the way to either is followed: one that does not
+// is refused, and that ends the call (docs/guides/fetch-v1.md §3, "Checked names").
+func (c *client) readLocal(ctx context.Context, rawURL string, opts requestOptions) (*answer, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, errors.New(string(refusedUnparsable))
+	}
+	if opts.accept != "" {
+		req.Header.Set("Accept", opts.accept)
+	}
+	req.Header.Set("User-Agent", userAgent())
+	if c.onRequest != nil {
+		c.onRequest(req)
+	}
+	name, ok := filePath(strings.TrimPrefix(rawURL, "file://"))
+	if !ok {
+		return nil, errors.New(string(refusedUnparsable))
+	}
+	folder, err := filepath.EvalSymlinks(opts.folder)
+	if err == nil {
+		name, err = filepath.EvalSymlinks(name) // a link that leads to nothing is no file
+	}
+	if err == nil && !strings.HasPrefix(name, strings.TrimSuffix(folder, "/")+"/") {
+		return nil, errOutsideFolder
+	}
+	var f *os.File
+	if err == nil {
+		f, err = os.Open(name)
+	}
+	switch {
+	case err == nil:
+	case errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ENOTDIR):
+		return &answer{status: http.StatusNotFound}, nil
+	case errors.Is(err, fs.ErrPermission):
+		return &answer{status: http.StatusForbidden}, nil
+	default:
+		return &answer{status: http.StatusInternalServerError}, nil
+	}
+	defer func() { _ = f.Close() }()
+	if info, err := f.Stat(); err == nil && info.IsDir() {
+		return &answer{status: http.StatusNotFound}, nil
+	}
+	body, err := readLimited(f, opts.maxBytes)
+	if errors.Is(err, errBodyTooLarge) {
+		return nil, err
+	}
+	if err != nil {
+		return nil, &transportError{class: classOther}
+	}
+	return &answer{status: http.StatusOK, body: body}, nil
+}
+
+// errOutsideFolder is a file of a file base that a link leads out of its folder.
+var errOutsideFolder = errors.New("a link leads out of the registry's folder")
 
 // errBodyTooLarge is readLimited's sentinel for an oversized response body
 // (errors.Is-able), so doGet can tell "the server sent real content, just
 // too much of it" apart from every other transport failure and map it to
 // CHTYPES_ARTIFACT_CORRUPT rather than CHTYPES_SOURCE_UNREACHABLE.
-var errBodyTooLarge = errors.New("response exceeds the byte cap")
+var errBodyTooLarge = errors.New("the body is over its limit")
 
-// readLimited reads at most maxBytes+1 bytes and fails if that is exceeded,
-// so a caller can distinguish "within the cap" from "over" without buffering
-// an attacker-controlled amount of data. maxBytes<=0 means unlimited.
+// readLimited reads all of r, and fails once it has more than maxBytes: it
+// reads one byte past them and no further, so what a server sends beyond a
+// limit is never held.
 func readLimited(r io.Reader, maxBytes int64) ([]byte, error) {
-	if maxBytes <= 0 {
-		return io.ReadAll(r)
-	}
-	limited := io.LimitReader(r, maxBytes+1)
-	b, err := io.ReadAll(limited)
+	maxBytes = min(max(maxBytes, 0), math.MaxInt64-1)
+	b, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
 	if err != nil {
 		return nil, err
 	}
 	if int64(len(b)) > maxBytes {
-		return nil, fmt.Errorf("%w: %d bytes over the %d byte cap", errBodyTooLarge, int64(len(b))-maxBytes, maxBytes)
+		return nil, fmt.Errorf("%w of %d bytes", errBodyTooLarge, maxBytes)
 	}
 	return b, nil
 }
 
-// anonymousToken implements the anonymous Bearer-token flow mirrors use
-// (WWW-Authenticate: Bearer realm="…",service="…",scope="…"): it fetches a
-// token from the realm and returns it for the caller to retry the original
-// request with.
-func (c *client) anonymousToken(ctx context.Context, challenge string) (string, error) {
-	params := parseWWWAuthenticate(challenge)
-	realm := params["realm"]
-	if realm == "" {
-		return "", errors.New("WWW-Authenticate challenge names no realm")
+// What the error of a 401 says beside its status.
+const (
+	whyChallengeUnread = "the login challenge could not be read"
+	whyTokenUnread     = "the token server's answer could not be read"
+)
+
+// anonymousToken asks a 401's realm for an anonymous token (WWW-Authenticate:
+// Bearer realm="…",service="…",scope="…"), "" when there is none to be had: the
+// challenge names no realm that may be asked, or the answer is no token. It is
+// one plain request that carries no credential, and nothing it answers is
+// followed, retried or answered. why is what could not be read, "" for nothing:
+// the challenge, or an answer of 200, and that whole, with no token that can be
+// used, for whatever reason. The second is also one warning in a call.
+func (c *client) anonymousToken(ctx context.Context, a *answer) (token, why string) {
+	params, readable := bearerChallenge(a.challenges)
+	if !readable {
+		return "", whyChallengeUnread
 	}
-	u, err := url.Parse(realm)
-	if err != nil {
-		return "", fmt.Errorf("WWW-Authenticate realm %q: %w", realm, err)
+	u, refused := realmURL(a.from, params["realm"])
+	if refused != "" {
+		return "", ""
 	}
 	q := u.Query()
-	if s := params["service"]; s != "" {
-		q.Set("service", s)
-	}
-	if s := params["scope"]; s != "" {
-		q.Set("scope", s)
+	for _, name := range []string{"service", "scope"} {
+		if v := params[name]; v != "" {
+			q.Set(name, v)
+		}
 	}
 	u.RawQuery = q.Encode()
-	result, err := c.doGet(ctx, u.String(), requestOptions{maxBytes: BundleMaxBytes})
+	ctx, cancel := context.WithTimeout(ctx, c.connectTimeout+c.idleReadTimeout)
+	defer cancel()
+	resp, p, err := c.send(ctx, u, "", "")
 	if err != nil {
-		return "", err
+		return "", ""
 	}
-	if result.status != http.StatusOK {
-		return "", fmt.Errorf("token endpoint %s returned %d", u.Redacted(), result.status)
+	if resp.StatusCode != http.StatusOK {
+		_ = resp.Body.Close()
+		return "", ""
 	}
-	tok, err := extractToken(result.body)
-	if err != nil {
-		return "", err
+	body, err := readAnswer(resp, p, BundleMaxBytes)
+	if err != nil && !errors.Is(err, errBodyTooLarge) {
+		return "", ""
 	}
-	return tok, nil
+	if err == nil {
+		token = extractToken(body)
+	}
+	if token != "" {
+		return token, ""
+	}
+	if !c.tokenWarned {
+		c.tokenWarned = true
+		c.warn("chtypes: the token server at " + originText(u) + " sent an answer that could not be read; the request goes on without a token")
+	}
+	return "", whyTokenUnread
 }
 
-// parseWWWAuthenticate reads the Bearer challenge's comma-separated
-// key="value" parameters (RFC 6750 §3).
-func parseWWWAuthenticate(header string) map[string]string {
-	out := map[string]string{}
-	header = strings.TrimSpace(header)
-	const prefix = "Bearer "
-	if !strings.HasPrefix(header, prefix) {
-		return out
-	}
-	rest := header[len(prefix):]
-	for _, part := range splitAuthParams(rest) {
-		kv := strings.SplitN(part, "=", 2)
-		if len(kv) != 2 {
-			continue
+// adoptWarnings takes over what the requests of another client had to say, but
+// for a token server's answer when c has said that of its own.
+func (c *client) adoptWarnings(from *client) {
+	if !c.tokenWarned {
+		for _, w := range from.warnings {
+			c.warn(w)
 		}
-		key := strings.TrimSpace(kv[0])
-		val := strings.Trim(strings.TrimSpace(kv[1]), `"`)
-		out[key] = val
+		c.tokenWarned = from.tokenWarned
 	}
-	return out
 }
 
-// extractToken reads the registry token-endpoint response: either {"token":
-// "…"} or the older {"access_token": "…"} (distribution-spec allows both).
-func extractToken(body []byte) (string, error) {
-	var doc struct {
-		Token       string `json:"token"`
-		AccessToken string `json:"access_token"`
+// warn adds text to what the call's result says, once.
+func (c *client) warn(text string) {
+	if !slices.Contains(c.warnings, text) {
+		c.warnings = append(c.warnings, text)
 	}
-	if err := strictUnmarshal(body, &doc); err != nil {
-		return "", fmt.Errorf("token response is not valid JSON: %w", err)
-	}
-	if doc.Token != "" {
-		return doc.Token, nil
-	}
-	if doc.AccessToken != "" {
-		return doc.AccessToken, nil
-	}
-	return "", errors.New("token response carries neither token nor access_token")
 }
 
-// splitAuthParams splits on commas that are not inside a quoted value.
-func splitAuthParams(s string) []string {
-	var parts []string
-	var buf strings.Builder
-	inQuotes := false
-	for _, r := range s {
-		switch r {
-		case '"':
-			inQuotes = !inQuotes
-			buf.WriteRune(r)
-		case ',':
-			if inQuotes {
-				buf.WriteRune(r)
-			} else {
-				parts = append(parts, buf.String())
-				buf.Reset()
-			}
-		default:
-			buf.WriteRune(r)
-		}
+// extractToken is the token in a realm's answer: the string under "token", or
+// under "access_token" in an answer that has no key "token" (the distribution
+// spec allows both), each key exactly; "" when that is none that can be sent.
+func extractToken(body []byte) string {
+	var doc map[string]json.RawMessage // exact keys: a struct would also match "Token"
+	if strictUnmarshal(body, &doc) != nil {
+		return ""
 	}
-	if buf.Len() > 0 {
-		parts = append(parts, buf.String())
+	value, ok := doc["token"]
+	if !ok {
+		value = doc["access_token"]
 	}
-	return parts
+	var token string
+	if json.Unmarshal(value, &token) != nil || !isBearerToken(token) {
+		return ""
+	}
+	return token
 }

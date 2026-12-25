@@ -65,7 +65,7 @@ func TestRetiredMessageSharedTable(t *testing.T) {
 	}
 	// The kinds the table must hold (public issue #571's list): a removed
 	// table row would otherwise pass here in silence.
-	for _, name := range []string{"c0-escape-sequence", "bidi-override", "over-cap-300", "non-bmp-is-the-256th", "empty-string", "message-number"} {
+	for _, name := range []string{"c0-escape-sequence", "bidi-override", "over-cap-300", "non-bmp-at-the-cap", "empty-string", "message-number"} {
 		if !seen[name] {
 			t.Errorf("the shared table has no %q row", name)
 		}
@@ -93,7 +93,7 @@ func wantRetired(t *testing.T, err error, url string) *FetchError {
 		t.Fatalf("errors.Is(err, ErrSourceRetired) = false")
 	}
 	if !strings.Contains(err.Error(), url) {
-		t.Fatalf("error %q does not name the URL that answered, %s", err, url)
+		t.Fatalf("error %q does not name the URL that was asked, %s", err, url)
 	}
 	if ExitCode(err) != 10 {
 		t.Fatalf("ExitCode = %d, want 10", ExitCode(err))
@@ -124,7 +124,8 @@ func TestDoGet410IsRetiredAndNeverRetried(t *testing.T) {
 	}
 }
 
-// A 410 reached through a redirect names the URL that answered it.
+// A 410 reached through a redirect on the origin that was asked is that origin's
+// answer, and names the URL the request started at, not where it was led.
 func TestDoGet410AfterRedirect(t *testing.T) {
 	srv, _ := retiredServer(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/gone" {
@@ -134,9 +135,9 @@ func TestDoGet410AfterRedirect(t *testing.T) {
 		http.Redirect(w, r, "/gone", http.StatusFound)
 	})
 	c, _ := newTestClient()
-	_, err := c.doGet(context.Background(), srv.URL+"/start", requestOptions{})
-	wantRetired(t, err, srv.URL+"/gone")
-	for _, bad := range []string{"null", "<nil>", "registry says"} {
+	_, err := c.doGet(context.Background(), srv.URL+"/start", requestOptions{maxBytes: 1 << 10})
+	wantRetired(t, err, srv.URL+"/start")
+	for _, bad := range []string{"null", "<nil>", "registry says", "/gone"} {
 		if strings.Contains(err.Error(), bad) {
 			t.Fatalf("error %q, with no body, contains %q", err, bad)
 		}
@@ -152,7 +153,7 @@ func TestDoGet410ReadsAtMostTheCap(t *testing.T) {
 		_, _ = w.Write([]byte(long))
 	})
 	c, _ := newTestClient()
-	_, err := c.doGet(context.Background(), srv.URL+"/x", requestOptions{})
+	_, err := c.doGet(context.Background(), srv.URL+"/x", requestOptions{maxBytes: 1 << 10})
 	wantRetired(t, err, srv.URL+"/x")
 	if strings.Contains(err.Error(), "registry says") {
 		t.Fatalf("error %q carries a message from a body past the cap", err)
@@ -162,6 +163,7 @@ func TestDoGet410ReadsAtMostTheCap(t *testing.T) {
 // A 410 on the first base ends the loop: the second base, which would serve,
 // is never asked, under every 404 policy.
 func TestFetchAcrossBasesStopsAtRetired(t *testing.T) {
+	path := "manifests/" + string(digestOf([]byte("a manifest")))
 	for _, policy := range []notFoundPolicy{notFoundUnpublished, notFoundRetryOnLast, notFoundAlias} {
 		gone, _ := retiredServer(t, func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusGone)
@@ -172,8 +174,8 @@ func TestFetchAcrossBasesStopsAtRetired(t *testing.T) {
 		})
 		c, sleeps := newTestClient()
 		s := &session{client: c}
-		_, _, err := s.fetchAcrossBases(context.Background(), []string{gone.URL + "/chtypes/v1", serving.URL + "/chtypes/v1"}, "manifests/26.9", policy, requestOptions{})
-		wantRetired(t, err, gone.URL+"/v2/chtypes/v1/manifests/26.9")
+		_, _, err := s.fetchAcrossBases(context.Background(), []string{gone.URL + "/chtypes/v1", serving.URL + "/chtypes/v1"}, path, policy, requestOptions{maxBytes: 1 << 10})
+		wantRetired(t, err, gone.URL+"/v2/chtypes/v1/"+path)
 		if *servingCalls != 0 || len(*sleeps) != 0 {
 			t.Fatalf("policy %d: the second base was asked %d time(s), sleeps %v; want 0 and none", policy, *servingCalls, *sleeps)
 		}

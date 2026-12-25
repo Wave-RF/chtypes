@@ -155,29 +155,37 @@ func TestWriteVerifiedRecordAndReuse(t *testing.T) {
 	}
 }
 
+// entryNamed is an entry that holds the build its directory is named by, a
+// manifest of one repeated digit.
+func entryNamed(digit string, rec verifiedRecord) installedEntry {
+	name := strings.Repeat(digit, 64)
+	rec.Digests.Manifest = Digest("sha256:" + name)
+	return installedEntry{dir: name, rec: rec}
+}
+
 func TestNewestMatchingPicksHighestVersionThenBuild(t *testing.T) {
 	entries := []installedEntry{
-		{dir: "a", rec: verifiedRecord{Platform: "linux-arm64", Version: "26.8.15.9", Build: "20260101.000000"}},
-		{dir: "b", rec: verifiedRecord{Platform: "linux-arm64", Version: "26.8.15.10", Build: "20260101.000000"}},
-		{dir: "c", rec: verifiedRecord{Platform: "linux-arm64", Version: "26.8.15.10", Build: "20270101.000000"}},
-		{dir: "d", rec: verifiedRecord{Platform: "darwin-arm64", Version: "99.99.99.99", Build: "20280101.000000"}},
+		entryNamed("a", verifiedRecord{Platform: "linux-arm64", Version: "26.8.15.9", Build: "20260101.000000"}),
+		entryNamed("b", verifiedRecord{Platform: "linux-arm64", Version: "26.8.15.10", Build: "20260101.000000"}),
+		entryNamed("c", verifiedRecord{Platform: "linux-arm64", Version: "26.8.15.10", Build: "20270101.000000"}),
+		entryNamed("d", verifiedRecord{Platform: "darwin-arm64", Version: "99.99.99.99", Build: "20280101.000000"}),
 	}
 	best, ok := newestMatching(entries, "linux-arm64", "26.8", active())
 	if !ok {
 		t.Fatalf("newestMatching found nothing")
 	}
-	if best.dir != "c" {
+	if best.dir != entryNamed("c", verifiedRecord{}).dir {
 		t.Fatalf("newestMatching picked %q, want c (highest version, then highest build)", best.dir)
 	}
 }
 
 func TestNewestMatchingFiltersByRequestAndPlatform(t *testing.T) {
 	entries := []installedEntry{
-		{dir: "a", rec: verifiedRecord{Platform: "linux-arm64", Version: "25.3.1.1", Build: "1"}},
-		{dir: "b", rec: verifiedRecord{Platform: "linux-arm64", Version: "26.8.15.10", Build: "1"}},
+		entryNamed("a", verifiedRecord{Platform: "linux-arm64", Version: "25.3.1.1", Build: "1"}),
+		entryNamed("b", verifiedRecord{Platform: "linux-arm64", Version: "26.8.15.10", Build: "1"}),
 	}
 	best, ok := newestMatching(entries, "linux-arm64", "26.8", active())
-	if !ok || best.dir != "b" {
+	if !ok || best.dir != entryNamed("b", verifiedRecord{}).dir {
 		t.Fatalf("newestMatching should only match the 26.8 family: got %+v, ok=%v", best, ok)
 	}
 	if _, ok := newestMatching(entries, "darwin-arm64", "26.8", active()); ok {

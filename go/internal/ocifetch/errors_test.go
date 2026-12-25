@@ -3,7 +3,6 @@ package ocifetch
 import (
 	"errors"
 	"fmt"
-	"strings"
 	"testing"
 )
 
@@ -47,9 +46,12 @@ func TestFetchErrorMessageCarriesRequestPlatformSource(t *testing.T) {
 		t.Fatalf("a message that names the request and platform = %q, want %q", named.Msg, want)
 	}
 
-	secret := newError(CodeSourceUnreachable, "26.8", "", "https://user:hunter2@registry.example/chtypes/v2", nil, "boom")
-	if strings.Contains(secret.Msg, "hunter2") || !strings.Contains(secret.Msg, "source https://user:xxxxx@registry.example/chtypes/v2") {
-		t.Fatalf("a source URL's password reached the message: %q", secret.Msg)
+	secret := newError(CodeSourceUnreachable, "26.8", "", "https://user:hunter2@registry.example/chtypes/v2?key=hunter2", nil, "boom")
+	if want := "chtypes: boom (request 26.8, source https://registry.example/chtypes/v2) [CHTYPES_SOURCE_UNREACHABLE]"; secret.Msg != want {
+		t.Fatalf("a source URL with user information and a query: %q, want %q", secret.Msg, want)
+	}
+	if want := "https://registry.example/chtypes/v2"; secret.Source != want {
+		t.Fatalf("Source = %q, want %q", secret.Source, want)
 	}
 }
 

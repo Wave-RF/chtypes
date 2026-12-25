@@ -115,9 +115,8 @@ func TestFetchAllOfflineIsTheInstalledLines(t *testing.T) {
 	}
 
 	// With unsigned allowed all five answer, each untrusted one with the warning.
-	env["CHTYPES_ALLOW_UNSIGNED"] = "1"
-	code, out, errText := runCLI(t, env, "fetch", "--all", "--offline")
-	if code != 0 || strings.Count(out, "\n") != 5 || strings.Count(errText, "no referrer signature verified under a trusted key") != 2 {
+	code, out, errText := runCLI(t, env, "fetch", "--all", "--offline", "--allow-unsigned")
+	if code != 0 || strings.Count(out, "\n") != 5 || strings.Count(errText, "chtypes: warning: no signature verified under a trusted key") != 2 {
 		t.Errorf("with unsigned allowed = %d %q %q, want five directories and two warnings", code, out, errText)
 	}
 	if requests != 0 {

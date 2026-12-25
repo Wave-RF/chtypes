@@ -1,16 +1,11 @@
 package ocifetch
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
-	"errors"
-	"fmt"
-	"io"
 	"regexp"
 	"strconv"
+	"unicode/utf8"
 )
 
 // what names the document a check reads, in every refusal text: "config blob"
@@ -21,115 +16,67 @@ const (
 	whatSignedPredicate = "signed predicate"
 )
 
-// textBareMax is the longest server value a refusal prints as itself.
-const textBareMax = 64
-
-var bareTextRegex = regexp.MustCompile(`^[A-Za-z0-9._+-]*$`)
-
 // jsonIntegerRegex is a JSON number written as an integer: no fraction, no
 // exponent, no leading zeros.
 var jsonIntegerRegex = regexp.MustCompile(`^-?(0|[1-9][0-9]*)$`)
 
-// printableValue is how a refusal prints a value the registry or the lock file
-// supplied: the text itself when it is at most 64 characters, all from
-// [A-Za-z0-9._+-]; otherwise its length in UTF-8 bytes and the first 16
-// lowercase hex digits of its sha256, so nothing hostile (a terminal escape,
-// a very long line) reaches a log or a terminal.
-func printableValue(text string) string {
-	if len(text) <= textBareMax && bareTextRegex.MatchString(text) {
-		return text
+// configMembers reads the config blob as its members, each as the server sent
+// it, so that a refusal prints the same bytes in every binding. nil is JSON that
+// is not an object.
+func configMembers(body []byte) (map[string]json.RawMessage, error) {
+	// encoding/json reads bytes that are not UTF-8, and an escape that is half a
+	// surrogate pair, as U+FFFD; such a string has no text to compare or print.
+	if !utf8.Valid(body) {
+		return nil, &jsonError{class: jsonNotUTF8}
 	}
-	sum := sha256.Sum256([]byte(text))
-	return fmt.Sprintf("(%d bytes, sha256 %s)", len(text), hex.EncodeToString(sum[:8]))
-}
-
-// printableJSON is printableValue of one decoded JSON value: a string's
-// contents, the compact JSON of anything else, and "null" for an absent one.
-// Numbers are json.Number, so they print as written.
-func printableJSON(v any, present bool) string {
-	if !present {
-		return "null"
-	}
-	if s, ok := v.(string); ok {
-		return printableValue(s)
-	}
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(v); err != nil {
-		return "null"
-	}
-	return printableValue(string(bytes.TrimRight(buf.Bytes(), "\n")))
-}
-
-// numberDecode parses data (already known to hold no repeated key) keeping
-// every number as written, so an integer is told from a float. Anything but
-// whitespace after the one value is an error.
-func numberDecode(data []byte) (any, error) {
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.UseNumber()
-	var v any
-	if err := dec.Decode(&v); err != nil {
+	if err := checkNoDuplicateKeys(body); err != nil {
 		return nil, err
 	}
-	if err := noTrailingData(dec); err != nil {
-		return nil, err
+	if hasLoneSurrogateEscape(body) {
+		return nil, &jsonError{class: jsonLoneSurrogate}
 	}
-	return v, nil
-}
-
-// noTrailingData reports an error when dec has more input after its value.
-func noTrailingData(dec *json.Decoder) error {
-	if _, err := dec.Token(); err != io.EOF {
-		return errors.New("unexpected data after the top-level value")
+	var doc map[string]json.RawMessage
+	if json.Unmarshal(body, &doc) != nil {
+		return nil, nil
 	}
-	return nil
-}
-
-// integerValue reports the value of a JSON number written as an integer.
-func integerValue(v any) (int64, bool) {
-	n, ok := v.(json.Number)
-	if !ok || !jsonIntegerRegex.MatchString(string(n)) {
-		return 0, false
-	}
-	i, err := strconv.ParseInt(string(n), 10, 64)
-	return i, err == nil
+	return doc, nil
 }
 
 // checkDocumentAgainstRequest is the one rule a signed predicate and an
 // unsigned config blob are both held to, in this order: abi, platform, the
 // version against the request, the three string fields, then library_bytes.
-// doc is the document decoded with numbers as written. Each failure is
+// doc is the document's members as received. Each failure is
 // CHTYPES_ARTIFACT_CORRUPT.
-func checkDocumentAgainstRequest(doc map[string]any, what, source string, platform Platform, request string) error {
+func checkDocumentAgainstRequest(doc map[string]json.RawMessage, what, source string, platform Platform, request string) error {
 	corrupt := func(format string, args ...any) error {
 		return newError(CodeArtifactCorrupt, request, platform.Key, source, nil, format, args...)
 	}
-	n, isInt := integerValue(doc["abi"])
-	if !isInt {
+	// An integer of any size, compared as it is written.
+	abi := string(doc["abi"])
+	if !jsonIntegerRegex.MatchString(abi) {
 		return corrupt("%s abi is not an integer", what)
 	}
-	if n != int64(active().abi) {
-		return corrupt("%s abi=%d, want %d", what, n, active().abi)
+	if want := strconv.Itoa(active().abi); abi != want {
+		return corrupt("%s abi=%s, want %s", what, printableValue(abi), want)
 	}
-	osVal, osPresent := doc["os"]
-	archVal, archPresent := doc["arch"]
-	if osVal != platform.OS || archVal != platform.Architecture {
+	osText, _ := jsonText(doc["os"])
+	archText, _ := jsonText(doc["arch"])
+	if osText != platform.OS || archText != platform.Architecture {
 		return corrupt("%s platform %s-%s disagreed with requested %s", what,
-			printableJSON(osVal, osPresent), printableJSON(archVal, archPresent), platform.Key)
+			printableJSON(doc["os"]), printableJSON(doc["arch"]), platform.Key)
 	}
-	versionVal, versionPresent := doc["clickhouse_version"]
-	version, isString := versionVal.(string)
+	version, isString := jsonText(doc["clickhouse_version"])
 	if !isString || (spellingRegex.MatchString(request) && !versionWithin(request, version)) {
 		return corrupt("%s version %s does not lie within requested %s", what,
-			printableJSON(versionVal, versionPresent), request)
+			printableJSON(doc["clickhouse_version"]), request)
 	}
 	for _, name := range [...]string{"build", "library", "library_sha256"} {
-		if str, ok := doc[name].(string); !ok || str == "" {
+		if text, _ := jsonText(doc[name]); text == "" {
 			return corrupt("%s missing string field %s", what, name)
 		}
 	}
-	if n, ok := integerValue(doc["library_bytes"]); !ok || n < 0 {
+	size := string(doc["library_bytes"])
+	if n, err := strconv.ParseInt(size, 10, 64); err != nil || n < 0 || !jsonIntegerRegex.MatchString(size) {
 		return corrupt("%s missing integer field library_bytes", what)
 	}
 	return nil
@@ -169,7 +116,7 @@ func (s *session) unsignedConfig(ctx context.Context, bases []string, manifest *
 	// requested; the read below is capped whatever the descriptor says.
 	if size := manifest.Config.Size; size > ManifestMaxBytes {
 		return nil, "", newError(CodeArtifactCorrupt, request, platform.Key, "", nil,
-			"config blob %s's descriptor names %d bytes, over the %d-byte cap", manifest.Config.Digest, size, int64(ManifestMaxBytes))
+			"config blob %s's descriptor names %d bytes, over the %d-byte cap", printableDigest(manifest.Config.Digest), size, int64(ManifestMaxBytes))
 	}
 	result, _, err := s.fetchAcrossBases(ctx, bases, "blobs/"+string(manifest.Config.Digest), notFoundRetryOnLast, requestOptions{maxBytes: ManifestMaxBytes})
 	if err != nil {
@@ -178,22 +125,17 @@ func (s *session) unsignedConfig(ctx context.Context, bases []string, manifest *
 	if verr := verifyDescriptor(result.body, manifest.Config); verr != nil {
 		return nil, "", newError(CodeArtifactCorrupt, request, platform.Key, result.url, verr, "config blob: %v", verr)
 	}
-	// Trailing bytes are refused before any field or request check.
-	exact, derr := numberDecode(result.body)
+	doc, derr := configMembers(result.body)
 	if derr != nil {
 		return nil, "", newError(CodeArtifactCorrupt, request, platform.Key, result.url, derr, "config blob is not valid JSON: %v", derr)
 	}
-	if derr := checkNoDuplicateKeys(result.body); derr != nil {
-		return nil, "", newError(CodeArtifactCorrupt, request, platform.Key, result.url, derr, "config blob is not valid JSON: %v", derr)
-	}
-	doc, ok := exact.(map[string]any)
-	if !ok {
+	if doc == nil {
 		return nil, "", newError(CodeArtifactCorrupt, request, platform.Key, result.url, nil, "config blob is not a JSON object")
 	}
 	if cerr := checkDocumentAgainstRequest(doc, whatConfigBlob, result.url, platform, request); cerr != nil {
 		return nil, "", cerr
 	}
-	if uerr := json.Unmarshal(result.body, &cfg); uerr != nil {
+	if uerr := jsonFailure(json.Unmarshal(result.body, &cfg)); uerr != nil {
 		return nil, "", newError(CodeArtifactCorrupt, request, platform.Key, result.url, uerr, "config blob is not valid JSON: %v", uerr)
 	}
 	return cfg, cfg["library"].(string), nil
@@ -202,13 +144,12 @@ func (s *session) unsignedConfig(ctx context.Context, bases []string, manifest *
 // checkFrozenPin refuses a lock pin whose version or build is not the
 // artifact's own, as the signed predicate or the config blob (what) names it.
 func checkFrozenPin(pred map[string]any, what string, pin LockPin, request string, platform Platform) error {
-	version, vok := pred["clickhouse_version"]
-	build, bok := pred["build"]
+	version, build := stringPredicate(pred, "clickhouse_version"), stringPredicate(pred, "build")
 	if version == pin.Version && build == pin.Build {
 		return nil
 	}
 	return newError(CodeArtifactPinned, request, platform.Key, "", nil,
 		"--frozen: the %s's version/build %s/%s disagreed with the lock's %s/%s", what,
-		printableJSON(version, vok), printableJSON(build, bok),
+		printableValue(version), printableValue(build),
 		printableValue(pin.Version), printableValue(pin.Build))
 }

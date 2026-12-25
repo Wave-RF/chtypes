@@ -2,22 +2,19 @@ package ocifetch
 
 import "testing"
 
-func TestValidateSpelling(t *testing.T) {
-	// Only the two documented mistakes are refused before any network call
-	// (§3): a "v" prefix and a "-lts"/"-stable" channel suffix. Anything
-	// else — including a non-numeric opaque tag, which the conformance
-	// suite's own trust/cache-group fixtures use for per-scenario isolation
-	// — is left to resolve's own tag lookup.
+func TestCheckSpelling(t *testing.T) {
+	// A tag that is no version is left to the registry's own tag lookup; the
+	// conformance suite's trust and cache fixtures use such tags.
 	ok := []string{"26.8", "26.8.15", "26.8.15.10", "0.1", "1.2.3.4", "26", "26.08", "t-untrusted-key"}
 	for _, s := range ok {
-		if err := validateSpelling(s); err != nil {
-			t.Errorf("validateSpelling(%q) = %v, want nil", s, err)
+		if err := CheckSpelling(s); err != nil {
+			t.Errorf("CheckSpelling(%q) = %v, want nil", s, err)
 		}
 	}
 	refused := []string{"v26.8", "26.8.15.10-lts", "26.8-stable"}
 	for _, s := range refused {
-		if err := validateSpelling(s); err == nil {
-			t.Errorf("validateSpelling(%q) = nil, want an error", s)
+		if err := CheckSpelling(s); err == nil {
+			t.Errorf("CheckSpelling(%q) = nil, want an error", s)
 		}
 	}
 }

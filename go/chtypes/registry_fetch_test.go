@@ -26,7 +26,7 @@ import (
 )
 
 // fetchCases are the fixture server's case ids for these tests.
-var fetchCases = []string{"fetch-installs", "fetch-shared", "fetch-unpublished", "fetch-trust"}
+var fetchCases = []string{"fetch-installs", "fetch-shared", "fetch-unpublished", "fetch-trust", "fetch-leave"}
 
 // notALibrary is the served build's library bytes: no loader accepts them.
 var notALibrary = []byte("chtypes registry fetch test: these bytes are not a loadable library\n")
@@ -109,12 +109,12 @@ func TestRegistryFetchInstallsWithoutOpening(t *testing.T) {
 		t.Error("Fetch latched the process setup; it must touch no image")
 	}
 	// The installed lookup an open makes now answers with no request.
-	found, err := ocifetch.ResolveInstalled(ocifetch.Request{Spelling: "26.8"}, "", reg.fetch.internal())
+	found, err := ocifetch.ResolveInstalled(ocifetch.Request{Spelling: "26.8"}, "", reg.fetch().internal())
 	if err != nil || found == nil || found.Digests.Manifest != res.Digests.Manifest {
 		t.Fatalf("after Fetch, ResolveInstalled(26.8) = %v, %v", found, err)
 	}
 	// The build is held by this process: a prune in it reports it in use.
-	pruned, err := ocifetch.Prune(reg.fetch.internal(), ocifetch.PruneOptions{Keep: 1})
+	pruned, err := ocifetch.Prune(reg.fetch().internal(), ocifetch.PruneOptions{Keep: 1})
 	if err != nil || len(pruned) != 0 {
 		t.Fatalf("prune with one build of the line = %+v, %v, want nothing superseded", pruned, err)
 	}
@@ -205,5 +205,44 @@ func TestRegistryFetchErrorsAreTheFetchCodes(t *testing.T) {
 	}
 	if _, err := offline.Fetch(t.Context(), "26.8"); !errors.As(err, &ae) || ae.Code != CodeArtifactMissing {
 		t.Fatalf("an offline Fetch with nothing installed = %v, want CHTYPES_ARTIFACT_MISSING", err)
+	}
+}
+
+// TestRegistryACanceledFetchLeavesItToTheOther: a Fetch whose context is
+// canceled returns its context's error, and the fetch it started goes on for the
+// other Fetch of the same request, which gets its build from that one fetch.
+func TestRegistryACanceledFetchLeavesItToTheOther(t *testing.T) {
+	fx := newFetchFixture(t)
+	reg := fx.registry(t, "fetch-leave")
+	waiting := make(chan string, 2)
+	reg.onFetchWait = func(request string) { waiting <- request }
+	fx.closeGate(t, "fetch-leave")
+	type result struct {
+		res Resolved
+		err error
+	}
+	fetch := func(ctx context.Context) <-chan result {
+		done := make(chan result, 1)
+		go func() {
+			res, err := reg.Fetch(ctx, "26.8")
+			done <- result{res, err}
+		}()
+		receive(t, waiting, "a Fetch waiting")
+		return done
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	first, second := fetch(ctx), fetch(t.Context())
+	fx.waitParked(t, "fetch-leave", 1)
+	cancel()
+	if got := receive(t, first, "the canceled Fetch"); !errors.Is(got.err, context.Canceled) {
+		t.Errorf("the canceled Fetch = %v, want context.Canceled", got.err)
+	}
+	fx.openGate(t, "fetch-leave")
+	if got := receive(t, second, "the other Fetch"); got.err != nil || got.res.Version != "26.8.15.10" {
+		t.Errorf("the other Fetch = %+v, %v; want the build", got.res, got.err)
+	}
+	if n := fx.requests(t, "fetch-leave")["GET "+fx.layerPath]; n != 1 {
+		t.Errorf("the layer was fetched %d times, want once", n)
 	}
 }

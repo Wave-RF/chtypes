@@ -2,8 +2,8 @@ package chtypes
 
 // schema.go — Schema, Filter and Block (bindings-v1.md sections 2 and 3). Each
 // is safe for concurrent use: any number of goroutines may call one handle at
-// once, and Close waits for the calls already inside that object (a
-// per-object sync.RWMutex: calls read-lock, Close write-locks). The library
+// once, and Close waits for the calls already inside that object (handle.go:
+// calls hold the object's handle shared, Close takes it alone). The library
 // makes every call on a compiled handle safe to run concurrently, so there is
 // no lock around a call beyond this guard. Close is idempotent and any order
 // is safe: a filter or a block holds a counted reference to its schema inside
@@ -11,82 +11,44 @@ package chtypes
 
 import (
 	"context"
-	"runtime"
 	"sync"
 
 	"github.com/wave-rf/chtypes/go/v2/internal/abi2"
 )
 
-// guard is the close guard of one handle object.
-type guard struct {
-	mu     sync.RWMutex
-	closed bool
-}
-
-// enter takes the read side, or reports a closed object. Every enter that
-// returns nil is paired with leave.
-func (g *guard) enter(what string) error {
-	g.mu.RLock()
-	if g.closed {
-		g.mu.RUnlock()
-		return usageError("%s is closed", what)
-	}
-	return nil
-}
-
-func (g *guard) leave() { g.mu.RUnlock() }
-
-// shut closes once, after the calls already inside have returned.
-func (g *guard) shut(release func()) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if !g.closed {
-		g.closed = true
-		release()
-	}
-}
-
 // Schema is a compiled table. Close releases it; a finalizer frees what the
-// caller abandons.
+// caller abandons. Pass it by pointer: a value copy is the same table, closed
+// with the original, and go vet reports it.
 type Schema struct {
-	g   guard
+	_   noCopy
 	lib *Library
-	h   *abi2.Schema
+	*live[*abi2.Schema]
 }
 
 func newSchema(l *Library, h *abi2.Schema) *Schema {
-	s := &Schema{lib: l, h: h}
-	runtime.SetFinalizer(s, func(s *Schema) { _ = s.Close() })
-	return s
+	return &Schema{lib: l, live: &live[*abi2.Schema]{h: h}}
+}
+
+func (s *Schema) object() (string, bool, *live[*abi2.Schema]) {
+	if s == nil {
+		return "the schema", true, nil
+	}
+	return "the schema", false, s.live
 }
 
 // Close releases the schema, after the calls already inside it have returned.
-// It is idempotent. A later call is a *UsageError.
-func (s *Schema) Close() error {
-	if s == nil {
-		return nil
-	}
-	s.g.shut(func() {
-		runtime.SetFinalizer(s, nil)
-		_ = s.h.Close()
-	})
-	return nil
-}
-
-func (s *Schema) enter() error {
-	if s == nil {
-		return usageError("the schema is nil")
-	}
-	return s.g.enter("the schema")
-}
+// It is idempotent. A later call is a *UsageError, and so is closing a value this
+// package did not make.
+func (s *Schema) Close() error { return shut(s) }
 
 // Describe returns the schema's columns (chs_schema_describe).
 func (s *Schema) Describe() (SchemaDescription, error) {
-	if err := s.enter(); err != nil {
+	sl, err := hold(s)
+	if err != nil {
 		return SchemaDescription{}, err
 	}
-	defer s.g.leave()
-	raw, err := s.lib.document(func() (*abi2.Buf, *abi2.CallError) { return s.lib.tbl.SchemaDescribe(s.h) })
+	defer sl.leave()
+	raw, err := s.lib.document(func() (*abi2.Buf, *abi2.CallError) { return s.lib.tbl.SchemaDescribe(sl.native()) })
 	if err != nil {
 		return SchemaDescription{}, err
 	}
@@ -105,10 +67,11 @@ func (s *Schema) Row(format Format, body []byte, opts ...RowOption) (RowResult, 
 // "Cancellation".
 func (s *Schema) RowContext(ctx context.Context, format Format, body []byte, opts ...RowOption) (RowResult, error) {
 	c := rowConfig(opts)
-	if err := s.enter(); err != nil {
+	sl, err := hold(s)
+	if err != nil {
 		return RowResult{}, err
 	}
-	defer s.g.leave()
+	defer sl.leave()
 	arm, err := armCancel(ctx, s.lib.tbl, &c.insertOpts)
 	if err != nil {
 		return RowResult{}, err
@@ -118,7 +81,7 @@ func (s *Schema) RowContext(ctx context.Context, format Format, body []byte, opt
 		return RowResult{}, arm.finish(err)
 	}
 	raw, err := s.lib.document(func() (*abi2.Buf, *abi2.CallError) {
-		return s.lib.tbl.PreviewRow(s.h, int32(format), body, settings, columns, options)
+		return s.lib.tbl.PreviewRow(sl.native(), int32(format), body, settings, columns, options)
 	})
 	if err = arm.finish(err); err != nil {
 		return RowResult{}, err
@@ -135,18 +98,16 @@ func (s *Schema) Rows(format Format, body []byte, opts ...RowsOption) (BatchResu
 // RowsContext is Rows, canceled by ctx, as RowContext is Row.
 func (s *Schema) RowsContext(ctx context.Context, format Format, body []byte, opts ...RowsOption) (BatchResult, error) {
 	c := rowsConfig(opts)
-	if err := s.enter(); err != nil {
+	sl, err := hold(s)
+	if err != nil {
 		return BatchResult{}, err
 	}
-	defer s.g.leave()
-	var fh *abi2.Filter
-	if c.filter != nil {
-		if err := c.filter.enter(); err != nil {
-			return BatchResult{}, err
-		}
-		defer c.filter.g.leave()
-		fh = c.filter.h
+	defer sl.leave()
+	fl, err := holdOption(c.filter)
+	if err != nil {
+		return BatchResult{}, err
 	}
+	defer fl.leave()
 	arm, err := armCancel(ctx, s.lib.tbl, &c.insertOpts)
 	if err != nil {
 		return BatchResult{}, err
@@ -155,7 +116,7 @@ func (s *Schema) RowsContext(ctx context.Context, format Format, body []byte, op
 	if err != nil {
 		return BatchResult{}, arm.finish(err)
 	}
-	docBuf, exportBuf, cerr := s.lib.tbl.PreviewBatch(s.h, int32(format), body, settings, columns, fh, int32(c.export), uint32(c.docFlags), options)
+	docBuf, exportBuf, cerr := s.lib.tbl.PreviewBatch(sl.native(), int32(format), body, settings, columns, fl.native(), int32(c.export), uint32(c.docFlags), options)
 	if err := arm.finish(callError(cerr)); err != nil {
 		return BatchResult{}, err
 	}
@@ -169,12 +130,18 @@ func (s *Schema) RowsContext(ctx context.Context, format Format, body []byte, op
 	}
 	raw := s.lib.tbl.TakeInto(docBuf, *bp)
 	payload := s.lib.tbl.Take(exportBuf)
-	res, err := decodeBatch(raw, payload)
+	res, counted, err := readBatch(raw, payload)
 	if raw != nil && cap(raw) <= docBufMax {
 		*bp = raw[:0]
 	}
 	docBufs.Put(bp)
-	return res, err
+	if err == nil && fl.given() {
+		err = checkBatchVerdicts(&res, counted)
+	}
+	if err != nil {
+		return BatchResult{}, err
+	}
+	return res, nil
 }
 
 // Insert models one synchronous INSERT of a whole body (chs_preview_insert) and
@@ -195,7 +162,14 @@ func (s *Schema) InsertContext(ctx context.Context, format Format, body []byte, 
 	if err != nil {
 		return InsertResult{}, err
 	}
-	return decodeInsertResult(raw, rows)
+	res, err := decodeInsertResult(raw, rows)
+	if err == nil && insertConfig(opts).filter != nil {
+		err = checkInsertVerdicts(&res)
+	}
+	if err != nil {
+		return InsertResult{}, err
+	}
+	return res, nil
 }
 
 // insertRaw makes the chs_preview_insert call and returns the insert_result
@@ -203,18 +177,16 @@ func (s *Schema) InsertContext(ctx context.Context, format Format, body []byte, 
 // before the outcome decides whether the output is public.
 func (s *Schema) insertRaw(ctx context.Context, format Format, body []byte, outFormat Format, opts ...InsertCallOption) (doc, rows []byte, err error) {
 	c := insertConfig(opts)
-	if err := s.enter(); err != nil {
+	sl, err := hold(s)
+	if err != nil {
 		return nil, nil, err
 	}
-	defer s.g.leave()
-	var fh *abi2.Filter
-	if c.filter != nil {
-		if err := c.filter.enter(); err != nil {
-			return nil, nil, err
-		}
-		defer c.filter.g.leave()
-		fh = c.filter.h
+	defer sl.leave()
+	fl, err := holdOption(c.filter)
+	if err != nil {
+		return nil, nil, err
 	}
+	defer fl.leave()
 	arm, err := armCancel(ctx, s.lib.tbl, &c.insertOpts)
 	if err != nil {
 		return nil, nil, err
@@ -223,7 +195,7 @@ func (s *Schema) insertRaw(ctx context.Context, format Format, body []byte, outF
 	if err != nil {
 		return nil, nil, arm.finish(err)
 	}
-	docBuf, rowsBuf, cerr := s.lib.tbl.PreviewInsert(s.h, int32(format), body, settings, columns, fh, int32(outFormat), options)
+	docBuf, rowsBuf, cerr := s.lib.tbl.PreviewInsert(sl.native(), int32(format), body, settings, columns, fl.native(), int32(outFormat), options)
 	if err := arm.finish(callError(cerr)); err != nil {
 		return nil, nil, err
 	}
@@ -255,11 +227,12 @@ func (s *Schema) CompileFilter(expr string, opts ...FilterOption) (*Filter, erro
 	if err != nil {
 		return nil, err
 	}
-	if err := s.enter(); err != nil {
+	sl, err := hold(s)
+	if err != nil {
 		return nil, err
 	}
-	defer s.g.leave()
-	h, cerr := s.lib.tbl.FilterCreate(s.h, []byte(expr), params, settings, options)
+	defer sl.leave()
+	h, cerr := s.lib.tbl.FilterCreate(sl.native(), []byte(expr), params, settings, options)
 	if cerr != nil {
 		return nil, callError(cerr)
 	}
@@ -276,10 +249,11 @@ func (s *Schema) ParseBlock(format Format, body []byte, opts ...BlockOption) (*B
 // canceled call returns no block.
 func (s *Schema) ParseBlockContext(ctx context.Context, format Format, body []byte, opts ...BlockOption) (*Block, error) {
 	c := blockConfig(opts)
-	if err := s.enter(); err != nil {
+	sl, err := hold(s)
+	if err != nil {
 		return nil, err
 	}
-	defer s.g.leave()
+	defer sl.leave()
 	arm, err := armCancel(ctx, s.lib.tbl, &c.insertOpts)
 	if err != nil {
 		return nil, err
@@ -288,7 +262,7 @@ func (s *Schema) ParseBlockContext(ctx context.Context, format Format, body []by
 	if err != nil {
 		return nil, arm.finish(err)
 	}
-	h, cerr := s.lib.tbl.BlockCreate(s.h, int32(format), body, settings, columns, options)
+	h, cerr := s.lib.tbl.BlockCreate(sl.native(), int32(format), body, settings, columns, options)
 	if err := arm.finish(callError(cerr)); err != nil {
 		_ = h.Close()
 		return nil, err
@@ -311,38 +285,31 @@ func callInputs(c *callConfig) (settings, columns, options []byte, err error) {
 	return settings, columns, options, nil
 }
 
-// Filter is a compiled filter. It holds its schema inside the library.
+// Filter is a compiled filter. It holds its schema inside the library. Pass it
+// by pointer: a value copy is the same filter, closed with the original, and go
+// vet reports it. A filter that is nil, closed or not made by
+// Schema.CompileFilter is a *UsageError wherever one is given.
 type Filter struct {
-	g   guard
+	_   noCopy
 	lib *Library
-	h   *abi2.Filter
+	*live[*abi2.Filter]
 }
 
 func newFilter(l *Library, h *abi2.Filter) *Filter {
-	f := &Filter{lib: l, h: h}
-	runtime.SetFinalizer(f, func(f *Filter) { _ = f.Close() })
-	return f
+	return &Filter{lib: l, live: &live[*abi2.Filter]{h: h}}
+}
+
+func (f *Filter) object() (string, bool, *live[*abi2.Filter]) {
+	if f == nil {
+		return "the filter", true, nil
+	}
+	return "the filter", false, f.live
 }
 
 // Close releases the filter, after the calls already inside it have returned.
-// It is idempotent. A later call is a *UsageError.
-func (f *Filter) Close() error {
-	if f == nil {
-		return nil
-	}
-	f.g.shut(func() {
-		runtime.SetFinalizer(f, nil)
-		_ = f.h.Close()
-	})
-	return nil
-}
-
-func (f *Filter) enter() error {
-	if f == nil {
-		return usageError("the filter is nil")
-	}
-	return f.g.enter("the filter")
-}
+// It is idempotent. A later call is a *UsageError, and so is closing a value this
+// package did not make.
+func (f *Filter) Close() error { return shut(f) }
 
 // Rows evaluates the filter over a body (chs_filter_eval_body). The settings
 // are the body's INSERT settings: they govern its parse and the expressions the
@@ -357,10 +324,11 @@ func (f *Filter) Rows(format Format, body []byte, opts ...EvalOption) (FilterRes
 // not cancelable.
 func (f *Filter) RowsContext(ctx context.Context, format Format, body []byte, opts ...EvalOption) (FilterResult, error) {
 	c := evalConfig(opts)
-	if err := f.enter(); err != nil {
+	fl, err := hold(f)
+	if err != nil {
 		return FilterResult{}, err
 	}
-	defer f.g.leave()
+	defer fl.leave()
 	arm, err := armCancel(ctx, f.lib.tbl, &c.insertOpts)
 	if err != nil {
 		return FilterResult{}, err
@@ -370,62 +338,68 @@ func (f *Filter) RowsContext(ctx context.Context, format Format, body []byte, op
 		return FilterResult{}, arm.finish(err)
 	}
 	raw, err := f.lib.document(func() (*abi2.Buf, *abi2.CallError) {
-		return f.lib.tbl.FilterEvalBody(f.h, int32(format), body, settings, columns, options)
+		return f.lib.tbl.FilterEvalBody(fl.native(), int32(format), body, settings, columns, options)
 	})
 	if err = arm.finish(err); err != nil {
 		return FilterResult{}, err
 	}
-	return decodeFilterResult(raw)
+	res, err := decodeFilterResult(raw)
+	if err == nil {
+		err = checkFilterVerdicts(&res)
+	}
+	if err != nil {
+		return FilterResult{}, err
+	}
+	return res, nil
 }
 
 // Eval evaluates the filter over a parsed block (chs_filter_eval_block). It
 // takes no settings: the filter brings its zone, and the block brought its
 // parse zone when it was parsed.
 func (f *Filter) Eval(b *Block) (FilterResult, error) {
-	if err := f.enter(); err != nil {
-		return FilterResult{}, err
-	}
-	defer f.g.leave()
-	if err := b.enter(); err != nil {
-		return FilterResult{}, err
-	}
-	defer b.g.leave()
-	raw, err := f.lib.document(func() (*abi2.Buf, *abi2.CallError) { return f.lib.tbl.FilterEvalBlock(f.h, b.h) })
+	fl, err := hold(f)
 	if err != nil {
 		return FilterResult{}, err
 	}
-	return decodeFilterResult(raw)
+	defer fl.leave()
+	bl, err := hold(b)
+	if err != nil {
+		return FilterResult{}, err
+	}
+	defer bl.leave()
+	raw, err := f.lib.document(func() (*abi2.Buf, *abi2.CallError) { return f.lib.tbl.FilterEvalBlock(fl.native(), bl.native()) })
+	if err != nil {
+		return FilterResult{}, err
+	}
+	res, err := decodeFilterResult(raw)
+	if err == nil {
+		err = checkFilterVerdicts(&res)
+	}
+	if err != nil {
+		return FilterResult{}, err
+	}
+	return res, nil
 }
 
 // Block is a body parsed once. It holds its schema inside the library.
 type Block struct {
-	g   guard
+	_   noCopy
 	lib *Library
-	h   *abi2.Block
+	*live[*abi2.Block]
 }
 
 func newBlock(l *Library, h *abi2.Block) *Block {
-	b := &Block{lib: l, h: h}
-	runtime.SetFinalizer(b, func(b *Block) { _ = b.Close() })
-	return b
+	return &Block{lib: l, live: &live[*abi2.Block]{h: h}}
+}
+
+func (b *Block) object() (string, bool, *live[*abi2.Block]) {
+	if b == nil {
+		return "the block", true, nil
+	}
+	return "the block", false, b.live
 }
 
 // Close releases the block, after the calls already inside it have returned.
-// It is idempotent. A later call is a *UsageError.
-func (b *Block) Close() error {
-	if b == nil {
-		return nil
-	}
-	b.g.shut(func() {
-		runtime.SetFinalizer(b, nil)
-		_ = b.h.Close()
-	})
-	return nil
-}
-
-func (b *Block) enter() error {
-	if b == nil {
-		return usageError("the block is nil")
-	}
-	return b.g.enter("the block")
-}
+// It is idempotent. A later call is a *UsageError, and so is closing a value this
+// package did not make.
+func (b *Block) Close() error { return shut(b) }

@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/klauspost/compress/zstd"
 )
@@ -30,6 +31,10 @@ type unpackResult struct {
 	librarySize   int64
 	librarySHA256 string // hex, no "sha256:" prefix
 }
+
+// textUnreadableArchive is what a layer that cannot be unpacked is, wherever it
+// fails: the decoders' own errors are not printed.
+const textUnreadableArchive = "the layer is not a readable zstd-compressed tar stream"
 
 // unpackLibrary decodes layerBytes (already verified against the manifest's
 // layer descriptor by the caller) as a zstd-compressed tar stream into a
@@ -57,12 +62,13 @@ func unpackLibraryFor(layerBytes []byte, parentDir, libraryRelPath, what string)
 			_ = os.RemoveAll(tmp)
 		}
 	}()
+	defer func() { err = unpackFault(err, parentDir, layerBytes) }()
 
 	zr, err := zstd.NewReader(bytes.NewReader(layerBytes),
 		zstd.WithDecoderMaxWindow(1<<ZstdWindowLogMax),
 		zstd.WithDecoderConcurrency(1))
 	if err != nil {
-		return nil, newError(CodeArtifactCorrupt, "", "", "", err, "zstd stream: %v", err)
+		return nil, newError(CodeArtifactCorrupt, "", "", "", nil, "%s", textUnreadableArchive)
 	}
 	defer zr.Close()
 
@@ -80,14 +86,14 @@ func unpackLibraryFor(layerBytes []byte, parentDir, libraryRelPath, what string)
 			break
 		}
 		if terr != nil {
-			return nil, newError(CodeArtifactCorrupt, "", "", "", terr, "tar stream: %v", terr)
+			return nil, newError(CodeArtifactCorrupt, "", "", "", nil, "%s", textUnreadableArchive)
 		}
 		name, verr := validateTarEntryName(hdr.Name)
 		if verr != nil {
-			return nil, newError(CodeArtifactCorrupt, "", "", "", verr, "tar entry %q: %v", hdr.Name, verr)
+			return nil, newError(CodeArtifactCorrupt, "", "", "", verr, "tar entry %s: %v", lengthAndHash(hdr.Name), verr)
 		}
 		if seen[name] {
-			return nil, newError(CodeArtifactCorrupt, "", "", "", nil, "tar stream has a duplicate entry %q", name)
+			return nil, newError(CodeArtifactCorrupt, "", "", "", nil, "tar stream has a duplicate entry %s", lengthAndHash(name))
 		}
 		seen[name] = true
 
@@ -112,14 +118,35 @@ func unpackLibraryFor(layerBytes []byte, parentDir, libraryRelPath, what string)
 			}
 		default:
 			return nil, newError(CodeArtifactCorrupt, "", "", "", nil,
-				"tar entry %q has disallowed type %v (only regular files and directories are allowed)", name, hdr.Typeflag)
+				"tar entry %s has disallowed type %d (only regular files and directories are allowed)", lengthAndHash(name), hdr.Typeflag)
 		}
 	}
 	if !foundLib {
-		return nil, newError(CodeArtifactCorrupt, "", "", "", nil, "tarball contains no file at %s (the %s's library path)", printableValue(libraryRelPath), what)
+		return nil, newError(CodeArtifactCorrupt, "", "", "", nil, "tarball contains no file at the %s's library path", what)
 	}
 	ok = true
 	return &unpackResult{dir: tmp, libraryPath: wantName, librarySize: libSize, librarySHA256: hex.EncodeToString(libSum[:])}, nil
+}
+
+// unpackFault is a failure to write what the archive holds, without the path the
+// system's error has: an entry's name is the archive's text, and no error holds
+// it. In a directory this call made, a file where a directory is needed, or the
+// reverse, is the archive's own contradiction, so the layer is corrupt. Any other
+// failure is the cache's, and names the directory the unpacking is under.
+func unpackFault(err error, parentDir string, layerBytes []byte) error {
+	var fe *FetchError
+	if err == nil || errors.As(err, &fe) {
+		return err
+	}
+	var cause syscall.Errno
+	if !errors.As(err, &cause) {
+		return newCacheError(parentDir, ReasonUnwritable, "", nil)
+	}
+	switch cause {
+	case syscall.EEXIST, syscall.ENOTDIR, syscall.EISDIR, syscall.ENOTEMPTY:
+		return newError(CodeArtifactCorrupt, "", "", "", cause, "layer %s could not be unpacked", digestOf(layerBytes))
+	}
+	return newCacheError(parentDir, ReasonUnwritable, errnoName(cause), cause)
 }
 
 // validateTarEntryName refuses an absolute path or a ".." path segment,
@@ -178,7 +205,7 @@ func writeCapped(dest string, r io.Reader, total *int64, maxUnpacked int64) (int
 			break
 		}
 		if rerr != nil {
-			return 0, [32]byte{}, rerr
+			return 0, [32]byte{}, newError(CodeArtifactCorrupt, "", "", "", nil, "%s", textUnreadableArchive)
 		}
 	}
 	var sum [32]byte

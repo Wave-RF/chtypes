@@ -7,18 +7,12 @@ import (
 	"testing"
 )
 
-// The three warnings an allow-unsigned skip returns. The other bindings return
-// the same text, character for character, and the conformance corpus matches
-// warnings by substring, so these literals are the one place the full text is
-// pinned.
-const (
-	wantWarnUnsignedReferrer = "chtypes: no referrer signature verified under a trusted key; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned"
-	wantWarnUnsignedLocked   = "chtypes: the locked bundle is unsigned or untrusted; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned"
-	wantWarnUnsignedSigned   = "chtypes: no signature found; CHTYPES_ALLOW_UNSIGNED is set, continuing unsigned"
-)
+// The one warning of everything taken unsigned, spelled out here and nowhere
+// else in this package: every other test compares with the generated constant.
+const wantWarnUnsigned = "chtypes: WARNING: no signature verified under a trusted key; this artifact is used unsigned because the call allows unsigned artifacts"
 
-func TestUnsignedWarningTextsAreCanonical(t *testing.T) {
-	// A manifest with no verified referrer, under AllowUnsigned: the first text.
+func TestTheUnsignedWarningIsTheSharedText(t *testing.T) {
+	// A manifest with no verified referrer, under AllowUnsigned.
 	reg, _ := buildFakeRegistry(t)
 	srv := httptest.NewServer(reg.handler())
 	defer srv.Close()
@@ -34,23 +28,12 @@ func TestUnsignedWarningTextsAreCanonical(t *testing.T) {
 	}
 	plat, _ := platformByKey("linux-arm64")
 	stmt, _, w, err := newSession(ro).verifyManifestTrustListing(context.Background(), ro.bases,
-		digestOf([]byte("a manifest with no referrer")), digestOf([]byte("its layer")), plat, "26.8", ro.trustedKeys, true)
+		digestOf([]byte("a manifest with no referrer")), digestOf([]byte("its layer")), plat, "26.8", ro.trustedKeys, true, "")
 	if err != nil || stmt != nil {
 		t.Fatalf("verifyManifestTrustListing = %+v, %v; want no statement and no error", stmt, err)
 	}
-	if len(w) != 1 || w[0] != wantWarnUnsignedReferrer {
-		t.Errorf("warnings = %q, want exactly [%q]", w, wantWarnUnsignedReferrer)
-	}
-
-	// All three texts are the package constants; pin their values.
-	for name, pair := range map[string][2]string{
-		"A": {warnUnsignedReferrer, wantWarnUnsignedReferrer},
-		"B": {warnUnsignedLocked, wantWarnUnsignedLocked},
-		"C": {warnUnsignedSigned, wantWarnUnsignedSigned},
-	} {
-		if pair[0] != pair[1] {
-			t.Errorf("text %s = %q, want %q", name, pair[0], pair[1])
-		}
+	if len(w) != 1 || w[0] != wantWarnUnsigned {
+		t.Errorf("warnings = %q, want exactly [%q]", w, wantWarnUnsigned)
 	}
 }
 
@@ -85,7 +68,7 @@ func TestLockUnsignedOtherPlatformWarns(t *testing.T) {
 	if stmt != nil {
 		t.Errorf("an unsigned platform produced a statement: %+v", stmt)
 	}
-	if len(w) != 1 || w[0] != wantWarnUnsignedReferrer {
-		t.Errorf("warnings = %q, want exactly [%q]", w, wantWarnUnsignedReferrer)
+	if len(w) != 1 || w[0] != wantWarnUnsigned {
+		t.Errorf("warnings = %q, want exactly [%q]", w, wantWarnUnsigned)
 	}
 }

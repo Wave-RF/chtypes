@@ -59,7 +59,7 @@ func TestAnUntrustedEntryIsPassedOver(t *testing.T) {
 			r.wantError(err, CodeArtifactUntrusted, texts[name])
 			_, err = r.ensure("26.8", offline)
 			r.wantError(err, CodeArtifactUntrusted, texts[name])
-			_, err = CheckInstalled(context.Background(), &Resolved{Request: "26.8", Platform: rigPlatform, Dir: dir, SignedBy: r.trustedID}, r.opts(offline))
+			_, err = CheckInstalled(context.Background(), &Resolved{Request: "26.8", Platform: rigPlatform, Dir: dir, SignedBy: r.trustedID, Digests: Digests{Manifest: p.manifest}}, r.opts(offline))
 			r.wantError(err, CodeArtifactUntrusted, texts[name])
 			if err := os.RemoveAll(dir); err != nil {
 				t.Fatal(err)
@@ -671,7 +671,8 @@ func TestLockRefusesAnUntrustedHostBuild(t *testing.T) {
 	}
 }
 
-// The lookup by a lock's pin: trust first, then the pin, over every root.
+// The lookup by a lock's pin: trust first, then the pin, over every root. The
+// unsigned option changes none of it: a lock never pins an unsigned build.
 func TestThePinnedLookupAsksForTrustFirst(t *testing.T) {
 	otherLayer := func(rec *verifiedRecord) { rec.Digests.Layer = digestOf([]byte("another layer")) }
 	for _, tc := range []struct {
@@ -703,32 +704,67 @@ func TestThePinnedLookupAsksForTrustFirst(t *testing.T) {
 		r := newEntryRig(t)
 		p := r.publish("26.8", olderBuild.signedBy(r))
 		dir := tc.plant(r, p)
-		res, err := r.ensure("26.8", offline, frozen(r.lock("26.8", p)))
-		switch {
-		case tc.code == "":
-			if err != nil || res.Dir != dir {
-				t.Errorf("%s: %+v, %v; want %s", tc.name, res, err, dir)
-			}
-		case tc.text != "":
-			r.wantError(err, tc.code, tc.text)
-		default:
-			if code, _ := fetchErrorCode(err); code != tc.code {
-				t.Errorf("%s: %v, want %s", tc.name, err, tc.code)
+		for _, allow := range []bool{false, true} {
+			res, err := r.ensure("26.8", offline, frozen(r.lock("26.8", p)), func(o *Options) { o.AllowUnsigned = allow })
+			switch {
+			case tc.code == "":
+				if err != nil || res.Dir != dir || res.SignedBy != r.trustedID || len(res.Warnings) != 0 {
+					t.Errorf("%s, unsigned allowed %v: %+v, %v; want %s", tc.name, allow, res, err, dir)
+				}
+			case tc.text != "":
+				r.wantError(err, tc.code, tc.text)
+			default:
+				if code, _ := fetchErrorCode(err); code != tc.code {
+					t.Errorf("%s, unsigned allowed %v: %v, want %s", tc.name, allow, err, tc.code)
+				}
 			}
 		}
 	}
 	// Online an untrusted entry is no install: the pinned bundle is fetched
 	// and verified, and the build replaces it.
-	r := newEntryRig(t)
-	p := r.publish("26.8", olderBuild.signedBy(r))
-	r.plant(r.cache, p, "", func(rec *verifiedRecord) { rec.Digests.Bundle = p.bundle })
-	res, err := r.ensure("26.8", frozen(r.lock("26.8", p)))
-	if err != nil || res.SignedBy != r.trustedID {
-		t.Fatalf("a pinned fetch over an untrusted entry = %+v, %v", res, err)
+	for _, allow := range []bool{false, true} {
+		r := newEntryRig(t)
+		p := r.publish("26.8", olderBuild.signedBy(r))
+		r.plant(r.cache, p, "", func(rec *verifiedRecord) { rec.Digests.Bundle = p.bundle })
+		res, err := r.ensure("26.8", frozen(r.lock("26.8", p)), func(o *Options) { o.AllowUnsigned = allow })
+		if err != nil || res.SignedBy != r.trustedID || len(res.Warnings) != 0 {
+			t.Fatalf("a pinned fetch over an untrusted entry, unsigned allowed %v = %+v, %v", allow, res, err)
+		}
+		r.wantLibrary(res, p.lib)
+		if got := r.requests("blobs/" + string(p.bundle)); got != 1 {
+			t.Errorf("the pinned bundle was requested %d times, want once", got)
+		}
 	}
-	r.wantLibrary(res, p.lib)
-	if got := r.requests("blobs/" + string(p.bundle)); got != 1 {
-		t.Errorf("the pinned bundle was requested %d times, want once", got)
+}
+
+// wantPinnedRefusal is the whole refusal, spelled out here and nowhere else in
+// this package.
+const wantPinnedRefusal = "chtypes: the bundle the lock pins does not verify under a trusted key; re-lock with fetch --lock ("
+
+// A pinned bundle that does not verify is refused, whatever the call allows,
+// with nothing installed and no layer requested; so is one that verifies over a
+// statement that is wrong, as corrupt.
+func TestAPinnedBundleIsNeverTakenUnsigned(t *testing.T) {
+	for _, allow := range []bool{false, true} {
+		option := func(o *Options) { o.AllowUnsigned = allow }
+		r := newEntryRig(t)
+		b := olderBuild
+		b.signer = r.stranger
+		p := r.publish("26.8", b)
+		_, err := r.ensure("26.8", frozen(r.lock("26.8", p)), option)
+		r.wantError(err, CodeArtifactUntrusted)
+		if !strings.HasPrefix(err.Error(), wantPinnedRefusal) || strings.Contains(err.Error(), "allow-unsigned") {
+			t.Errorf("unsigned allowed %v: %v, want %q and no hint", allow, err, wantPinnedRefusal)
+		}
+		if _, serr := os.Stat(r.entryDir(r.cache, p)); r.requests(p.layerKey()) != 0 || !os.IsNotExist(serr) {
+			t.Errorf("unsigned allowed %v: %d layer requests and an entry (%v), want none of either", allow, r.requests(p.layerKey()), serr)
+		}
+
+		r = newEntryRig(t)
+		signed, another := r.publish("26.8", olderBuild.signedBy(r)), r.publish("26.7", newerBuild.signedBy(r))
+		signed.bundle = another.bundle // trusted, and about another build's layer
+		_, err = r.ensure("26.8", frozen(r.lock("26.8", signed)), option)
+		r.wantError(err, CodeArtifactCorrupt)
 	}
 }
 
@@ -1114,7 +1150,7 @@ func TestAnUnsignedConfigIsJudgedByItsDescriptorFirst(t *testing.T) {
 	r = newEntryRig(t)
 	p, config = publish(r, []byte(strings.Repeat(" ", ManifestMaxBytes+1)), func(d map[string]any) { delete(d, "size") })
 	_, err = r.ensure("26.8", allowUnsigned)
-	if code, _ := fetchErrorCode(err); code != CodeArtifactCorrupt || strings.Contains(err.Error(), "descriptor names") || !strings.Contains(err.Error(), "over the 4194304 byte cap") {
+	if code, _ := fetchErrorCode(err); code != CodeArtifactCorrupt || strings.Contains(err.Error(), "descriptor names") || !strings.Contains(err.Error(), "over its limit of 4194304 bytes") {
 		t.Errorf("a descriptor with no size, over the cap: %v; want CHTYPES_ARTIFACT_CORRUPT from the capped read", err)
 	}
 	if r.requests("blobs/"+string(config)) == 0 || r.requests(p.layerKey()) != 0 {
@@ -1151,7 +1187,7 @@ func TestTheDevChannelRefusesAnUntrustedEntry(t *testing.T) {
 		if _, err := Ensure(context.Background(), Request{Spelling: "26.8", Platform: rigPlatform}, opts); err == nil || err.Error() != want {
 			t.Errorf("signed by %q: an offline fetch = %v, want %s", signer, err, want)
 		}
-		if _, err := CheckInstalled(context.Background(), &Resolved{Request: "26.8", Platform: rigPlatform, Dir: entry}, opts); err == nil || err.Error() != want {
+		if _, err := CheckInstalled(context.Background(), &Resolved{Request: "26.8", Platform: rigPlatform, Dir: entry, Digests: rec.Digests}, opts); err == nil || err.Error() != want {
 			t.Errorf("signed by %q: CheckInstalled = %v, want %s", signer, err, want)
 		}
 	}
@@ -1160,25 +1196,27 @@ func TestTheDevChannelRefusesAnUntrustedEntry(t *testing.T) {
 // A signature lookup asks every base: the referrers API of each in order, then
 // the fallback tag of each, until a listing names a signature. A listing that
 // names none is passed over like one a base does not serve, whoever asks and
-// whether or not the call allows an unsigned build.
+// whether or not the call allows an unsigned build. A fetch says that the
+// revocation status was not checked when the first base gave no answer at all.
 func TestASignatureLookupAsksEveryBase(t *testing.T) {
 	const main, mirror = "main", "mirror"
 	// What the first base answers for the listing: a body, or a status.
 	type answer struct {
-		name   string
-		body   string
-		status int
+		name    string
+		body    string
+		status  int
+		skipped bool // it is no answer, so nobody knows what the first base lists
 	}
 	answers := []answer{
 		{name: "an empty listing", body: `{"schemaVersion":2,"manifests":[]}`},
 		{name: "a listing of something else", body: `{"schemaVersion":2,"manifests":[{"mediaType":"` + MediaTypeManifest + `","artifactType":"` +
 			GoldensArtifactType + `","digest":"` + string(digestOf([]byte("goldens"))) + `","size":7}]}`},
-		{name: "no listing", body: "<html>"},
-		{name: "a body over the cap", body: strings.Repeat(" ", ManifestMaxBytes+1)},
+		{name: "no listing", body: "<html>", skipped: true},
+		{name: "a body over the cap", body: strings.Repeat(" ", ManifestMaxBytes+1), skipped: true},
 		{name: "404", status: http.StatusNotFound},
-		{name: "401", status: http.StatusUnauthorized},
-		{name: "403", status: http.StatusForbidden},
-		{name: "503", status: http.StatusServiceUnavailable},
+		{name: "401", status: http.StatusUnauthorized, skipped: true},
+		{name: "403", status: http.StatusForbidden, skipped: true},
+		{name: "503", status: http.StatusServiceUnavailable, skipped: true},
 	}
 	for _, a := range answers {
 		for _, servedBy := range []string{"the API", "the fallback tag"} {
@@ -1214,8 +1252,10 @@ func TestASignatureLookupAsksEveryBase(t *testing.T) {
 				option := func(o *Options) { o.AllowUnsigned = allow }
 				r, p, bases := setUp(olderBuild)
 				res, err := r.ensure("26.8", bases, option)
-				if err != nil || res.SignedBy != r.trustedID || len(res.Warnings) != 0 {
+				if err != nil || res.SignedBy != r.trustedID {
 					t.Errorf("%s, unsigned allowed %v, fetch: %+v, %v; want the signed build", name, allow, res, err)
+				} else {
+					r.wantSkippedWarning(name, res.Warnings, a.skipped)
 				}
 				r.wantListingOrder(p, name, servedBy == "the API", main, mirror)
 
@@ -1388,7 +1428,7 @@ func TestAnUnsignedDocumentNeedsTheSignatureLookupAnswered(t *testing.T) {
 			if err != nil {
 				continue
 			}
-			signer, warnings := "", []string{warnUnsignedSigned}
+			signer, warnings := "", []string{TextWarningUnsigned}
 			if tc.signed {
 				signer, warnings = r.trustedID, nil
 			}
@@ -1423,6 +1463,18 @@ func (r *entryRig) wantListingOrder(p published, what string, fromAPI bool, repo
 	}
 	if !slices.Equal(got, want) {
 		r.t.Errorf("%s: the listing was read from %q, want %q", what, got, want)
+	}
+}
+
+// wantSkippedWarning requires of a fetch over the bases main and mirror, the
+// second of which decides, the one warning that main was skipped, or none.
+func (r *entryRig) wantSkippedWarning(what string, warnings []string, skipped bool) {
+	r.t.Helper()
+	main, mirror := r.base("main"), r.base("mirror")
+	want := main + " gave no listing, and " + mirror + ", asked after it, shows no valid revocation; try again, take " +
+		main + " out of the list, or put " + mirror + " first: "
+	if skipped && (len(warnings) != 1 || !strings.Contains(warnings[0], want)) || !skipped && len(warnings) != 0 {
+		r.t.Errorf("%s: warnings %q; want the one that the first base was skipped: %v", what, warnings, skipped)
 	}
 }
 
@@ -1528,9 +1580,10 @@ func TestAListedSignatureIsAskedOfEveryBase(t *testing.T) {
 		}
 	}
 
-	// The build's own documents are no signature: the last failure is theirs, and
-	// an oversize body is asked of the next base.
-	for i, want := range []ErrorCode{CodeSourceUnreachable, CodeSourceForbidden} {
+	// The build's own documents are no signature: a 403 is the answer, whichever
+	// base gives it, and ends the call; an oversize body is asked of the next
+	// base.
+	for i := range 2 {
 		r := newEntryRig(t)
 		p := r.publish("26.8", olderBuild.signedBy(r))
 		statuses := map[string]int{main: http.StatusForbidden, mirror: http.StatusServiceUnavailable}
@@ -1542,7 +1595,10 @@ func TestAListedSignatureIsAskedOfEveryBase(t *testing.T) {
 		}
 		order := [][]string{{main, mirror}, {mirror, main}}[i]
 		_, err := r.ensure("26.8", func(o *Options) { o.Bases = []string{r.base(order[0]), r.base(order[1])} })
-		r.wantError(err, want)
+		r.wantError(err, CodeSourceForbidden)
+		if asked := slices.Contains(r.log, mirror+" "+p.layerKey()); asked != (i == 1) {
+			t.Errorf("asked in the order %v: %s was asked for the layer: %v", order, mirror, asked)
+		}
 	}
 	r := newEntryRig(t)
 	p := r.publish("26.8", olderBuild.signedBy(r))
@@ -1552,8 +1608,9 @@ func TestAListedSignatureIsAskedOfEveryBase(t *testing.T) {
 		t.Errorf("an oversize build manifest on the first base: %+v, %v; want the second's build", res, err)
 	}
 
-	// A revocation's documents are read the same way: one no base serves whole
-	// is asked of the next, and one with other bytes is ignored, with a warning.
+	// A revocation's documents are read the same way: one the first base does not
+	// serve is asked of the next. One it serves with other bytes than the listed
+	// ones could not be read, so the status is not checked, which is a warning.
 	for _, tc := range []struct {
 		name   string
 		status int
@@ -1581,8 +1638,8 @@ func TestAListedSignatureIsAskedOfEveryBase(t *testing.T) {
 		res, err := r.ensure("26.8", func(o *Options) { o.Bases = []string{r.base(main), r.base(mirror)} })
 		if code, _ := fetchErrorCode(err); code != tc.want || (tc.want == "" && err != nil) {
 			t.Errorf("a revocation's bundle, %s on the first base: %v, want %q", tc.name, err, tc.want)
-		} else if err == nil && (len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "does not verify and is ignored")) {
-			t.Errorf("a revocation's bundle, %s on the first base: warnings %q, want the one that it is ignored", tc.name, res.Warnings)
+		} else if err == nil && (len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "revocation status not checked for manifest "+string(p.manifest)) || strings.Contains(res.Warnings[0], "ignored")) {
+			t.Errorf("a revocation's bundle, %s on the first base: warnings %q, want the one that the status was not checked", tc.name, res.Warnings)
 		}
 	}
 
@@ -1612,4 +1669,47 @@ func TestAListedSignatureIsAskedOfEveryBase(t *testing.T) {
 		}
 		r.wantUnsignedWarnings(res.Warnings, 1)
 	}
+}
+
+// The bundle a lock pins holds a statement of the artifact predicate type, with
+// everything else in it as the lock says.
+func TestAPinnedStatementHasTheArtifactPredicateType(t *testing.T) {
+	for _, predicateType := range []string{PredicateTypeArtifact, PredicateTypeRevocation, PredicateTypeGoldens, ""} {
+		r := newEntryRig(t)
+		p := r.publish("26.8", olderBuild.signedBy(r))
+		p.bundle = r.put("blobs", signBundle(t, r.trusted, map[string]any{
+			"_type": StatementType, "predicateType": predicateType, "predicate": p.predicate,
+			"subject": []map[string]any{{"name": "chtypes.tar.zst", "digest": map[string]string{"sha256": p.layer.Hex()}}},
+		}))
+		res, err := r.ensure("26.8", frozen(r.lock("26.8", p)))
+		if predicateType == PredicateTypeArtifact {
+			if err != nil {
+				t.Fatalf("positive control: %v", err)
+			}
+			r.wantLibrary(res, p.lib)
+			continue
+		}
+		r.wantError(err, CodeArtifactCorrupt)
+		if n := r.requests(p.layerKey()); n != 0 {
+			t.Errorf("predicate type %q: %d layer requests, want none", predicateType, n)
+		}
+	}
+}
+
+// Resolve warns once for each platform it takes unsigned.
+func TestResolveWarnsForEachUnsignedPlatform(t *testing.T) {
+	r := newEntryRig(t)
+	for _, platform := range []string{"linux-amd64", "linux-arm64", "darwin-arm64"} {
+		b := olderBuild
+		if platform == "linux-arm64" {
+			b = b.signedBy(r)
+		}
+		b.platform = platform
+		r.publish("26.8", b)
+	}
+	out, warnings, err := Resolve(context.Background(), "26.8", r.opts(allowUnsigned))
+	if err != nil || len(out) != 3 {
+		t.Fatalf("Resolve = %v, %v; want three platforms", out, err)
+	}
+	r.wantUnsignedWarnings(warnings, 2)
 }

@@ -172,22 +172,25 @@ func TestStubOnServerPassesTheHandle(t *testing.T) {
 		t.Errorf("live chs_server after closing the schema = %d, want 0", n)
 	}
 
-	// The control: without OnServer, and with OnServer(nil), the stub receives
-	// NULL and holds nothing.
-	for name, opts := range map[string][]CompileOption{"no OnServer": nil, "OnServer(nil)": {OnServer(nil)}} {
-		srv, err := lib.NewServer(ServerProfile{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		plain, err := lib.CompileTable(stmt, opts...)
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		_ = srv.Close()
-		if n := liveServers(t, lib); n != 0 {
-			t.Errorf("%s: live chs_server = %d, want 0: a schema with no server holds none", name, n)
-		}
-		_ = plain.Close()
+	// The control: without OnServer the stub receives NULL and holds nothing.
+	srv, err = lib.NewServer(ServerProfile{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := lib.CompileTable(stmt)
+	if err != nil {
+		t.Fatalf("no OnServer: %v", err)
+	}
+	_ = srv.Close()
+	if n := liveServers(t, lib); n != 0 {
+		t.Errorf("no OnServer: live chs_server = %d, want 0: a schema with no server holds none", n)
+	}
+	_ = plain.Close()
+
+	// A nil server is not the option left out.
+	var ue *UsageError
+	if _, err := lib.CompileTable(stmt, OnServer(nil)); !errors.As(err, &ue) {
+		t.Errorf("OnServer(nil) = %v, want a *UsageError", err)
 	}
 }
 

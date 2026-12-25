@@ -15,15 +15,14 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // Digest is a content digest in OCI's "sha256:<64 lowercase hex>" form.
 type Digest string
 
-var digestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
-
 // Valid reports whether d has the exact "sha256:<64 hex>" shape.
-func (d Digest) Valid() bool { return digestPattern.MatchString(string(d)) }
+func (d Digest) Valid() bool { return digestForm.MatchString(string(d)) }
 
 // Hex returns the 64 hex characters after "sha256:", or "" if d is not Valid.
 func (d Digest) Hex() string {
@@ -43,6 +42,9 @@ type PlatformDescriptor struct {
 	OS           string `json:"os"`
 	Architecture string `json:"architecture"`
 }
+
+// key is the platform's name: its os and architecture joined by a "-".
+func (p PlatformDescriptor) key() string { return p.OS + "-" + p.Architecture }
 
 // Descriptor is the subset of an OCI content descriptor this package reads.
 type Descriptor struct {
@@ -99,43 +101,6 @@ var (
 	spellingRefuseHintRegex = regexp.MustCompile(SpellingRefuseHintRegex)
 )
 
-// SpellingError is returned when a requested version spelling fails
-// spelling.regex, or matches refuse_hint_regex (a `v`-prefix or a
-// `-lts`/`-stable` channel suffix) — checked before any network call
-// (docs/guides/fetch-v1.md §3). It is distinct from the shared
-// CHTYPES_* codes: a bad request never reaches the point of talking to a
-// source.
-type SpellingError struct {
-	Spelling string
-	Hint     string
-}
-
-func (e *SpellingError) Error() string {
-	if e.Hint != "" {
-		return fmt.Sprintf("chtypes: %q is not a valid v1 version spelling (%s)", e.Spelling, e.Hint)
-	}
-	return fmt.Sprintf("chtypes: %q is not a valid v1 version spelling", e.Spelling)
-}
-
-// validateSpelling checks spelling against spelling.regex and
-// refuse_hint_regex before any network call.
-func validateSpelling(spelling string) error {
-	// Only the two documented mistakes (a "v" prefix, a "-lts"/"-stable"
-	// channel suffix) are refused here, before any network call (§3). A
-	// spelling that is simply not numeric at all is not one of those two
-	// mistakes: resolve's own tag lookup is what answers for it (as
-	// CHTYPES_ARTIFACT_UNPUBLISHED, if nothing matches), the same path an
-	// arbitrary OCI tag takes. spelling.regex itself is a POSITIVE pattern
-	// this package matches against elsewhere (versionWithin) to decide
-	// whether a resolved predicate's version is even checked against the
-	// request at all — not a gate on every string Ensure ever receives.
-	if spellingRefuseHintRegex.MatchString(spelling) {
-		return &SpellingError{Spelling: spelling,
-			Hint: `v1 spells versions exactly as "SELECT version()" does, e.g. "26.8.15.10": no "v" prefix, no "-lts"/"-stable" suffix`}
-	}
-	return nil
-}
-
 // versionWithin reports whether resolved (always four-part, e.g.
 // "26.8.15.10") lies within request: equal for a four-part request, a
 // component prefix for a floating (two- or three-part) one
@@ -154,59 +119,40 @@ func versionWithin(request, resolved string) bool {
 	return true
 }
 
+// ask makes one request to one configured base, with its retries. An address whose
+// port is none is not asked, and that is its failure at once.
+func (s *session) ask(ctx context.Context, base, suffix string, opts requestOptions) (*httpResult, error) {
+	u, err := buildRequestURL(base, suffix)
+	if err != nil {
+		return nil, err
+	}
+	if folder, ok := strings.CutPrefix(u, "file://"); ok {
+		opts.folder, _ = filePath(strings.TrimSuffix(folder, "/"+suffix))
+	}
+	return s.client.doGet(ctx, u, opts)
+}
+
 // buildRequestURL joins base and suffix (e.g. "manifests/26.8",
 // "blobs/sha256:…") the way each transport requires:
 //   - file:// names the repository path directly; suffix is appended as a
 //     plain path segment, and no query string is ever added.
 //   - http:// and https:// insert "/v2/" right after the authority, then the
-//     base's own path (the repository, possibly carrying a test routing
-//     prefix), then suffix — the OCI distribution API shape.
+//     base's own path, which is the repository, then suffix — the OCI
+//     distribution API shape.
 func buildRequestURL(base, suffix string) (string, error) {
-	u, err := parseBaseURL(base)
+	address, portUsable, err := checkAddress(base)
 	if err != nil {
 		return "", err
 	}
-	switch u.scheme {
-	case "file":
-		return strings.TrimRight(base, "/") + "/" + suffix, nil
-	case "http", "https":
-		full := u.scheme + "://" + u.authority + "/v2/"
-		if u.path != "" {
-			full += u.path + "/"
-		}
-		return full + suffix, nil
-	default:
-		return "", fmt.Errorf("base %q uses unsupported scheme %q (allowed: %v)", base, u.scheme, AllowedSchemes)
+	if !portUsable {
+		return "", unreachable(address)
 	}
-}
-
-type baseURL struct {
-	scheme    string
-	authority string
-	path      string // trimmed of leading/trailing slashes
-}
-
-func parseBaseURL(base string) (baseURL, error) {
-	idx := strings.Index(base, "://")
-	if idx < 0 {
-		return baseURL{}, fmt.Errorf("base %q is not a URL", base)
+	if !strings.HasPrefix(address, "file:") {
+		scheme, rest := splitScheme(address)
+		authority, repository, _ := strings.Cut(rest, "/")
+		address = scheme + "://" + authority + "/v2/" + repository
 	}
-	scheme := base[:idx]
-	rest := base[idx+3:]
-	if scheme == "file" {
-		return baseURL{scheme: scheme, path: strings.Trim(rest, "/")}, nil
-	}
-	slash := strings.Index(rest, "/")
-	authority := rest
-	path := ""
-	if slash >= 0 {
-		authority = rest[:slash]
-		path = strings.Trim(rest[slash:], "/")
-	}
-	if authority == "" {
-		return baseURL{}, fmt.Errorf("base %q names no host", base)
-	}
-	return baseURL{scheme: scheme, authority: authority, path: path}, nil
+	return address + "/" + suffix, nil
 }
 
 func fallbackTag(d Digest) string { return "sha256-" + d.Hex() }
@@ -236,88 +182,185 @@ const (
 // errAliasNotFound is notFoundAlias's "every base answered 404".
 var errAliasNotFound = errors.New("chtypes: no base has the alias tag")
 
+// overBases calls try with each base in order until one call says done, and
+// reports whether one did. The error try returns is its request's, nil when the
+// base answered, whatever its status.
+//
+// A base whose host does not resolve is passed over without waiting. It is
+// tried again only when no base answered: after a wait of DNSWaitSeconds
+// each time, within DNSTotalSeconds of the call's first such failure and for as
+// many waits as they hold. single never waits.
+func (s *session) overBases(ctx context.Context, bases []string, single bool, try func(i int, base string) (done bool, err error)) bool {
+	order := make([]int, len(bases))
+	for i := range bases {
+		order[i] = i
+	}
+	for {
+		answered := false
+		var again []int
+		for _, i := range order {
+			done, err := try(i, bases[i])
+			if done {
+				return true
+			}
+			if unresolved(err) {
+				if s.dnsFailed.IsZero() {
+					s.dnsFailed = s.client.clock.Now()
+				}
+				again = append(again, i)
+				continue
+			}
+			answered = answered || !unanswered(err)
+		}
+		if answered || len(again) == 0 || single || ctx.Err() != nil || !s.waitForDNS(ctx) {
+			return false
+		}
+		order = again
+	}
+}
+
+// waitForDNS waits before a host that did not resolve is tried again, or
+// reports that the call has spent its time on that.
+func (s *session) waitForDNS(ctx context.Context) bool {
+	if s.dnsWaits >= int(DNSTotalSeconds/DNSWaitSeconds) ||
+		s.client.clock.Now().Sub(s.dnsFailed) >= time.Duration(DNSTotalSeconds*float64(time.Second)) {
+		return false
+	}
+	s.dnsWaits++
+	s.client.clock.Sleep(ctx, time.Duration(DNSWaitSeconds*float64(time.Second)))
+	return true
+}
+
 // fetchAcrossBases tries suffix against each base in order. A temporary
-// failure (a transport error, or a retry-exhausted 5xx) moves to the next
-// base; a single verification failure on content successfully fetched is
-// never cause to try another base — that check happens after this function
-// returns, in the caller (docs/guides/fetch-v1.md §2: "never on a
-// verification failure"). Nor is a retired repository (a 410): it ends the
-// loop with CHTYPES_SOURCE_RETIRED on the base that answered it.
+// failure (a transport error, or a retry-exhausted 5xx), a redirect that is not
+// followed and a 404 move on to the next base; a verification failure on
+// content successfully fetched is never cause to try another base: that check
+// happens after this function returns, in the caller (docs/guides/fetch-v1.md
+// §2: "never on a verification failure"). A retired repository (a 410) ends the
+// loop with CHTYPES_SOURCE_RETIRED on the base that answered it. So do a 401
+// and a 403, each with its own code, except in a signature lookup.
 func (s *session) fetchAcrossBases(ctx context.Context, bases []string, suffix string, policy notFoundPolicy, opts requestOptions) (*httpResult, string, error) {
 	if len(bases) == 0 {
 		return nil, "", errors.New("chtypes: no base URL is configured")
 	}
+	// A document asked for by digest is asked for by nothing else a server sent.
+	if _, ref, _ := strings.Cut(suffix, "/"); policy == notFoundRetryOnLast && !Digest(ref).Valid() {
+		return nil, "", newError(CodeArtifactCorrupt, "", "", "", nil, "a document is named by %s, which is not a digest", lengthAndHash(ref))
+	}
+	var (
+		result   *httpResult
+		servedBy string
+		final    error                       // ends the loop
+		failures = make([]error, len(bases)) // each base's last, nil for an alias's 404
+		notFound bool
+	)
+	s.overBases(ctx, bases, opts.single, func(i int, base string) (bool, error) {
+		reqOpts := opts
+		if policy == notFoundRetryOnLast && i == len(bases)-1 {
+			reqOpts.extraRetryStatuses = append(append([]int{}, opts.extraRetryStatuses...), http.StatusNotFound)
+		}
+		res, err := s.ask(ctx, base, suffix, reqOpts)
+		if endsCall(err) || ((opts.signature || opts.described) && errors.Is(err, errBodyTooLarge)) {
+			// A retired repository (§2) is permanent, and a file outside its
+			// registry's folder is not to be read: it is the answer, never
+			// a reason to try the next base, and under the alias policy never
+			// a reason to fall back to the tag.
+			final = err
+			return true, nil
+		}
+		if err != nil {
+			// Its retry schedule is exhausted (on the last base under the
+			// digest policy also by a 404 that never cleared), or the failure
+			// is one that a retry does not change.
+			var status statusError
+			notFound = notFound || (errors.As(err, &status) && status == http.StatusNotFound)
+			failures[i] = err
+			return false, err
+		}
+		switch res.status {
+		case http.StatusOK:
+			result, servedBy = res, base
+			return true, nil
+		case http.StatusNotFound:
+			notFound = true
+			switch policy {
+			case notFoundAlias:
+				failures[i] = nil // only a 404 on every base is "not found"
+			case notFoundUnpublished:
+				failures[i] = newError(CodeArtifactUnpublished, "", "", res.url, nil, "no tag at %s", res.url)
+			default:
+				failures[i] = newError(CodeSourceUnreachable, "", "", res.url, nil, "digest not found at %s", res.url)
+			}
+		case http.StatusUnauthorized, http.StatusForbidden:
+			failures[i] = refusedByHost(res)
+			if !opts.signature {
+				final = failures[i]
+				return true, nil
+			}
+		default:
+			failures[i] = newError(CodeSourceUnreachable, "", "", res.url, nil, "%s returned unexpected status %d", res.url, res.status)
+		}
+		return false, nil
+	})
+	if final != nil {
+		return nil, "", final
+	}
+	if result != nil {
+		return result, servedBy, nil
+	}
 	var lastErr error
-	fail := func(err error) {
-		if !opts.signature || lastErr == nil || temporary(lastErr) {
+	for _, err := range failures {
+		if err != nil && (!opts.signature || lastErr == nil || temporary(lastErr)) {
 			lastErr = err
 		}
 	}
-	notFound := false
-	for i, base := range bases {
-		u, err := buildRequestURL(base, suffix)
-		if err != nil {
-			return nil, "", err
-		}
-		isLast := i == len(bases)-1
-		reqOpts := opts
-		if policy == notFoundRetryOnLast && isLast {
-			reqOpts.extraRetryStatuses = append(append([]int{}, opts.extraRetryStatuses...), http.StatusNotFound)
-		}
-		result, err := s.client.doGet(ctx, u, reqOpts)
-		if isGone(err) {
-			// A retired repository (§2) is permanent: it is the answer, never
-			// a reason to try the next base, and under the alias policy never
-			// a reason to fall back to the tag.
-			return nil, "", err
-		}
-		if opts.signature && errors.Is(err, errBodyTooLarge) {
-			return nil, "", err
-		}
-		if err != nil {
-			// doGet only returns an error once its retry schedule is
-			// exhausted: a transport failure, repeated 5xx, or — on the
-			// last base under the digest policy only — a 404 that never
-			// clears. Any of these is cause to try the next base, if any.
-			var status statusError
-			notFound = notFound || (errors.As(err, &status) && status == http.StatusNotFound)
-			fail(err)
-			continue
-		}
-		if result.status == http.StatusNotFound {
-			notFound = true
-			if policy == notFoundAlias {
-				continue // not found here; only a 404 on every base is "not found"
-			}
-			if policy == notFoundUnpublished {
-				fail(newError(CodeArtifactUnpublished, "", "", u, nil, "no tag at %s", u))
-			} else {
-				fail(newError(CodeSourceUnreachable, "", "", u, nil, "digest not found at %s", u))
-			}
-			continue
-		}
-		if result.status == http.StatusUnauthorized {
-			fail(newError(CodeSourceUnauthorized, "", "", u, nil, "%s returned 401", u))
-			continue
-		}
-		if result.status == http.StatusForbidden {
-			fail(newError(CodeSourceForbidden, "", "", u, nil, "%s returned 403", u))
-			continue
-		}
-		if result.status != http.StatusOK {
-			fail(newError(CodeSourceUnreachable, "", "", u, nil, "%s returned unexpected status %d", u, result.status))
-			continue
-		}
-		return result, base, nil
+	if err := unresolvedAmong(failures); err != nil {
+		lastErr = err
 	}
 	if policy == notFoundAlias && lastErr == nil {
 		return nil, "", errAliasNotFound
+	}
+	if !opts.single && !errors.Is(lastErr, ctx.Err()) {
+		// The call ended in between: that, not an earlier base's failure, is why
+		// nothing was read.
+		if err := callEnded(ctx, "", "", "the request was not answered by %s", printableBases(bases)); err != nil {
+			return nil, "", err
+		}
 	}
 	var fe *FetchError
 	if notFound && errors.As(lastErr, &fe) {
 		fe.answered = true
 	}
 	return nil, "", lastErr
+}
+
+// unresolvedAmong is the error to report when no base answered and a host did
+// not resolve: that host's, the last one's when there are several, because it is
+// what the call waited for. It is nil when a base answered (its failure is nil
+// or no transport error) or when every host resolved.
+func unresolvedAmong(failures []error) error {
+	var last error
+	for _, err := range failures {
+		if !unanswered(err) {
+			return nil
+		}
+		if unresolved(err) {
+			last = err
+		}
+	}
+	return last
+}
+
+// refusedByHost is the error of a 401 or a 403.
+func refusedByHost(res *httpResult) *FetchError {
+	code := CodeSourceUnauthorized
+	if res.status == http.StatusForbidden {
+		code = CodeSourceForbidden
+	}
+	if res.why != "" {
+		return newError(code, "", "", res.url, nil, "%s returned %d; %s", res.url, res.status, res.why)
+	}
+	return newError(code, "", "", res.url, nil, "%s returned %d", res.url, res.status)
 }
 
 // temporary reports whether a failed request may succeed later: it is none of a
@@ -367,7 +410,10 @@ func (s *session) resolveIndex(ctx context.Context, bases []string, spelling str
 	}
 	if idx.MediaType != MediaTypeIndex {
 		return nil, "", "", false, newError(CodeSourceIncompatible, spelling, "", result.url, nil,
-			"index at %s has unrecognized mediaType %q", result.url, idx.MediaType)
+			"index at %s has another mediaType than %s", result.url, MediaTypeIndex)
+	}
+	if err := checkIndex(idx, spelling, result.url); err != nil {
+		return nil, "", "", false, err
 	}
 	return idx, digestOf(result.body), base, aliasAbsent, nil
 }
@@ -382,13 +428,18 @@ func selectPlatformDescriptor(idx *ImageIndex, platformKey string) (*Descriptor,
 		return nil, fmt.Errorf("chtypes: %q is not a known v1 platform", platformKey)
 	}
 	var found *Descriptor
-	var offered []string
+	var offered []string // the platforms this SDK knows; others are counted
+	others := 0
 	for i := range idx.Manifests {
 		m := &idx.Manifests[i]
 		if m.Platform == nil {
 			continue
 		}
-		offered = append(offered, m.Platform.OS+"-"+m.Platform.Architecture)
+		if known, ok := platformByKey(m.Platform.key()); ok {
+			offered = append(offered, known.Key)
+		} else {
+			others++
+		}
 		if m.Platform.OS != plat.OS || m.Platform.Architecture != plat.Architecture {
 			continue
 		}
@@ -399,6 +450,9 @@ func selectPlatformDescriptor(idx *ImageIndex, platformKey string) (*Descriptor,
 		found = m
 	}
 	if found == nil {
+		if others > 0 {
+			offered = append(offered, fmt.Sprintf("%d this SDK does not know", others))
+		}
 		return nil, newError(CodeArtifactUnpublished, "", platformKey, "", nil,
 			"index offers no %s manifest (it offers: %s)", platformKey, strings.Join(offered, ", "))
 	}
@@ -423,7 +477,7 @@ func (s *session) fetchManifestByDigest(ctx context.Context, bases []string, des
 	}
 	if m.MediaType != MediaTypeManifest {
 		return nil, nil, "", newError(CodeSourceIncompatible, "", "", result.url, nil,
-			"manifest at %s has unrecognized mediaType %q", result.url, m.MediaType)
+			"manifest at %s has another mediaType than %s", result.url, MediaTypeManifest)
 	}
 	if len(m.Layers) != 1 {
 		return nil, nil, "", newError(CodeArtifactCorrupt, "", "", result.url, nil,
@@ -431,7 +485,10 @@ func (s *session) fetchManifestByDigest(ctx context.Context, bases []string, des
 	}
 	if m.Layers[0].MediaType != MediaTypeLayer {
 		return nil, nil, "", newError(CodeSourceIncompatible, "", "", result.url, nil,
-			"manifest at %s has an unrecognized layer mediaType %q", result.url, m.Layers[0].MediaType)
+			"manifest at %s has a layer of another mediaType than %s", result.url, MediaTypeLayer)
+	}
+	if err := checkManifest(&m, "", result.url); err != nil {
+		return nil, nil, "", err
 	}
 	return &m, result.body, base, nil
 }
@@ -443,7 +500,7 @@ func verifyDescriptor(body []byte, desc Descriptor) error {
 	}
 	got := digestOf(body)
 	if got != desc.Digest {
-		return fmt.Errorf("sha256 %s does not match the descriptor's %s", got, desc.Digest)
+		return fmt.Errorf("sha256 %s does not match the descriptor's %s", got, printableDigest(desc.Digest))
 	}
 	return nil
 }

@@ -180,10 +180,10 @@ func skippedDetail(n int) string {
 // arch and clickhouse_version against platform and request.
 func validateStatement(stmt *Statement, expectedPredicateType string, layerDigest Digest, platform *Platform, request string) error {
 	if stmt.Type != StatementType {
-		return fmt.Errorf("statement _type %q, expected %q", stmt.Type, StatementType)
+		return fmt.Errorf("statement _type is %s, expected %q", printableSigned("_type", stmt.Type), StatementType)
 	}
 	if stmt.PredicateType != expectedPredicateType {
-		return fmt.Errorf("predicateType %q, expected %q", stmt.PredicateType, expectedPredicateType)
+		return fmt.Errorf("predicateType is %s, expected %q", printableSigned("predicateType", stmt.PredicateType), expectedPredicateType)
 	}
 	if !subjectMatchesLayer(stmt.Subject, layerDigest) {
 		return fmt.Errorf("no subject digest matches the layer %s", layerDigest)
@@ -218,15 +218,13 @@ func validateArtifactPredicate(pred map[string]any, platform Platform, request s
 	}
 	abiNum, ok := asInt(abiVal)
 	if want := active().abi; !ok || abiNum != want {
-		return fmt.Errorf("predicate abi %v, expected %d", abiVal, want)
+		return fmt.Errorf("predicate abi is %s, expected %d", printableSigned("abi", abiVal), want)
 	}
-	osVal, _ := pred["os"].(string)
-	if osVal != platform.OS {
-		return fmt.Errorf("predicate os %q, expected %q", osVal, platform.OS)
+	if pred["os"] != platform.OS {
+		return fmt.Errorf("predicate os is %s, expected %q", printableSigned("os", pred["os"]), platform.OS)
 	}
-	archVal, _ := pred["arch"].(string)
-	if archVal != platform.Architecture {
-		return fmt.Errorf("predicate arch %q, expected %q", archVal, platform.Architecture)
+	if pred["arch"] != platform.Architecture {
+		return fmt.Errorf("predicate arch is %s, expected %q", printableSigned("arch", pred["arch"]), platform.Architecture)
 	}
 	version, _ := pred["clickhouse_version"].(string)
 	if version == "" {
@@ -243,7 +241,7 @@ func validateArtifactPredicate(pred map[string]any, platform Platform, request s
 	// predicates carry real, independent versions that a tag-literal
 	// comparison was never meant to constrain.
 	if spellingRegex.MatchString(request) && !versionWithin(request, version) {
-		return fmt.Errorf("predicate clickhouse_version %q does not satisfy the request %q", version, request)
+		return fmt.Errorf("predicate clickhouse_version is %s, which does not satisfy the request %q", printableSigned("clickhouse_version", version), request)
 	}
 	return nil
 }

@@ -446,18 +446,30 @@ type ErrorCodeTable struct {
 }
 
 // Name is the name of a code. An unknown code is absent, never synthesized.
+// Every code is absent from a table no Library answered (nil, or a zero value).
 func (t *ErrorCodeTable) Name(code int32) (string, bool) {
+	if t == nil {
+		return "", false
+	}
 	n, ok := t.byCode[code]
 	return n, ok
 }
 
-// Code is the code of a name; names match exactly. An unknown name is absent.
+// Code is the code of a name; names match exactly. An unknown name is absent,
+// and so is every name in a table no Library answered (nil, or a zero value).
 func (t *ErrorCodeTable) Code(name string) (int32, bool) {
+	if t == nil {
+		return 0, false
+	}
 	c, ok := t.byName[name]
 	return c, ok
 }
 
-// All is every entry, in ascending code order.
+// All is every entry, in ascending code order. It is empty for a table
+// no Library answered (nil, or a zero value).
 func (t *ErrorCodeTable) All() []ErrorCodeEntry {
+	if t == nil {
+		return nil
+	}
 	return append([]ErrorCodeEntry(nil), t.entries...)
 }

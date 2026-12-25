@@ -131,8 +131,9 @@ type rigBuild struct {
 	platform       string // "" is rigPlatform
 	fingerprint    string // "" is rigFingerprint
 	signer         ed25519.PrivateKey
-	revoked        bool // its listing holds a revocation, signed by the trusted key
-	bundleSize     int  // its signature's bundle is padded with spaces to this many bytes
+	revoked        bool        // its listing holds a revocation, signed by the trusted key
+	entries        *[]tarEntry // what its layer holds before the library
+	bundleSize     int         // its signature's bundle is padded with spaces to this many bytes
 }
 
 // published is what publishing a build made: its parts, and the digests a
@@ -188,7 +189,11 @@ func (r *entryRig) publish(tag string, b rigBuild) published {
 		r.t.Fatalf("no platform %s", b.platform)
 	}
 	p := published{rigBuild: b, lib: []byte("library of " + b.platform + " " + b.version + " " + b.build)}
-	layer := buildZstdTar(r.t, []tarEntry{{name: "libchtypes.so", body: p.lib}})
+	entries := []tarEntry{{name: "libchtypes.so", body: p.lib}}
+	if b.entries != nil {
+		entries = append(slices.Clone(*b.entries), entries...)
+	}
+	layer := buildZstdTar(r.t, entries)
 	p.layer = r.put("blobs", layer)
 	p.predicate = map[string]any{
 		"abi": float64(active().abi), "abi_fingerprint": b.fingerprint, "clickhouse_version": b.version, "channel": "lts",
@@ -387,7 +392,7 @@ func (r *entryRig) wantUnsignedWarnings(warnings []string, want int) {
 	r.t.Helper()
 	n := 0
 	for _, w := range warnings {
-		if w == warnUnsignedReferrer {
+		if isUnsignedWarning(w) {
 			n++
 		}
 	}

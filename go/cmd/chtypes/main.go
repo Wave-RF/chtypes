@@ -3,14 +3,14 @@
 //
 //	chtypes fetch <spelling>... | --all [--platform <os-arch>] [--cache <dir>]
 //	                                    [--lock <file>] [--frozen] [--offline] [--update] [--strict]
-//	                                    [--allow-revoked] [--require-revocation-check]
+//	                                    [--allow-revoked] [--require-revocation-check] [--allow-unsigned]
 //	chtypes verify [--cache <dir>] [--strict]
 //	                                    re-verify the installed cache
 //	chtypes list   [--cache <dir>] [--offline] [--strict]
 //	                                    what is installed, and what is published
 //	chtypes where  [--cache <dir>] [--strict] [--all]
 //	                                    the cache root; --all: every search directory
-//	chtypes resolve <spelling> [--json] [--cache <dir>] [--offline] [--strict]
+//	chtypes resolve <spelling> [--json] [--cache <dir>] [--offline] [--strict] [--allow-unsigned]
 //	                                    the build and manifest each platform resolves to; nothing installed
 //	chtypes prune  [--line <line>] [--keep <n>] [--dry-run] [--cache <dir>] [--strict]
 //	                                    remove the superseded builds of each line, keeping the newest n
@@ -33,8 +33,9 @@
 // ABI v2 dev channel (spec/abi-v2/docs.md, rules r5 and r6): it fetches only
 // from https://registry-staging.wavehouse.dev/chtypes/v2-dev and trusts only
 // the staging key; CHTYPES_ARTIFACTS_URL, CHTYPES_TRUSTED_KEYS and
-// CHTYPES_ALLOW_UNSIGNED are ignored, each with one warning; --lock, --frozen
-// and --update are refused before any network call; its default cache is
+// CHTYPES_ALLOW_UNSIGNED, and --allow-unsigned, are ignored, each with one
+// warning; --lock, --frozen and --update are refused before any network call;
+// its default cache is
 // ${XDG_CACHE_HOME:-~/.cache}/chtypes/v2-dev.
 package main
 
@@ -60,14 +61,14 @@ import (
 const usageText = `usage:
   chtypes fetch <spelling>... | --all [--platform <os-arch>] [--cache <dir>]
                                       [--lock <file>] [--frozen] [--offline] [--update] [--strict]
-                                      [--allow-revoked] [--require-revocation-check]
+                                      [--allow-revoked] [--require-revocation-check] [--allow-unsigned]
   chtypes verify [--cache <dir>] [--strict]
                                       re-verify the installed cache
   chtypes list   [--cache <dir>] [--offline] [--strict]
                                       what is installed, and what is published
   chtypes where  [--cache <dir>] [--strict] [--all]
                                       the cache root; --all: every directory searched, in order
-  chtypes resolve <spelling> [--json] [--cache <dir>] [--offline] [--strict]
+  chtypes resolve <spelling> [--json] [--cache <dir>] [--offline] [--strict] [--allow-unsigned]
                                       the build and manifest each platform resolves to, verified; installs nothing
   chtypes prune  [--line <line>] [--keep <n>] [--dry-run] [--cache <dir>] [--strict]
                                       remove the builds of each line newer ones supersede, keeping the newest n (default 1)
@@ -77,11 +78,12 @@ const usageText = `usage:
 --strict (or CHTYPES_CACHE_STRICT=1): a cache that cannot be read is CHTYPES_CACHE_UNUSABLE, never "not installed"
 --allow-revoked: use a revoked build anyway, with a warning (this call only; never a lock or an update)
 --require-revocation-check: a revocation status that cannot be read is an error, not a warning
+--allow-unsigned: use an artifact no trusted signature covers, with a warning (this call only; never what a lock pins)
 exit statuses: 0 ok, 2 usage, otherwise the failure's own status (docs/guides/fetch-v1.md section 8)
 
 2.0.0-dev: UNSTABLE, staging only, not for production. Fetches only from the staging dev channel and
 trusts only its key; --lock, --frozen and --update are refused; CHTYPES_ARTIFACTS_URL,
-CHTYPES_TRUSTED_KEYS and CHTYPES_ALLOW_UNSIGNED are ignored (spec/abi-v2/docs.md, rule r6).
+CHTYPES_TRUSTED_KEYS, CHTYPES_ALLOW_UNSIGNED and --allow-unsigned are ignored (spec/abi-v2/docs.md, rule r6).
 `
 
 // usageError is exit 2.
@@ -238,6 +240,7 @@ func parseInterleaved(fs *flag.FlagSet, args []string) ([]string, error) {
 type commonFlags struct {
 	platform, cache string
 	offline, strict bool
+	allowUnsigned   bool
 }
 
 func (c *commonFlags) bind(fs *flag.FlagSet, withPlatform, withOffline bool) {
@@ -251,10 +254,23 @@ func (c *commonFlags) bind(fs *flag.FlagSet, withPlatform, withOffline bool) {
 	}
 }
 
-// options are the fetch options every command shares: the cache, and strict
-// mode when --strict asks for it (else CHTYPES_CACHE_STRICT decides).
+// printWarning prints one warning of the fetch layer. Its texts begin with
+// "chtypes: ", some with "WARNING: " after it, for a program that prints them as
+// they are; a line of this command says each once.
+func printWarning(stderr io.Writer, w string) {
+	fmt.Fprintf(stderr, "chtypes: warning: %s\n", strings.TrimPrefix(strings.TrimPrefix(w, "chtypes: "), "WARNING: "))
+}
+
+// bindAllowUnsigned adds --allow-unsigned, which fetch and resolve alone take.
+func (c *commonFlags) bindAllowUnsigned(fs *flag.FlagSet) {
+	fs.BoolVar(&c.allowUnsigned, "allow-unsigned", false, "use an artifact no trusted signature covers, with a warning (this call only; never what a lock pins)")
+}
+
+// options are the fetch options every command shares: the cache, strict mode
+// when --strict asks for it (else CHTYPES_CACHE_STRICT decides), and
+// --allow-unsigned where the command takes it.
 func (c *commonFlags) options() *ocifetch.Options {
-	opts := &ocifetch.Options{CacheDir: c.cache, Offline: c.offline}
+	opts := &ocifetch.Options{CacheDir: c.cache, Offline: c.offline, AllowUnsigned: c.allowUnsigned}
 	if c.strict {
 		strict := true
 		opts.StrictCache = &strict
@@ -286,29 +302,20 @@ func (c *commonFlags) platformKey() (string, error) {
 	if p == "" {
 		p = os.Getenv("CHTYPES_TARGET")
 	}
-	if p != "" && !knownPlatform(p) {
-		keys := make([]string, 0, len(ocifetch.Platforms))
-		for _, k := range ocifetch.Platforms {
-			keys = append(keys, k.Key)
-		}
-		return "", &usageError{fmt.Sprintf("not a known platform key: %s (one of %s)", p, strings.Join(keys, ", "))}
+	if p == "" {
+		return "", nil
+	}
+	if _, err := ocifetch.CheckPlatform(p); err != nil {
+		return "", err
 	}
 	return p, nil
-}
-
-func knownPlatform(key string) bool {
-	for _, p := range ocifetch.Platforms {
-		if p.Key == key {
-			return true
-		}
-	}
-	return false
 }
 
 func cmdFetch(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs := newFlagSet("fetch", stderr)
 	var cf commonFlags
 	cf.bind(fs, true, true)
+	cf.bindAllowUnsigned(fs)
 	var all, frozen, update, allowRevoked, requireRevocationCheck bool
 	var lock string
 	fs.BoolVar(&all, "all", false, "every line the registry publishes (with --offline, every line installed; with --frozen, every request the lock pins)")
@@ -343,6 +350,12 @@ func cmdFetch(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		return &usageError{fmt.Sprintf("--all fetches every line; drop the version arguments (%s)", strings.Join(spellings, " "))}
 	case !all && !update && len(spellings) == 0:
 		return &usageError{"a ClickHouse version spelling is required (or --all)"}
+	}
+	// Every request, before the first one is fetched.
+	for _, s := range spellings {
+		if err := ocifetch.CheckSpelling(s); err != nil {
+			return err
+		}
 	}
 	opts := cf.options()
 	opts.Frozen, opts.LockPath = frozen, lock
@@ -388,7 +401,7 @@ func cmdFetch(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 			return err
 		}
 		for _, w := range res.Warnings {
-			fmt.Fprintf(stderr, "chtypes: warning: %s\n", w)
+			printWarning(stderr, w)
 		}
 		printDir(stdout, res.Dir)
 	}
@@ -588,6 +601,7 @@ func cmdResolve(ctx context.Context, args []string, stdout, stderr io.Writer) er
 	fs := newFlagSet("resolve", stderr)
 	var cf commonFlags
 	cf.bind(fs, false, true)
+	cf.bindAllowUnsigned(fs)
 	asJSON := fs.Bool("json", false, "print one JSON array, one object per platform, instead of one line per platform")
 	rest, err := parseInterleaved(fs, args)
 	if err != nil {
@@ -602,7 +616,7 @@ func cmdResolve(ctx context.Context, args []string, stdout, stderr io.Writer) er
 		return err
 	}
 	for _, w := range warnings {
-		fmt.Fprintf(stderr, "chtypes: warning: %s\n", w)
+		printWarning(stderr, w)
 	}
 	if *asJSON {
 		doc := make([]resolution, 0, len(out))

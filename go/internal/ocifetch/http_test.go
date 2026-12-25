@@ -41,6 +41,20 @@ func TestParseRetryAfterHTTPDate(t *testing.T) {
 	}
 }
 
+func TestParseRetryAfterBounds(t *testing.T) {
+	budget := defaultRetryPolicy().totalBudget()
+	for value, over := range map[string]bool{"1": false, "9223372036": true, "9223372037": true, "99999999999999999999999": true} {
+		if d, ok := parseRetryAfter(http.Header{"Retry-After": {value}}, time.Now()); !ok || d <= 0 || (d > budget) != over {
+			t.Errorf("Retry-After %s = %v, %v; want it over the budget: %v", value, d, ok, over)
+		}
+	}
+	for _, value := range []string{"-5", "+5", "1.5", "1e3", "soon"} {
+		if d, ok := parseRetryAfter(http.Header{"Retry-After": {value}}, time.Now()); ok {
+			t.Errorf("Retry-After %s = %v, want none", value, d)
+		}
+	}
+}
+
 func TestRetryAfterBaselineUsesResponseDate(t *testing.T) {
 	respDate := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
 	h := http.Header{"Date": []string{respDate.Format(http.TimeFormat)}}
@@ -96,6 +110,15 @@ func newTestClient() (*client, *[]time.Duration) {
 	return newClient(clock, 2*time.Second, 2*time.Second, "", nil, nil), &sleeps
 }
 
+func mustParse(t *testing.T, text string) *url.URL {
+	t.Helper()
+	u, why := parseHTTPURL(text)
+	if why != "" {
+		t.Fatalf("%s: %s", text, why)
+	}
+	return u
+}
+
 func TestDoGetRetries5xxThenSucceeds(t *testing.T) {
 	var calls int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -110,7 +133,7 @@ func TestDoGetRetries5xxThenSucceeds(t *testing.T) {
 	defer srv.Close()
 
 	c, sleeps := newTestClient()
-	res, err := c.doGet(context.Background(), srv.URL, requestOptions{})
+	res, err := c.doGet(context.Background(), srv.URL, requestOptions{maxBytes: 1 << 10})
 	if err != nil {
 		t.Fatalf("doGet: %v", err)
 	}
@@ -139,7 +162,7 @@ func TestDoGetHonorsRetryAfterSeconds(t *testing.T) {
 	defer srv.Close()
 
 	c, sleeps := newTestClient()
-	if _, err := c.doGet(context.Background(), srv.URL, requestOptions{}); err != nil {
+	if _, err := c.doGet(context.Background(), srv.URL, requestOptions{maxBytes: 1 << 10}); err != nil {
 		t.Fatalf("doGet: %v", err)
 	}
 	if len(*sleeps) != 1 || (*sleeps)[0] != 2*time.Second {
@@ -155,7 +178,7 @@ func TestDoGetRefusesRetryAfterOverBudget(t *testing.T) {
 	defer srv.Close()
 
 	c, sleeps := newTestClient()
-	_, err := c.doGet(context.Background(), srv.URL, requestOptions{})
+	_, err := c.doGet(context.Background(), srv.URL, requestOptions{maxBytes: 1 << 10})
 	if err == nil {
 		t.Fatalf("doGet with an over-budget Retry-After = nil error, want CHTYPES_SOURCE_UNREACHABLE")
 	}
@@ -177,7 +200,7 @@ func TestDoGetNoRetryOn400(t *testing.T) {
 	defer srv.Close()
 
 	c, _ := newTestClient()
-	res, err := c.doGet(context.Background(), srv.URL, requestOptions{})
+	res, err := c.doGet(context.Background(), srv.URL, requestOptions{maxBytes: 1 << 10})
 	if err != nil {
 		t.Fatalf("doGet should return the 400 status, not an error: %v", err)
 	}
@@ -198,7 +221,7 @@ func TestDoGetExhaustsAndFails(t *testing.T) {
 	defer srv.Close()
 
 	c, sleeps := newTestClient()
-	_, err := c.doGet(context.Background(), srv.URL, requestOptions{})
+	_, err := c.doGet(context.Background(), srv.URL, requestOptions{maxBytes: 1 << 10})
 	if err == nil {
 		t.Fatalf("doGet should fail once the retry schedule is exhausted")
 	}
@@ -222,7 +245,7 @@ func TestTooManyRedirectsFailsWithZeroSleeps(t *testing.T) {
 	defer srv.Close()
 
 	c, sleeps := newTestClient()
-	_, err := c.doGet(context.Background(), srv.URL+"/a", requestOptions{})
+	_, err := c.doGet(context.Background(), srv.URL+"/a", requestOptions{maxBytes: 1 << 10})
 	if err == nil {
 		t.Fatalf("doGet should fail once MaxRedirects is exceeded")
 	}
@@ -233,8 +256,8 @@ func TestTooManyRedirectsFailsWithZeroSleeps(t *testing.T) {
 	if len(*sleeps) != 0 {
 		t.Fatalf("sleeps = %v, want none: too-many-redirects is permanent, never retried", *sleeps)
 	}
-	if calls != MaxRedirects {
-		t.Fatalf("calls = %d, want %d (the initial request plus MaxRedirects-1 follows, refused on the hop that would be the MaxRedirects'th)", calls, MaxRedirects)
+	if calls != MaxRedirects+1 {
+		t.Fatalf("calls = %d, want %d (the initial request and MaxRedirects redirects followed; the next one is refused)", calls, MaxRedirects+1)
 	}
 }
 
@@ -253,10 +276,9 @@ func TestRedirectDropsAuthorizationCrossOrigin(t *testing.T) {
 
 	c, _ := newTestClient()
 	c.token = "secret-token"
-	u, _ := url.Parse(first.URL)
-	c.tokenHosts = []string{u.Host}
+	c.tokenOrigins = []*url.URL{mustParse(t, first.URL)}
 
-	res, err := c.doGet(context.Background(), first.URL, requestOptions{})
+	res, err := c.doGet(context.Background(), first.URL, requestOptions{maxBytes: 1 << 10})
 	if err != nil {
 		t.Fatalf("doGet: %v", err)
 	}
@@ -283,10 +305,9 @@ func TestSameOriginRedirectKeepsAuthorization(t *testing.T) {
 
 	c, _ := newTestClient()
 	c.token = "secret-token"
-	u, _ := url.Parse(srv.URL)
-	c.tokenHosts = []string{u.Host}
+	c.tokenOrigins = []*url.URL{mustParse(t, srv.URL)}
 
-	if _, err := c.doGet(context.Background(), srv.URL+"/start", requestOptions{}); err != nil {
+	if _, err := c.doGet(context.Background(), srv.URL+"/start", requestOptions{maxBytes: 1 << 10}); err != nil {
 		t.Fatalf("doGet: %v", err)
 	}
 	if !sawAuthOnFinal {
@@ -304,9 +325,9 @@ func TestDownloadTokenSentOnlyToConfiguredHosts(t *testing.T) {
 
 	c, _ := newTestClient()
 	c.token = "secret-token"
-	// tokenHosts does NOT include this server: the token must not be sent.
-	c.tokenHosts = []string{"unrelated.example:1"}
-	if _, err := c.doGet(context.Background(), srv.URL, requestOptions{}); err != nil {
+	// The configured bases do NOT include this server: the token must not be sent.
+	c.tokenOrigins = []*url.URL{mustParse(t, "http://unrelated.example:1")}
+	if _, err := c.doGet(context.Background(), srv.URL, requestOptions{maxBytes: 1 << 10}); err != nil {
 		t.Fatalf("doGet: %v", err)
 	}
 	if sawAuth {
@@ -337,7 +358,7 @@ func TestAnonymousTokenFlow(t *testing.T) {
 	defer registry.Close()
 
 	c, _ := newTestClient()
-	res, err := c.doGet(context.Background(), registry.URL, requestOptions{})
+	res, err := c.doGet(context.Background(), registry.URL, requestOptions{maxBytes: 1 << 10})
 	if err != nil {
 		t.Fatalf("doGet: %v", err)
 	}
@@ -380,7 +401,7 @@ func TestDoGetSendsNoAcceptHeaderWhenUnset(t *testing.T) {
 	defer srv.Close()
 
 	c, _ := newTestClient()
-	if _, err := c.doGet(context.Background(), srv.URL, requestOptions{}); err != nil {
+	if _, err := c.doGet(context.Background(), srv.URL, requestOptions{maxBytes: 1 << 10}); err != nil {
 		t.Fatalf("doGet: %v", err)
 	}
 	if !called {
@@ -404,10 +425,9 @@ func TestDownloadToken401SkipsAnonymousFlow(t *testing.T) {
 
 	c, _ := newTestClient()
 	c.token = "static-token"
-	u, _ := url.Parse(srv.URL)
-	c.tokenHosts = []string{u.Host}
+	c.tokenOrigins = []*url.URL{mustParse(t, srv.URL)}
 
-	res, err := c.doGet(context.Background(), srv.URL, requestOptions{})
+	res, err := c.doGet(context.Background(), srv.URL, requestOptions{maxBytes: 1 << 10})
 	if err != nil {
 		t.Fatalf("doGet should return the 401 status, not an error: %v", err)
 	}
