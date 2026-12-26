@@ -136,10 +136,10 @@ pub const DEV_CHANNEL: Channel = Channel {
     revocation: true,
 };
 
-/// The production generation-2 channel (docs/guides/fetch-v1.md, "Generation 2
-/// after the lock"): it honors every override and pin and has no alias step. Its
-/// default trust list is the constants', which name no key yet. No build speaks
-/// it: only a test selects it.
+/// The production generation-2 channel a released SDK speaks
+/// (docs/guides/fetch-v1.md, "Generation 2 after the lock"): it honors every
+/// override and pin and has no alias step. Its default trust list is the
+/// constants'.
 pub const PROD_V2_CHANNEL: Channel = Channel {
     name: constants::PROD_V2_NAME,
     abi: constants::PROD_V2_ABI_GENERATION,
