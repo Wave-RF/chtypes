@@ -6,6 +6,7 @@ these are the pins those cases do not reach. Nothing here reaches the network.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -16,6 +17,7 @@ from chtypes._ocifetch import _channel
 from chtypes._ocifetch import _constants as C
 from chtypes._ocifetch._ensure import Options, search_roots
 from chtypes._ocifetch._layout import resolve_cache_root
+from chtypes.errors import UsageError
 
 
 @pytest.fixture(autouse=True)
@@ -41,9 +43,10 @@ def test_the_production_v2_channel_carries_the_v2_values() -> None:
     assert c.system_dirs == ("/usr/local/share/chtypes/v2", "/opt/chtypes/v2")
     options = Options()
     assert options.resolved_bases() == ("https://registry.wavehouse.dev/chtypes/v2",)
-    trust = options.resolved_trusted_keys()
-    assert [k.keyid for k in trust] == ["deb275922dbff76e"]
-    assert not {k.public_key.hex() for k in trust} & {_channel.DEV_KEY_HEX}
+    assert c.signature_algorithm == C.PROD_V2_SIGNATURE_ALGORITHM and not c.reads_trust_variable
+    assert c.keys == C.PROD_V2_KEYS == ()
+    with pytest.raises(UsageError, match=re.escape(C.TEXT_TRUST_NO_DEFAULT)):
+        options.resolved_trusted_keys()
 
 
 def test_the_production_v2_channel_honors_overrides(monkeypatch: pytest.MonkeyPatch) -> None:

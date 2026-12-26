@@ -9,13 +9,13 @@
       "responses": [
         {
           "status": 200,
-          "body": "{\n  \"schemaVersion\": 2,\n  \"mediaType\": \"application/vnd.oci.image.index.v1+json\",\n  \"manifests\": [\n    {\n      \"mediaType\": \"application/vnd.oci.image.manifest.v1+json\",\n      \"digest\": \"sha256:10e5838a8e054b60d5b8ef05a8e0db35813ab913c2a54288d1d6b1819da6b77a\",\n      \"size\": 746,\n      \"artifactType\": \"application/vnd.dev.sigstore.bundle.v0.3+json\"\n    },\n    {\n      \"mediaType\": \"application/vnd.oci.image.manifest.v1+json\",\n      \"digest\": \"sha256:92daa1e00399c814c87d227d2b25e5d85b057cddd9b8dae19c8e00c41020a7fb\",\n      \"size\": 748,\n      \"artifactType\": \"application/vnd.wavehouse.chtypes.revocation.v1\"\n    }\n  ]\n}\n"
+          "body": "{\n  \"schemaVersion\": 2,\n  \"mediaType\": \"application/vnd.oci.image.index.v1+json\",\n  \"manifests\": [\n    {\n      \"mediaType\": \"application/vnd.oci.image.manifest.v1+json\",\n      \"digest\": \"sha256:f1854f61717f2d61e4e94ea9b016b73c3dd694f61951afd3a5b67986f2c51b18\",\n      \"size\": 746,\n      \"artifactType\": \"application/vnd.dev.sigstore.bundle.v0.3+json\"\n    },\n    {\n      \"mediaType\": \"application/vnd.oci.image.manifest.v1+json\",\n      \"digest\": \"sha256:5969e8273fa5d75244744cf87df5e48cb30abfad631eab98170d9c490ef20faa\",\n      \"size\": 748,\n      \"artifactType\": \"application/vnd.wavehouse.chtypes.revocation.v1\"\n    }\n  ]\n}\n"
         }
       ]
     },
     {
       "method": "GET",
-      "path": "/v2/chtypes/v1/manifests/sha256:92daa1e00399c814c87d227d2b25e5d85b057cddd9b8dae19c8e00c41020a7fb",
+      "path": "/v2/chtypes/v1/manifests/sha256:5969e8273fa5d75244744cf87df5e48cb30abfad631eab98170d9c490ef20faa",
       "responses": [
         {
           "status": 403

@@ -51,6 +51,7 @@ use crate::ocifetch::hold::{self, HoldState};
 use crate::ocifetch::layout;
 use crate::ocifetch::oci::VersionRequest;
 use crate::ocifetch::printed::printed;
+use crate::ocifetch::trust;
 use crate::ocifetch::url;
 use crate::setup;
 
@@ -69,7 +70,8 @@ use crate::setup;
 /// `cache_dir` (or `CHTYPES_CACHE`) is used through the channel's subroot:
 /// `v2-dev` for a development version, `v2` for a released one.
 ///
-/// `{:?}` shows of the token only that there is one, and of each base what an
+/// `{:?}` shows of the token only that there is one, of the trusted keys only
+/// how many, and of each base what an
 /// error names it by: no user information, query or fragment.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct FetchOptions {
@@ -99,11 +101,14 @@ pub struct FetchOptions {
     /// installed build whose record names no key this registry trusts when
     /// nothing trusted answers.
     pub allow_unsigned: bool,
-    /// The trust list: raw 32-byte ed25519 public keys, each as 64 hex digits.
-    /// A non-empty list REPLACES the default trust (the release key); `None`
-    /// reads `$CHTYPES_TRUSTED_KEYS` (comma-separated), else the release key.
-    /// It never appends to the default. The SDK's own fixture key is trusted
-    /// only by naming it here. Ignored by a development version.
+    /// The trust list: public keys, each as `[<algorithm>:]<hex>`, the raw key
+    /// in hex after the name of its signature algorithm. A channel verifies one
+    /// algorithm: a key that names none is of that one, and a key of another, or
+    /// one that is not as long as that algorithm's keys, is [`Error::Usage`]
+    /// before any request. A non-empty list REPLACES the channel's default trust
+    /// and never appends to it, and one line on standard error names the ids of
+    /// its keys. Ignored by a development version, which trusts only the staging
+    /// key.
     pub trusted_keys: Option<Vec<String>>,
     /// An access token; `None` is `$CHTYPES_DOWNLOAD_TOKEN`.
     pub token: Option<String>,
@@ -146,6 +151,9 @@ impl std::fmt::Debug for FetchOptions {
         let shown = |bases: &Vec<String>| bases.iter().map(|b| url::shown(b)).collect();
         let bases: Option<Vec<String>> = bases.as_ref().map(shown);
         let token = token.as_ref().map(|_| "(not shown)");
+        let trusted_keys = trusted_keys
+            .as_ref()
+            .map(|keys| format!("({} not shown)", keys.len()));
         f.debug_struct("FetchOptions")
             .field("bases", &bases)
             .field("cache_dir", cache_dir)
@@ -156,7 +164,7 @@ impl std::fmt::Debug for FetchOptions {
             .field("lock_write", lock_write)
             .field("update", update)
             .field("allow_unsigned", allow_unsigned)
-            .field("trusted_keys", trusted_keys)
+            .field("trusted_keys", &trusted_keys)
             .field("token", &token)
             .field("strict_cache", strict_cache)
             .field("allow_revoked", allow_revoked)
@@ -186,6 +194,7 @@ impl FetchOptions {
             allow_revoked: self.allow_revoked,
             require_revocation_check: self.require_revocation_check,
             trusted_keys: self.trusted_keys.clone(),
+            trusted_keys_file: None,
             token: self.token.clone(),
             clock: None,
             before_index_rename: None,
@@ -422,6 +431,7 @@ impl Registry {
             #[cfg(test)]
             on_warning: None,
         };
+        let _operation = trust::operation();
         for request in &options.preload {
             registry.open(request, false)?;
         }
@@ -454,6 +464,7 @@ impl Registry {
         // A refused version spelling is the caller's own misuse, refused before
         // anything is attempted.
         VersionRequest::parse(request)?;
+        let _operation = trust::operation();
         self.ensure_held(request)
     }
 
@@ -483,6 +494,7 @@ impl Registry {
         // A refused version spelling is the caller's own misuse, refused before
         // anything is attempted, and unlocks nothing.
         VersionRequest::parse(request)?;
+        let _operation = trust::operation();
         loop {
             let mut lead = false;
             let flight = {

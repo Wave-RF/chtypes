@@ -144,8 +144,9 @@ def clipped(text: str) -> str:
 
 def options_repr(options: object) -> str:
     """The `repr` of a dataclass that holds a call's options: a `token` shows that it is
-    set, and each of the `bases` as a message shows it. Both fields are `repr=False`, so
-    that a dataclass derived from it, whose `repr` is made for it, has neither."""
+    set, each of the `bases` as a message shows it, and `trusted_keys` how many there
+    are. These fields are `repr=False`, so that a dataclass derived from it, whose
+    `repr` is made for it, has none of them."""
     shown = []
     for f in fields(options):  # type: ignore[arg-type]
         value = getattr(options, f.name)
@@ -153,9 +154,17 @@ def options_repr(options: object) -> str:
             shown.append(f"token={'(set)' if value else repr(value)}")
         elif f.name == "bases":
             shown.append(f"bases={_shown_bases(value)}")
+        elif f.name == "trusted_keys":
+            shown.append(f"trusted_keys={_shown_keys(value)}")
         elif f.repr:
             shown.append(f"{f.name}={value!r}")
     return f"{type(options).__qualname__}({', '.join(shown)})"
+
+
+def _shown_keys(keys: object) -> str:
+    if keys is None:
+        return "None"
+    return f"({len(keys)} set)" if isinstance(keys, (tuple, list)) else NOT_SHOWN
 
 
 def _shown_bases(bases: object) -> str:

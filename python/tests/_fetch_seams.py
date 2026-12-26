@@ -18,16 +18,17 @@ nothing a user installs can import it.
 
 from __future__ import annotations
 
+import hashlib
 import re
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import replace
 from pathlib import Path
 
 from _fixture_keys import TEST_KEYS
 from chtypes._ocifetch import _channel, _revocation
 from chtypes._ocifetch import _constants as C
-from chtypes._ocifetch._dsse import TrustedKey, _hex_to_bytes, trusted_keys_from_hex
+from chtypes._ocifetch._dsse import TrustedKey, _hex_to_bytes
 
 # The v1 contract the fetch-v1 conformance cases specify, from the generated
 # constants. Only `use_fetch_v1_for_tests` selects it.
@@ -42,6 +43,7 @@ FETCH_V1_CHANNEL = _channel.Channel(
     keys=C.RELEASE_KEYS,
     overridable=True,
     pinnable=True,
+    reads_trust_variable=True,
 )
 
 _lock = threading.Lock()
@@ -73,11 +75,17 @@ def use_fetch_v1_for_tests() -> Callable[[], None]:
     return _select(FETCH_V1_CHANNEL)
 
 
-def use_prod_v2_for_tests() -> Callable[[], None]:
+def use_prod_v2_for_tests(*, trusting: Iterable[TrustedKey] = ()) -> Callable[[], None]:
     """Make this test run speak the production generation-2 channel
     (`_channel.PROD_V2_CHANNEL`): the v1 contract with abi 2, schema-2 records
-    and the `v2` subroot. Returns the restore function."""
-    return _select(_channel.PROD_V2_CHANNEL)
+    and the `v2` subroot. `trusting`, when given, is its default trust list, for a
+    test of a build that names no key of production. Returns the restore function."""
+    keys = tuple(
+        {"keyid": k.keyid, "algorithm": k.algorithm, "public_key_hex": k.public_key.hex()}
+        for k in trusting
+    )
+    channel = _channel.PROD_V2_CHANNEL
+    return _select(replace(channel, keys=keys) if keys else channel)
 
 
 def allow_overrides_for_tests() -> Callable[[], None]:
@@ -103,6 +111,16 @@ def use_own_fingerprint_for_tests(fingerprint: str) -> Callable[[], None]:
     if not _FINGERPRINT_HEX.fullmatch(fingerprint):
         raise ValueError(f"use_own_fingerprint_for_tests: {fingerprint!r} is not 64 lowercase hex")
     return _select(replace(_channel.active(), own_fingerprint=fingerprint))
+
+
+def use_signature_algorithm_for_tests(algorithm: str) -> Callable[[], None]:
+    """Make this test run's active contract verify signatures of `algorithm`, as a
+    channel of that algorithm does. Everything else stays the active contract's,
+    read once, now. Returns the restore function; raises ValueError on an algorithm
+    no channel can have."""
+    if algorithm not in [a["name"] for a in C.SIGNATURE_ALGORITHMS]:
+        raise ValueError(f"use_signature_algorithm_for_tests: no channel verifies {algorithm!r}")
+    return _select(replace(_channel.active(), signature_algorithm=algorithm))
 
 
 def use_dev_channel_for_tests() -> Callable[[], None]:
@@ -138,8 +156,16 @@ def corpus_trusted_keys(fixtures_root: Path) -> tuple[TrustedKey, ...]:
     """A conformance corpus's own test key, from its `test-key/public.hex`: the
     key its bundles are signed with, whatever the corpus. Trusted ONLY when a
     case opts in (`request.trust == "test"`)."""
-    path = fixtures_root / "test-key" / "public.hex"
-    return trusted_keys_from_hex([path.read_text(encoding="ascii")], str(path))
+    return (public_key_file(fixtures_root / "test-key" / "public.hex"),)
+
+
+def public_key_file(path: Path) -> TrustedKey:
+    """The raw public key a corpus's `public.hex` holds, as a trust list's record, of
+    the algorithm whose keys are of its length."""
+    raw = bytes.fromhex(path.read_text(encoding="ascii"))
+    (algorithm,) = [a["name"] for a in C.SIGNATURE_ALGORITHMS if a["public_key_bytes"] == len(raw)]
+    keyid = hashlib.sha256(raw).hexdigest()[:16]
+    return TrustedKey(keyid=keyid, public_key=raw, algorithm=str(algorithm))
 
 
 def fixture_trusted_keys() -> tuple[TrustedKey, ...]:

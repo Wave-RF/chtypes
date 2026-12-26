@@ -20,12 +20,13 @@
 //! genuinely absent (e.g. `ArtifactUntrusted`).
 
 use super::constants;
-use super::dsse::{self, BundleCheck, TrustedKey, VerifiedStatement};
+use super::dsse::{self, BundleCheck, VerifiedStatement};
 use super::error::{Error, Result};
 use super::http::Fault;
 use super::json;
 use super::oci::{self, Descriptor, Failures, Index, Miss, Search, Source, Step};
 use super::printed::shown_digest;
+use super::trust::TrustedKey;
 
 /// Every referrer descriptor whose `artifactType` is `want`, found via the
 /// referrers API, the fallback tag, or both — per the staleness rule above:
@@ -666,10 +667,14 @@ mod tests {
         SigningKey::from_bytes(&[seed; 32])
     }
 
+    fn hex_of(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
     fn trust(signer: &SigningKey) -> Vec<TrustedKey> {
         vec![TrustedKey {
             keyid: "the-key".to_string(),
-            key: signer.verifying_key().to_bytes(),
+            ..TrustedKey::from_hex(&hex_of(&signer.verifying_key().to_bytes())).unwrap()
         }]
     }
 

@@ -21,7 +21,6 @@ export {
   pinningRequested,
   refusePinning,
 } from './channel.js';
-export { isSmallOrderKey, keyIdOfRawKey } from './dsse.js';
 export { helpNotice } from './help.js';
 export { cacheRoot, isFilesystemError } from './layout.js';
 export {
@@ -31,6 +30,7 @@ export {
   listInstalled,
   listTags,
   missingNotes,
+  prepareCall,
   probeCache,
   resolveInstalled,
   satisfiesRequest,
@@ -72,6 +72,7 @@ export {
   SourceRetiredError,
   SourceUnauthorizedError,
   SourceUnreachableError,
+  TrustConfigurationError,
 } from './errors.js';
 export type { Advisory, CacheFault, ErrorCode, FetchV1ErrorCode, RefusalFields, Revocation } from './errors.js';
 export type {
@@ -84,4 +85,5 @@ export type {
   TrustedKey,
   VerifyResult,
 } from './types.js';
+export { readTrustedKeysFile, trustListOf } from './trust.js';
 export { hostPlatformKey, isPlatformKey, realClock } from './types.js';

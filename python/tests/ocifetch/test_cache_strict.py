@@ -16,7 +16,6 @@ import pytest
 
 from chtypes import CacheUnusableError, FetchOptions, Registry
 from chtypes._ocifetch import _constants as C
-from chtypes._ocifetch._dsse import TrustedKey
 from chtypes._ocifetch._ensure import (
     Options,
     Request,
@@ -29,6 +28,7 @@ from chtypes._ocifetch._ensure import (
 from chtypes._ocifetch._errors import CacheUnusableError as FetchCacheUnusable
 
 from ._registry_support import build_tree
+from ._sign_support import trusted_key
 from .test_cache_roots import _write_record, _zero_x_registry
 
 ROOT_SKIP = pytest.mark.skipif(
@@ -214,7 +214,7 @@ def test_a_failed_write_is_cache_unusable(request, tmp_path: Path) -> None:
         cache_dir=cache,
         system_dirs=(),
         platform="linux-arm64",
-        trusted_keys=(TrustedKey(keyid=tree.keyid, public_key=tree.public_key),),
+        trusted_keys=(trusted_key(tree.keyid, tree.public_key),),
     )
     with pytest.raises(FetchCacheUnusable) as raised:
         ensure(Request("26.8"), options)

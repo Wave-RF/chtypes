@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "source": {
-    "generator_commit": "181b11cb421634790e1cc40a9f534992a075d813",
+    "generator_commit": "de80e1ac783b632af1aff4fdd8ec6b84ea7e41a7",
     "go_sum_sha256": "e998462ee1660f7d0b42c45fd0e16ddef8c688e81aaa22c466ada3c69565eec9"
   },
   "cases": [
@@ -3699,6 +3699,373 @@
         "manifest": null,
         "library_sha256": null,
         "code": "CHTYPES_ARTIFACT_CORRUPT",
+        "sleeps": [],
+        "warnings": [],
+        "requests": {
+          "max": null,
+          "none_matching": [],
+          "auth_on_second_origin": false,
+          "redirects_followed": []
+        },
+        "lock_after": null,
+        "tags": null,
+        "records_intact": [],
+        "message_contains": null,
+        "message_excludes": [],
+        "resolutions": null,
+        "prune": null,
+        "warnings_max": null,
+        "stored_revocations": []
+      }
+    },
+    {
+      "id": "ed25519-channel-composite-beside-ed25519",
+      "tree": "trust-ed25519",
+      "transports": [
+        "file",
+        "http"
+      ],
+      "http_script": null,
+      "setup": {
+        "cache": "empty",
+        "system_dirs": [],
+        "lock": null,
+        "before_index_rename_hook": null,
+        "held": []
+      },
+      "request": {
+        "spelling": "t-ed25519-channel-composite-beside-ed25519",
+        "platform": "linux-arm64",
+        "offline": false,
+        "frozen": false,
+        "lock_write": false,
+        "update": false,
+        "allow_unsigned": false,
+        "trust": "test",
+        "bases": [
+          "{base}"
+        ],
+        "own_fingerprint": null,
+        "prune": null,
+        "allow_revoked": false,
+        "require_revocation_check": false,
+        "opens": null
+      },
+      "env": {},
+      "expect": {
+        "ok": true,
+        "version": "26.8.7.1",
+        "build": "20260807.000001",
+        "manifest": "sha256:75260473c613ccb8ff2b360bb3224288088b04d464213d2fd1b6caa8e2a999ea",
+        "library_sha256": "29424fe7e7b076ef359dbf6c9b2a98e67bd9a3a3751c0de6618b7c027e74d466",
+        "signed_by": "6c3468e4ec653ac0",
+        "code": null,
+        "sleeps": [],
+        "warnings": [],
+        "requests": {
+          "max": null,
+          "none_matching": [],
+          "auth_on_second_origin": false,
+          "redirects_followed": []
+        },
+        "lock_after": null,
+        "tags": null,
+        "records_intact": [],
+        "message_contains": null,
+        "message_excludes": [],
+        "resolutions": null,
+        "prune": null,
+        "warnings_max": 0,
+        "stored_revocations": []
+      }
+    },
+    {
+      "id": "ed25519-channel-composite-signature",
+      "tree": "trust-ed25519",
+      "transports": [
+        "file",
+        "http"
+      ],
+      "http_script": null,
+      "setup": {
+        "cache": "empty",
+        "system_dirs": [],
+        "lock": null,
+        "before_index_rename_hook": null,
+        "held": []
+      },
+      "request": {
+        "spelling": "t-ed25519-channel-composite-signature",
+        "platform": "linux-arm64",
+        "offline": false,
+        "frozen": false,
+        "lock_write": false,
+        "update": false,
+        "allow_unsigned": false,
+        "trust": "test",
+        "bases": [
+          "{base}"
+        ],
+        "own_fingerprint": null,
+        "prune": null,
+        "allow_revoked": false,
+        "require_revocation_check": false,
+        "opens": null
+      },
+      "env": {},
+      "expect": {
+        "ok": false,
+        "version": null,
+        "build": null,
+        "manifest": null,
+        "library_sha256": null,
+        "code": "CHTYPES_ARTIFACT_UNTRUSTED",
+        "sleeps": [],
+        "warnings": [],
+        "requests": {
+          "max": null,
+          "none_matching": [
+            "GET .*/blobs/sha256:17017fdb2eb9ede663e3f090402e6e3ba2d224b407c248596c40a34b39b58202"
+          ],
+          "auth_on_second_origin": false,
+          "redirects_followed": []
+        },
+        "lock_after": null,
+        "tags": null,
+        "records_intact": [],
+        "message_contains": null,
+        "message_excludes": [],
+        "resolutions": null,
+        "prune": null,
+        "warnings_max": null,
+        "stored_revocations": []
+      }
+    },
+    {
+      "id": "ed25519-channel-composite-ed25519-half",
+      "tree": "trust-ed25519",
+      "transports": [
+        "file",
+        "http"
+      ],
+      "http_script": null,
+      "setup": {
+        "cache": "empty",
+        "system_dirs": [],
+        "lock": null,
+        "before_index_rename_hook": null,
+        "held": []
+      },
+      "request": {
+        "spelling": "t-ed25519-channel-composite-ed25519-half",
+        "platform": "linux-arm64",
+        "offline": false,
+        "frozen": false,
+        "lock_write": false,
+        "update": false,
+        "allow_unsigned": false,
+        "trust": "test",
+        "bases": [
+          "{base}"
+        ],
+        "own_fingerprint": null,
+        "prune": null,
+        "allow_revoked": false,
+        "require_revocation_check": false,
+        "opens": null
+      },
+      "env": {},
+      "expect": {
+        "ok": false,
+        "version": null,
+        "build": null,
+        "manifest": null,
+        "library_sha256": null,
+        "code": "CHTYPES_ARTIFACT_UNTRUSTED",
+        "sleeps": [],
+        "warnings": [],
+        "requests": {
+          "max": null,
+          "none_matching": [
+            "GET .*/blobs/sha256:2f3ef9c933c5343977cf86efb2be2d8555b42022bc86fdf77e967715d8c32fee"
+          ],
+          "auth_on_second_origin": false,
+          "redirects_followed": []
+        },
+        "lock_after": null,
+        "tags": null,
+        "records_intact": [],
+        "message_contains": null,
+        "message_excludes": [],
+        "resolutions": null,
+        "prune": null,
+        "warnings_max": null,
+        "stored_revocations": []
+      }
+    },
+    {
+      "id": "ed25519-channel-ed25519-signature-then-more",
+      "tree": "trust-ed25519",
+      "transports": [
+        "file",
+        "http"
+      ],
+      "http_script": null,
+      "setup": {
+        "cache": "empty",
+        "system_dirs": [],
+        "lock": null,
+        "before_index_rename_hook": null,
+        "held": []
+      },
+      "request": {
+        "spelling": "t-ed25519-channel-ed25519-signature-then-more",
+        "platform": "linux-arm64",
+        "offline": false,
+        "frozen": false,
+        "lock_write": false,
+        "update": false,
+        "allow_unsigned": false,
+        "trust": "test",
+        "bases": [
+          "{base}"
+        ],
+        "own_fingerprint": null,
+        "prune": null,
+        "allow_revoked": false,
+        "require_revocation_check": false,
+        "opens": null
+      },
+      "env": {},
+      "expect": {
+        "ok": false,
+        "version": null,
+        "build": null,
+        "manifest": null,
+        "library_sha256": null,
+        "code": "CHTYPES_ARTIFACT_UNTRUSTED",
+        "sleeps": [],
+        "warnings": [],
+        "requests": {
+          "max": null,
+          "none_matching": [
+            "GET .*/blobs/sha256:aa10ce7c21b7fd38d14d7efc6e49f246947c26c723341a2f9b7c7158e8431c7e"
+          ],
+          "auth_on_second_origin": false,
+          "redirects_followed": []
+        },
+        "lock_after": null,
+        "tags": null,
+        "records_intact": [],
+        "message_contains": null,
+        "message_excludes": [],
+        "resolutions": null,
+        "prune": null,
+        "warnings_max": null,
+        "stored_revocations": []
+      }
+    },
+    {
+      "id": "goldens-ed25519-channel-composite-skipped",
+      "tree": "trust-ed25519",
+      "transports": [
+        "file",
+        "http"
+      ],
+      "http_script": null,
+      "setup": {
+        "cache": "empty",
+        "system_dirs": [],
+        "lock": null,
+        "before_index_rename_hook": null,
+        "held": []
+      },
+      "request": {
+        "spelling": "sha256:915f74cd8c16bb2f644594e429808fdda7b8b28f8a71617765a0e53be6092ab3",
+        "platform": "linux-arm64",
+        "offline": false,
+        "frozen": false,
+        "lock_write": false,
+        "update": false,
+        "allow_unsigned": false,
+        "trust": "test",
+        "bases": [
+          "{base}"
+        ],
+        "own_fingerprint": null,
+        "prune": null,
+        "allow_revoked": false,
+        "require_revocation_check": false,
+        "opens": null
+      },
+      "env": {},
+      "expect": {
+        "ok": true,
+        "version": null,
+        "build": null,
+        "manifest": "sha256:f8c3741520a33b96c64bd5e781a616c22650970d1ab283b5575a6b769aaf352c",
+        "library_sha256": "6ac808fb962f76e8d5f33932939c472a35bfea9973686d0f020001d766cd64e9",
+        "code": null,
+        "sleeps": [],
+        "warnings": [],
+        "requests": {
+          "max": null,
+          "none_matching": [],
+          "auth_on_second_origin": false,
+          "redirects_followed": []
+        },
+        "lock_after": null,
+        "tags": null,
+        "records_intact": [],
+        "message_contains": null,
+        "message_excludes": [],
+        "resolutions": null,
+        "prune": null,
+        "warnings_max": 0,
+        "stored_revocations": []
+      }
+    },
+    {
+      "id": "fixtures-ed25519-channel-composite-refused",
+      "tree": "fixtures-ed25519",
+      "transports": [
+        "file",
+        "http"
+      ],
+      "http_script": null,
+      "setup": {
+        "cache": "empty",
+        "system_dirs": [],
+        "lock": null,
+        "before_index_rename_hook": null,
+        "held": []
+      },
+      "request": {
+        "spelling": "sha256:c5871450b46ec17026d499d8cc66ac477fc2893befbc3b0c394ea4a75bdd3aec",
+        "platform": "linux-arm64",
+        "offline": false,
+        "frozen": false,
+        "lock_write": false,
+        "update": false,
+        "allow_unsigned": false,
+        "trust": "test",
+        "bases": [
+          "{base}"
+        ],
+        "own_fingerprint": null,
+        "prune": null,
+        "allow_revoked": false,
+        "require_revocation_check": false,
+        "opens": null
+      },
+      "env": {},
+      "expect": {
+        "ok": false,
+        "version": null,
+        "build": null,
+        "manifest": null,
+        "library_sha256": null,
+        "code": "CHTYPES_ARTIFACT_UNTRUSTED",
         "sleeps": [],
         "warnings": [],
         "requests": {

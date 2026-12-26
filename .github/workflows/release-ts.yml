@@ -325,7 +325,8 @@ jobs:
   # retry loop skipped; verify_only=true skips the publish job and runs them
   # against the already-published version the `tag` input names. So the parser
   # of `chtypes list` and the whole sequence are exercised BEFORE a publish. A
-  # stable dry run verifies against the stand-in (the script's header).
+  # stable dry run verifies against the stand-in, whose loopback form runs fewer
+  # checks and prints which are NOT SHOWN (the script's header).
   verify:
     needs: [build, publish]
     if: ${{ !failure() && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.verify_only)) && (needs.publish.result == 'success' || needs.publish.result == 'skipped') && (github.event_name == 'push' || inputs.verify_only || inputs.dry_run || needs.publish.result == 'success') }}

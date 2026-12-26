@@ -9,7 +9,7 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MEDIA_TYPE_BUNDLE, MEDIA_TYPE_INDEX } from '../../src/ocifetch/constants.gen.js';
-import { requestOptionsFor, verifyManifestTrust } from '../../src/ocifetch/ensure.js';
+import { prepareCall, requestOptionsFor, verifyManifestTrust } from '../../src/ocifetch/ensure.js';
 import { SourceUnreachableError } from '../../src/ocifetch/errors.js';
 import { transportClassOf } from '../../src/ocifetch/http.js';
 import { parseManifest } from '../../src/ocifetch/oci.js';
@@ -75,9 +75,9 @@ afterEach(async () => {
 });
 
 /** The trust step of a fetch from two bases, the second of which has everything too. */
-function trust(signal: AbortSignal | undefined, extra: FetchV1Options = {}): ReturnType<typeof verifyManifestTrust> {
+async function trust(signal: AbortSignal | undefined, extra: FetchV1Options = {}): ReturnType<typeof verifyManifestTrust> {
   const bases = [base, base];
-  const options: FetchV1Options = { bases, trustedKeys: [trusted.key], platform: PLATFORM, clock: noWait, ...extra };
+  const options = await prepareCall({ bases, trustedKeys: [trusted.key], platform: PLATFORM, clock: noWait, ...extra });
   const manifest = parseManifest(BUILD.manifest.digest, BUILD.manifest.bytes);
   const request = { ...requestOptionsFor(options, bases), ...(signal === undefined ? {} : { signal }) };
   return verifyManifestTrust(bases, base, manifest, false, PLATFORM, '26.8', options, request);

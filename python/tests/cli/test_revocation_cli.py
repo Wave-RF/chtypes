@@ -6,6 +6,7 @@ test key. `verify` exits 11 naming the advisory, an offline fetch is refused wit
 
 from __future__ import annotations
 
+import hashlib
 import shutil
 from collections.abc import Iterator
 from pathlib import Path
@@ -15,13 +16,16 @@ import pytest
 from _fetch_seams import reset_revocation_memo_for_tests, use_prod_v2_for_tests
 from chtypes import __main__ as cli
 from chtypes._ocifetch import _constants as C
+from ocifetch._sign_support import trusted_key
 
 FETCH_V2 = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "fetch-v2"
 
 
 @pytest.fixture(autouse=True)
 def _prod_v2_contract() -> Iterator[None]:
-    restore = use_prod_v2_for_tests()
+    raw = bytes.fromhex((FETCH_V2 / "test-key" / "public.hex").read_text().strip())
+    key = trusted_key(hashlib.sha256(raw).hexdigest()[:16], raw)
+    restore = use_prod_v2_for_tests(trusting=(key,))
     reset_revocation_memo_for_tests()
     try:
         yield
@@ -41,9 +45,6 @@ def test_a_stored_revocation_exits_eleven(
 ) -> None:
     cache = tmp_path / "cache"
     shutil.copytree(FETCH_V2 / "layouts" / "revocation-stored", cache / C.PROD_V2_CACHE_DIR)
-    monkeypatch.setenv(
-        "CHTYPES_TRUSTED_KEYS", (FETCH_V2 / "test-key" / "public.hex").read_text().strip()
-    )
     monkeypatch.delenv("CHTYPES_ARTIFACTS_URL", raising=False)
     monkeypatch.setattr("chtypes._ocifetch._ensure.detect_host_platform", lambda: "linux-arm64")
 

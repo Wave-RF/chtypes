@@ -299,6 +299,12 @@ func callShapeProblem(c Case) string {
 	if p := stepsProblem(c); p != "" {
 		return p
 	}
+	if listed := c.Request.Trust == "listed"; listed != (len(c.Request.TrustedKeys) > 0) {
+		return fmt.Sprintf("case %s: request.trusted_keys goes with request.trust listed, and only with it", c.ID)
+	}
+	if a := c.Request.SignatureAlgorithm; a != "" && (a == corpusAlgorithm() || c.Request.Trust != "listed") {
+		return fmt.Sprintf("case %s: request.signature_algorithm is %s, which is this corpus's own or has no trust list of its own", c.ID, a)
+	}
 	if c.Expect.Requests.AuthOnSecondOrigin {
 		for _, t := range c.Transports {
 			if t != "http" {

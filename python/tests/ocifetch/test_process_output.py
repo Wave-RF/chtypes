@@ -27,11 +27,13 @@ TAKEN = C.TEXT_WARNING_UNSIGNED
 STATUS = f"chtypes: 26.8 -> 26.8.15.10 ({detect_host_platform()}) already installed\n"
 
 PRELUDE = """
+import sys
 from _fetch_seams import use_prod_v2_for_tests
 from chtypes import FetchOptions, Registry
 from chtypes.__main__ import main
 from chtypes.errors import ArtifactUntrustedError
-use_prod_v2_for_tests()
+from ocifetch._sign_support import trusted_key
+use_prod_v2_for_tests(trusting=(trusted_key(sys.argv[1], bytes.fromhex(sys.argv[2])),))
 """
 
 
@@ -52,7 +54,9 @@ def serve(request: pytest.FixtureRequest) -> Iterator:
 
 def _tree(tmp_path: Path, **kwargs) -> BuiltTree:  # noqa: ANN003
     os_name, arch = detect_host_platform().split("-")
-    return build_tree(tmp_path / "registry", abi=2, os_name=os_name, arch=arch, **kwargs)
+    algorithm = C.PROD_V2_SIGNATURE_ALGORITHM
+    kwargs = {"abi": 2, "os_name": os_name, "arch": arch, "algorithm": algorithm, **kwargs}
+    return build_tree(tmp_path / "registry", **kwargs)
 
 
 def _entry(tmp_path: Path, tree: BuiltTree) -> Path:
@@ -62,20 +66,19 @@ def _entry(tmp_path: Path, tree: BuiltTree) -> Path:
 
 
 def _run(tmp_path: Path, tree: BuiltTree, base: str, body: str, **env: str) -> tuple[str, str]:
-    """`body` in a Python process of its own: its standard output and standard error."""
+    """`body` in a Python process of its own, which trusts `tree`'s
+    key by default: its standard output and standard error."""
     inherited = {n: v for n, v in os.environ.items() if not n.startswith(("CHTYPES_", "PYTHON"))}
     path = [str(TESTS), *filter(None, [os.environ.get("PYTHONPATH")])]
     child_env = {
         **inherited,
         "PYTHONPATH": os.pathsep.join(path),
         C.ENV_BASES_NAME: base,
-        C.ENV_TRUSTED_KEYS_NAME: tree.public_key.hex(),
         C.ENV_CACHE_NAME: str(tmp_path / "cache"),
         **env,
     }
-    done = subprocess.run(
-        [sys.executable, "-c", PRELUDE + body], capture_output=True, env=child_env, timeout=120
-    )
+    argv = [sys.executable, "-c", PRELUDE + body, tree.keyid, tree.public_key.hex()]
+    done = subprocess.run(argv, capture_output=True, env=child_env, timeout=120)
     assert done.returncode == 0, done.stderr.decode()
     return done.stdout.decode(), done.stderr.decode()
 

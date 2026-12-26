@@ -123,6 +123,19 @@ serde_json = "1"
 name = "demo"
 path = "examples/demo.rs"
 
+# The ML-DSA-65 arithmetic is optimized in test builds: without that, the tests
+# that sign and verify composite signatures make the suite minutes longer. Only
+# the test profile is set, so `cargo build`, with or without `--release`,
+# compiles these crates as it would without this table, and cargo ignores a
+# dependency's profiles.
+# Overflow checks and debug assertions stay on.
+[profile.test.package]
+ml-dsa = { opt-level = 3 }
+module-lattice = { opt-level = 3 }
+hybrid-array = { opt-level = 3 }
+shake = { opt-level = 3 }
+keccak = { opt-level = 3 }
+
 # CI already runs `cargo clippy --all-targets -- -D warnings`, which enforces
 # clippy's default lint set (the `correctness`/`suspicious`/`style`/
 # `complexity`/`perf` groups); this table only ADDS to that, and every entry

@@ -14,7 +14,8 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runCli } from '../../src/cli.js';
 import { newCall, requestBuffered } from '../../src/ocifetch/http.js';
-import { useProdV2ForTests } from '../support/active.js';
+import { useProdV2TrustingForTests } from '../support/active.js';
+import { ANY_KEY } from '../support/keys.js';
 import { answerRequests, recordingClock, type Reply } from '../support/wire.js';
 
 /** A name of `n` characters, in labels of at most 63. */
@@ -107,7 +108,7 @@ describe('a host that a server named is shown only in the form of a host', () =>
 
   it.each(cases)('on the command line: $name', async ({ host, shown }) => {
     const tmp = await mkdtemp(path.join(os.tmpdir(), 'printed-host-'));
-    undo.push(useProdV2ForTests());
+    undo.push(useProdV2TrustingForTests(ANY_KEY));
     for (const [name, value] of Object.entries({ CHTYPES_ARTIFACTS_URL: 'https://a.test/r', CHTYPES_CACHE: tmp, CHTYPES_DOWNLOAD_TOKEN: '', CHTYPES_TARGET: 'linux-amd64' })) vi.stubEnv(name, value);
     answer({ status: 302, headers: { location: [`https://${host}/y?q=1`] } }, 'ECONNREFUSED');
     let printed = '';

@@ -11,10 +11,10 @@
     "index": null,
     "manifest": "sha256:../../../../checked-names-outside",
     "layer": "sha256:ddfe646bc82ce354b0b44b836c0100cf135998880f9bbf6597fe4fba38f2a2e4",
-    "bundle": "sha256:614aefc25752a01efcc06fa92d10c69f95290ada164d3c30232cc64ec2c780e1",
-    "bundle_manifest": "sha256:138a72d5354007aa75211d84f3ba138a628cbe56a4085a93e9fcacedd04eff9e"
+    "bundle": "sha256:a2b3d8eda2497c110e32fb4a0216431266933af8236fc6713cbb071a5d685dc3",
+    "bundle_manifest": "sha256:d966d3da6de012d650660dc6f294c447254694e296bf5fde6927dd402d9f8864"
   },
-  "signed_by": "6c3468e4ec653ac0",
+  "signed_by": "7b6952bd79f3c7ae",
   "predicate": {
     "abi": 2,
     "abi_fingerprint": "sha256:c4415089873be7cea12b2626f8393db654ce1213803b6ecd6c88c4db52402551",

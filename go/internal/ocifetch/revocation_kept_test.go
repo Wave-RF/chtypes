@@ -6,7 +6,6 @@ package ocifetch
 
 import (
 	"context"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -71,9 +70,9 @@ var revokedBuild = rigBuild{version: "26.8.1.1", build: "20260801.000001", revok
 
 // The key of an answer holds everything the answer depends on, and nothing else.
 func TestTheKeyOfAnAnswer(t *testing.T) {
-	defer UseProdV2ForTests()()
-	key := func(n byte) ed25519.PublicKey {
-		return ed25519.PublicKey(slices.Repeat([]byte{n}, ed25519.PublicKeySize))
+	prodV2ForTest(t)
+	key := func(n byte) trustedKey {
+		return trustedKey{raw: slices.Repeat([]byte{n}, publicKeyBytes(active().algorithm))}
 	}
 	type input struct {
 		ro  resolvedOptions
@@ -82,7 +81,7 @@ func TestTheKeyOfAnAnswer(t *testing.T) {
 	predicate := map[string]any{"abi": float64(2), "abi_fingerprint": "f", "os": "linux", "arch": "arm64", "clickhouse_version": "26.8.1.1", "build": "20260801.000001"}
 	base := func() input {
 		return input{
-			ro:  resolvedOptions{bases: []string{"https://one.example/r", "https://two.example/r"}, trustedKeys: []ed25519.PublicKey{key(1), key(2)}, token: "a-token"},
+			ro:  resolvedOptions{bases: []string{"https://one.example/r", "https://two.example/r"}, trustedKeys: []trustedKey{key(1), key(2)}, token: "a-token"},
 			sub: revocationSubject{manifest: "sha256:m", layer: "sha256:l", predicate: maps.Clone(predicate)},
 		}
 	}

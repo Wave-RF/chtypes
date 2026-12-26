@@ -180,7 +180,7 @@ async function objects(options: FetchOptions): Promise<unknown[]> {
       return undefined;
     }
   };
-  const all: FetchOptions = { trustedKeys: [trusted.key.ed25519Hex], cacheDir: path.join(tmp, 'cache'), systemDirs: [], ...options };
+  const all: FetchOptions = { trustedKeys: [trusted.key.publicKeyHex], cacheDir: path.join(tmp, 'cache'), systemDirs: [], ...options };
   try {
     await note(() => chtypes.cacheRoot(all));
     await note(() => chtypes.searchDirs(all));
@@ -289,6 +289,6 @@ describe('a printed public object', () => {
 
 it('an installed build and its listing name the cache, not the base', async () => {
   await install(path.join(tmp, 'cache', 'v2'), BUILD, { signedBy: trusted });
-  const made = await chtypes.Registry.open({ fetch: { cacheDir: path.join(tmp, 'cache'), systemDirs: [], trustedKeys: [trusted.key.ed25519Hex], bases: [registry.base] } });
+  const made = await chtypes.Registry.open({ fetch: { cacheDir: path.join(tmp, 'cache'), systemDirs: [], trustedKeys: [trusted.key.publicKeyHex], bases: [registry.base] } });
   expect((await made.installed()).map((r) => r.source)).toEqual(['cache']);
 });

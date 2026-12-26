@@ -100,7 +100,7 @@ Checked by shared conformance cases (`tests/fixtures/abi-v2/setup-cases.json`, g
 
 **(r9) The description evolves by reserve and decline.** After the lock a new input member, document member or enum value moves the fingerprint, so a feature that may follow the lock is reserved in the description before it: its input member is defined and a build that does not implement it declines it at any value but its default (Input documents, in the Preamble), and its output members are defined and absent until a build writes them. Implementing a reserved member is a behavior change, never a fingerprint change, and a build advertises each implemented reserved member in `chs_build_info`'s `capabilities.features`, spelled as the member's path (`insert_options.defer_defaults`). A reader treats an absent reserved output member as not reported. `gen.py` checks only that this rule is stated.
 
-At the lock (public issue #511 says when), the description's `stability` becomes `locked`. That moves the fingerprint one last time, so a released 2.0.0 SDK never accepts a dev build and a dev SDK never accepts a 2.0.0 library. SDK 2.0.0 then ships from the production `chtypes/v2` repository, signed with the release key.
+At the lock (public issue #511 says when), the description's `stability` becomes `locked`. That moves the fingerprint one last time, so a released 2.0.0 SDK never accepts a dev build and a dev SDK never accepts a 2.0.0 library. SDK 2.0.0 then ships from the production `chtypes/v2` repository, signed with the production channel's key.
 
 ### Provisional markers
 

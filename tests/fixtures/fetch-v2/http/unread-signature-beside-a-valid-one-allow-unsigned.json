@@ -5,7 +5,7 @@
   "routes": [
     {
       "method": "GET",
-      "path": "/v2/chtypes/v1/manifests/sha256:3c1fc1200c9ecdf933393900daf077b87b0cf7077df91fabfeee4a0d5151388f",
+      "path": "/v2/chtypes/v1/manifests/sha256:ce7f01d1f69100dc381991a34afbaa6dd6bca802bd9cb34c8e99ef622eb5ecfe",
       "responses": [
         {
           "status": 403

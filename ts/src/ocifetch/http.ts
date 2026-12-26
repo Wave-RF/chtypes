@@ -25,7 +25,7 @@ import {
   RETRY_MULTIPLIER,
   RETRY_STATUSES,
 } from './constants.gen.js';
-import { ArtifactCorruptError, SourceForbiddenError, SourceIncompatibleError, SourceUnauthorizedError, SourceUnreachableError } from './errors.js';
+import { ArtifactCorruptError, SourceForbiddenError, SourceIncompatibleError, SourceUnauthorizedError, SourceUnreachableError, TrustConfigurationError } from './errors.js';
 import { type HttpAddress, isBearerToken, mayExchange, nextHop, originText, parseHttpAddress, printableHost, printableUrl, realmAddress, sameOrigin } from './redirect.js';
 import { goneError, isGone, isRetiredStatus } from './retired.js';
 import { readJsonObject } from './strictjson.js';
@@ -130,11 +130,11 @@ const outsideErrors = new WeakSet<Error>();
 /**
  * Whether `err` ends the whole call wherever it is met, so that no step passes
  * over it for another base, another candidate or a build taken unsigned: a
- * retired repository, a file outside its base's folder, or the end of the call
- * itself, by the caller's own `signal`.
+ * retired repository, a file outside its base's folder, a check of a signature
+ * that itself failed, or the end of the call itself, by the caller's own `signal`.
  */
 export function endsCall(err: unknown, signal: AbortSignal | undefined): boolean {
-  return isGone(err) || (err instanceof Error && outsideErrors.has(err)) || endedBySignal(err, signal);
+  return isGone(err) || err instanceof TrustConfigurationError || (err instanceof Error && outsideErrors.has(err)) || endedBySignal(err, signal);
 }
 
 /**

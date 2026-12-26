@@ -717,6 +717,8 @@ describe('a build that no signature covers and a revocation names', () => {
 });
 
 describe('a registry open', () => {
+  const REPLACED = (keyid: string): string => `chtypes: WARNING: trusting 1 key(s) from the trusted-keys option instead of the default trust list: ${keyid}\n`;
+
   it('prints that the status was not checked every time, not once per process', async () => {
     first.answer(LISTING, 403);
     const printed: string[] = [];
@@ -725,10 +727,12 @@ describe('a registry open', () => {
       return true;
     });
     for (let opened = 1; opened <= 3; opened++) {
-      const registry = await Registry.open({ fetch: { bases: [first.base], cacheDir: tmp, systemDirs: [], trustedKeys: [trusted.key.ed25519Hex] }, autofetch: false });
+      const registry = await Registry.open({ fetch: { bases: [first.base], cacheDir: tmp, systemDirs: [], trustedKeys: [trusted.key.publicKeyHex] }, autofetch: false });
       // The test build's library is text, so the open ends after the check, where the library is loaded.
       await expect(registry.for('26.8')).rejects.toThrow();
-      expect(printed).toHaveLength(opened);
+      // Each open first says once that the option's list replaces the default one.
+      expect(printed).toHaveLength(2 * opened);
+      expect(printed.at(-2)).toBe(REPLACED(trusted.key.keyid));
       expect(printed.at(-1)).toMatch(new RegExp(`^${NOT_CHECKED.replace(/[()]/g, '\\$&')}.* returned 403.*\n$`));
     }
     expect(first.count(LISTING)).toBe(3);
@@ -737,7 +741,7 @@ describe('a registry open', () => {
   it('looks again when a prune takes the build before the open holds it', async () => {
     first.sign(OTHER, trusted);
     const older = await install(cache, OTHER, { signedBy: trusted });
-    const registry = await Registry.open({ fetch: { bases: [first.base], cacheDir: tmp, systemDirs: [], trustedKeys: [trusted.key.ed25519Hex] }, autofetch: false });
+    const registry = await Registry.open({ fetch: { bases: [first.base], cacheDir: tmp, systemDirs: [], trustedKeys: [trusted.key.publicKeyHex] }, autofetch: false });
     const steps: string[] = [];
     record.before = async () => void steps.push('check');
     holding.before = (at) => {
@@ -755,7 +759,7 @@ describe('a registry open', () => {
     first.sign(BUILD, trusted);
     for (const autofetch of [false, true]) {
       await install(cache, BUILD, { signedBy: trusted });
-      const registry = await Registry.open({ fetch: { bases: [first.base], cacheDir: tmp, systemDirs: [], trustedKeys: [trusted.key.ed25519Hex] }, autofetch });
+      const registry = await Registry.open({ fetch: { bases: [first.base], cacheDir: tmp, systemDirs: [], trustedKeys: [trusted.key.publicKeyHex] }, autofetch });
       record.before = async (at) => rm(path.join(at, 'verified.json'));
       await expect(registry.for('26.8')).rejects.toMatchObject({ code: MISSING, message: expect.stringContaining('is not installed any more') });
       record.before = undefined;

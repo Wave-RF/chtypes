@@ -118,7 +118,9 @@ fn offline_env_makes_no_request_and_loads_an_installed_build() {
         bundle_digest: None,
         bundle_manifest_digest: None,
         // Signed by the key this channel trusts, as a fetch of it leaves it.
-        signed_by: ocifetch::dsse::trusted_keys(None).unwrap()[0].keyid.clone(),
+        signed_by: ocifetch::trust::trusted_keys(None).unwrap()[0]
+            .keyid
+            .clone(),
         library: "lib.so".to_string(),
         library_sha256: oci::sha256_hex(library.as_bytes()),
         library_bytes: library.len() as u64,

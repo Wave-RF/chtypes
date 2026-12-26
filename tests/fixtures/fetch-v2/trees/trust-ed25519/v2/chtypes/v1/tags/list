@@ -1,0 +1,12 @@
+{
+  "name": "chtypes/v1",
+  "tags": [
+    "t-ed25519-channel-composite-beside-ed25519",
+    "t-ed25519-channel-composite-signature",
+    "t-ed25519-channel-composite-ed25519-half",
+    "t-ed25519-channel-ed25519-signature-then-more",
+    "t-revocation-ed25519-channel-composite-ignored",
+    "t-revocation-ed25519-channel-ed25519-counts",
+    "t-goldens-ed25519-channel-composite-skipped"
+  ]
+}

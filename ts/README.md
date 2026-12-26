@@ -12,7 +12,7 @@ Node ≥ 22, ESM only. `ffi-rs` ships prebuilt for darwin arm64/x64 and linux ar
 
 ## Install
 
-Two things: this package, and at least one **artifact**, the per-version native library it `dlopen`s at runtime. The fetch layer (`src/ocifetch`) resolves a version request to a signed artifact in its cache, verifies the signature and the library's digest, and hands the result to the loader; a `Registry` turns on fetching with `autofetch` (or `CHTYPES_AUTOFETCH=1`).
+Two things: this package, and at least one **artifact**, the per-version native library it `dlopen`s at runtime. The fetch layer (`src/ocifetch`) resolves a version request to a signed artifact in its cache, verifies the signature and the library's digest, and hands the result to the loader; a `Registry` turns on fetching with `autofetch` (or `CHTYPES_AUTOFETCH=1`). Where the channel honors a trust list of your own, the `trustedKeys` option (each entry `[<algorithm>:]<hex>`), or `--trusted-keys <file>` on `chtypes fetch`, `resolve` and `verify`, replaces the default one.
 
 ```sh
 pnpm add @wavehouse/chtypes        # the newest release, a 1.x until 2.0.0 is released

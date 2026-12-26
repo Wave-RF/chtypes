@@ -4,7 +4,7 @@
   "manifests": [
     {
       "mediaType": "application/vnd.oci.image.manifest.v1+json",
-      "digest": "sha256:14db5f6e964d099aa4f902cac41dfd19b129e1de466822735f951e5b615d75f3",
+      "digest": "sha256:d9297a5e6747ce6f20cfce8b7d6965bb5c7e8922239229c4c943df95be0cf40a",
       "size": 746,
       "artifactType": "application/vnd.dev.sigstore.bundle.v0.3+json"
     }

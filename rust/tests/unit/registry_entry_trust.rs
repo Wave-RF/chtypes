@@ -351,3 +351,65 @@ fn an_open_prints_no_text_of_a_base_that_is_not_used() {
         }
     }
 }
+
+/// An open that looks a build up, fetches it and checks it says once which keys
+/// it trusts instead of the default ones; the next open says it again, and so
+/// does each other thing a registry is asked for.
+#[test]
+fn an_open_names_a_replaced_trust_list_once() {
+    let name = "an_open_names_a_replaced_trust_list_once";
+    let Some(platform) = host(name) else { return };
+    let _v2 = channel::use_prod_v2_for_tests();
+    let key = Key::new(1);
+    let line = format!(
+        "chtypes: WARNING: trusting 1 key(s) from the trusted-keys option instead of the default trust list: {}\n",
+        key.id
+    );
+    let scratch = Scratch::new("open-replaced");
+    let site = Site::start();
+    let build = Build::on(platform, name, "26.8.1.1", "20260801.000001");
+    site.publish(&build, &[&key]);
+    site.tag("26.8", &[&build]);
+    let said = |act: &dyn Fn()| {
+        channel::capture_warnings_for_tests();
+        act();
+        channel::warning_text_for_tests()
+    };
+    let (registry, printed) = registry(&scratch, &site, &key, true, false);
+    let open = || drop(registry.for_version("26.8").expect_err("no library"));
+    // The first looks, fetches and checks; the second finds the build.
+    assert_eq!(said(&open), line);
+    assert!(site.requests().len() > 2);
+    assert_eq!(said(&open), line);
+    assert_eq!(
+        said(&|| [(); 2].iter().for_each(|()| open())),
+        line.repeat(2)
+    );
+    let fetch = || drop(registry.fetch("26.8").expect("the build"));
+    assert_eq!(said(&fetch), line);
+    // What is installed is listed without a list.
+    assert_eq!(said(&|| drop(registry.installed().unwrap())), "");
+    // It is a line of its own, never one of a result's warnings.
+    let printed = printed.lock().unwrap();
+    assert!(
+        !printed.iter().any(|w| w.contains("trusting")),
+        "{printed:?}"
+    );
+}
+
+/// The options print how many keys a caller named, and nothing of any.
+#[test]
+fn the_options_print_no_trusted_key() {
+    let options = FetchOptions {
+        trusted_keys: Some(vec!["zz-first".to_string(), "zz-second".to_string()]),
+        ..Default::default()
+    };
+    let registry = RegistryOptions {
+        fetch: options.clone(),
+        ..Default::default()
+    };
+    for shown in [format!("{options:?}"), format!("{registry:?}")] {
+        assert!(shown.contains("(2 not shown)"), "{shown}");
+        assert!(!shown.contains("zz-"), "{shown}");
+    }
+}

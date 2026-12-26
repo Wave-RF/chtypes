@@ -39,7 +39,7 @@ import threading
 import time
 import urllib.request
 import warnings
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
 
 import pytest
@@ -49,18 +49,18 @@ import chtypes._ocifetch._http as _http_module
 import chtypes._ocifetch._revocation as _revocation_module
 from _fetch_seams import (
     corpus_trusted_keys,
+    public_key_file,
     reset_revocation_memo_for_tests,
     use_fetch_v1_for_tests,
     use_own_fingerprint_for_tests,
     use_prod_v2_for_tests,
+    use_signature_algorithm_for_tests,
 )
 from chtypes.__main__ import _published_tags
 from chtypes._ocifetch import _channel
 from chtypes._ocifetch import _constants as C
 from chtypes._ocifetch._dsse import (
     TrustedKey,
-    release_trusted_keys,
-    trusted_keys_from_hex,
     verify_bundle,
 )
 from chtypes._ocifetch._ensure import (
@@ -72,7 +72,12 @@ from chtypes._ocifetch._ensure import (
     fetch_signed,
     resolve_installed,
 )
-from chtypes._ocifetch._errors import ArtifactMissingError, FetchError, SourceIncompatibleError
+from chtypes._ocifetch._errors import (
+    ArtifactMissingError,
+    ArtifactUntrustedError,
+    FetchError,
+    SourceIncompatibleError,
+)
 from chtypes._ocifetch._hold import HELD, hold
 from chtypes._ocifetch._http import TransportError
 from chtypes._ocifetch._layout import VerifiedRecord, search_roots, write_verified_install
@@ -345,6 +350,8 @@ _KNOWN_KEYS: dict[str, frozenset[str]] = {
             "update",
             "allow_unsigned",
             "trust",
+            "trusted_keys",
+            "signature_algorithm",
             "bases",
             "own_fingerprint",
             "prune",
@@ -532,9 +539,30 @@ def _trusted_keys_for(trust: str, fixtures_root: Path) -> tuple[TrustedKey, ...]
         return None
     own = corpus_trusted_keys(fixtures_root)
     if trust == "test-and-other":
-        other = (fixtures_root / "other-key" / "public.hex").read_text().strip()
-        return (*own, *trusted_keys_from_hex([other], "other-key/public.hex"))
+        return (*own, public_key_file(fixtures_root / "other-key" / "public.hex"))
     return own
+
+
+def _own_trust_lines(channel: str, trusts: Iterable[str], fixtures_root: Path) -> list[str]:
+    """On a channel that says which keys a call trusts instead of the default
+    ones, that line for each list of the harness's own in `trusts`: not what a
+    case is about, so not in its `expect.notices`."""
+    if channel == "v1":
+        return []
+    lines = []
+    for trust in trusts:
+        if trust not in ("test", "test-and-other"):
+            continue
+        ids = []
+        for name in ("test-key", "other-key")[: 1 if trust == "test" else 2]:
+            raw = bytes.fromhex((fixtures_root / name / "public.hex").read_text().strip())
+            ids.append(hashlib.sha256(raw).hexdigest()[:16])
+        lines.append(
+            C.TEXT_WARNING_TRUST_REPLACED.replace("{n}", str(len(ids)))
+            .replace("{source}", C.TEXT_TRUST_LIST_OPTION)
+            .replace("{keyids}", ", ".join(ids))
+        )
+    return lines
 
 
 # ---------------------------------------------------------------------------
@@ -738,6 +766,20 @@ def _is_usage_error(e: Exception) -> bool:
     no FetchError. Any other ValueError is a failure of its own."""
     refusal = getattr(chtypes, "SpellingError", None)
     return refusal is not None and isinstance(e, refusal) and not isinstance(e, FetchError)
+
+
+def _is_trust_list_error(e: Exception, want: str) -> bool:
+    """Whether `e` refuses the call's trust list as the case says it must: its whole
+    text is the case's own, and it is no FetchError. The type of that error is each
+    binding's own."""
+    return not isinstance(e, FetchError) and str(e) == want
+
+
+def _is_trust_list_text(want: str | None) -> bool:
+    """Whether a case's message is one of the shared texts about the trusted-keys
+    option or an empty default list."""
+    option = f"chtypes: {C.TEXT_TRUST_LIST_OPTION}: "
+    return want is not None and (want == C.TEXT_TRUST_NO_DEFAULT or want.startswith(option))
 
 
 def _layout_files(layout_dir: Path) -> list[str]:
@@ -1478,11 +1520,13 @@ def _printed_lines(text: str) -> list[str]:
     return [*lines, f"{last} (with no newline at its end)"] if last else lines
 
 
-def _check_notices(expect: dict, stdout: str, stderr: str) -> str | None:
+def _check_notices(expect: dict, stdout: str, stderr: str, own: Sequence[str] = ()) -> str | None:
     """What the case's calls printed against `expect.notices`: those lines on
     standard error, whole and in order, no others, and nothing on standard
-    output, which is a program's own."""
+    output, which is a program's own. `own` are lines about the harness's own trust
+    list, which no case names (`_own_trust_lines`)."""
     got, want = _printed_lines(stderr), expect.get("notices", [])
+    got = [line for line in got if line not in own]
     if got != want:
         return f"printed {got}, want {want}"
     return f"printed on standard output {stdout!r}, want nothing" if stdout else None
@@ -1534,7 +1578,10 @@ def _run_case(case: dict, transport: str, *, tmp_path: Path, **kwargs) -> tuple[
     try:
         with _captured_stdio() as printed:
             verdict, detail = _run_case_inner(case, transport, tmp_path=tmp_path, **kwargs)
-        notices = _check_notices(case["expect"], printed.stdout, printed.stderr)
+        steps = case["request"].get("steps") or ()
+        trusts = [case["request"]["trust"], *(s["trust"] for s in steps)]
+        own = _own_trust_lines(_channel.active().name, trusts, kwargs["fixtures_root"])
+        notices = _check_notices(case["expect"], printed.stdout, printed.stderr, own)
         if notices is None:
             return verdict, detail
         return "fail", "; ".join(d for d in (detail, notices) if d)
@@ -1575,8 +1622,10 @@ def _run_case_inner(
     if "calls" in req and (_call_kind(case) != "ensure" or calls < 1):
         return "fail", f"request.calls is {calls} on a {_call_kind(case)} call"
     trusted_keys = _trusted_keys_for(req["trust"], fixtures_root)
-    # A pre-install is not a call, so it has no environment of its own to read.
-    preinstall_keys = trusted_keys if trusted_keys is not None else release_trusted_keys()
+    # What is installed before the call is no part of it: the corpus's own keys.
+    preinstall_keys = _trusted_keys_for(
+        req["trust"] if trusted_keys is not None else "test-and-other", fixtures_root
+    )
 
     def expand(template: str) -> str:
         return _expand_base(
@@ -1681,19 +1730,32 @@ def _run_case_inner(
         update=req["update"],
         allow_revoked=req.get("allow_revoked", False),
         require_revocation_check=req.get("require_revocation_check", False),
+        trusted_keys=req.get("trusted_keys"),
     )
-    refused_options: FetchError | ValueError | None = None
+    refused_options: Exception | None = None
+    # Each entry of a listed one is read as the case's channel reads it.
+    restore_reading = (
+        use_signature_algorithm_for_tests(req["signature_algorithm"])
+        if "signature_algorithm" in req
+        else None
+    )
     try:
         call_options = fetch_options._to_options(req["platform"])
-    except (FetchError, ValueError) as e:
+    except (chtypes.ChtypesError, FetchError, ValueError) as e:
         refused_options = e
-        call_options = fetch_options._to_options("linux-arm64")
+        call_options = dataclasses.replace(fetch_options, trusted_keys=None)._to_options(
+            "linux-arm64"
+        )
+    finally:
+        if restore_reading is not None:
+            restore_reading()
     options = dataclasses.replace(
         call_options,
         # Never None: that is the binding's default, its built-in directories, and
         # a case that names no system directory searches none.
         system_dirs=system_dirs,
-        trusted_keys=trusted_keys,
+        # A listed one went through the public option, which reads each entry.
+        trusted_keys=call_options.trusted_keys if req["trust"] == "listed" else trusted_keys,
         clock=clock,
         before_index_rename=before_index_rename,
     )
@@ -1722,6 +1784,11 @@ def _run_case_inner(
     restore_alias = (
         use_own_fingerprint_for_tests(req["own_fingerprint"])
         if req["own_fingerprint"] is not None
+        else None
+    )
+    restore_algorithm = (
+        use_signature_algorithm_for_tests(req["signature_algorithm"])
+        if "signature_algorithm" in req
         else None
     )
     # Whether the call raised: a case that expects a failure fails when nothing
@@ -1793,14 +1860,14 @@ def _run_case_inner(
             # request.calls: the same call again in one process. The last is
             # judged, and the warnings of every one that returned are counted.
             # A call that raises ends that call, not the loop.
-            ensure_failed: FetchError | TransportError | ValueError | None = None
+            ensure_failed: Exception | None = None
             for _ in range(calls):
                 resolved = None
                 ensure_failed = None
                 try:
                     resolved = ensure(Request(req["spelling"]), options)
                     ensure_warnings.extend(resolved.warnings)
-                except (FetchError, TransportError, ValueError) as e:
+                except (FetchError, TransportError, ValueError, chtypes.UsageError) as e:
                     ensure_failed = e
             if ensure_failed is not None:
                 raise ensure_failed
@@ -1823,15 +1890,23 @@ def _run_case_inner(
         for bad in expect["message_excludes"]:
             if bad in text:
                 mismatches.append(f"the error {text!r} contains {bad!r}")
-    except ValueError as e:
+    except (ValueError, chtypes.UsageError) as e:
         raised = True
         error = e
         # A client-side refusal (e.g. a bad spelling) has no `code`.
         if expect["ok"] or expect["code"] is not None:
-            mismatches.append(f"unexpected ValueError: {e}")
+            mismatches.append(f"unexpected {type(e).__name__}: {e}")
+        elif _is_trust_list_text(expect["message_contains"]):
+            if not _is_trust_list_error(e, expect["message_contains"]):
+                return "fail", (
+                    f"expected the trust list refused with exactly "
+                    f"{expect['message_contains']!r}, got {type(e).__name__}: {e}"
+                )
         elif not _is_usage_error(e):
             mismatches.append(f"expected a usage error, got {type(e).__name__}: {e}")
     finally:
+        if restore_algorithm is not None:
+            restore_algorithm()
         if restore_alias is not None:
             restore_alias()
 
@@ -3282,6 +3357,29 @@ def test_plant_signed_fetch_warning_counted(
     )
 
 
+def test_plant_trust_list_rules() -> None:
+    """The runner leaves out the line about its own trust list alone, and takes a
+    refused trust list only by its whole text."""
+    fixtures_root = _repo_corpus("fetch-v2")
+    key = bytes.fromhex((fixtures_root / "test-key" / "public.hex").read_text().strip())
+    own = _own_trust_lines("v2", ["listed", "release", "test"], fixtures_root)
+    assert len(own) == 1 and hashlib.sha256(key).hexdigest()[:16] in own[0]
+    assert _own_trust_lines("v1", ["test"], fixtures_root) == []
+    assert _check_notices({}, "", own[0] + "\n", own) is None
+    assert _check_notices({}, "", own[0] + " more\n", own) is not None
+    want = C.TEXT_TRUST_NO_DEFAULT
+    assert _is_trust_list_text(want)
+    assert not _is_trust_list_text("a spelling is refused") and not _is_trust_list_text(None)
+    assert _is_trust_list_error(ValueError(want), want)
+    for e in (
+        ValueError(want + " more"),
+        ValueError("fetch: " + want),
+        ArtifactUntrustedError(want),
+        ValueError(f"chtypes: {C.TEXT_TRUST_LIST_OPTION}: entry 1: planted"),
+    ):
+        assert not _is_trust_list_error(e, want), repr(e)
+
+
 def test_plant_notice_not_printed(
     tmp_path, tmp_path_factory, request_log, monkeypatch, capsys
 ) -> None:
@@ -4336,7 +4434,8 @@ def _piped_child(spec: dict) -> None:
 
 def _run_piped(corpus: str, case_id: str, plant: str, want_stderr: str, tmp_path: Path) -> str:
     """One case in a process of its own, and what is wrong with it, empty for
-    nothing: its verdict, and both its streams, byte for byte."""
+    nothing: its verdict, and both its streams, byte for byte, but for the lines
+    about the harness's own trust list (`_own_trust_lines`)."""
     verdict_file = tmp_path / "verdict.json"
     spec = {
         "corpus": corpus,
@@ -4363,8 +4462,12 @@ def _run_piped(corpus: str, case_id: str, plant: str, want_stderr: str, tmp_path
         verdict, detail = json.loads(verdict_file.read_text())
         if verdict != "pass":
             problems.append(f"verdict {verdict}: {detail}")
-    if ran.stderr != want_stderr.encode():
-        problems.append(f"standard error {ran.stderr!r}, want {want_stderr.encode()!r}")
+    channel = "v1" if corpus == "fetch-v1" else C.PROD_V2_NAME
+    own = _own_trust_lines(channel, ("test", "test-and-other"), _repo_corpus(corpus))
+    lines = ran.stderr.splitlines(keepends=True)
+    printed = b"".join(b for b in lines if b not in {f"{line}\n".encode() for line in own})
+    if printed != want_stderr.encode():
+        problems.append(f"standard error {printed!r}, want {want_stderr.encode()!r}")
     if ran.stdout:
         problems.append(f"standard output {ran.stdout!r}, want b''")
     return "; ".join(problems)
