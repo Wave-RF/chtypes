@@ -458,7 +458,11 @@ github.com/wave-rf/chtypes/go/v2/cmd/chtypes TestFetchAllOfflineNamesWhatItCanno
 github.com/wave-rf/chtypes/go/v2/cmd/chtypes TestFetchAndListAgainstARetiredRepository
 github.com/wave-rf/chtypes/go/v2/cmd/chtypes TestFetchUpdateRewritesTheLock
 github.com/wave-rf/chtypes/go/v2/cmd/chtypes TestFetchVerifyListAgainstTheFixtureTree
+github.com/wave-rf/chtypes/go/v2/cmd/chtypes TestHelpFollowsTheChannel
+github.com/wave-rf/chtypes/go/v2/cmd/chtypes TestHelpFollowsTheChannel/dev
+github.com/wave-rf/chtypes/go/v2/cmd/chtypes TestHelpFollowsTheChannel/production
 github.com/wave-rf/chtypes/go/v2/cmd/chtypes TestHelpIsStdoutAnywhere
+github.com/wave-rf/chtypes/go/v2/cmd/chtypes TestHelpSaysWhatTheVersionIs
 github.com/wave-rf/chtypes/go/v2/cmd/chtypes TestListOfflineIsInstalledOnly
 github.com/wave-rf/chtypes/go/v2/cmd/chtypes TestNoCommandPrintsABaseThatIsNoURL
 github.com/wave-rf/chtypes/go/v2/cmd/chtypes TestNoCommandPrintsABasesUserInformation
