@@ -23,8 +23,8 @@ bytes.
 
 WHERE THE FACTS COME FROM. The Python binding's ACTIVE generation-2 channel
 decides the registry, the key and the generation (`chtypes._ocifetch._channel.
-active()`): the staging dev channel today, production `chtypes/v2` with the
-release key after the lock change flips `active()`, with no change here. This
+active()`): the staging dev channel in a development version, production
+`chtypes/v2` in a released one, with no change here. This
 script reads those three values and nothing else about the channel; an
 environment variable cannot redirect it (the base and the keys are passed as
 explicit options, which beat the environment on a channel that honors it).
@@ -1947,15 +1947,19 @@ def _selftest() -> int:
             failures.append(what)
 
     # The derivation: a channel gives its own base, keys and generation, and
-    # the active one is the dev channel outside a test run.
+    # the active one is the version's own outside a test run: the dev channel for a
+    # development version, the production one for a released version.
     dev, prod = channel_context(_channel.DEV_CHANNEL), channel_context(_channel.PROD_V2_CHANNEL)
-    check(_channel.active() is _channel.DEV_CHANNEL, "the active channel is the dev channel")
+    version = tomllib.loads((ROOT / "python" / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    check(re.fullmatch(r"\d+\.\d+\.\d+(\.dev\d+)?", version) is not None, f"{version} is a released or a development version")
+    own, own_channel = (dev, _channel.DEV_CHANNEL) if ".dev" in version else (prod, _channel.PROD_V2_CHANNEL)
+    check(_channel.active() is own_channel, f"the active channel is the one {version} speaks")
     check(
-        channel_context() == dev
+        channel_context() == own
         and not dev.production
         and dev.base == _channel.DEV_CHANNEL_BASE
         and dev.key_ids == (_channel.DEV_KEY_ID,),
-        "by default the context is the dev base and the dev key",
+        "by default the context is the version's own, and the dev one is the dev base and the dev key",
     )
     check(
         prod.production
@@ -3177,9 +3181,10 @@ def _cli_selftest(check, tmp: Path, port: int, lines_doc, supported, fixture, pa
     from_this_tree("resolving a line raises", "cli-published", crash=True)
 
     # --check-page needs no channel: this is the script itself, as a command. Its page is
-    # the active channel's, the dev one in a real process.
-    good = write("good-page.md", page)
-    stale = write("stale-page.md", page + "\n")
+    # the one of the channel this version speaks.
+    own_page = render(channel_context())
+    good = write("good-page.md", own_page)
+    stale = write("stale-page.md", own_page + "\n")
     cli("--check-page, all agrees", ["--check-page", *selected(good, at_fixture)], EXIT_OK, said=("no registry read", "--out", "--lines", "not the committed files"))
     cli("--check-page, a stale page", ["--check-page", *selected(stale, at_fixture)], EXIT_DIFF, said=("stale-page.md differs",))
     cli("--check-page, a missing page", ["--check-page", *selected(str(tmp / "absent.md"), at_fixture)], EXIT_DIFF, said=("absent.md differs",))
