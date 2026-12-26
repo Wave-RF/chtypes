@@ -1,5 +1,6 @@
 """The shipped fetch layer has no seam and no gate (r6): a process that is not a
-test speaks the dev channel, and nothing it imports can make it speak another.
+test speaks its version's own channel, and nothing it imports can make it speak
+another.
 
 Each case runs in a child interpreter, isolated (`-I`) and started outside the
 suite's directory, as a user's process is, so the parent pytest process's own
@@ -26,6 +27,9 @@ import sys
 from pathlib import Path
 
 import pytest
+
+from _seams_sentinel import SHIPPED_ACTIVE
+from chtypes._ocifetch import _channel
 
 # The package check's closed list for Python, and what `_channel` kept for a
 # switch before the switches left the package.
@@ -116,7 +120,9 @@ def test_the_shipped_fetch_layer_has_no_seam(
     assert got["pytest_imported"] is import_pytest, got
     assert got["attributes"] == [], got
     assert got["words"] == [], got
-    assert got["active_is_dev"] and got["active_name"] == "v2-dev", got
+    own = SHIPPED_ACTIVE()
+    assert got["active_is_dev"] is (own is _channel.DEV_CHANNEL), got
+    assert got["active_name"] == own.name, got
     assert got["active_module"] == "chtypes._ocifetch._channel", got
-    assert got["channel_name"] == "v2-dev", got
+    assert got["channel_name"] == own.name, got
     assert not got["seams_importable"] and not got["fixture_keys_importable"], got

@@ -1,7 +1,7 @@
 """The fetch layer's test-only seams, beside the suite and in no package.
 
-The shipped `chtypes._ocifetch._channel.active()` returns the dev channel, with
-no state and no selector. Every reader in the package looks it up as the module
+The shipped `chtypes._ocifetch._channel.active()` returns its version's own
+channel, with no state and no selector. Every reader in the package looks it up as the module
 attribute `_channel.active` each time it reads, so each switch here replaces
 that attribute with a function returning the contract it selects, and returns
 the function that puts the previous one back. Switches nest: a restore undoes

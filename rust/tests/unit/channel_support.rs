@@ -3,7 +3,7 @@
 //! re-exported there, so a unit test, or a `rust/tests/` suite that recompiles
 //! the fetch layer with `#[path]`, reaches each one as `channel::<name>`. The
 //! source sits under `tests/`, outside the published crate: a build of the
-//! crate as published has no selector, and speaks the dev channel.
+//! crate as published has no selector, and speaks its version's own channel.
 //!
 //! Each selector is per THREAD: libtest runs each test on its own thread, so
 //! one test's contract never leaks into another's, and every call a test makes
@@ -64,7 +64,7 @@ thread_local! {
 }
 
 /// The contract a test selected on this thread, if any: [`active`] speaks it
-/// instead of the dev channel.
+/// instead of this version's own.
 pub(super) fn selected() -> Option<Channel> {
     TEST_CHANNEL.with(std::cell::Cell::get)
 }

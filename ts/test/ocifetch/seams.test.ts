@@ -2,7 +2,7 @@
  * The swap that puts the test suite's channel selectors in place of
  * `src/ocifetch/active.ts` (vitest.config.ts's resolver plugin), and the setup
  * file that guards it (test/support/seams-setup.ts). The package itself has no
- * selector: its `active.ts` always returns the dev channel.
+ * selector: its `active.ts` always returns the version's own channel.
  */
 
 import { spawnSync } from 'node:child_process';
@@ -48,7 +48,7 @@ function pluginNames(plugins: unknown): string[] {
 }
 
 describe('the test channel selectors', () => {
-  it('reach src/ in this run, and the package default is the dev channel', () => {
+  it('reach src/ in this run, and the default of the suite is the dev channel', () => {
     const got = resolved as Record<string, unknown>;
     expect(got['SEAMS']).toBe(true);
     expect(got['activeChannel']).toBe(seams.activeChannel);

@@ -45,6 +45,7 @@ fn hex(bytes: &[u8]) -> String {
 /// release key is not in the dev trust list.
 #[test]
 fn the_dev_channel_pins_the_staging_base_and_key() {
+    let _dev = channel::use_dev_channel_for_tests();
     assert_eq!(
         DEV_CHANNEL_BASE,
         "https://registry-staging.wavehouse.dev/chtypes/v2-dev"
@@ -181,6 +182,7 @@ fn the_default_trust_is_the_pinned_keys() {
 /// each is named exactly once per process, however many calls see it.
 #[test]
 fn the_dev_channel_ignores_every_override_option_loudly_once() {
+    let _dev = channel::use_dev_channel_for_tests();
     channel::capture_warnings_for_tests();
     let test_key = ocifetch::constants::TEST_KEYS[0].ed25519_hex.to_string();
     let cache = scratch("overrides");
@@ -249,6 +251,7 @@ fn the_dev_channel_ignores_every_override_option_loudly_once() {
 /// read, and the cache layout every request follows is never made.
 #[test]
 fn the_dev_channel_refuses_pinning_before_any_request() {
+    let _dev = channel::use_dev_channel_for_tests();
     let dir = scratch("pinning");
     std::fs::create_dir_all(&dir).unwrap();
     let lock = dir.join("chtypes.lock");
@@ -307,6 +310,7 @@ fn the_dev_channel_refuses_pinning_before_any_request() {
 /// layout; the default root and the system directories are v2-dev ones.
 #[test]
 fn the_dev_channel_cache_roots() {
+    let _dev = channel::use_dev_channel_for_tests();
     let opt = scratch("roots");
     assert_eq!(
         layout::cache_root(Some(&opt.to_string_lossy())).unwrap(),
@@ -356,6 +360,7 @@ fn sample_record() -> VerifiedRecord {
 /// lists says abi 2.
 #[test]
 fn the_dev_channel_records_are_schema_2() {
+    let _dev = channel::use_dev_channel_for_tests();
     let bytes = sample_record().to_json_bytes().unwrap();
     let text = String::from_utf8(bytes.clone()).unwrap();
     assert!(
@@ -395,6 +400,7 @@ fn the_dev_channel_records_are_schema_2() {
 /// refused even when every other field matches.
 #[test]
 fn the_dev_channel_predicate_is_abi_2() {
+    let _dev = channel::use_dev_channel_for_tests();
     let request = VersionRequest::parse("26.8").unwrap();
     let mut predicate = serde_json::json!({
         "abi": 1,
@@ -430,6 +436,7 @@ fn copy_dir(src: &Path, dst: &Path) {
 /// are absent). The control is the same cache read under the v1 contract.
 #[test]
 fn the_dev_channel_never_reads_a_v1_cache() {
+    let _dev = channel::use_dev_channel_for_tests();
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../tests/fixtures/fetch-v1/layouts/cache-record-canonical");
     assert!(fixture.is_dir(), "{} is missing", fixture.display());
@@ -476,6 +483,7 @@ fn the_dev_channel_never_reads_a_v1_cache() {
 /// seam) has none.
 #[test]
 fn the_dev_channel_aliases_with_its_own_generated_fingerprint() {
+    let _dev = channel::use_dev_channel_for_tests();
     let fp = ocifetch::abi_fingerprint::DEV_ABI_FINGERPRINT;
     let hex = fp
         .strip_prefix("sha256:")
@@ -621,6 +629,7 @@ fn the_dev_channel_requests_its_own_alias_first() {
 /// v1 contract (the control, under its seam) sees every record.
 #[test]
 fn the_dev_channel_sees_only_its_own_fingerprints_records() {
+    let _dev = channel::use_dev_channel_for_tests();
     let own = ocifetch::abi_fingerprint::DEV_ABI_FINGERPRINT;
     let other = format!("sha256:{}", "0".repeat(64));
     assert!(channel::visible(

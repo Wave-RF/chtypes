@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+from _seams_sentinel import SHIPPED_ACTIVE
 from chtypes import __main__ as cli
 from chtypes._ocifetch import _constants as C
 from chtypes._ocifetch import _errors as fetch_errors
@@ -187,8 +188,8 @@ def _is_error(obj) -> bool:
 
 
 def test_python_dash_m_runs_the_same_cli(tmp_path) -> None:
-    # A child process: no test seam reaches it, so it speaks the dev channel,
-    # which reads an explicit cache through its v2-dev subroot (rule r5).
+    # A child process: no test seam reaches it, so it speaks this version's own
+    # channel, which reads an explicit cache through its subroot (rule r5).
     result = subprocess.run(
         [sys.executable, "-m", "chtypes", "where"],
         capture_output=True,
@@ -197,7 +198,7 @@ def test_python_dash_m_runs_the_same_cli(tmp_path) -> None:
         timeout=60,
     )
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == str(tmp_path / "c" / "v2-dev")
+    assert result.stdout.strip() == str(tmp_path / "c" / SHIPPED_ACTIVE().root_leaf)
 
 
 def _zero_x_registry(root: Path) -> None:
