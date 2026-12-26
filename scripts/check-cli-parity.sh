@@ -16,11 +16,17 @@
 # Normalized, and only this: the version string (chtypes <version> becomes
 # chtypes <VERSION>), absolute paths (the scratch directory becomes <DIR>), and the help
 # text (its wording differs by toolchain; the shape is a usage text on stdout,
-# naming the four commands at the top level). Everything else must match exactly.
+# naming the four commands at the top level). Everything else must match exactly,
+# and so must the help text's last paragraph, the channel's notice, word for word:
+# scripts/cli-parity/help-notice-dev.txt in a development version and
+# help-notice-release.txt in a released one. The binding's own version, in its
+# manifest, says which of the two is right, and which cache directory `where`
+# names. No other line of the help says UNSTABLE or "staging only".
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 expected="$root/scripts/cli-parity/expected.txt"
+notices="$root/scripts/cli-parity"
 
 # Each case: <name> <args...>. Directories are named by the placeholders
 # @EMPTY@ (an existing empty cache) and @CACHE@ (the directory `where` prints).
@@ -71,6 +77,47 @@ usage-resolve-version-parent resolve ../manifests/26.8 --offline --cache @EMPTY@
 CASES
 }
 
+# binding_version <binding>: the version in the binding's own manifest.
+binding_version() {
+  case "$1" in
+    go) sed -n 's/^const bindingVersion = "\(.*\)"$/\1/p' "$root/go/internal/ocifetch/useragent.go" ;;
+    python) sed -n 's/^version = "\(.*\)"$/\1/p' "$root/python/pyproject.toml" ;;
+    ts) sed -n 's/^  "version": "\(.*\)",$/\1/p' "$root/ts/package.json" ;;
+    rust) sed -n 's/^version = "\(.*\)"$/\1/p' "$root/rust/Cargo.toml" | head -n 1 ;;
+    fake) echo "${FAKE_VERSION:-1.2.3}" ;;
+  esac
+}
+
+# line_of <version>: `release` for a version without a pre-release part, `dev`
+# for a development version, and an error for anything else.
+line_of() {
+  if [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo release
+  elif [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-dev\.|\.dev)[0-9]+$ ]]; then
+    echo dev
+  else
+    echo "check-cli-parity: '$1' is neither a released nor a development version" >&2
+    return 1
+  fi
+}
+
+# notice_of <help text>: `dev` or `release`, for a text that ends with exactly
+# that notice and says UNSTABLE or "staging only" nowhere before it; else WRONG.
+notice_of() {
+  local line notice
+  for line in dev release; do
+    notice="$(cat "$notices/help-notice-$line.txt")"
+    case "$1" in
+      *$'\n\n'"$notice"$'\n')
+        if printf '%s' "${1%"$notice"$'\n'}" | command grep -qi -e 'unstable' -e 'staging only'; then break; fi
+        echo "$line"
+        return
+        ;;
+    esac
+  done
+  echo WRONG
+}
+
 # transcript <scratch>: runs every case through "${CLI[@]}" and prints one line each.
 transcript() {
   local scratch="$1" name rc out err shape line
@@ -110,7 +157,7 @@ transcript() {
         if [ -n "$out" ] && printf '%s' "$out" | command grep -q 'fetch' \
           && printf '%s' "$out" | command grep -q 'verify' \
           && printf '%s' "$out" | command grep -q 'list' \
-          && printf '%s' "$out" | command grep -q 'where'; then shape=usage; fi
+          && printf '%s' "$out" | command grep -q 'where'; then shape="usage, notice=$(notice_of "$out")"; fi
         ;;
       version)
         shape="$(printf '%s' "$out" | sed -E 's/^chtypes [^ ]+$/chtypes <VERSION>/' | tr '\n' '|')"
@@ -143,31 +190,37 @@ run_binding() {
   transcript "$scratch/work"
 }
 
-# expected_for <binding> <scratch>: the expectation file for one binding. A
-# binding that speaks ABI v2 (spec/binding-majors.json, scripts/abi-v1/majors.py)
-# reads an explicit cache through its v2-dev subroot (spec/abi-v2/docs.md, rule
-# r5, a MUST), so its `where` names <DIR>/v2-dev, and `where --all` names the
-# v2-dev system directories too; every other row is shared.
+# expected_for <binding> <scratch>: the expectation file for one binding. Its
+# version says which notice ends the help. A binding that speaks ABI v2
+# (spec/binding-majors.json, scripts/abi-v1/majors.py) reads an explicit cache
+# through its channel's subroot (spec/abi-v2/docs.md, rule r5, a MUST), v2-dev in
+# a development version and v2 in a released one, so its `where` names
+# <DIR>/<subroot>, and `where --all` names that channel's system directories too;
+# every other row is shared.
 expected_for() {
-  local binding="$1" scratch="$2" major=1
+  local binding="$1" scratch="$2" major=1 line version sub
+  version="$(binding_version "$binding")"
+  line="$(line_of "$version")" || return 1
   case "$binding" in go | python | ts | rust) major="$(python3 "$root/scripts/abi-v1/majors.py" get "$binding")" ;; esac
-  if [ "$major" = "1" ]; then
-    printf '%s\n' "$expected"
-    return
+  sed -E -e "s#notice=<LINE>#notice=$line#" "$expected" >"$scratch/expected-$binding.txt"
+  if [ "$major" != "1" ]; then
+    sub=v2
+    [ "$line" = release ] || sub=v2-dev
+    sed -E \
+      -e 's#^(where(-strict)? [|] exit=0 [|] stderr=empty [|] stdout=)<DIR>[|]$#\1<DIR>/'"$sub"'|#' \
+      -e 's#^(where-all [|] exit=0 [|] stderr=empty [|] stdout=)<DIR>[|]/usr/local/share/chtypes/v1[|]/opt/chtypes/v1[|]$#\1<DIR>/'"$sub"'|/usr/local/share/chtypes/'"$sub"'|/opt/chtypes/'"$sub"'|#' \
+      "$scratch/expected-$binding.txt" >"$scratch/expected-$binding.v2"
+    mv "$scratch/expected-$binding.v2" "$scratch/expected-$binding.txt"
   fi
-  sed -E \
-    -e 's#^(where(-strict)? [|] exit=0 [|] stderr=empty [|] stdout=)<DIR>[|]$#\1<DIR>/v2-dev|#' \
-    -e 's#^(where-all [|] exit=0 [|] stderr=empty [|] stdout=)<DIR>[|]/usr/local/share/chtypes/v1[|]/opt/chtypes/v1[|]$#\1<DIR>/v2-dev|/usr/local/share/chtypes/v2-dev|/opt/chtypes/v2-dev|#' \
-    "$expected" >"$scratch/expected-$binding.txt"
   printf '%s\n' "$scratch/expected-$binding.txt"
 }
 
 compare() { # compare <binding> <scratch>
   local binding="$1" scratch="$2" got="$2/transcript-$1.txt" want
-  want="$(expected_for "$binding" "$scratch")"
+  want="$(expected_for "$binding" "$scratch")" || return 1
   run_binding "$binding" "$scratch" >"$got"
   if diff -u "$want" "$got" >"$scratch/diff-$binding.txt"; then
-    echo "check-cli-parity: $binding matches scripts/cli-parity/expected.txt$([ "$want" = "$expected" ] || echo " with its ABI v2 where rows (<DIR>/v2-dev)") ($(wc -l <"$got" | tr -d ' ') cases)"
+    echo "check-cli-parity: $binding matches scripts/cli-parity/expected.txt as version $(binding_version "$binding") reads it ($(wc -l <"$got" | tr -d ' ') cases)"
     return 0
   fi
   echo "check-cli-parity: $binding DIFFERS from scripts/cli-parity/expected.txt:" >&2
@@ -192,7 +245,17 @@ name() { # name <text> <characters>: a name that may stand in a request
 for a in "$@"; do
   if [ "$a" = "-h" ] || [ "$a" = "--help" ]; then
     if [ "$brk" = help-stderr ]; then echo "$usage" >&2; exit 2; fi
-    echo "$usage"; exit 0
+    echo "$usage"
+    case "$brk" in
+      no-notice) exit 0 ;;
+      dev-notice) echo; cat "$FAKE_NOTICES/help-notice-dev.txt" ;;
+      release-notice) echo; cat "$FAKE_NOTICES/help-notice-release.txt" ;;
+      both-notices) for n in dev release; do echo; cat "$FAKE_NOTICES/help-notice-$n.txt"; done ;;
+      one-word) echo; sed 's/cache is/cache was/' "$FAKE_NOTICES/help-notice-$FAKE_LINE.txt" ;;
+      stray-word) echo "this is UNSTABLE"; echo; cat "$FAKE_NOTICES/help-notice-$FAKE_LINE.txt" ;;
+      *) echo; cat "$FAKE_NOTICES/help-notice-$FAKE_LINE.txt" ;;
+    esac
+    exit 0
   fi
 done
 case "$1" in
@@ -283,6 +346,7 @@ selftest() {
   scratch="$(mktemp -d)"
   trap 'rm -rf "$scratch"' EXIT
   write_fake "$scratch/fake-cli.sh"
+  export FAKE_NOTICES="$notices" FAKE_LINE=release FAKE_VERSION=1.2.3
   # Positive control: the well-behaved fake must match, or every failure below
   # would prove nothing.
   FAKE_BREAK="" compare fake "$scratch" >/dev/null || { echo "check-cli-parity --selftest: the conforming fake CLI does not match the expectation" >&2; cat "$scratch/diff-fake.txt" >&2; exit 1; }
@@ -294,6 +358,25 @@ selftest() {
     fi
     echo "check-cli-parity --selftest: planted '$brk' is caught"
   done
+  # The notice follows the version, in both directions: the conforming fake passes
+  # as either version, and each notice that isn't the version's own fails.
+  local version
+  for version in 2.0.0 2.0.0-dev.7 2.0.0.dev7; do
+    export FAKE_VERSION="$version"
+    FAKE_LINE="$(line_of "$version")"
+    FAKE_BREAK="" compare fake "$scratch" >/dev/null || { echo "check-cli-parity --selftest: the conforming fake CLI does not match as version $version" >&2; cat "$scratch/diff-fake.txt" >&2; exit 1; }
+    for brk in no-notice both-notices one-word stray-word "$([ "$FAKE_LINE" = dev ] && echo release-notice || echo dev-notice)"; do
+      if FAKE_BREAK="$brk" compare fake "$scratch" >/dev/null 2>&1; then
+        echo "check-cli-parity --selftest: the planted mismatch '$brk' was NOT caught in version $version" >&2
+        exit 1
+      fi
+      echo "check-cli-parity --selftest: planted '$brk' is caught in version $version"
+    done
+  done
+  if FAKE_VERSION=2.0.0-rc.1 compare fake "$scratch" >/dev/null 2>&1; then
+    echo "check-cli-parity --selftest: a version of neither line was NOT refused" >&2
+    exit 1
+  fi
   echo "check-cli-parity --selftest: ok"
 }
 
@@ -320,7 +403,7 @@ main() {
       compare "$1" "$scratch"
       ;;
     *)
-      sed -n '2,18p' "${BASH_SOURCE[0]}" >&2
+      sed -n '2,24p' "${BASH_SOURCE[0]}" >&2
       exit 2
       ;;
   esac
