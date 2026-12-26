@@ -19,14 +19,17 @@ as `ERROR_EXIT_CODES`); a usage error exits 2 and success exits 0. Progress and
 diagnostics go to stderr; `fetch` prints one installed library path per line on
 stdout.
 
-2.0.0-dev: UNSTABLE, staging only, not for production. This CLI speaks the ABI
-v2 dev channel (spec/abi-v2/docs.md, rules r5 and r6): it fetches only from
+The version says which channel the command speaks, and the last paragraph of
+`chtypes --help` says what that means. A development version, 2.0.0.devN, is
+UNSTABLE, staging only, not for production: it speaks the ABI v2 dev channel
+(spec/abi-v2/docs.md, rules r5 and r6), so it fetches only from
 https://registry-staging.wavehouse.dev/chtypes/v2-dev and trusts only the
-staging key; CHTYPES_ARTIFACTS_URL, CHTYPES_TRUSTED_KEYS and
-CHTYPES_ALLOW_UNSIGNED, and --allow-unsigned, are ignored, each with one warning;
---lock, --frozen and --update are refused before any network call; its default cache is
-${XDG_CACHE_HOME:-~/.cache}/chtypes/v2-dev, and an explicit one (--cache,
-CHTYPES_CACHE) is used through its v2-dev subroot.
+staging key; every option and variable that names another registry or another
+key, or that allows an unsigned artifact, is ignored with one warning; --lock,
+--frozen and --update are refused before any network call; and its cache is
+v2-dev, under an explicit cache or ${XDG_CACHE_HOME:-~/.cache}/chtypes. A
+released version speaks the production channel, which has overrides and pins, and
+its cache is v2 (docs/guides/fetch-v1.md, "Generation 2 after the lock").
 """
 
 from __future__ import annotations
@@ -51,6 +54,7 @@ from ._ocifetch._ensure import (
 from ._ocifetch._entrypolicy import EntryNotUsedError
 from ._ocifetch._errors import ArtifactCorruptError, ArtifactMissingError, FetchError
 from ._ocifetch._faults import probe_roots
+from ._ocifetch._help import help_notice
 from ._ocifetch._http import fetch_from_bases, json_object
 from ._ocifetch._layout import resolve_cache_root, search_roots
 from ._ocifetch._lock import load_lock
@@ -122,12 +126,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser = _Parser(
         prog="chtypes",
         description="Fetch, verify and locate chtypes artifacts (docs/guides/fetch-v1.md).",
-        epilog=(
-            "2.0.0-dev: UNSTABLE, staging only, not for production. Fetches only from the staging "
-            "dev channel and trusts only its key; --lock, --frozen and --update are refused; "
-            "CHTYPES_ARTIFACTS_URL, CHTYPES_TRUSTED_KEYS and CHTYPES_ALLOW_UNSIGNED, and "
-            "--allow-unsigned, are ignored (spec/abi-v2/docs.md, rule r6)."
-        ),
+        epilog=help_notice(),
+        # The notice keeps its own line breaks, whatever the terminal's width.
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("--version", action="version", version=f"chtypes {_display_version()}")
     sub = parser.add_subparsers(dest="command", metavar="<command>")

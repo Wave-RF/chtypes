@@ -38,7 +38,7 @@
  * fetch-v1 conformance cases (`tests/fixtures/fetch-v1`) are their
  * specification and the dev channel shares every other rule with them. Only a
  * test reaches them: the package has no selector. The one module that picks
- * the contract, `active.ts`, returns the dev channel, and only this
+ * the contract, `active.ts`, returns this version's channel, and only this
  * repository's own test runner puts its test-only selectors in that module's
  * place; none of them is in the package.
  */
@@ -154,7 +154,7 @@ function writeStderr(text: string): void {
   process.stderr.write(text);
 }
 
-/** What a 2.0.0-dev SDK speaks, and what every process speaks. */
+/** What a 2.0.0-dev SDK speaks. */
 export const DEV_CHANNEL: Channel = {
   name: DEV_CACHE_DIR,
   abi: DEV_ABI_GENERATION,
@@ -176,12 +176,10 @@ export const DEV_CHANNEL: Channel = {
 };
 
 /**
- * The production generation-2 channel a 2.0.0 SDK speaks after the lock: the v1
- * contract with v2 values, from the generated constants (`docs/guides/fetch-v1.md`,
+ * The production generation-2 channel a released SDK speaks: the v1 contract
+ * with v2 values, from the generated constants (`docs/guides/fetch-v1.md`,
  * "Generation 2 after the lock"). It trusts the release key, honors every
- * override and pin, and has no alias step. NOT the default: nothing in this
- * package selects it, until the lock change makes it `activeChannel()`'s
- * fallback; only a test speaks it today.
+ * override and pin, and has no alias step.
  */
 export const PROD_V2_CHANNEL: Channel = {
   name: PROD_V2_NAME,
@@ -202,7 +200,7 @@ export const PROD_V2_CHANNEL: Channel = {
   warn: writeStderr,
 };
 
-/** The fetch contract this process speaks: `v2-dev`. */
+/** The fetch contract this process speaks, such as `v2-dev`. */
 export function channelName(): string {
   return activeChannel().name;
 }

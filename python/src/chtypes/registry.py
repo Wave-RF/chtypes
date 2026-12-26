@@ -99,13 +99,14 @@ class FetchOptions:
     falls back to the fetch layer's own defaults and environment
     (`CHTYPES_CACHE`, `CHTYPES_DOWNLOAD_TOKEN`).
 
-    2.0.0-dev (spec/abi-v2/docs.md, rules r5 and r6): this SDK fetches only from
-    the staging dev channel and trusts only its key. `bases`, `trusted_keys` and
-    `allow_unsigned`, and `CHTYPES_ARTIFACTS_URL`, `CHTYPES_TRUSTED_KEYS` and
-    `CHTYPES_ALLOW_UNSIGNED`, are ignored, each with one warning. `frozen`,
-    `lock_path`, `lock_write` and `update` are refused before any network call,
-    as a `UsageError`. A `cache_dir` (or `CHTYPES_CACHE`) is used through its
-    `v2-dev` subroot.
+    The version decides the channel. A development version, 2.0.0.devN
+    (spec/abi-v2/docs.md, rules r5 and r6), fetches only from the staging dev
+    channel and trusts only its key: `bases`, `trusted_keys` and `allow_unsigned`,
+    and the variables of the same settings, are ignored, each with one warning, and
+    `frozen`, `lock_path`, `lock_write` and `update` are refused before any network
+    call, as a `UsageError`. A released version honors the fields. A `cache_dir` (or
+    `CHTYPES_CACHE`) is used through the channel's subroot: `v2-dev` for a
+    development version, `v2` for a released one.
 
     Printed, it shows of `token` only that it is set, and `bases` without user
     information, query or fragment. `dataclasses.asdict` and `vars` return both as
@@ -192,9 +193,10 @@ class FetchOptions:
 
 def cache_root(options: FetchOptions | None = None) -> Path:
     """The cache root a fetch, list or `chtypes where` with `options` would use:
-    `options.cache_dir`, else `CHTYPES_CACHE` (each used through its `v2-dev`
-    subroot, spec/abi-v2/docs.md rule r5), else
-    `${XDG_CACHE_HOME:-~/.cache}/chtypes/v2-dev`.
+    `options.cache_dir`, else `CHTYPES_CACHE`, each used through the subroot of this
+    version's channel, else that directory under `${XDG_CACHE_HOME:-~/.cache}/chtypes`.
+    It is `v2-dev` for a development version (spec/abi-v2/docs.md rule r5) and `v2`
+    for a released one.
 
     It is the fetch layer's own resolution, `search_dirs(options)[0]`. It
     creates nothing and reads no cache."""

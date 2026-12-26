@@ -1,8 +1,9 @@
 /**
  * `@wavehouse/chtypes`: ClickHouse's own type system, per version, over the
- * C ABI. This is the 2.0.0-dev binding: it speaks ABI v2, whose description is
- * UNSTABLE (`spec/abi-v2/docs.md`), fetches only from the staging dev channel,
- * and is not for production (public issue #511). `docs/reference/bindings-v1.md`
+ * C ABI (ABI v2, public issue #511). A development version, 2.0.0-dev.N, is
+ * UNSTABLE, staging only, not for production: it speaks an unstable description
+ * (`spec/abi-v2/docs.md`) and fetches only from the staging dev channel. A
+ * released version fetches from the production channel. `docs/reference/bindings-v1.md`
  * is the shape it keeps; every vocabulary gains rule r3's unknown(n) member,
  * told apart by its `*Known` function.
  *

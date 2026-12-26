@@ -111,8 +111,7 @@ pub struct Channel {
     pub revocation: bool,
 }
 
-/// What a 2.0.0-dev SDK speaks, and what every non-test build of this crate
-/// speaks.
+/// What a 2.0.0-dev SDK speaks.
 pub const DEV_CHANNEL: Channel = Channel {
     name: "v2-dev",
     abi: DEV_ABI_GENERATION,
@@ -139,8 +138,9 @@ mod test_support;
 #[allow(unused_imports)]
 pub use test_support::*;
 
-/// The contract this thread fetches under: the dev channel, unless a test
-/// selected another.
+/// The contract this thread fetches under: this version's channel, the dev one in
+/// a development version and the production one in a released version, unless a
+/// test selected another.
 pub fn active() -> Channel {
     test_channel().unwrap_or(DEV_CHANNEL)
 }

@@ -34,9 +34,11 @@ never a hand-written copy.
 The v1 contract's rules stay in this package, unchanged, because the
 fetch-v1 conformance cases (tests/fixtures/fetch-v1) are their specification and
 the dev channel and the production channel share every other rule with them.
-This module holds no selector and no state: `active()` returns the dev channel,
-and nothing a user installs can make it return another contract. The test suite
-selects the other contracts from its own files, outside the package.
+This module holds no selector and no state: `active()` returns the channel of this
+version, the dev channel in a development version and the production one in a
+released version, and nothing a user installs can make it return another
+contract. The test suite selects the other contracts from its own files, outside
+the package.
 """
 
 from __future__ import annotations
@@ -136,7 +138,7 @@ class Channel:
     revocation: bool = False
 
 
-# What a 2.0.0-dev SDK speaks: the contract `active()` returns.
+# What a 2.0.0-dev SDK speaks.
 DEV_CHANNEL: Final = Channel(
     name="v2-dev",
     abi=DEV_ABI_GENERATION,
@@ -152,11 +154,10 @@ DEV_CHANNEL: Final = Channel(
     revocation=True,
 )
 
-# The production generation-2 channel a 2.0.0 SDK speaks after the lock: the v1
-# contract with v2 values, from the generated constants (docs/guides/fetch-v1.md,
-# "Generation 2 after the lock"). It trusts the release key, honors every
-# override and pin, and has no alias step. NOT the default: nothing in this
-# package selects it until the lock change makes it active()'s fallback.
+# The production generation-2 channel a released SDK speaks: the v1 contract with
+# v2 values, from the generated constants (docs/guides/fetch-v1.md, "Generation 2
+# after the lock"). It trusts the release key, honors every override and pin, and
+# has no alias step.
 PROD_V2_CHANNEL: Final = Channel(
     name=C.PROD_V2_NAME,
     abi=C.PROD_V2_ABI_GENERATION,
@@ -173,14 +174,14 @@ PROD_V2_CHANNEL: Final = Channel(
 
 
 def active() -> Channel:
-    """The contract this process fetches under: the dev channel, the only one a
-    2.0.0-dev SDK speaks. Every reader in this package looks it up as
-    `_channel.active` each time it reads, never binding the function itself."""
+    """The contract this process fetches under, the only one this version speaks.
+    Every reader in this package looks it up as `_channel.active` each time it
+    reads, never binding the function itself."""
     return DEV_CHANNEL
 
 
 def channel_name() -> str:
-    """The fetch contract this process speaks: "v2-dev"."""
+    """The fetch contract this process speaks, such as "v2-dev"."""
     return active().name
 
 

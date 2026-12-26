@@ -22,6 +22,7 @@ export {
   refusePinning,
 } from './channel.js';
 export { isSmallOrderKey, keyIdOfRawKey } from './dsse.js';
+export { helpNotice } from './help.js';
 export { cacheRoot, isFilesystemError } from './layout.js';
 export {
   checkInstalled,
