@@ -211,6 +211,13 @@ expected_for() {
   line="$(line_of "$version")" || return 1
   case "$binding" in go | python | ts | rust) major="$(python3 "$root/scripts/abi-v1/majors.py" get "$binding")" ;; esac
   sed -E -e "s#notice=<LINE>#notice=$line#" "$expected" >"$scratch/expected-$binding.txt"
+  # The cases name a --trusted-keys file that isn't there. A development version
+  # ignores the option; a released one reads the file and exits 2.
+  if [ "$line" = release ]; then
+    sed -E -e 's#^((fetch|resolve|verify)-trusted-keys(-twice)? [|] exit=)[01] #\12 #' \
+      "$scratch/expected-$binding.txt" >"$scratch/expected-$binding.keys"
+    mv "$scratch/expected-$binding.keys" "$scratch/expected-$binding.txt"
+  fi
   if [ "$major" != "1" ]; then
     sub=v2
     [ "$line" = release ] || sub=v2-dev
@@ -250,6 +257,12 @@ name() { # name <text> <characters>: a name that may stand in a request
     "" | [.-]* | *[!$2]*) [ "$brk" = name-unchecked ] || bad ;;
   esac
 }
+keys() { # a --trusted-keys file that isn't there: a released version reads it, a development one doesn't
+  case "$FAKE_LINE $brk" in
+    "release keys-other-line") ;;
+    release* | "dev keys-other-line") bad ;;
+  esac
+}
 for a in "$@"; do
   if [ "$a" = "-h" ] || [ "$a" = "--help" ]; then
     if [ "$brk" = help-stderr ]; then echo "$usage" >&2; exit 2; fi
@@ -276,7 +289,7 @@ case "$1" in
     while [ $# -gt 0 ]; do
       case "$1" in
         --update) update=1 ;; --lock) lock=1; shift ;; --frozen) frozen=1 ;; --offline) offline=1 ;;
-        --cache | --trusted-keys) shift ;;
+        --cache) shift ;; --trusted-keys) keys; shift ;;
         --platform) name "$2" "a-z0-9-"; shift ;;
         --) name "$2" "A-Za-z0-9._-"; n=$((n + 1)); shift ;;
         --base) shift; bad ;;
@@ -295,7 +308,7 @@ case "$1" in
     while [ $# -gt 0 ]; do
       case "$1" in
         --cache) cache="$2"; shift ;;
-        --trusted-keys) [ $# -gt 1 ] || bad; [ "$cmd" = verify ] || [ "$brk" = trusted-keys-everywhere ] || bad; shift ;;
+        --trusted-keys) [ $# -gt 1 ] || bad; [ "$cmd" = verify ] || [ "$brk" = trusted-keys-everywhere ] || bad; [ "$cmd" != verify ] || keys; shift ;;
         --strict) strict=1 ;;
         --offline) [ "$cmd" = list ] || bad ;;
         --all) [ "$cmd" = where ] || bad; all=1 ;;
@@ -322,7 +335,7 @@ case "$1" in
     n=0; offline=0
     while [ $# -gt 0 ]; do
       case "$1" in
-        --json | --strict) ;; --offline) offline=1 ;; --cache | --trusted-keys) shift ;;
+        --json | --strict) ;; --offline) offline=1 ;; --cache) shift ;; --trusted-keys) keys; shift ;;
         -*) bad ;;
         *) name "$1" "A-Za-z0-9._-"; n=$((n + 1)) ;;
       esac
@@ -367,14 +380,15 @@ selftest() {
     fi
     echo "check-cli-parity --selftest: planted '$brk' is caught"
   done
-  # The notice follows the version, in both directions: the conforming fake passes
-  # as either version, and each notice that isn't the version's own fails.
+  # The notice and the --trusted-keys cases follow the version, in both directions:
+  # the conforming fake passes as either version, and an answer that isn't the
+  # version's own fails.
   local version
   for version in 2.0.0 2.0.0-dev.7 2.0.0.dev7; do
     export FAKE_VERSION="$version"
     FAKE_LINE="$(line_of "$version")"
     FAKE_BREAK="" compare fake "$scratch" >/dev/null || { echo "check-cli-parity --selftest: the conforming fake CLI does not match as version $version" >&2; cat "$scratch/diff-fake.txt" >&2; exit 1; }
-    for brk in no-notice both-notices one-word stray-word "$([ "$FAKE_LINE" = dev ] && echo release-notice || echo dev-notice)"; do
+    for brk in no-notice both-notices one-word stray-word keys-other-line "$([ "$FAKE_LINE" = dev ] && echo release-notice || echo dev-notice)"; do
       if FAKE_BREAK="$brk" compare fake "$scratch" >/dev/null 2>&1; then
         echo "check-cli-parity --selftest: the planted mismatch '$brk' was NOT caught in version $version" >&2
         exit 1
