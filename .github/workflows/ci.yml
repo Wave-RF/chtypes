@@ -377,10 +377,13 @@ jobs:
   # build of the repository does not: it proves the trimmed crate, `include`
   # and all, still compiles), and Go's compiled file set on every platform and
   # tag a consumer builds. It reads every file of each for a fixture key in any
-  # encoding the check knows, a test-channel switch, a test hook not on its
+  # encoding the check knows, the known answer's key outside its own constant,
+  # a test-channel switch, a test hook not on its
   # binding's allowlist, and a private key's name. Then the source rules, and
-  # the CI plants: a test key planted into a copy of each real package, and a
-  # switch into a copy of go/, must each fail where the package itself passed.
+  # the CI plants: every test key, its halves and seeds, and the known answer
+  # and its halves, each whole and by key id, planted into a copy of each real
+  # package, and a switch into a copy of go/, must each be named where the
+  # package itself passed.
   #
   # Every step reads the check's exit status AND its last line, `VERDICT: …`.
   #
@@ -460,7 +463,7 @@ jobs:
           cat "$RUNNER_TEMP/tm-source.log"
           v="$(grep '^VERDICT: ' "$RUNNER_TEMP/tm-source.log" | tail -n 1 || true)"
           [ "$rc" -eq 0 ] && [ "$v" = "VERDICT: PASS" ] || { echo "::error::check-test-material --source exited $rc with '$v'"; exit 1; }
-      - name: the CI plants — a test key planted into a copy of each real package, and a switch into a copy of go/, each fail
+      - name: the CI plants — each test key and the known answer, whole, by halves and by key id, planted into a copy of each real package, and a switch into a copy of go/, each fail
         env:
           TM_WHEEL: ${{ steps.pkgs.outputs.wheel }}
           TM_SDIST: ${{ steps.pkgs.outputs.sdist }}
@@ -553,6 +556,10 @@ jobs:
           grep -q -- '^--- PASS: TestDefaultTrustIsThePinnedKeys (' "$RUNNER_TEMP/default-trust.log" || { echo "::error::TestDefaultTrustIsThePinnedKeys did not pass by name"; exit 1; }
       - name: CLI parity — this binding's chtypes command line matches the shared expectation
         run: scripts/check-cli-parity.sh go
+      # Each check is one line of the script's header. It builds this binding's
+      # sources with their test-only channel selector and talks to loopback alone.
+      - name: the production channel on loopback — the command line trusts only the keys it is given
+        run: scripts/fetch-v1/loopback-production.py go
       # The census JSON is diagnostic: it is how a failure is READ, never how a
       # verdict is reached — scripts/check-standalone.sh already decided, and
       # this job's result does not depend on the upload landing. So the upload
@@ -657,6 +664,10 @@ jobs:
           leg 3.14 "$newest"
       - name: CLI parity — this binding's chtypes command line matches the shared expectation
         run: scripts/check-cli-parity.sh python
+      # Each check is one line of the script's header. It builds this binding's
+      # sources with their test-only channel selector and talks to loopback alone.
+      - name: the production channel on loopback — the command line trusts only the keys it is given
+        run: scripts/fetch-v1/loopback-production.py python
 
   ts:
     name: "ts — build, typecheck, suite (no artifacts)"
@@ -720,6 +731,10 @@ jobs:
           sed -n -E 's/^ +✓ (.*) [0-9]+ms$/\1/p' "$RUNNER_TEMP/composite.log" | LC_ALL=C sort | diff "$RUNNER_TEMP/composite.want" - || { echo "::error::the composite tests that passed are not the ones this step names (< did not pass, > not named)"; exit 1; }
       - name: CLI parity — this binding's chtypes command line matches the shared expectation
         run: scripts/check-cli-parity.sh ts
+      # Each check is one line of the script's header. It builds this binding's
+      # sources with their test-only channel selector and talks to loopback alone.
+      - name: the production channel on loopback — the command line trusts only the keys it is given
+        run: scripts/fetch-v1/loopback-production.py ts
 
   rust:
     name: "rust — build, clippy, fmt, suite (no artifacts)"
@@ -767,6 +782,10 @@ jobs:
           grep -E '^test .* \.\.\. ok$' "$RUNNER_TEMP/composite.log" | LC_ALL=C sort | diff "$RUNNER_TEMP/composite.want" - || { echo "::error::the composite tests that passed are not the ones this step names (< did not pass, > not named)"; exit 1; }
       - name: CLI parity — this binding's chtypes command line matches the shared expectation
         run: scripts/check-cli-parity.sh rust
+      # Each check is one line of the script's header. It builds this binding's
+      # sources with their test-only channel selector and talks to loopback alone.
+      - name: the production channel on loopback — the command line trusts only the keys it is given
+        run: scripts/fetch-v1/loopback-production.py rust
 
   examples:
     name: "examples — every binding's tour runs every section (skips by name until enrolled)"

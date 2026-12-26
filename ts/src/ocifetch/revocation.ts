@@ -48,6 +48,7 @@ import {
   SourceUnauthorizedError,
   SourceUnreachableError,
   type Revocation,
+  TrustConfigurationError,
 } from './errors.js';
 import { type CallState, endsCall, type RequestOptions } from './http.js';
 import { unpackedDir } from './layout.js';
@@ -538,8 +539,8 @@ export async function checkFrozenInstalled(ctx: RevocationContext, res: Resolved
 
 // ------------------------------------------------------------------------ the memo
 
-/** How a check ended for every call that waits for it: what it found, or the error each of them has (a 410, or a revocation that `verdictOn` refuses to judge). */
-type CheckEnd = Pick<RevocationOutcome, 'verified' | 'unread'> & { readonly error?: FetchV1Error };
+/** How a check ended for every call that waits for it: what it found, or the error each of them has (a 410, a revocation that `verdictOn` refuses to judge, or a check of a signature that itself failed). */
+type CheckEnd = Pick<RevocationOutcome, 'verified' | 'unread'> & { readonly error?: FetchV1Error | TrustConfigurationError };
 
 /** What this process remembers of its installed-build checks. No key in it can be read back: each is a SHA-256. */
 interface Memo {
@@ -579,7 +580,7 @@ const COMPARED = ['abi', 'abi_fingerprint', 'os', 'arch', 'clickhouse_version', 
  */
 function checkKey(ctx: RevocationContext, sub: RevocationSubject): string {
   const facts = sub.unsigned ? null : COMPARED.map((f) => sub.predicate[f]);
-  const keys = ctx.trustedKeys.map((k) => [k.keyid, k.ed25519Hex]).sort();
+  const keys = ctx.trustedKeys.map((k) => [k.keyid, k.algorithm, k.publicKeyHex]).sort();
   return sha256Of([sub.manifest, sub.layer, facts, keys, basesKey(ctx)]);
 }
 
@@ -618,7 +619,7 @@ async function sharedCheck(ctx: RevocationContext, sub: RevocationSubject, key: 
     else late.delete(basesKey(ctx));
     end = { verified: out.verified, unread: out.verified === undefined ? out.unread : undefined };
   } catch (err) {
-    const known = err instanceof FetchV1Error;
+    const known = err instanceof FetchV1Error || err instanceof TrustConfigurationError;
     if (known) late.delete(basesKey(ctx));
     end = known ? { verified: undefined, unread: undefined, error: err } : { verified: undefined, unread: { text: unexpected(err), code: CODE_SOURCE_UNREACHABLE } };
   }

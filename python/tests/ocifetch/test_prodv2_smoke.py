@@ -17,8 +17,9 @@ from pathlib import Path
 import pytest
 
 from _fetch_seams import use_prod_v2_for_tests
-from chtypes._ocifetch._dsse import TrustedKey
 from chtypes._ocifetch._ensure import Options, Request, ensure
+
+from ._sign_support import trusted_key
 
 
 def test_prod_v2_live_smoke(tmp_path: Path) -> None:
@@ -32,7 +33,7 @@ def test_prod_v2_live_smoke(tmp_path: Path) -> None:
         lock = tmp_path / "chtypes.lock"
         raw_key = bytes.fromhex(key)
         keyid = hashlib.sha256(raw_key).hexdigest()[:16]  # the constants' sha256-first16hex
-        trust = (TrustedKey(keyid=keyid, public_key=raw_key),)
+        trust = (trusted_key(keyid, raw_key),)
 
         def options(cache: str, **kw: bool) -> Options:
             return Options(

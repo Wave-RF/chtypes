@@ -13,7 +13,7 @@ import { lstat, readdir, readFile, rename, rm, unlink, writeFile } from 'node:fs
 import path from 'node:path';
 import { noteIgnoredOverrides, visibleToChannel } from './channel.js';
 import { CACHE_UNPACKED_DIR, MANIFEST_MAX_BYTES, PLATFORMS } from './constants.gen.js';
-import { checkSettings, entryPolicy } from './ensure.js';
+import { entryPolicy, prepareCall } from './ensure.js';
 import { probeRoots, strictMode, unwritable } from './faults.js';
 import { claim } from './hold.js';
 import { blobsDir, cacheRoot, listVerified, type VerifiedRecord } from './layout.js';
@@ -83,7 +83,7 @@ interface Entry {
  * line is the caller's misuse. A write that fails under the cache is a
  * `CacheUnusableError` (reason `unwritable`).
  */
-export async function prune(options: FetchV1Options, request: PruneOptions): Promise<readonly Superseded[]> {
+export async function prune(callOptions: FetchV1Options, request: PruneOptions): Promise<readonly Superseded[]> {
   if (!Number.isInteger(request.keep) || request.keep < 1) {
     throw new RangeError(`chtypes: --keep is at least 1 (the newest build of a line is never superseded), not ${request.keep}`);
   }
@@ -91,8 +91,8 @@ export async function prune(options: FetchV1Options, request: PruneOptions): Pro
   if (line !== '' && !isLine(line)) {
     throw new RangeError(`chtypes: --line takes a two-part line such as 26.8, not ${JSON.stringify(line)}`);
   }
-  noteIgnoredOverrides(options);
-  checkSettings(options);
+  noteIgnoredOverrides(callOptions);
+  const options = await prepareCall(callOptions);
   const root = cacheRoot(options.cacheDir);
   try {
     return await pruneIn(root, options, line, request.keep, request.dryRun === true);

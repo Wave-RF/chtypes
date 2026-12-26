@@ -20,14 +20,34 @@
 # `standin` is `local` for a STABLE dry run, against the stand-in (#597):
 # production chtypes/v2 holds nothing until the lock, so the production
 # channel's base and trust point at the staging dev repository and the staging
-# key, through that channel's own overrides (CHTYPES_ARTIFACTS_URL and
-# CHTYPES_TRUSTED_KEYS; scripts/release-channel.sh, channel_standin). It is
+# key, through that channel's own overrides (CHTYPES_ARTIFACTS_URL, and
+# --trusted-keys with a file this script writes; check 6 gives the same key to
+# the public API's trusted-keys option; scripts/release-channel.sh,
+# channel_standin and channel_trusted_keys). It is
 # refused unless RELEASE_DRY_RUN=true and the run is not a tag push: a real
 # release is verified against production and nothing else. Everything else
-# stays the stable mode's (the v2 cache subroot, record schema 2, abi 2, no
-# alias step), so the stand-in proves the same six checks against another
-# registry and key. The shipped CLI speaks the production channel by default
-# once the spec is locked, and the stand-in runs it as is.
+# stays the stable mode's (the signature algorithm, the v2 cache subroot,
+# record schema 2, abi 2, no alias step). The shipped CLI speaks the
+# production channel by default once the spec is locked, and the stand-in runs
+# it as is.
+#
+# The stand-in has two forms, and spec/fetch-v1/constants.json selects one,
+# never the caller:
+#   full      the staging key is of the production channel's algorithm. The same
+#             six checks as every mode's run against that registry and key.
+#   loopback  it is of another, so production verifies nothing that staging
+#             serves. Checks 1 and 2 run, and then the installed CLI goes
+#             through scripts/fetch-v1/loopback-production.py: a test-signed
+#             build on 127.0.0.1, without a list, with wrong keys and with the
+#             right one. Checks 3 to 6 are not run. The run always prints a
+#             NOT SHOWN line for each thing that leaves unshown, and ends in
+#             PARTIAL, never in the OK of six checks. Those are left for the full
+#             form or for the release's own `registry` verify.
+#
+# Every other mode, and the full form, needs the key its channel's builds are signed with
+# (scripts/release-channel.sh, channel_key). A channel that lists none, a key of
+# another algorithm than the channel's and an id that is not the key's are each
+# refused before anything is installed.
 #
 # A stable release needs a locked spec. SDK major == ABI major, and each major
 # is fully locked before any stable release, so the script refuses to verify a
@@ -35,8 +55,8 @@
 # (locked_spec_gate below), before anything is installed. The dev mode has no
 # such gate.
 #
-# Every mode then runs six checks, in a clean directory with a clean cache, and
-# reports every one of them: PASS, FAIL, or NOT RUN when an earlier failure left
+# Every mode but the stand-in's loopback form then runs six checks, in a clean
+# directory with a clean cache, and reports every one of them: PASS, FAIL, or NOT RUN when an earlier failure left
 # nothing honest to check (a NOT RUN is never a pass). The script fails unless
 # all six pass. The bracketed names are the selected mode's, from
 # scripts/release-channel.sh:
@@ -75,7 +95,7 @@
 #      installed are that registry's, whatever the CLI was configured with;
 #   5. record: that directory's verified.json is record schema
 #      [RECORD_SCHEMA], signed by the mode's key [KEY_ID] (the staging key in
-#      the dev mode and the stand-in, the release key in the stable mode), and
+#      the dev mode and the stand-in, production's own in the stable mode), and
 #      its predicate names abi [ABI] and the header's fingerprint;
 #   6. load: the public API loads that line, and the library's own build_info
 #      reports abi [ABI] and the header's fingerprint. In every binding the
@@ -108,9 +128,9 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
-# The modes (release_mode, channel_select, channel_standin, spec_stability)
-# and what each defines: VERSION_RE, ABI, HEADER, REGISTRY_BASE, KEY, KEY_ID,
-# CACHE_SUBROOT, RECORD_SCHEMA, FP_ALIAS, READBACK_WINDOW, GO_MODULE,
+# The modes (release_mode, channel_select, channel_standin, channel_key,
+# channel_trusted_keys, spec_stability) and what each defines: VERSION_RE, ABI,
+# HEADER, REGISTRY_BASE, KEY, KEY_ID, KEY_ALGORITHM, CACHE_SUBROOT, RECORD_SCHEMA, FP_ALIAS, READBACK_WINDOW, GO_MODULE,
 # NPM_PACKAGE, and parse_json and http_get.
 # shellcheck source=release-channel.sh
 . "$HERE/release-channel.sh"
@@ -224,6 +244,7 @@ check_fetch_dir() { # <dir the CLI printed> <cache root> <the registry's manifes
 }
 check_record() { # <verified.json> <header fingerprint>
   [ -f "$1" ] || { echo "no record at $1"; return 1; }
+  [ -n "$KEY_ID" ] || { echo "the $CHANNEL channel has no key to compare the record's signer with"; return 1; }
   python3 -c '
 import json, sys
 path, schema, key_id, abi, fp = sys.argv[1:]
@@ -288,6 +309,33 @@ locked_spec_gate() {
   [ "$2" != locked ] || return 0
   echo "a stable release needs a locked spec: SDK major == ABI major, and each major is fully locked before any stable release (spec_stability is '${2:-<none>}')"
   return 1
+}
+
+# cli <command> <args...>: the installed CLI. In the stand-in, a command that
+# judges a signature gets the trusted-keys file ($trust_file); `list` and
+# `where` judge none and take no such flag. Without a file nothing is added.
+cli() {
+  local command="$1"; shift
+  case "$command" in
+    fetch | verify) if [ -n "${trust_file:-}" ]; then set -- --trusted-keys "$trust_file" "$@"; fi ;;
+  esac
+  "$CLI" "$command" "$@"
+}
+
+# loopback_end <checks failed>: how the stand-in's loopback form ends. What it
+# did not show is printed first, whether its checks passed or not, and the last
+# line of a run that passed says PARTIAL.
+loopback_end() {
+  cat <<'NOTSHOWN'
+NOT SHOWN  3 listing: the lines the registry publishes
+NOT SHOWN  4 fetch: a real build of any line, over the network
+NOT SHOWN  5 record: this package's fingerprint in the signed statement of a real build
+NOT SHOWN  6 load: a library that the public API opens, and its answers
+NOT SHOWN  production's own key, and the default trust list that names it
+NOTSHOWN
+  [ "$1" = 0 ] || fail "$1 of the loopback form's 3 checks did not pass, and the NOT SHOWN lines above were not checked at all"
+  echo "::warning::PARTIAL stable dry run: the staging key is not of the production channel's algorithm, so checks 3 to 6 did not run"
+  echo "PARTIAL: $lang $version (the stand-in's loopback form): the fingerprint, the cache root and the trust rules hold; no real build was listed, fetched or loaded, and each NOT SHOWN line above is still to be shown, by the stand-in's full form or by the release's own verify"
 }
 
 if [ "${1:-}" = "--selftest" ]; then
@@ -407,7 +455,7 @@ if [ "${1:-}" = "--selftest" ]; then
   record 1 "$KEY_ID" "$ABI" "$dev"
   refuses "a 1.x record (schema 1)" "schema is 1, wanted $RECORD_SCHEMA" check_record "$t/verified.json" "$dev"
   record "$RECORD_SCHEMA" deb275922dbff76e "$ABI" "$dev"
-  refuses "signed by the release key, not the staging key" "signed_by is 'deb275922dbff76e', wanted '$KEY_ID'" check_record "$t/verified.json" "$dev"
+  refuses "signed by another key, not the staging key" "signed_by is 'deb275922dbff76e', wanted '$KEY_ID'" check_record "$t/verified.json" "$dev"
   record "$RECORD_SCHEMA" "$KEY_ID" 1 "$v1"
   refuses "a generation-1 library" "predicate.abi is 1, wanted $ABI" check_record "$t/verified.json" "$dev"
   printf 'not json' > "$t/verified.json"
@@ -420,16 +468,21 @@ if [ "${1:-}" = "--selftest" ]; then
   refuses "a load that printed nothing" "printed '<nothing>'" check_loaded "" "$dev"
   refuses "a load that printed only a fingerprint (1.x's program)" "not '<abi> <fingerprint>'" check_loaded "$dev" "$dev"
   # ---- The stable mode (#597): the production generation-2 channel ----
+  dev_key_id="$KEY_ID"
   channel_select stable
   expect "the stable mode's registry API root" "https://registry.wavehouse.dev/v2/chtypes/v2" "$(registry_api "$REGISTRY_BASE")"
   expect "the stable mode resolves no alias" "0" "$FP_ALIAS"
   passes "the stable cache subroot" check_cache_root /c/v2 /c/v2
   refuses "a dev CLI's cache root, in the stable mode" "is not a v2 build" check_cache_root /c/v2-dev /c/v2
   t="$(mktemp -d)"
+  KEY_ID=""
+  record "$RECORD_SCHEMA" "" "$ABI" "$dev"
+  refuses "a record with no signer, on a channel with no key" "has no key to compare" check_record "$t/verified.json" "$dev"
+  KEY_ID=0123456789abcdef
   record "$RECORD_SCHEMA" "$KEY_ID" "$ABI" "$dev"
-  passes "a stable record, signed by the release key" check_record "$t/verified.json" "$dev"
-  record "$RECORD_SCHEMA" "$DEV_KEY_ID" "$ABI" "$dev"
-  refuses "a record signed by the staging key, in the stable mode" "signed_by is '$DEV_KEY_ID', wanted '$KEY_ID'" check_record "$t/verified.json" "$dev"
+  passes "a stable record, signed by production's key" check_record "$t/verified.json" "$dev"
+  record "$RECORD_SCHEMA" "$dev_key_id" "$ABI" "$dev"
+  refuses "a record signed by the staging key, in the stable mode" "signed_by is '$dev_key_id', wanted '$KEY_ID'" check_record "$t/verified.json" "$dev"
   # With no alias step, checks 3 and 4 compare the line's own manifest even
   # where the registry serves an alias, and never ask for the alias.
   work="$(mktemp -d)"; api="https://registry.example/v2/chtypes/v2"; os=linux; arch=amd64; want="$dev"
@@ -457,16 +510,22 @@ if [ "${1:-}" = "--selftest" ]; then
   unset -f curl; rm -rf "$work"
 
   # ---- The stand-in: a stable dry run only ----
+  # The full form, on constants whose staging key is of production's algorithm.
+  mkdir -p "$t/tree/spec/fetch-v1"
+  python3 -c 'import json,sys; d = json.load(open(sys.argv[1])); d["prod_v2"].update(signature_algorithm=d["dev_v2"]["signature_algorithm"], keys=[]); json.dump(d, open(sys.argv[2], "w"))' "$ROOT/spec/fetch-v1/constants.json" "$t/tree/spec/fetch-v1/constants.json"
+  own_root="$RC_ROOT"; RC_ROOT="$t/tree"
   channel_select stable
   GITHUB_EVENT_NAME=workflow_dispatch channel_standin true
+  RC_ROOT="$own_root"
+  expect "a staging key of production's algorithm: the full form" "full" "$STANDIN_FORM"
   expect "the stand-in's registry is the staging dev repository" "$DEV_REGISTRY_BASE" "$REGISTRY_BASE"
-  expect "the stand-in trusts the staging key" "$DEV_KEY_ID" "$KEY_ID"
+  expect "the stand-in trusts the staging key" "$dev_key_id" "$KEY_ID"
   expect "the stand-in keeps the production cache subroot" "v2" "$CACHE_SUBROOT"
   expect "the stand-in keeps the production channel's lack of an alias step" "0" "$FP_ALIAS"
-  record "$RECORD_SCHEMA" "$DEV_KEY_ID" "$ABI" "$dev"
+  record "$RECORD_SCHEMA" "$dev_key_id" "$ABI" "$dev"
   passes "a stand-in record, signed by the staging key" check_record "$t/verified.json" "$dev"
-  record "$RECORD_SCHEMA" deb275922dbff76e "$ABI" "$dev"
-  refuses "a release-key record against the stand-in" "signed_by is 'deb275922dbff76e', wanted '$DEV_KEY_ID'" check_record "$t/verified.json" "$dev"
+  record "$RECORD_SCHEMA" 0123456789abcdef "$ABI" "$dev"
+  refuses "a record signed by another key against the stand-in" "signed_by is '0123456789abcdef', wanted '$dev_key_id'" check_record "$t/verified.json" "$dev"
   rm -rf "$t"
   # A real run refuses the stand-in before anything is installed.
   standin_refused() { # name, phrase, environment...
@@ -524,6 +583,117 @@ if [ "${1:-}" = "--selftest" ]; then
     passes "this tree's locked spec passes the gate" locked_spec_gate stable "$(spec_stability "$ROOT")"
   fi
 
+  # ---- The keys, end to end: this script itself, in a tree whose spec is
+  # locked and whose constants.json has planted lists, refuses each bad key
+  # before it installs anything. The npm it would call only ends the
+  # script, so a run that got as far as an install fails here, and at once ----
+  t="$(mktemp -d)"
+  mkdir -p "$t/scripts" "$t/spec/abi-v$ABI" "$t/spec/fetch-v1" "$t/$(dirname "$HEADER")" "$t/run" "$t/bin"
+  printf '#!/bin/sh\nkill "$PPID"\n' > "$t/bin/npm" && chmod +x "$t/bin/npm"
+  cp "$HERE/release-verify.sh" "$HERE/release-channel.sh" "$t/scripts/"
+  cp "$ROOT/$HEADER" "$t/$HEADER"
+  printf '{"stability": "locked"}\n' > "$t/spec/abi-v$ABI/abi.json"
+  key_refused() { # name, phrase, <python over d: dev_v2 and prod_v2>, mode, source
+    local name="$1" phrase="$2" out
+    python3 - "$ROOT/spec/fetch-v1/constants.json" "$t/spec/fetch-v1/constants.json" "$3" <<'PY'
+import hashlib, json, sys
+def entry(raw, algorithm):
+    return {"keyid": hashlib.sha256(raw).hexdigest()[:16], "algorithm": algorithm, "public_key_hex": raw.hex()}
+hybrid = "MLDSA65-Ed25519-SHA512"
+one, long = entry(b"1" * 32, "Ed25519"), entry(b"3" * 1984, hybrid)
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+exec(sys.argv[3])
+json.dump(d, open(sys.argv[2], "w", encoding="utf-8"))
+PY
+    if out="$(env PATH="$t/bin:$PATH" RUNNER_TEMP="$t/run" RELEASE_DRY_RUN=true GITHUB_EVENT_NAME=workflow_dispatch bash "$t/scripts/release-verify.sh" ts "$4" 2.0.0 "$t/none.tgz" 2>&1)"; then echo "selftest FAIL: $name: was verified" >&2; exit 1; fi
+    grep -qF -- "$phrase" <<<"$out" || { echo "selftest FAIL: $name: refused without '$phrase': $out" >&2; exit 1; }
+    [ -z "$(ls -A "$t/run")" ] || { echo "selftest FAIL: $name: refused, but only after it began: $(ls "$t/run")" >&2; exit 1; }
+    echo "selftest ok: $name refused ('$phrase')"; n=$((n + 1))
+  }
+  hybrid_prod='d["prod_v2"].update(signature_algorithm=hybrid, keys=[long])'
+  for m in registry local; do
+    key_refused "a stable $m verify with a missing key" "the v2 channel has no key" 'd["prod_v2"].update(signature_algorithm=hybrid, keys=[])' "$m"
+    key_refused "a stable $m verify with a key of the wrong algorithm" "is of algorithm Ed25519, and the v2 channel requires MLDSA65-Ed25519-SHA512" 'd["prod_v2"].update(signature_algorithm=hybrid, keys=[one])' "$m"
+    key_refused "a stable $m verify with a key's wrong id" "and the key's own id is" 'd["prod_v2"].update(signature_algorithm=hybrid, keys=[dict(long, keyid=one["keyid"])])' "$m"
+  done
+  STANDIN=1 STANDIN_FORM=loopback STANDIN_OF=elsewhere key_refused "a stable registry verify with a missing key, the stand-in's variables set" "the v2 channel has no key" 'd["prod_v2"].update(signature_algorithm=hybrid, keys=[])' registry
+  key_refused "the stand-in with a missing staging key" "the v2-dev channel has no key" "$hybrid_prod"'; d["dev_v2"].update(keys=[])' standin
+  key_refused "the stand-in with a staging key of another algorithm than its channel's" "is of algorithm Ed25519, and the v2-dev channel requires MLDSA65-Ed25519-SHA512" "$hybrid_prod"'; d["dev_v2"].update(signature_algorithm=hybrid, keys=[one])' standin
+  key_refused "the stand-in with a staging key's wrong id" "and the key's own id is" "$hybrid_prod"'; d["dev_v2"].update(signature_algorithm=hybrid, keys=[dict(long, keyid=one["keyid"])])' standin
+
+  # ---- The stand-in's two forms, end to end in that tree: npm, node and the
+  # loopback command are replaced by programs that answer as a right package
+  # does. Its `list` fails, so the full form ends at check 3 and asks no
+  # registry ----
+  mkdir -p "$t/fakes" "$t/scripts/fetch-v1"
+  cat > "$t/fakes/npm" <<FAKE
+#!/bin/sh
+mkdir -p node_modules/.bin "node_modules/$NPM_PACKAGE/dist/abi$ABI"
+: > "node_modules/$NPM_PACKAGE/dist/abi$ABI/decls.gen.js"
+printf '#!/bin/sh\n[ "\$1" = where ] && echo "\$CHTYPES_CACHE/\${FAKE_SUBROOT:-v2}"\n' > node_modules/.bin/chtypes
+chmod +x node_modules/.bin/chtypes
+FAKE
+  printf '#!/bin/sh\nprintf %%s "%s"\n' "$(header_fingerprint "$ROOT/$HEADER")" > "$t/fakes/node"
+  chmod +x "$t/fakes/npm" "$t/fakes/node"
+  printf 'import os, sys\nprint("loopback ran", sys.argv[1:])\nsys.exit(int(os.environ.get("FAKE_LOOPBACK", "0")))\n' > "$t/scripts/fetch-v1/loopback-production.py"
+  form_run() { # <dev_v2's algorithm> <prod_v2's> <environment...>: sets out and rc
+    python3 - "$ROOT/spec/fetch-v1/constants.json" "$t/spec/fetch-v1/constants.json" "$1" "$2" <<'PY'
+import hashlib, json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+raw = b"1" * (32 if sys.argv[3] == "Ed25519" else 1984)
+key = {"keyid": hashlib.sha256(raw).hexdigest()[:16], "algorithm": sys.argv[3], "public_key_hex": raw.hex()}
+d["dev_v2"].update(signature_algorithm=sys.argv[3], keys=[key])
+d["prod_v2"].update(signature_algorithm=sys.argv[4], keys=[])
+json.dump(d, open(sys.argv[2], "w", encoding="utf-8"))
+PY
+    shift 2
+    rc=0
+    out="$(env PATH="$t/fakes:$PATH" RUNNER_TEMP="$t/run" RELEASE_DRY_RUN=true GITHUB_EVENT_NAME=workflow_dispatch "$@" bash "$t/scripts/release-verify.sh" ts standin 2.0.0 "$t/none.tgz" 2>&1)" || rc=$?
+  }
+  # A run of the loopback form: its exit status, all five NOT SHOWN lines, the
+  # loopback command given the installed CLI, and no line that reads as the full
+  # form's pass.
+  loopback_run() { # <name> <exit status wanted> <phrase of the end>
+    local name="$1" shown
+    shown="$(grep -c '^NOT SHOWN  ' <<<"$out" || true)"
+    expect "$name: exit status" "$2" "$rc"
+    expect "  ... its NOT SHOWN lines" "5" "$shown"
+    for c in "3 listing" "4 fetch" "5 record" "6 load" "production's own key"; do
+      grep -qF "NOT SHOWN  $c" <<<"$out" || { echo "selftest FAIL: $name: no NOT SHOWN line for $c: $out" >&2; exit 1; }
+    done
+    grep -qF "loopback ran ['--cli', 'ts=$t/run/release-verify-ts/node_modules/.bin/chtypes']" <<<"$out" || { echo "selftest FAIL: $name: the loopback command was not given the installed CLI: $out" >&2; exit 1; }
+    ! grep -qE '^OK: |^PASS +[3456] ' <<<"$out" || { echo "selftest FAIL: $name: reads as the full form's pass: $out" >&2; exit 1; }
+    grep -qF -- "$3" <<<"$out" || { echo "selftest FAIL: $name: its end does not say '$3': $out" >&2; exit 1; }
+    echo "selftest ok:   ... every part named, and '$3'"; n=$((n + 1))
+  }
+  hybrid=MLDSA65-Ed25519-SHA512
+  form_run Ed25519 "$hybrid"
+  loopback_run "a staging key production does not verify: the loopback form" 0 "PARTIAL: ts 2.0.0"
+  form_run "$hybrid" Ed25519
+  loopback_run "  ... the other way round too" 0 "PARTIAL: ts 2.0.0"
+  form_run Ed25519 "$hybrid" FAKE_LOOPBACK=1
+  loopback_run "the loopback form, its command failing" 1 "1 of the loopback form's 3 checks did not pass"
+  ! grep -q 'PARTIAL' <<<"$out" || { echo "selftest FAIL: a failed loopback form ended in PARTIAL: $out" >&2; exit 1; }
+  form_run Ed25519 "$hybrid" FAKE_SUBROOT=v2-dev
+  loopback_run "the loopback form, a CLI that speaks the dev channel" 1 "1 of the loopback form's 3 checks did not pass"
+  for a in Ed25519 "$hybrid"; do
+    form_run "$a" "$a"
+    expect "a staging key of production's algorithm ($a): the full form, which fails without a listing" "1" "$rc"
+    grep -qF "of 6 checks did not pass" <<<"$out" && ! grep -qE 'NOT SHOWN|PARTIAL|loopback ran' <<<"$out" || { echo "selftest FAIL: the full form was not the one that ran: $out" >&2; exit 1; }
+    echo "selftest ok:   ... all six checks were counted, and nothing of the loopback form ran"; n=$((n + 1))
+  done
+  rm -rf "$t"
+
+  # The commands that take the trusted-keys file get it, and no other does.
+  # What it starts here prints its arguments.
+  CLI="echo" trust_file=""
+  expect "no file: fetch as a stranger runs it" "fetch 26.9" "$(cli fetch 26.9)"
+  trust_file=/w/trusted-keys.json
+  expect "the stand-in: fetch takes the file" "fetch --trusted-keys /w/trusted-keys.json 26.9" "$(cli fetch 26.9)"
+  expect "the stand-in: verify takes the file" "verify --trusted-keys /w/trusted-keys.json" "$(cli verify)"
+  expect "the stand-in: list takes none" "list" "$(cli list)"
+  expect "the stand-in: where takes none" "where" "$(cli where)"
+
   # The script refuses a version outside the channel before it installs anything.
   if out="$(bash "${BASH_SOURCE[0]}" ts local 1.0.4 /nonexistent.tgz 2>&1)"; then echo "selftest FAIL: a 1.x version was verified" >&2; exit 1; fi
   grep -qF "1.x releases are verified from main" <<<"$out" || { echo "selftest FAIL: the 1.x refusal: $out" >&2; exit 1; }
@@ -532,6 +702,9 @@ if [ "${1:-}" = "--selftest" ]; then
   exit 0
 fi
 
+# channel_standin alone sets these. A value from the environment is dropped, so
+# no variable selects a form of the stand-in for a run that is not one.
+unset STANDIN STANDIN_FORM STANDIN_OF
 lang="${1:-}"; mode="${2:-}"; version="${3:-}"; source_arg="${4:-}"
 case "$lang" in rust | ts | python | go) ;; *) fail "usage: release-verify.sh <rust|ts|python|go> <registry|local|standin> <version> [source]" ;; esac
 case "$mode" in registry) ;; local | standin) [ -n "$source_arg" ] || fail "$mode mode needs a <source>" ;; *) fail "mode is registry, local or standin, not '$mode'" ;; esac
@@ -548,6 +721,9 @@ if [ "$mode" = standin ]; then
 fi
 # A stable release needs a locked spec, in every mode (locked_spec_gate).
 gate_out="$(locked_spec_gate "$release_kind" "$(spec_stability "$ROOT")")" || fail "$gate_out"
+# The key every check of a signer compares with, before anything is installed.
+# The stand-in's loopback form has none: its command uses the corpus's test key.
+[ "${STANDIN_FORM:-}" = loopback ] || channel_key
 [ -z "$source_arg" ] || source_arg="$(cd "$(dirname "$source_arg")" && pwd)/$(basename "$source_arg")"
 
 want="$(header_fingerprint "$ROOT/$HEADER")"
@@ -558,13 +734,21 @@ rm -rf "$work"; mkdir -p "$work"
 export CHTYPES_CACHE="$work/cache"
 cache_root="$CHTYPES_CACHE/$CACHE_SUBROOT"
 # No credentials, no override of the registry or the trust: exactly a stranger.
-unset CHTYPES_ARTIFACTS_URL CHTYPES_TRUSTED_KEYS CHTYPES_ALLOW_UNSIGNED CHTYPES_DOWNLOAD_TOKEN
-echo "verifying $lang $version from $mode${source_arg:+ ($source_arg)} in the $MODE mode, on the $CHANNEL channel: abi $ABI, $want, from $REGISTRY_BASE, key $KEY_ID"
-if [ -n "$standin_path" ]; then
+unset CHTYPES_ARTIFACTS_URL CHTYPES_TRUSTED_KEYS CHTYPES_ALLOW_UNSIGNED CHTYPES_DOWNLOAD_TOKEN CHTYPES_RELEASE_VERIFY_TRUSTED_KEY
+echo "verifying $lang $version from $mode${source_arg:+ ($source_arg)} in the $MODE mode, on the $CHANNEL channel: abi $ABI, $want, from ${REGISTRY_BASE:-a test-signed build on loopback}, key ${KEY_ID:-of the conformance corpus}"
+trust_file=""
+if [ "${STANDIN_FORM:-}" = loopback ]; then
+  echo "THE STAND-IN, LOOPBACK FORM (a dry run only): production $STANDIN_OF holds nothing until the lock, and the staging key is not of the algorithm that the production channel verifies ($ALGORITHM), so nothing that staging serves can stand in for it"
+elif [ -n "$standin_path" ]; then
   # The stand-in, through the production channel's OWN overrides, which the
-  # dev channel would ignore (scripts/release-channel.sh, channel_standin).
-  export CHTYPES_ARTIFACTS_URL="$REGISTRY_BASE" CHTYPES_TRUSTED_KEYS="$KEY"
-  echo "THE STAND-IN (a dry run only): production $STANDIN_OF holds nothing until the lock, so the production channel's base and trust point at $REGISTRY_BASE and the staging key $KEY_ID, through CHTYPES_ARTIFACTS_URL and CHTYPES_TRUSTED_KEYS; the cache subroot ($CACHE_SUBROOT), record schema $RECORD_SCHEMA, abi $ABI and the lack of an alias step stay the production channel's"
+  # dev channel would ignore (scripts/release-channel.sh, channel_standin). The
+  # commands read the file, and the programs of check 6 give the key to the
+  # public API's option, from a variable that only they read. Without the
+  # stand-in there is no file and no variable, and the option is left out.
+  trust_file="$work/trusted-keys.json"
+  channel_trusted_keys "$trust_file"
+  export CHTYPES_ARTIFACTS_URL="$REGISTRY_BASE" CHTYPES_RELEASE_VERIFY_TRUSTED_KEY="$KEY_ALGORITHM:$KEY"
+  echo "THE STAND-IN (a dry run only): production $STANDIN_OF holds nothing until the lock, so the production channel's base and trust point at $REGISTRY_BASE and the staging key $KEY_ID, through CHTYPES_ARTIFACTS_URL and --trusted-keys $trust_file; the cache subroot ($CACHE_SUBROOT), record schema $RECORD_SCHEMA, abi $ABI and the lack of an alias step stay the production channel's"
   echo "  spec/abi-v$ABI/abi.json is locked, so the shipped CLI speaks the production channel by default, and the checks run it as is"
 fi
 
@@ -603,10 +787,13 @@ fingerprint_rust() {
 }
 load_rust() {
   cat > src/main.rs <<RS
-use chtypes::{CompileOptions, DocFlags, Format, Outcome, Reason, RowsOptions};
+use chtypes::{CompileOptions, DocFlags, FetchOptions, Format, Outcome, Reason, RegistryOptions, RowsOptions};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let registry = chtypes::Registry::new(chtypes::RegistryOptions::default())?;
+    // The stand-in's key, in a dry run against it; else the default trust list.
+    let trusted_keys = std::env::var("CHTYPES_RELEASE_VERIFY_TRUSTED_KEY").ok().map(|key| vec![key]);
+    let fetch = FetchOptions { trusted_keys, ..Default::default() };
+    let registry = chtypes::Registry::new(RegistryOptions { fetch, ..Default::default() })?;
     let lib = registry.for_version("$1")?;
     // The documents path: every document group is requested (the default is
     // none), unless the planted control drops the request.
@@ -658,11 +845,13 @@ fingerprint_ts() {
 }
 # load_* run inside `if`, where errexit does not apply: every step returns its own failure.
 load_ts() {
-  "$CLI" verify >&2 || return 1
+  cli verify >&2 || return 1
   LINE="$1" node --input-type=module -e "
     import { inspect } from 'node:util';
     import { Registry, Format, DocFlags, Outcome, Reason } from '$NPM_PACKAGE';
-    const registry = await Registry.open();
+    // The stand-in's key, in a dry run against it; else the default trust list.
+    const key = process.env.CHTYPES_RELEASE_VERIFY_TRUSTED_KEY;
+    const registry = await Registry.open(key === undefined ? {} : { fetch: { trustedKeys: [key] } });
     const lib = await registry.for(process.env.LINE);
     const type = lib.validateType('UInt8').toString();
     if (type !== 'UInt8') throw new Error('validateType(UInt8) answered ' + JSON.stringify(type));
@@ -713,7 +902,10 @@ import os
 import sys
 import chtypes
 from chtypes import DocFlags, Format, Outcome, Reason
-library = chtypes.Registry().for_version(os.environ["LINE"])
+# The key of the stand-in, in a dry run against it; else the default trust list.
+key = os.environ.get("CHTYPES_RELEASE_VERIFY_TRUSTED_KEY")
+fetch = None if key is None else chtypes.FetchOptions(trusted_keys=[key])
+library = chtypes.Registry(fetch=fetch).for_version(os.environ["LINE"])
 assert library.validate_type("UInt8") == b"UInt8"
 # The documents path: every document group is requested (the default is none),
 # unless the planted control drops the request (see "the planted control").
@@ -770,7 +962,12 @@ import (
 )
 
 func main() {
-	reg, err := chtypes.NewRegistry()
+	// The key of the stand-in, in a dry run against it; else the default trust list.
+	var registryOpts []chtypes.RegistryOption
+	if key, ok := os.LookupEnv("CHTYPES_RELEASE_VERIFY_TRUSTED_KEY"); ok {
+		registryOpts = append(registryOpts, chtypes.WithFetchOptions(chtypes.FetchOptions{TrustedKeys: []string{key}}))
+	}
+	reg, err := chtypes.NewRegistry(registryOpts...)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -827,9 +1024,18 @@ run_check() { # <check> <check function> <args...>
 # 1
 run_check "1 fingerprint" check_fingerprint "$("fingerprint_$lang")" "$want"
 # 2
-where_out="$("$CLI" where 2>"$work/where.err")" || where_out=""
+where_out="$(cli where 2>"$work/where.err")" || where_out=""
 [ -s "$work/where.err" ] && sed 's/^/  chtypes where: /' "$work/where.err"
 run_check "2 cache root" check_cache_root "$where_out" "$cache_root"
+if [ "${STANDIN_FORM:-}" = loopback ]; then
+  if python3 "$ROOT/scripts/fetch-v1/loopback-production.py" --cli "$lang=$(printf '%q' "$CLI")"; then
+    verdict PASS "trust, on loopback" "the installed CLI refuses and fetches a test-signed build as the production channel requires"
+  else
+    verdict FAIL "trust, on loopback" "scripts/fetch-v1/loopback-production.py did not pass; read its lines above"
+  fi
+  loopback_end "$failed"
+  exit 0
+fi
 # 3
 api="$(registry_api "$REGISTRY_BASE")"
 read -r os arch <<<"$(this_platform)"
@@ -838,7 +1044,7 @@ read -r os arch <<<"$(this_platform)"
 listing_attempt() {
   local listing status out newest want_manifest manifest_status manifest_ref probe_dir origin
   line=""
-  if ! listing="$("$CLI" list 2>"$work/list.err")"; then
+  if ! listing="$(cli list 2>"$work/list.err")"; then
     readback_detail="'chtypes list' failed: $(paste -sd' ' - < "$work/list.err")"
     return 1
   fi
@@ -861,7 +1067,7 @@ listing_attempt() {
   manifest_status="$(cat "$work/manifest.status")"; manifest_ref="$(cat "$work/manifest.ref")"
   echo "  the probe compares against $api/manifests/$manifest_ref"
   [ "$manifest_status" = 200 ] || echo "  $api/manifests/$manifest_ref answered HTTP ${manifest_status:-none}"
-  probe_dir="$(CHTYPES_CACHE="$work/probe-cache" "$CLI" fetch "$newest" 2>"$work/probe.err" | tail -n 1)" || probe_dir=""
+  probe_dir="$(export CHTYPES_CACHE="$work/probe-cache"; cli fetch "$newest" 2>"$work/probe.err" | tail -n 1)" || probe_dir=""
   [ ! -s "$work/probe.err" ] || sed 's/^/  probe fetch: /' "$work/probe.err"
   rm -rf "$work/probe-cache"
   if origin="$(check_origin "$probe_dir" "$want_manifest")"; then
@@ -884,7 +1090,7 @@ if [ -z "$line" ]; then
   for c in "4 fetch" "5 record" "6 load"; do verdict NOT-RUN "$c" "no line was shown to come from $REGISTRY_BASE, so nothing is fetched"; done
 else
   dir=""
-  if ! dir="$("$CLI" fetch "$line" | tail -n 1)"; then
+  if ! dir="$(cli fetch "$line" | tail -n 1)"; then
     verdict FAIL "4 fetch" "'chtypes fetch $line' failed"
   else
     manifest="$(staging_manifest "$line")"

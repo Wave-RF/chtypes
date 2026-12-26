@@ -7,9 +7,10 @@
  */
 
 import { Registry } from '../../src/registry.js';
-import { useDevChannelForTests, useProdV2ForTests } from './active.js';
+import { useDevChannelForTests, useProdV2TrustingForTests } from './active.js';
+import { ANY_KEY } from './keys.js';
 
-if (process.env['UNSIGNED_PROCESS_CHANNEL'] === 'v2') useProdV2ForTests();
+if (process.env['UNSIGNED_PROCESS_CHANNEL'] === 'v2') useProdV2TrustingForTests(ANY_KEY);
 else useDevChannelForTests();
 
 const open = (): Promise<Registry> => Registry.open({ fetch: { cacheDir: process.env['UNSIGNED_PROCESS_CACHE'], systemDirs: [], offline: true } });

@@ -42,25 +42,65 @@ use std::time::{Duration, Instant, SystemTime};
 use ocifetch::ensure::{self, Options};
 use serde::Deserialize;
 
-/// The trust list a call is handed (`request.trust`): `test` trusts the SDK
-/// fixture key alone, `test-and-other` that and the fixtures' other key, and
-/// `release` names no list, so the binding resolves its own.
+/// The trust list a call is handed (`request.trust`): `test` trusts the corpus's
+/// own test key alone, `test-and-other` that and its other key, `listed` hands
+/// over `request.trusted_keys` (the caller's to do), and `release` names no list,
+/// so the binding resolves its own.
 fn trusted_keys_for(trust: &str, fixtures_root: &Path) -> Result<Option<Vec<String>>, String> {
-    let test = || {
-        ocifetch::constants::TEST_KEYS
-            .iter()
-            .map(|k| k.ed25519_hex.to_string())
+    let names: &[&str] = match trust {
+        "test" => &["test-key"],
+        "test-and-other" => &["test-key", "other-key"],
+        _ => return Ok(None),
     };
-    match trust {
-        "test" => Ok(Some(test().collect())),
-        "test-and-other" => {
-            let path = fixtures_root.join("other-key").join("public.hex");
-            let other = std::fs::read_to_string(&path)
-                .map_err(|e| format!("reading {}: {e}", path.display()))?;
-            Ok(Some(test().chain([other.trim().to_string()]).collect()))
-        }
-        _ => Ok(None),
+    let key = |name: &&str| {
+        let path = fixtures_root.join(name).join("public.hex");
+        std::fs::read_to_string(&path)
+            .map(|text| text.trim().to_string())
+            .map_err(|e| format!("reading {}: {e}", path.display()))
+    };
+    names.iter().map(key).collect::<Result<_, _>>().map(Some)
+}
+
+/// The id of a public key: the first 16 hex digits of the sha256 of its bytes.
+fn key_id_of_hex(key: &str) -> String {
+    let raw: Vec<u8> = (0..key.len() / 2)
+        .map(|i| u8::from_str_radix(&key[2 * i..2 * i + 2], 16).expect("hex"))
+        .collect();
+    ocifetch::oci::sha256_hex(&raw)[..16].to_string()
+}
+
+/// The id of a corpus's own test key.
+#[cfg(unix)]
+fn corpus_key_id(fixtures_root: &Path) -> String {
+    let keys = trusted_keys_for("test", fixtures_root).expect("the corpus's key");
+    key_id_of_hex(&keys.expect("a list")[0])
+}
+
+/// On a channel that says which keys a call trusts instead of the default ones,
+/// that line for each list of the harness's own in `trusts`: not what a case is
+/// about, so not in its `expect.notices`.
+fn own_trust_lines(
+    channel: &str,
+    trusts: &[&str],
+    fixtures_root: &Path,
+) -> Result<Vec<String>, String> {
+    let mut lines = Vec::new();
+    if channel == "v1" {
+        return Ok(lines);
     }
+    for trust in trusts {
+        let Some(keys) = trusted_keys_for(trust, fixtures_root)? else {
+            continue;
+        };
+        let ids: Vec<String> = keys.iter().map(|k| key_id_of_hex(k)).collect();
+        lines.push(
+            ocifetch::constants::TEXT_WARNING_TRUST_REPLACED
+                .replace("{n}", &ids.len().to_string())
+                .replace("{source}", ocifetch::constants::TEXT_TRUST_LIST_OPTION)
+                .replace("{keyids}", &ids.join(", ")),
+        );
+    }
+    Ok(lines)
 }
 
 /// One conformance run: which corpus, which report, which channel. The v1
@@ -267,6 +307,12 @@ struct Req {
     update: bool,
     allow_unsigned: bool,
     trust: String,
+    /// The trust list of `listed`, for the option word for word.
+    #[serde(default)]
+    trusted_keys: Option<Vec<String>>,
+    /// When set, the algorithm the channel verifies for this case.
+    #[serde(default)]
+    signature_algorithm: Option<String>,
     bases: Vec<String>,
     /// The dev channel's alias step under this fixture fingerprint
     /// (docs/guides/fetch-v1.md §3); `None` runs the v1 contract as it is.
@@ -479,6 +525,15 @@ fn shared_code(e: &ocifetch::error::Error) -> Option<&'static str> {
     e.code().into()
 }
 
+/// Whether a case's message is one of the shared texts about the trusted-keys
+/// option or an empty default list: such an error is taken by its whole text,
+/// and carries no code.
+fn is_trust_list_text(want: &str) -> bool {
+    use ocifetch::constants::{TEXT_TRUST_LIST_OPTION, TEXT_TRUST_NO_DEFAULT};
+    want == TEXT_TRUST_NO_DEFAULT
+        || want.starts_with(&format!("chtypes: {TEXT_TRUST_LIST_OPTION}: "))
+}
+
 /// `expect.code`, `expect.message_contains` and `expect.message_excludes`
 /// against a failed call's error, after `expect.content_excludes`. `code: null` is a usage error, a
 /// refusal of what the caller asked for, which has none of the shared CHTYPES_* codes: an
@@ -487,7 +542,15 @@ fn check_failure(expect: &Expect, e: &ocifetch::error::Error) -> Result<(), Stri
     check_content(&expect.content_excludes, e)?;
     let usage = matches!(e, ocifetch::error::Error::InvalidInput(_));
     let code = shared_code(e);
+    let refused_list = expect.message_contains.as_deref();
     match &expect.code {
+        None if refused_list.is_some_and(is_trust_list_text) => {
+            if code.is_some() || Some(e.to_string().as_str()) != refused_list {
+                return Err(format!(
+                    "expected the trust list refused with exactly {refused_list:?}, got {code:?} ({e})"
+                ));
+            }
+        }
         None if !usage => {
             return Err(format!(
                 "expected a usage error, got {} ({e})",
@@ -1492,7 +1555,14 @@ fn execute_case_with(
         .request
         .revocation_retry_s
         .map(|s| ocifetch::revocation::use_check_retry_for_tests(Duration::from_secs_f64(s)));
-    let trusted_keys = trusted_keys_for(&case.request.trust, fixtures_root)?;
+    // What is installed before the call is no part of it, and is verified against
+    // the corpus's own keys where the harness hands the call none.
+    let own_keys = trusted_keys_for(&case.request.trust, fixtures_root)?;
+    let preinstall_keys = match own_keys.clone() {
+        None => trusted_keys_for("test-and-other", fixtures_root)?,
+        keys => keys,
+    };
+    let trusted_keys = own_keys.or_else(|| case.request.trusted_keys.clone());
 
     // Every case starts as a new process would: no kept revocation outcome (the
     // cases reuse manifests across cache directories).
@@ -1646,9 +1716,9 @@ fn execute_case_with(
     // §10, "Cache fixtures and `installed.json`"): the cache and every system
     // directory are pre-installed from their own installed.json, then each
     // system directory is made read-only.
-    pre_install(&layout_dir, case, trusted_keys.as_deref())?;
+    pre_install(&layout_dir, case, preinstall_keys.as_deref())?;
     for dir in &system_dirs {
-        pre_install(dir.path(), case, trusted_keys.as_deref())?;
+        pre_install(dir.path(), case, preinstall_keys.as_deref())?;
     }
     for dir in &mut system_dirs {
         dir.make_read_only()
@@ -1726,6 +1796,11 @@ fn execute_case_with(
         .own_fingerprint
         .as_deref()
         .map(ocifetch::channel::use_own_fingerprint_for_tests);
+    let _algorithm = case
+        .request
+        .signature_algorithm
+        .as_deref()
+        .map(ocifetch::channel::use_signature_algorithm_for_tests);
 
     // The options of one call: a case that opens a build more than once makes
     // a call (a lookup, then a check) per open.
@@ -1745,6 +1820,7 @@ fn execute_case_with(
         allow_revoked: case.request.allow_revoked,
         require_revocation_check: case.request.require_revocation_check,
         trusted_keys: trusted_keys.clone(),
+        trusted_keys_file: None,
         token: None,
         clock: Some(fake_clock()),
         before_index_rename,
@@ -1944,7 +2020,12 @@ fn execute_case_with(
         );
     }
     if !piped() {
-        if let Err(notices) = check_notices(&case.expect, &printed) {
+        let steps = case.request.steps.iter().flatten();
+        let trusts: Vec<&str> = std::iter::once(case.request.trust.as_str())
+            .chain(steps.map(|s| s.trust.as_str()))
+            .collect();
+        let own = own_trust_lines(ocifetch::channel::active().name, &trusts, fixtures_root)?;
+        if let Err(notices) = check_notices(&case.expect, &printed, &own) {
             // A pair that fails for another reason says what was wrongly
             // printed too.
             outcome = Err(match outcome {
@@ -2105,9 +2186,15 @@ fn printed_lines(text: &str) -> Vec<String> {
 
 /// What the case's calls printed against `expect.notices`: those lines on
 /// standard error, whole and in order, no others, and nothing on standard
-/// output, which is a program's own.
-fn check_notices(expect: &Expect, printed: &captured::Printed) -> Result<(), String> {
-    let got = printed_lines(&printed.stderr);
+/// output, which is a program's own. `own` are lines about the harness's own
+/// trust list, which no case names (`own_trust_lines`).
+fn check_notices(
+    expect: &Expect,
+    printed: &captured::Printed,
+    own: &[String],
+) -> Result<(), String> {
+    let mut got = printed_lines(&printed.stderr);
+    got.retain(|line| !own.contains(line));
     if got != expect.notices {
         return Err(format!("printed {got:?}, want {:?}", expect.notices));
     }
@@ -2286,7 +2373,7 @@ fn pre_install(
     };
     let marker: InstalledMarker =
         serde_json::from_slice(&bytes).map_err(|e| failed(format!("parsing it: {e}")))?;
-    let trust = ocifetch::dsse::trusted_keys(trusted_keys)
+    let trust = ocifetch::trust::trusted_keys(trusted_keys)
         .map_err(|e| failed(format!("building the trust list: {e}")))?;
     for digest in &marker.installed {
         // Each build is installed for the platform its own index entry names
@@ -5281,6 +5368,45 @@ fn plant_wrote_outside() {
     });
 }
 
+/// P12. The line about the harness's own trust list alone is left out, and a
+/// refused list is taken only by its whole text.
+#[cfg(unix)]
+#[test]
+fn plant_trust_list_rules() {
+    let Some(root) = repo_corpus_of(&RUN_PROD_V2, "plant_trust_list_rules") else {
+        return;
+    };
+    let own = own_trust_lines("v2", &["listed", "release", "test"], &root).expect("the keys");
+    assert_eq!(own.len(), 1, "{own:?}");
+    assert!(own[0].contains(&corpus_key_id(&root)), "{own:?}");
+    let v1 = own_trust_lines("v1", &["test"], &root).expect("the keys");
+    assert!(v1.is_empty(), "{v1:?}");
+    let cases = std::fs::read(root.join("cases.json")).expect("the corpus");
+    let cases: serde_json::Value = serde_json::from_slice(&cases).expect("the corpus is JSON");
+    let expect = |text: &str| -> Expect {
+        let mut case = cases["cases"][0].clone();
+        case["expect"]["code"] = serde_json::Value::Null;
+        case["expect"]["message_contains"] = text.into();
+        case["expect"]["notices"] = serde_json::json!([]);
+        serde_json::from_value(case["expect"].take()).expect("a case's expect")
+    };
+    let want = ocifetch::constants::TEXT_TRUST_NO_DEFAULT;
+    let printed = |line: String| captured::Printed {
+        stdout: String::new(),
+        stderr: line,
+    };
+    check_notices(&expect(want), &printed(format!("{}\n", own[0])), &own).expect("its own line");
+    check_notices(&expect(want), &printed(format!("{} more\n", own[0])), &own)
+        .expect_err("NOT CAUGHT: a longer line");
+    use ocifetch::error::Error;
+    let refused = |text: String| check_failure(&expect(want), &Error::InvalidInput(text));
+    refused(want.to_string()).expect("the shared text");
+    refused(format!("{want} more")).expect_err("NOT CAUGHT: a longer text");
+    refused(format!("fetch: {want}")).expect_err("NOT CAUGHT: a wrapped text");
+    check_failure(&expect(want), &Error::ArtifactUntrusted(want.to_string()))
+        .expect_err("NOT CAUGHT: an error with a code");
+}
+
 /// P11c. A failure with a code is not the usage error `code: null` asks for, and
 /// a usage error does not meet a case that expects a code.
 #[cfg(unix)]
@@ -5433,7 +5559,12 @@ fn plant_wrong_signer() {
     if !alone(TEST) {
         return;
     }
-    let fixture = ocifetch::constants::TEST_KEYS[0].keyid;
+    let signer_of = |run: &Run| {
+        let dir = repo_corpus_of(run, TEST).expect("the corpus");
+        corpus_key_id(&dir)
+    };
+    let (v1, v2) = (signer_of(&RUN_V1), signer_of(&RUN_PROD_V2));
+    let (fixture, fixture_v2) = (v1.as_str(), v2.as_str());
     for (run, case, signer, got) in [
         (&RUN_V1, "line-ok", Some(PLANTED_SIGNER), Some(fixture)),
         (&RUN_V1, "line-ok", None, Some(fixture)),
@@ -5443,7 +5574,12 @@ fn plant_wrong_signer() {
             None,
             Some(fixture),
         ),
-        (&RUN_PROD_V2, "open-warm-offline-zero", None, Some(fixture)),
+        (
+            &RUN_PROD_V2,
+            "open-warm-offline-zero",
+            None,
+            Some(fixture_v2),
+        ),
         (&RUN_V1, "no-bundle-allow-unsigned", Some(fixture), None),
     ] {
         caught(OneCasePlant {
@@ -5471,7 +5607,8 @@ fn plant_wrong_record_signer() {
     if !alone(TEST) {
         return;
     }
-    let fixture = ocifetch::constants::TEST_KEYS[0].keyid;
+    let v1 = corpus_key_id(&repo_corpus_of(&RUN_V1, TEST).expect("the corpus"));
+    let fixture = v1.as_str();
     for (case, signer, got) in [
         ("line-ok", Some(PLANTED_SIGNER), Some(fixture)),
         ("line-ok", None, Some(fixture)),
@@ -5972,8 +6109,16 @@ fn run_piped(dir: &Path, corpus: &str, case: &str, plant: &str, want_stderr: &st
         Some((verdict, detail)) => problems.push(format!("verdict {verdict}: {detail}")),
         None => problems.push("the process wrote no verdict".to_string()),
     }
+    // Without the lines about the harness's own trust list.
+    let channel = if corpus == "fetch-v1" { "v1" } else { "v2" };
+    let own = own_trust_lines(channel, &["test", "test-and-other"], dir).expect("the keys");
+    let stderr: String = String::from_utf8_lossy(&ran.stderr)
+        .split_inclusive('\n')
+        .filter(|line| !own.iter().any(|o| line.strip_suffix('\n') == Some(o)))
+        .collect();
+    let stderr = stderr.into_bytes();
     for (name, got, want) in [
-        ("standard error", &ran.stderr, want_stderr),
+        ("standard error", &stderr, want_stderr),
         ("standard output", &ran.stdout, ""),
     ] {
         let got = String::from_utf8_lossy(got);

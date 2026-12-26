@@ -54,6 +54,7 @@ from chtypes._ocifetch._errors import FetchError
 
 from ._entry_support import _ROUTE, PLATFORM, trust
 from ._registry_support import BuiltTree, build_tree
+from ._sign_support import generate_keypair, trusted_key
 
 TABLES = json.loads(
     (Path(__file__).parents[3] / "tests/fixtures/redirect-rules/cases.json").read_text("utf-8")
@@ -187,7 +188,8 @@ def _alone(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(registry_module, "_check_within_request", lambda *_a: None)
     for name in (C.ENV_BASES_NAME, C.ENV_TOKEN_NAME):
         monkeypatch.delenv(name, raising=False)
-    restore = use_prod_v2_for_tests()
+    key = trusted_key("production", generate_keypair(C.PROD_V2_SIGNATURE_ALGORITHM)[1])
+    restore = use_prod_v2_for_tests(trusting=(key,))
     reset_revocation_memo_for_tests()
     yield
     reset_revocation_memo_for_tests()

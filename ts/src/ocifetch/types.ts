@@ -4,7 +4,7 @@
  * outside this module imports from anywhere but `index.ts`.
  */
 
-import { MEDIA_TYPE_INDEX, MEDIA_TYPE_MANIFEST, PLATFORMS } from './constants.gen.js';
+import { MEDIA_TYPE_INDEX, MEDIA_TYPE_MANIFEST, PLATFORMS, type TrustEntry } from './constants.gen.js';
 import { ArtifactCorruptError, type Revocation } from './errors.js';
 import { checkPlatform } from './checked.js';
 import { isDigest, lengthAndHash } from './printed.js';
@@ -154,10 +154,8 @@ export function realClock(): Clock {
   };
 }
 
-export interface TrustedKey {
-  readonly keyid: string;
-  readonly ed25519Hex: string;
-}
+/** One key a call trusts: its id, its signature algorithm and the raw public key as lowercase hex. */
+export type TrustedKey = TrustEntry;
 
 /**
  * Options shared by every seam entry point. All optional; every default
@@ -172,6 +170,8 @@ export interface FetchV1Options {
   readonly systemDirs?: readonly string[];
   /** Replaces (never appends to) the default trust list. */
   readonly trustedKeys?: readonly TrustedKey[];
+  /** Where `trustedKeys` came from, as a message names it; unset is the option (`TEXT_TRUST_LIST_OPTION`). */
+  readonly trustedKeysFrom?: string;
   readonly allowUnsigned?: boolean;
   /** Sent as `Authorization: Bearer <token>` to the origins of the configured bases only. */
   readonly token?: string;

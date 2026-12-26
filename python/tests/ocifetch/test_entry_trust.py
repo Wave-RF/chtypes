@@ -31,7 +31,6 @@ from _fetch_seams import (
 from chtypes._abi2._decls import CHS_ABI_FINGERPRINT
 from chtypes._ocifetch import _constants as C
 from chtypes._ocifetch import _ensure, _unpack
-from chtypes._ocifetch._dsse import TrustedKey
 from chtypes._ocifetch._ensure import (
     Options,
     Request,
@@ -80,7 +79,7 @@ from ._entry_support import (
     trust,
 )
 from ._registry_support import BuiltTree, build_tree
-from ._sign_support import generate_keypair
+from ._sign_support import generate_keypair, trusted_key
 
 NEWER = {"version": "26.8.16.1", "build": "20261101.000000"}
 NEWEST = {"version": "26.8.17.1", "build": "20261201.000000"}
@@ -1900,7 +1899,7 @@ def test_a_lock_never_pins_an_unsigned_host_build(tmp_path: Path, host, case: st
     _seed, other_key = generate_keypair()
     trusted = trust(tree)
     if case == "unknown-signer":
-        trusted = (TrustedKey(keyid=UNKNOWN_KEYID, public_key=other_key),)
+        trusted = (trusted_key(UNKNOWN_KEYID, other_key),)
     cache = tmp_path / "cache"
     if case == "installed":
         plant(cache, tree, None)
@@ -2049,7 +2048,7 @@ def test_a_pin_is_never_taken_unsigned(
         tree,
         cache,
         bases=(server.base,),
-        trusted_keys=(TrustedKey(keyid=UNKNOWN_KEYID, public_key=other_key),),
+        trusted_keys=(trusted_key(UNKNOWN_KEYID, other_key),),
         lock_path=lock,
         frozen=frozen,
         allow_unsigned=opt_in,

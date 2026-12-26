@@ -11,7 +11,7 @@
 
 use std::collections::BTreeSet;
 
-use super::{Channel, DEV_CHANNEL, active, constants};
+use super::{Channel, DEV_CHANNEL, PROD_V2_CHANNEL, active, constants};
 
 /// The v1 contract the fetch-v1 conformance cases specify, from the generated
 /// constants. Only [`use_fetch_v1_for_tests`] selects it.
@@ -23,38 +23,17 @@ const FETCH_V1_CHANNEL: Channel = Channel {
     subroot: None,
     system_dirs: constants::SYSTEM_CACHE_DIRS,
     bases: constants::DEFAULT_BASES,
-    keys: &[(
-        constants::RELEASE_KEYS[0].keyid,
-        constants::RELEASE_KEYS[0].ed25519_hex,
-    )],
+    signature_algorithm: constants::TRUST_SIGNATURE_ALGORITHM,
+    keys: &[constants::TrustEntry {
+        keyid: constants::RELEASE_KEYS[0].keyid,
+        algorithm: constants::TRUST_SIGNATURE_ALGORITHM,
+        public_key_hex: constants::RELEASE_KEYS[0].ed25519_hex,
+    }],
+    v1_contract: true,
     overridable: true,
     pinnable: true,
     own_fingerprint: None,
     revocation: false,
-};
-
-/// The production generation-2 channel a 2.0.0 SDK speaks after the lock: the
-/// v1 contract with v2 values, from the generated constants
-/// (docs/guides/fetch-v1.md, "Generation 2 after the lock"). It trusts the
-/// release key, honors every override and pin, and has no alias step. NOT the
-/// default: only [`use_prod_v2_for_tests`] selects it, until the lock change
-/// makes it [`active`]'s fallback (and moves it back into the module).
-const PROD_V2_CHANNEL: Channel = Channel {
-    name: constants::PROD_V2_NAME,
-    abi: constants::PROD_V2_ABI_GENERATION,
-    record_schema: constants::PROD_V2_RECORD_SCHEMA as u64,
-    root_leaf: constants::PROD_V2_CACHE_DIR,
-    subroot: Some(constants::PROD_V2_CACHE_DIR),
-    system_dirs: constants::PROD_V2_SYSTEM_DIRS,
-    bases: constants::PROD_V2_BASES,
-    keys: &[(
-        constants::RELEASE_KEYS[0].keyid,
-        constants::RELEASE_KEYS[0].ed25519_hex,
-    )],
-    overridable: true,
-    pinnable: true,
-    own_fingerprint: None,
-    revocation: true,
 };
 
 thread_local! {
@@ -132,6 +111,22 @@ pub fn use_own_fingerprint_for_tests(fingerprint: &str) -> ChannelGuard {
     })
 }
 
+/// Make this TEST thread's active contract verify signatures of `algorithm`, as
+/// a channel of that algorithm does. Everything else stays the active
+/// contract's. Panics on an algorithm no channel can have.
+pub fn use_signature_algorithm_for_tests(algorithm: &str) -> ChannelGuard {
+    let known = constants::SIGNATURE_ALGORITHMS
+        .iter()
+        .find(|known| known.name == algorithm);
+    let Some(known) = known else {
+        panic!("use_signature_algorithm_for_tests: no channel verifies {algorithm:?}");
+    };
+    use_channel(Channel {
+        signature_algorithm: known.name,
+        ..active()
+    })
+}
+
 /// Make this TEST thread speak the dev channel exactly as a non-test build does
 /// (undoing either seam above, for a test of the dev channel itself).
 pub fn use_dev_channel_for_tests() -> ChannelGuard {
@@ -187,6 +182,19 @@ pub(super) fn capture(setting: &str, warning: &str) -> bool {
                 text.push_str(warning);
                 text.push('\n');
             }
+            true
+        }
+        None => false,
+    })
+}
+
+/// Under [`capture_warnings_for_tests`], keep a line that is printed each time,
+/// and say so.
+pub(super) fn capture_notice(line: &str) -> bool {
+    TEST_WARNINGS.with(|w| match w.borrow_mut().as_mut() {
+        Some((_, text)) => {
+            text.push_str(line);
+            text.push('\n');
             true
         }
         None => false,

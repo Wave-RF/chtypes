@@ -14,6 +14,7 @@ import (
 	"io"
 	"os"
 	"runtime"
+	"slices"
 	"sync"
 
 	"github.com/wave-rf/chtypes/go/v2/internal/abi2"
@@ -29,16 +30,17 @@ type Resolved = ocifetch.Resolved
 // field falls back to its environment variable, then to the documented default.
 // It converts to the fetch layer's options without that layer's test hooks.
 //
-// Printed by fmt, encoding/json or log/slog, it says of a Token only that it is
-// set, and shows each base without its user information, query and fragment
-// (docs/guides/fetch-v1.md §8). It is read from JSON as any struct is. A type
-// that embeds it prints and marshals as the FetchOptions alone, unless it has
-// methods of its own: hold it in a named field instead.
+// Printed by fmt, encoding/json or log/slog, it says of a Token and of each entry
+// of TrustedKeys only that it is set, and shows each base without its user
+// information, query and fragment (docs/guides/fetch-v1.md §8). It is read from
+// JSON as any struct is. A type that embeds it prints and marshals as the
+// FetchOptions alone, unless it has methods of its own: hold it in a named field
+// instead.
 type FetchOptions struct {
 	Bases         []string // CHTYPES_ARTIFACTS_URL
 	CacheDir      string   // CHTYPES_CACHE
 	SystemDirs    []string
-	TrustedKeys   []string // raw hex ed25519 public keys; CHTYPES_TRUSTED_KEYS
+	TrustedKeys   []string // the whole trust list, each [<algorithm>:]<hex> of a raw public key; without a tag, the channel's algorithm
 	Token         string   // CHTYPES_DOWNLOAD_TOKEN
 	AllowUnsigned bool     // per call, never an environment variable; never for a lock's pin
 	Offline       bool     // also set by CHTYPES_OFFLINE=1 (public issue #528); the cache only, no request
@@ -72,6 +74,10 @@ func (o FetchOptions) shown() shownOptions {
 	if o.Token != "" {
 		o.Token = "(set)" // no token has a parenthesis, so this one is never sent
 	}
+	o.TrustedKeys = slices.Clone(o.TrustedKeys)
+	for i := range o.TrustedKeys {
+		o.TrustedKeys[i] = "(set)" // no hex, so this one is never a key
+	}
 	o.Bases = ocifetch.ShownBases(o.Bases)
 	return shownOptions(o)
 }
@@ -84,12 +90,14 @@ func (o FetchOptions) Format(f fmt.State, verb rune) {
 // MarshalJSON is o as a log or a report may hold it, not as it was given.
 func (o FetchOptions) MarshalJSON() ([]byte, error) { return json.Marshal(o.shown()) }
 
+// internal is o for the fetch layer's calls of one public operation.
 func (o FetchOptions) internal() *ocifetch.Options {
 	return &ocifetch.Options{
 		Bases: o.Bases, CacheDir: o.CacheDir, SystemDirs: o.SystemDirs, TrustedKeys: o.TrustedKeys,
 		Token: o.Token, AllowUnsigned: o.AllowUnsigned, Offline: o.Offline, Frozen: o.Frozen,
 		LockPath: o.LockPath, LockWrite: o.LockWrite, Update: o.Update, StrictCache: o.StrictCache,
 		AllowRevoked: o.AllowRevoked, RequireRevocationCheck: o.RequireRevocationCheck,
+		Operation: new(ocifetch.Operation),
 	}
 }
 
@@ -392,7 +400,7 @@ func (r *Registry) lead(ctx context.Context, f *flight, request string, mayFetch
 		fetchCtx, cancel := r.flightContext(ctx, f)
 		go func() {
 			defer cancel()
-			res, err := r.ensureHeld(fetchCtx, request)
+			res, err := r.ensureHeld(fetchCtx, request, opts.Operation)
 			if err != nil {
 				r.land(f, request, nil, fetchError(err), true)
 				return
@@ -443,10 +451,11 @@ func lookupHeld(req ocifetch.Request, opts *ocifetch.Options) (*Resolved, error)
 
 // ensureHeld is the request's one fetch (ensure), then this process's hold on
 // the build it installed. A build a concurrent prune removed between the two
-// is fetched again, once; removed twice, it is ErrArtifactMissing.
-func (r *Registry) ensureHeld(ctx context.Context, request string) (*Resolved, error) {
+// is fetched again, once; removed twice, it is ErrArtifactMissing. op is the
+// open's or the Fetch's own.
+func (r *Registry) ensureHeld(ctx context.Context, request string, op *ocifetch.Operation) (*Resolved, error) {
 	for attempt := 0; ; attempt++ {
-		res, err := r.ensure(ctx, request)
+		res, err := r.ensure(ctx, request, op)
 		if err != nil {
 			return nil, err
 		}
@@ -464,11 +473,11 @@ func (r *Registry) ensureHeld(ctx context.Context, request string) (*Resolved, e
 // values. When ctx is done before the fetch has an answer, ensure returns
 // ctx.Err(); the fetch goes on for every other caller waiting on it, and is
 // canceled once none does.
-func (r *Registry) ensure(ctx context.Context, request string) (*Resolved, error) {
+func (r *Registry) ensure(ctx context.Context, request string, op *ocifetch.Operation) (*Resolved, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err // a caller that has already given up starts no fetch
 	}
-	ff, onFetchWait := r.joinFetch(ctx, request)
+	ff, onFetchWait := r.joinFetch(ctx, request, op)
 	if onFetchWait != nil {
 		onFetchWait(request)
 	}
@@ -496,8 +505,8 @@ func (r *Registry) ensure(ctx context.Context, request string) (*Resolved, error
 }
 
 // joinFetch is one caller's turn under the lock: the request's fetch in
-// progress, started when there is none.
-func (r *Registry) joinFetch(ctx context.Context, request string) (*fetchFlight, func(string)) {
+// progress, started as a part of op when there is none.
+func (r *Registry) joinFetch(ctx context.Context, request string, op *ocifetch.Operation) (*fetchFlight, func(string)) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	ff := r.fetches[request]
@@ -506,6 +515,7 @@ func (r *Registry) joinFetch(ctx context.Context, request string) (*fetchFlight,
 		ff = &fetchFlight{done: make(chan struct{}), cancel: cancel}
 		r.fetches[request] = ff
 		opts := r.fetch().internal()
+		opts.Operation = op
 		go func() {
 			defer cancel()
 			res, err := ocifetch.Ensure(fetchCtx, ocifetch.Request{Spelling: request}, opts)
@@ -537,7 +547,7 @@ func (r *Registry) Fetch(ctx context.Context, request string) (Resolved, error) 
 	if err := r.made(ctx); err != nil {
 		return Resolved{}, err
 	}
-	res, err := r.ensureHeld(ctx, request)
+	res, err := r.ensureHeld(ctx, request, new(ocifetch.Operation))
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(err, ctxErr) {
 			return Resolved{}, err

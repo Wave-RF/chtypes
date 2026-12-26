@@ -25,6 +25,7 @@ export {
   UnsupportedError,
   UsageError,
   usageError,
+  usageErrorAsWritten,
 } from './errors.js';
 export { Abi2Handle, givenPointer, HANDLE_CLASSES, wrapHandle } from './handles.js';
 export {

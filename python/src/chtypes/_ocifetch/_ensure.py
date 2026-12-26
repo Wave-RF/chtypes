@@ -115,6 +115,7 @@ from chtypes._ocifetch._printed import (
     signed_value,
 )
 from chtypes._ocifetch._referrers import ReferrerListing, discover_referrers, read_listing
+from chtypes._ocifetch._trust import keys_of_call
 from chtypes._ocifetch._unpack import unpack_tar_zst
 from chtypes._ocifetch._urls import check_bases, check_token, printable_url, split_bases
 
@@ -176,7 +177,7 @@ class Options:
     token: str | None = field(default=None, repr=False)
     # What a refusal of the token calls it: where it came from.
     token_setting: str = "the token option"
-    trusted_keys: tuple[TrustedKey, ...] | None = None
+    trusted_keys: tuple[TrustedKey, ...] | None = field(default=None, repr=False)
     allow_unsigned: bool = False
     # Offline mode is on when this is set OR CHTYPES_OFFLINE=1; neither turns
     # the other off (public issue #528).
@@ -185,6 +186,11 @@ class Options:
     lock_path: str | os.PathLike[str] | None = None
     lock_write: bool = False
     update: bool = False
+    # What a message calls the place `trusted_keys` came from.
+    trust_source: str = C.TEXT_TRUST_LIST_OPTION
+    # The keys this operation trusts, once they are settled (`with_trust`). Every
+    # copy of these options made for a part of the operation carries them.
+    settled_keys: tuple[TrustedKey, ...] | None = field(default=None, compare=False, repr=False)
     # Strict mode (public issue #486): every fault of the cache and of an
     # existing system dir is a `CacheUnusableError`, never "not installed",
     # and never a fall-through to a system dir. None reads
@@ -227,15 +233,38 @@ class Options:
             self.resolved_bases(), token_setting=self.token_setting if self.token else None
         )
 
-    def begin_call(self) -> Options:
-        """These options for one call of the fetch layer: what the active contract
-        does with them (`_channel.enforce`), then the refusal of a download token
-        that cannot be sent and of a base that may not be used
-        (docs/guides/fetch-v1.md §2, "Redirects and credentials"), before any request
-        and whether or not the call makes one. Every entry point calls this first."""
+    def begin_operation(self) -> Options:
+        """These options for one operation of a user, such as an open or a command,
+        which can be several calls of the fetch layer: what the active contract does
+        with them (`_channel.enforce`), then the keys all of it trusts."""
         _channel.enforce(self)
-        self.check_sources()
-        return replace(self, call=CallState())
+        return self.with_trust()
+
+    def begin_call(self, *, judges: bool = True) -> Options:
+        """These options for one call of the fetch layer: what the active contract
+        does with them (`_channel.enforce`), then the keys it trusts, unless the
+        operation it is a part of has settled them, then the refusal of a download
+        token that cannot be sent and of a base that may not be used
+        (docs/guides/fetch-v1.md §2, "Redirects and credentials"), before any request
+        and whether or not the call makes one. Every entry point calls this first.
+        `judges=False` is for a call that judges no signature and no record's signer,
+        and so needs no key."""
+        _channel.enforce(self)
+        options = self.with_trust() if judges else self
+        options.check_sources()
+        return replace(options, call=CallState())
+
+    def with_trust(self) -> Options:
+        """These options with the keys of the operation settled, once
+        (`_trust.keys_of_call`): refused, or checked and named, before any request."""
+        if self.settled_keys is not None:
+            return self
+        channel = _channel.active()
+        asked = self.trusted_keys if channel.overridable else None
+        if asked is None and channel.reads_trust_variable:
+            asked = env_trusted_keys()
+        keys = keys_of_call(asked, self.trust_source, allow_unsigned=self.resolved_allow_unsigned())
+        return replace(self, settled_keys=keys)
 
     def check_sources(self) -> None:
         check_token(self.token, self.token_setting)
@@ -245,12 +274,11 @@ class Options:
         return FetchPolicy(token=self.token, clock=self.clock, call=self.call)
 
     def resolved_trusted_keys(self) -> tuple[TrustedKey, ...]:
-        channel = _channel.active()
-        if not channel.overridable:
-            return _channel.trusted_keys(channel)
-        if self.trusted_keys is not None:
-            return self.trusted_keys
-        return env_trusted_keys() or _channel.trusted_keys(channel)
+        """The keys this call trusts. Nothing reads them without the checks of
+        `with_trust`: options that have not had them have them here."""
+        keys = self.with_trust().settled_keys
+        assert keys is not None
+        return keys
 
     def resolved_allow_unsigned(self) -> bool:
         return _channel.active().overridable and self.allow_unsigned
@@ -2239,8 +2267,9 @@ def resolve_installed(request: Request, platform: str, options: Options) -> Reso
 
 def list_installed(options: Options) -> list[Resolved]:
     """Every verified install across the cache and the read-only system
-    directories, cache-only (docs/guides/fetch-v1.md "The seam")."""
-    options = options.begin_call()
+    directories, cache-only (docs/guides/fetch-v1.md "The seam"). It judges none of
+    them, and needs no key."""
+    options = options.begin_call(judges=False)
     roots = search_roots(options.cache_dir, options.system_dirs)
     warnings = probe_roots(roots, options.resolved_strict())
     return [
@@ -2324,6 +2353,7 @@ def check_installed(resolved: Resolved, options: Options) -> list[str]:
     transport's error (the warnings gathered before a failure are on the error's
     `warnings`). Under the v1 contract there is no revocation check, and the build is
     judged as it was looked up."""
+    options = options.with_trust()
     options.check_sources()
     options = replace(options, call=CallState())
     policy = options.entry_policy()

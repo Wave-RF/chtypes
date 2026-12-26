@@ -12,9 +12,10 @@ any package this repository publishes, read from the built packages themselves.
                                      every guard planted on synthetic packages,
                                      offline, and each guard deleted in turn
     scripts/check-test-material.py --ci-plants --wheel W --sdist S --npm T --crate C --go go
-                                     a test key planted into a copy of each REAL
+                                     each test key, half and seed, and the known
+                                     answer, planted into a copy of each REAL
                                      package, and a switch into a copy of go/:
-                                     each must fail where its control passes
+                                     each must be named where its control passes
     scripts/check-test-material.py --write-status SHA
     scripts/check-test-material.py --gate --job-result packages=R --status REC --sha SHA
                                      the packages job's status record, and the
@@ -69,10 +70,6 @@ Not covered:
     re-exporting it under another name;
   - the bytes of a fixture PRIVATE key inside a file of another name: this
     script never opens a private key, so it does not know them;
-  - the composite signature algorithm's known answer, which ships in the
-    constants until hybrid keys are wired in: it is not a fixture key class
-    yet, and adding one to the key set is one entry, since every match here is
-    length-generic;
   - run-time behavior, such as which keys a channel trusts.
 
 THE PACKAGES, and what "shipped" means for each:
@@ -155,11 +152,26 @@ spec/fetch-v1/constants.json `test_keys[]`: each entry's `public_key_hex` or
 `ed25519_hex`, exactly one of them. A key is class `test` when constants.json
 lists it, else `untrusted`. A 1,984-byte key is an ML-DSA-65 key followed by an
 Ed25519 key, and each half is searched for as a key of its own, because code
-that verifies with it holds the halves apart. Keys are printed by their key
+that verifies with it holds the halves apart. Such a key is no secret: the
+README.md beside its file states the sentence each half's seed is the sha256
+of, so the two seeds are in the set too (class `seed`), and the sentence, up to
+the half's name, is searched for as text; a composite key file whose README
+states none is REFUSED. The keys of the cases tests/fixtures/signature-v2/cases.json
+says verify are in the set as `untrusted`. Keys are printed by their key
 id (the first 16 hex digits of sha256 over the key's bytes), never whole.
 Below KEY_FILES_FLOOR files or DISTINCT_KEYS_FLOOR distinct keys the run is
 REFUSED, so a moved fixture folder fails loudly instead of passing on an empty
 set. Release and staging keys are never in the set: they must ship.
+
+THE KNOWN ANSWER. Each composite algorithm's known answer
+(`signature_algorithms.*.known_answer` in constants.json) ships in the
+constants, because a binding checks itself with it. Anybody can hold its
+private key, so its public key may stand there and nowhere else: once in each
+file ANSWER_PLACES names, as the literal of the constant whose name ends in
+KNOWN_ANSWER_PUBLIC_KEY_HEX. With that one literal taken out, the key, each
+half and the key id of each are searched for in every member, in every encoding
+below, and a find is an `answer` hit. Like the bytes of any key, it is found
+where it is written, not where the constant is used by its name.
 
 ENCODINGS, per key K, in every member:
 
@@ -213,7 +225,7 @@ VERDICT. A census header lists the keys by id and class, then one census line
 per package (format, file name, sha256, file count, hits), and one `HIT` line
 per finding:
 
-  HIT <format>:<package> <member>:<line> <key|switch|hook|import|name> <what> <key id or ->
+  HIT <format>:<package> <member>:<line> <key|answer|sentence|switch|hook|import|name> <what> <key id or ->
 
   exit 0  VERDICT: PASS      every requested format read, every package over 0
                              files, the key floor met, the Go tag control
@@ -341,6 +353,23 @@ TEST_KEY_MEMBERS = ("public_key_hex", "ed25519_hex")
 
 # A name that says private key. Matched on the base name, in any case, and
 # never opened.
+# The published vectors of the composite algorithm; the keys of the ones that verify.
+VECTORS = os.path.join("tests", "fixtures", "signature-v2", "cases.json")
+# The sentence a composite key's README gives for its ML-DSA-65 seed; the
+# Ed25519 seed's is the same with that ending.
+SENTENCE = re.compile(r"`([^`\n]+ never a trusted key: [^`\n]+), ML-DSA-65`")
+# Where each package holds the known answer's public key: the end of the
+# member's name, and its constant's literal (split over lines in Python).
+ANSWER_PLACES = {
+    "wheel": ("chtypes/_ocifetch/_constants.py",),
+    "sdist": ("/src/chtypes/_ocifetch/_constants.py",),
+    "npm": ("/dist/ocifetch/constants.gen.js", "/dist/ocifetch/constants.gen.d.ts"),
+    "crate": ("/src/ocifetch/constants.rs",),
+    "go": ("internal/ocifetch/constants_gen.go",),
+}
+ANSWER_LITERAL = re.compile(rb"KNOWN_?ANSWER_?PUBLIC_?KEY_?HEX\b[^\"'`\n]{0,40}\n?\s*"
+                            rb"([\"'`][0-9a-f]+[\"'`](?:\s+[\"'`][0-9a-f]+[\"'`])*)", re.IGNORECASE)
+
 PRIVATE_NAME = re.compile(r"^(?:private.*|.*\.pem|.*\.key)$", re.IGNORECASE)
 
 # The closed list, per binding: the test-channel switches, the gated hooks, the
@@ -350,7 +379,7 @@ SWITCHES: dict[str, tuple[str, ...]] = {
     "go": (
         # switches
         "UseFetchV1ForTests", "UseProdV2ForTests", "AllowOverridesForTests",
-        "UseOwnFingerprintForTests", "UseDevChannelForTests",
+        "UseOwnFingerprintForTests", "UseDevChannelForTests", "UseSignatureAlgorithmForTests",
         # gated hook
         "ResetRevocationMemoForTests",
         # gates
@@ -360,7 +389,7 @@ SWITCHES: dict[str, tuple[str, ...]] = {
     ),
     "python": (
         "use_fetch_v1_for_tests", "use_prod_v2_for_tests", "allow_overrides_for_tests",
-        "use_own_fingerprint_for_tests", "use_dev_channel_for_tests",
+        "use_own_fingerprint_for_tests", "use_dev_channel_for_tests", "use_signature_algorithm_for_tests",
         "reset_revocation_memo_for_tests", "reset_memo_for_tests",
         "_forget_warnings_for_tests", "_restore_warnings_for_tests", "fixture_trusted_keys",
         "_test_only", "PYTEST_CURRENT_TEST", "_pytest",
@@ -368,14 +397,14 @@ SWITCHES: dict[str, tuple[str, ...]] = {
     ),
     "ts": (
         "useFetchV1ForTests", "useProdV2ForTests", "allowOverridesForTests",
-        "useOwnFingerprintForTests", "useDevChannelForTests",
+        "useOwnFingerprintForTests", "useDevChannelForTests", "useSignatureAlgorithmForTests",
         "captureIgnoredForTests", "resetRevocationMemoForTests", "setRevocationCheckDeadlineForTests",
         "testOnly", "inTestRunner", "VITEST_WORKER_ID", "VITEST",
         "TEST_KEYS",
     ),
     "rust": (
         "use_fetch_v1_for_tests", "use_prod_v2_for_tests", "allow_overrides_for_tests",
-        "use_own_fingerprint_for_tests", "use_dev_channel_for_tests",
+        "use_own_fingerprint_for_tests", "use_dev_channel_for_tests", "use_signature_algorithm_for_tests",
         "ChannelGuard", "TEST_CHANNEL",
         "TEST_KEYS", "TestKey",
     ),
@@ -403,7 +432,7 @@ HOOK_ALLOWLIST: dict[str, dict[str, tuple[str, str]]] = {
             "ts/src/setup.ts:112-116 (assigns recorded, latched, replaceable only)"),
         "onFetchWaitForTests": (
             "an observer called with the request when a caller starts waiting on a fetch already started",
-            "ts/src/registry.ts:190-191 (a WeakMap of callbacks), called at :406 after the fetch is started or "
+            "ts/src/registry.ts:192-193 (a WeakMap of callbacks), called at :418 after the fetch is started or "
             "joined, its return value discarded"),
         "finalizersForTest": (
             "counts handles a finalizer freed",
@@ -528,7 +557,9 @@ GUARDS = (
     "source-test-constraint", "source-outputs",
     "allowlist-reason", "allowlist-anchor", "allowlist-range", "allowlist-path", "allowlist-name",
     "tar-irregular", "zip-unreadable", "go-outside", "go-list-failed", "usage-only", "gate-sha",
-    "key-symlink", "key-halves", "key-member", "ci-plant-changed", "decimal-split", "decimal-period", "decimal-gaps",
+    "key-symlink", "key-halves", "key-member", "ci-plant-changed",
+    "key-seed", "key-sentence", "key-vectors", "key-no-sentence", "answer", "answer-place", "answer-once",
+    "decimal-split", "decimal-period", "decimal-gaps",
 )
 DISABLED: set[str] = set()
 
@@ -580,6 +611,78 @@ class Needles:
 
 def keyid_of(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()[:16]
+
+
+def load_sentences(root: str, problems: list[str]) -> list[str]:
+    """The sentence, up to the half's name, that each composite key file's
+    README gives for its seeds."""
+    out: list[str] = []
+    for dirpath, dirnames, filenames in os.walk(os.path.join(root, KEY_DIR)):
+        dirnames.sort()
+        for name in sorted(set(filenames) & set(KEY_FILE_NAMES)):
+            path = os.path.join(dirpath, name)
+            try:
+                if len(read_public(path).split()[0]) != 2 * COMPOSITE_KEY_BYTES:
+                    continue
+                found = SENTENCE.findall(read_public(os.path.join(dirpath, "README.md")).decode("utf-8"))
+            except (OSError, UnicodeDecodeError, IndexError):
+                found = []
+                if not os.path.isfile(path) or os.path.getsize(path) < 2 * COMPOSITE_KEY_BYTES:
+                    continue  # no composite key: load_keys judges the file
+            if len(found) != 1 and on("key-no-sentence"):
+                problems.append(f"keys: {os.path.relpath(path, root)} is a composite key, and the README.md beside it "
+                                f"states {len(found)} seed sentences, not one")
+            out += [s for s in found if s not in out]
+    return out
+
+
+def seeds_of(sentences: list[str]) -> list[Key]:
+    return [Key(raw, keyid_of(raw), "seed", (f"the {half} seed of {s!r}",))
+            for s in sentences for half in ("ML-DSA-65", "Ed25519")
+            for raw in (hashlib.sha256(f"{s}, {half}".encode()).digest(),)]
+
+
+def load_vectors(root: str, problems: list[str], known: set[bytes]) -> list[Key]:
+    """The public keys of the vectors that verify, less those in `known`."""
+    out: dict[bytes, Key] = {}
+    try:
+        for c in json.loads(read_public(os.path.join(root, VECTORS)))["cases"]:
+            raw = base64.b64decode(c["public_key"], validate=True)
+            if not c["refused_by"] and raw not in known:
+                out.setdefault(raw, Key(raw, keyid_of(raw), "untrusted", (f"{VECTORS} {c['name']}",)))
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        problems.append(f"keys: {VECTORS} cannot be read ({e})")
+    if not out:
+        problems.append(f"keys: {VECTORS} names no key that verifies")
+    return list(out.values())
+
+
+def load_answers(root: str, problems: list[str]) -> list[Key]:
+    """Each known answer's public key, then its halves."""
+    out: list[Key] = []
+    try:
+        for name, a in json.loads(read_public(os.path.join(root, CONSTANTS)))["signature_algorithms"].items():
+            if "known_answer" in a:
+                raw = bytes.fromhex(a["known_answer"]["public_key_hex"])
+                out.append(Key(raw, keyid_of(raw), "answer", (f"{CONSTANTS} {name}'s known answer",)))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        problems.append(f"keys: {CONSTANTS} signature_algorithms cannot be read ({e})")
+    if not out:
+        problems.append(f"keys: {CONSTANTS} holds no known answer")
+    return out + halves_of(out)
+
+
+def without_answer(fmt: str, member: str, data: bytes, answers: list[Key]) -> bytes:
+    """`data` with the known answer's one literal at its own place blanked."""
+    if on("answer-place") and not member.endswith(ANSWER_PLACES[fmt]):
+        return data
+    whole = {k.raw.hex().encode() for k in answers}
+    for m in ANSWER_LITERAL.finditer(data):
+        if NOT_HEX.sub(b"", m.group(1)) in whole:
+            data = data[:m.start(1)] + re.sub(rb"[^\n]", b" ", m.group(1)) + data[m.end(1):]
+            if on("answer-once"):
+                break
+    return data
 
 
 def load_keys(root: str, problems: list[str]) -> list[Key]:
@@ -635,7 +738,10 @@ def load_keys(root: str, problems: list[str]) -> list[Key]:
             problems.append(f"keys: {files} key files under {KEY_DIR}, below the floor of {KEY_FILES_FLOOR}")
         if len(keys) < DISTINCT_KEYS_FLOOR:
             problems.append(f"keys: {len(keys)} distinct keys, below the floor of {DISTINCT_KEYS_FLOOR}")
-    return keys + (halves_of(keys) if on("key-halves") else [])
+    if on("key-vectors"):
+        keys += load_vectors(root, problems, set(found) | {k.raw for k in load_answers(root, [])})
+    keys += halves_of(keys) if on("key-halves") else []
+    return keys + (seeds_of(load_sentences(root, problems)) if on("key-seed") else [])
 
 
 def halves_of(keys: list[Key]) -> list[Key]:
@@ -1523,10 +1629,12 @@ class Result:
         return "\n".join(body) + "\n"
 
 
-def scan_package(pkg: Package, needles: list[Needles], problems: list[str]) -> list[Hit]:
+def scan_package(pkg: Package, needles: list[Needles], problems: list[str], answers: list[Key],
+                 sentences: list[str]) -> list[Hit]:
     hits: list[Hit] = []
     seen: set[tuple[str, str, str, str]] = set()
     binding = BINDING[pkg.fmt]
+    answer_needles = needles_of(answers)
 
     def add(member: str, data: bytes | None, off: int, kind: str, what: str, kid: str, line: int | None = None) -> None:
         k = (member, kind, what, kid)
@@ -1545,6 +1653,14 @@ def scan_package(pkg: Package, needles: list[Needles], problems: list[str]) -> l
             continue
         for off, enc, kid in sorted(scan_keys(m.data, needles)):
             add(m.name, m.data, off, "key", enc, kid)
+        if on("answer"):
+            rest = without_answer(pkg.fmt, m.name, m.data, answers)
+            for off, enc, kid in sorted(scan_keys(rest, answer_needles)):
+                add(m.name, m.data, off, "answer", enc, kid)
+        if on("key-sentence"):
+            for s in sentences:
+                if (at := m.data.find(s.encode())) >= 0:
+                    add(m.name, m.data, at, "sentence", "seed-sentence", "-")
         for off, kind, name in scan_names(m.data, binding):
             add(m.name, m.data, off, kind, name, "-")
         if m.name.endswith((".py", ".pyi")):
@@ -1560,8 +1676,10 @@ def run_check(root: str, paths: dict[str, str], only: list[str] | None) -> Resul
     sums: list[tuple[str, str]] = []
     keys = load_keys(root, problems)
     needles = needles_of(keys)
-    lines.append(f"keys: {len(keys)} distinct fixture keys and composite halves from {root}")
-    for k in keys:
+    answers = load_answers(root, problems)
+    sentences = load_sentences(root, [])
+    lines.append(f"keys: {len(keys)} distinct fixture keys, composite halves and seeds from {root}")
+    for k in keys + answers:
         lines.append(f"key {k.keyid} {len(k.raw)} bytes class={k.cls} from {', '.join(k.sources)}")
     problems.extend(allowlist_problems(root, HOOK_ALLOWLIST))
     lines.append(f"allowlist: {sum(len(r) for r in HOOK_ALLOWLIST.values())} hook rows, each read at its anchor")
@@ -1586,7 +1704,7 @@ def run_check(root: str, paths: dict[str, str], only: list[str] | None) -> Resul
         inner = len(pkg.members) - top
         if top == 0 and on("empty"):
             problems.append(f"{pkg.label}: holds no file")
-        phits = scan_package(pkg, needles, problems)
+        phits = scan_package(pkg, needles, problems, answers, sentences)
         hits.extend(phits)
         sha = f" sha256={pkg.sha256}" if pkg.sha256 else ""
         lines.append(f"census: {pkg.label}{sha} {top} files"
@@ -1756,7 +1874,7 @@ def run_gate(results: list[str], status: str, sha: str) -> Result:
 # ---------------------------------------------------------------- CI plants
 
 
-PLANT_MEMBER = "zz-test-material-plant/test-key.hex"
+PLANT_STEM = "zz_test_material_plant/plant"
 
 
 def add_member(fmt: str, src: str, dst: str, name: str, payload: bytes) -> None:
@@ -1796,8 +1914,10 @@ def last_verdict(out: str) -> str:
 
 def run_ci_plants(root: str | None, paths: dict[str, str],
                   add: Callable[[str, str, str, str, bytes], None] = add_member) -> Result:
-    """A test key planted into a copy of each real package, and a switch into a
-    copy of go/: each control must pass and each plant must fail. `add` is
+    """Into a copy of each real package: every test key, its halves and seeds,
+    and the known answer with its halves, each whole and by key id, each in a
+    file of its own; and for go/ a switch too. Each control must pass, and the
+    planted copy must fail with a finding that names each planted file. `add` is
     the archive plant writer; only the selftest passes another (one that
     writes nothing), to prove the changed-nothing guard."""
     problems: list[str] = []
@@ -1809,7 +1929,13 @@ def run_ci_plants(root: str | None, paths: dict[str, str],
     if test is None:
         problems.append("plants: no test key in the key set")
         return Result(lines, hits, problems, [])
-    payload = test.raw.hex().encode() + b"\n"
+    parts = {f"the {h} half of {k.keyid}" for k in keys if k.cls == "test" for h in ("ML-DSA-65", "Ed25519")}
+    planted: list[tuple[str, bytes, str, str]] = []  # (file stem, bytes, finding, key id)
+    for k in keys + load_answers(r, problems):
+        if k.cls in ("test", "seed", "answer") or k.sources[0] in parts:
+            kind = "answer" if k.cls == "answer" else "key"
+            planted += [(f"{PLANT_STEM}{len(planted)}", k.raw.hex().encode(), f"{kind} hex", k.keyid),
+                        (f"{PLANT_STEM}{len(planted) + 1}", k.keyid.encode(), f"{kind} keyid", k.keyid)]
     with tempfile.TemporaryDirectory(prefix="tm-plants-") as tmp:
         for fmt in FORMATS:
             src = paths.get(fmt)
@@ -1829,24 +1955,33 @@ def run_ci_plants(root: str | None, paths: dict[str, str],
                 needle = b"UseFetchV1ForTests"
                 with open(plant, "wb") as f:
                     f.write(b"// Package zzplant is a planted defect: it names " + needle + b".\npackage zzplant\n")
-                member = "zz_test_material_plant/plant.go"
+                for i, (stem, payload, _, _) in enumerate(planted):
+                    with open(os.path.join(dst, f"{stem}.go"), "wb") as f:
+                        f.write(b"package zzplant\n\nconst plant" + str(i).encode() + b" = \"" + payload + b"\"\n")
+                wanted = [f"{stem}.go:3 {what} {kid}" for stem, _, what, kid in planted]
+                wanted.append("zz_test_material_plant/plant.go:1 switch UseFetchV1ForTests -")
                 changed = needle in read_public(plant) and not os.path.exists(os.path.join(src, "zz_test_material_plant"))
             else:
                 dst = os.path.join(tmp, f"planted-{os.path.basename(src)}")
-                add(fmt, src, dst, PLANT_MEMBER, payload)
-                member = PLANT_MEMBER
-                a, b = read_public(src), read_public(dst)
-                changed = hashlib.sha256(a).digest() != hashlib.sha256(b).digest() and payload not in a
+                last = src
+                for i, (stem, payload, _, _) in enumerate(planted):
+                    step = f"{dst}.{i}" if i < len(planted) - 1 else dst
+                    add(fmt, last, step, f"{stem}.txt", payload + b"\n")
+                    last = step
+                wanted = [f"{stem}.txt:1 {what} {kid}" for stem, _, what, kid in planted]
+                changed = sha256_file_bytes(read_public(src)) != sha256_file_bytes(read_public(dst))
             if not changed and on("ci-plant-changed"):
                 hits.append(Hit("plants", fmt, 0, "plant", "the-plant-changed-nothing", "-"))
                 continue
             rc1, out1 = self_run(root, ["--only", fmt, f"--{fmt}", dst])
-            named = any(ln.startswith("HIT ") and member in ln for ln in out1.splitlines())
-            ok = rc1 == 1 and last_verdict(out1) == "VERDICT: FAIL" and named
+            found = [ln for ln in out1.splitlines() if ln.startswith("HIT ")]
+            missed = [w for w in wanted if not any(ln.endswith(w) for ln in found)]
+            ok = rc1 == 1 and last_verdict(out1) == "VERDICT: FAIL" and not missed
             # No `<path>.go:` followed by a space here: CI's Go problem matcher
             # would annotate the line as an error.
-            lines.append(f"plant: {fmt} control rc={rc0} {last_verdict(out0)}; planted {member} (rc={rc1} "
-                         f"{last_verdict(out1)}, named={'yes' if named else 'no'})")
+            lines.append(f"plant: {fmt} control rc={rc0} {last_verdict(out0)}; {len(wanted)} plants (rc={rc1} "
+                         f"{last_verdict(out1)}, {len(wanted) - len(missed)} named)")
+            lines.extend(f"plant: {fmt} not named: {w.replace('.go:', '.go line ')}" for w in missed)
             if not ok:
                 hits.append(Hit("plants", fmt, 0, "plant", f"plant-not-caught-rc{rc1}", "-"))
                 lines.append(out1.rstrip())
@@ -1886,6 +2021,11 @@ K_TEST = det_bytes("selftest test key", 32)
 K_OTHER = det_bytes("selftest other key", 32)
 K_REVOKE = det_bytes("selftest revocation key", 32)
 K_LONG = det_bytes("selftest composite key", COMPOSITE_KEY_BYTES)
+K_VECTOR = det_bytes("selftest vector key", COMPOSITE_KEY_BYTES)
+K_ANSWER = det_bytes("selftest known answer", COMPOSITE_KEY_BYTES)
+K_ANSWER_HALVES = (K_ANSWER[:COMPOSITE_ED25519_AT], K_ANSWER[COMPOSITE_ED25519_AT:])
+K_SENTENCE = "a selftest key, never a trusted key: long key"
+K_SEEDS = tuple(hashlib.sha256(f"{K_SENTENCE}, {h}".encode()).digest() for h in ("ML-DSA-65", "Ed25519"))
 K_LONG_HALVES = (K_LONG[:COMPOSITE_ED25519_AT], K_LONG[COMPOSITE_ED25519_AT:])
 
 
@@ -1906,7 +2046,12 @@ def make_root(base: str) -> str:
     put("tests/fixtures/revocation-statement/key.pub.hex", K_REVOKE.hex().encode() + b"\n")
     # A fabricated folder, named in parts: no such path exists in this repository.
     put(os.path.join("tests", "fixtures", "selftest-long", "key.pub.hex"), K_LONG.hex().encode() + b"\n")
-    put(CONSTANTS, json.dumps({"test_keys": [{"keyid": keyid_of(K_TEST), "ed25519_hex": K_TEST.hex(),
+    put(os.path.join("tests", "fixtures", "selftest-long", "README.md"), f"Seeds: `{K_SENTENCE}, ML-DSA-65`.\n".encode())
+    put(VECTORS, json.dumps({"cases": [
+        {"name": name, "public_key": base64.b64encode(k).decode(), "refused_by": by}
+        for name, k, by in (("good", K_VECTOR, []), ("bad", det_bytes("selftest refused vector", 40), ["go"]))]}).encode())
+    put(CONSTANTS, json.dumps({"signature_algorithms": {"Ed25519": {}, "Composite": {"known_answer": {
+        "public_key_hex": K_ANSWER.hex()}}}, "test_keys": [{"keyid": keyid_of(K_TEST), "ed25519_hex": K_TEST.hex(),
                                               "trusted_by_default": False}]}).encode())
     # Each hook allowlist row's anchor, so the real rows hold on this root: a
     # file naming the hook on the anchor's first line. A malformed anchor gets
@@ -1969,30 +2114,41 @@ def zip_bytes(files: dict[str, bytes], methods: dict[str, int] | None = None) ->
 
 
 DECOY = det_bytes("selftest release key", 32).hex().encode()
+ANSWER = K_ANSWER.hex().encode()
+ANSWER_PY = (b"A_KNOWN_ANSWER_PUBLIC_KEY_HEX: Final[str] = (\n"
+             + b"".join(b'    "' + ANSWER[i:i + 64] + b'"\n' for i in range(0, len(ANSWER), 64)) + b")\n")
 CLEAN: dict[str, dict[str, bytes]] = {
     "wheel": {
         "chtypes/__init__.py": b"from chtypes._ocifetch import _channel\n\ndef f():\n    return _channel.active()\n",
         "chtypes/_setup.py": b"def _reset_for_tests() -> None:\n    pass\n",
+        "chtypes/_ocifetch/_constants.py": ANSWER_PY,
         "chtypes/_constants.py": b"RELEASE_KEYS = ('" + DECOY + b"',)\n",
         "chtypes-0.0.0.dist-info/METADATA": b"Name: chtypes\n",
     },
     "sdist": {
         "chtypes-0.0.0/pyproject.toml": b"[project]\nname = 'chtypes'\n",
+        "chtypes-0.0.0/src/chtypes/_ocifetch/_constants.py": ANSWER_PY,
         "chtypes-0.0.0/src/chtypes/__init__.py": b"from . import _channel\nx = _channel.active()\n",
         "chtypes-0.0.0/src/chtypes/_ocifetch/_channel.py": b"def active():\n    return None\n",
     },
     "npm": {
         "package/package.json": b'{"name": "@x/chtypes", "files": ["dist"]}\n',
         "package/dist/index.js": b"export function resetSetupForTests() {}\nexport const k = '" + DECOY + b"';\n",
+        "package/dist/ocifetch/constants.gen.js": b"export const A_KNOWN_ANSWER_PUBLIC_KEY_HEX = \"" + ANSWER + b"\";\n",
+        "package/dist/ocifetch/constants.gen.d.ts":
+            b"export declare const A_KNOWN_ANSWER_PUBLIC_KEY_HEX: \"" + ANSWER + b"\";\n",
         "package/dist/index.d.ts": b"export declare function resetSetupForTests(): void;\n",
     },
     "crate": {
         "chtypes-0.0.0/Cargo.toml": b"[package]\nname = \"chtypes\"\n",
+        "chtypes-0.0.0/src/ocifetch/constants.rs":
+            b"pub const A_KNOWN_ANSWER_PUBLIC_KEY_HEX: &str = \"" + ANSWER + b"\";\n",
         "chtypes-0.0.0/src/lib.rs": b"pub const RELEASE: &str = \"" + DECOY + b"\";\n",
     },
 }
 GO_CLEAN = {
     "go.mod": b"module example.com/selftest\n\ngo 1.21\n",
+    "internal/ocifetch/constants_gen.go": b"package ocifetch\n\nconst AKnownAnswerPublicKeyHex = `" + ANSWER + b"`\n",
     "p/p.go": b"package p\n\nconst Release = \"" + DECOY + b"\"\n",
     "p/linked.go": b"//go:build chtypes_linked\n\npackage p\n\nconst Linked = 1\n",
     "p/seams.go": (b"//go:build chtypes_testseams\n\npackage p\n\n// UseFetchV1ForTests is a seam.\n"
@@ -2147,6 +2303,29 @@ def plants() -> list[Plant]:
     for label, raw in zip(("ML-DSA-65", "Ed25519"), K_LONG_HALVES):
         P.append(Plant(f"the {label} half of a composite key", "wheel", {w: b"k = " + raw.hex().encode() + b"\n"},
                        raw.hex().encode(), "FAIL", (f" key hex {keyid_of(raw)}",), ("key-halves",)))
+    for label, raw in zip(("ML-DSA-65", "Ed25519"), K_SEEDS):
+        P.append(Plant(f"the {label} seed of a composite key", "wheel", {w: b"k = " + raw.hex().encode() + b"\n"},
+                       raw.hex().encode(), "FAIL", (f" key hex {keyid_of(raw)}",), ("key-seed",)))
+    P.append(Plant("the sentence of a composite key's seeds", "wheel", {w: K_SENTENCE.encode()}, K_SENTENCE.encode(),
+                   "FAIL", (" sentence seed-sentence -",), ("key-sentence",)))
+    P.append(Plant("a published vector's key", "wheel", {w: K_VECTOR.hex().encode()}, K_VECTOR.hex().encode(),
+                   "FAIL", (f" key hex {keyid_of(K_VECTOR)}",), ("key-vectors",)))
+    # The known answer, in each package: whole, each half and each key id in
+    # another file, and a second time in its own file.
+    for fmt in FORMATS:
+        m = sample[fmt]
+        own = next(f for f in (GO_CLEAN if fmt == "go" else CLEAN[fmt]) if f.endswith(ANSWER_PLACES[fmt]))
+        pre, com = (b"package p\n\n", b"// ") if fmt == "go" else (b"", b"# " if m.endswith(".py") else b"// ")
+        for label, raw in (("", K_ANSWER), ("'s ML-DSA-65 half", K_ANSWER_HALVES[0]), ("'s Ed25519 half", K_ANSWER_HALVES[1])):
+            for what, text in (("hex", raw.hex().encode()), ("keyid", keyid_of(raw).encode())):
+                P.append(Plant(f"{fmt}: the known answer{label} ({what}) in another file", fmt, {m: pre + com + text + b"\n"},
+                               com + text, "FAIL", (f" {m}:", f" answer {what} {keyid_of(raw)}"), ("answer",)))
+        named = b"A_KNOWN_ANSWER_PUBLIC_KEY_HEX = \"" + ANSWER + b"\"\n"
+        P.append(Plant(f"{fmt}: the known answer's constant in another file", fmt, {m: pre + com + named}, named, "FAIL",
+                       (f" {m}:", f" answer hex {keyid_of(K_ANSWER)}"), ("answer-place",)))
+        base = (GO_CLEAN if fmt == "go" else CLEAN[fmt])[own]
+        P.append(Plant(f"{fmt}: the known answer twice in its own file", fmt, {own: base + com + named}, com + named, "FAIL",
+                       (f" {own}:", f" answer hex {keyid_of(K_ANSWER)}"), ("answer-once",)))
     # One plant per encoding.
     up = th.upper().encode()
     split = ('"' + '" "'.join(th[i:i + 8] for i in range(0, 64, 8)) + '"\n').encode()
@@ -2574,7 +2753,9 @@ def selftest() -> int:
         probs: list[str] = []
         keys = load_keys(root, probs)
         expect(not probs, f"keys: the fabricated root refused: {probs}")
-        expect({k.keyid for k in keys} == {keyid_of(k) for k in (K_TEST, K_OTHER, K_REVOKE, K_LONG, *K_LONG_HALVES)},
+        expect({k.keyid for k in keys} == {keyid_of(k) for k in (
+            K_TEST, K_OTHER, K_REVOKE, K_LONG, *K_LONG_HALVES, *K_SEEDS, K_VECTOR,
+            K_VECTOR[:COMPOSITE_ED25519_AT], K_VECTOR[COMPOSITE_ED25519_AT:])},
                "keys: the set")
         expect([k.cls for k in keys if k.raw == K_TEST] == ["test"], "keys: the test key's class")
         try:
@@ -2604,6 +2785,19 @@ def selftest() -> int:
                 load_keys(shaped, probs)
                 mutant("key-member", not probs, "a test_keys entry with both key members")
                 DISABLED.discard("key-member")
+        # A composite key file whose README states no sentence.
+        mute = os.path.join(tmp, "mute")
+        shutil.copytree(root, mute)
+        with open(os.path.join(mute, "tests", "fixtures", "selftest-long", "README.md"), "w") as f:
+            f.write("A key.\n")
+        probs = []
+        load_keys(mute, probs)
+        expect(len(probs) == 1 and "states 0 seed sentences, not one" in probs[0], f"keys: no sentence is refused: {probs}")
+        DISABLED.add("key-no-sentence")
+        probs = []
+        load_keys(mute, probs)
+        mutant("key-no-sentence", not probs, "a composite key whose README states no sentence")
+        DISABLED.discard("key-no-sentence")
         # Below the floor, and a malformed key file.
         low = os.path.join(tmp, "low")
         shutil.copytree(root, low)

@@ -18,7 +18,8 @@
 
 import * as channelModule from '../../src/ocifetch/channel.js';
 import { type Channel, DEV_CHANNEL, PROD_V2_CHANNEL } from '../../src/ocifetch/channel.js';
-import { ABI_GENERATION, DEFAULT_BASES, RELEASE_KEYS, SCHEMA_VERSION, SYSTEM_CACHE_DIRS } from '../../src/ocifetch/constants.gen.js';
+import type { TrustedKey } from '../../src/ocifetch/types.js';
+import { ABI_GENERATION, DEFAULT_BASES, RELEASE_KEYS, SCHEMA_VERSION, SIGNATURE_ALGORITHMS, SYSTEM_CACHE_DIRS } from '../../src/ocifetch/constants.gen.js';
 
 /** Present only in this module: the setup file reads it through `src/ocifetch/active.js` to prove the swap took. */
 export const SEAMS = true;
@@ -92,8 +93,10 @@ function fetchV1Channel(): Channel {
     subroot: '',
     systemDirs: SYSTEM_CACHE_DIRS,
     bases: DEFAULT_BASES,
-    keys: RELEASE_KEYS.map((k) => ({ keyid: k.keyid, ed25519Hex: k.ed25519Hex })),
+    signatureAlgorithm: 'Ed25519',
+    keys: RELEASE_KEYS.map((k) => ({ keyid: k.keyid, algorithm: 'Ed25519', publicKeyHex: k.ed25519Hex })),
     overridable: true,
+    trustVariable: true,
     pinnable: true,
     ownFingerprint: '',
     revocation: false,
@@ -122,13 +125,22 @@ export function useProdV2ForTests(): () => void {
 }
 
 /**
+ * The production generation-2 channel with `keys` as its default trust list, all
+ * of one algorithm, which is then the channel's: for a test that gives its calls
+ * no list of their own. Returns the restore function.
+ */
+export function useProdV2TrustingForTests(keys: readonly TrustedKey[]): () => void {
+  return use('useProdV2TrustingForTests', { ...PROD_V2_CHANNEL, signatureAlgorithm: keys[0]!.algorithm, keys });
+}
+
+/**
  * Makes this test process's dev channel honor the base, trust and unsigned
  * overrides, so a test can reach a fixture registry signed with the test key;
  * everything else stays the dev channel's (abi 2, schema-2 records, the
  * v2-dev cache, no pinning). Returns the restore function.
  */
 export function allowOverridesForTests(): () => void {
-  return use('allowOverridesForTests', { ...DEV_CHANNEL, overridable: true });
+  return use('allowOverridesForTests', { ...DEV_CHANNEL, overridable: true, trustVariable: true });
 }
 
 /**
@@ -145,6 +157,18 @@ export function useOwnFingerprintForTests(fingerprint: string): () => void {
     throw new Error(`chtypes: useOwnFingerprintForTests: ${JSON.stringify(fingerprint)} is not 64 lowercase hex`);
   }
   return use('useOwnFingerprintForTests', { ...(current ?? DEV_CHANNEL), ownFingerprint: fingerprint });
+}
+
+/**
+ * Makes this test process's selected contract verify signatures of `algorithm`,
+ * as a channel of that algorithm does. Everything else stays the selected
+ * contract's. Returns the restore function; throws on an algorithm no channel
+ * can have.
+ */
+export function useSignatureAlgorithmForTests(algorithm: string): () => void {
+  const known = SIGNATURE_ALGORITHMS.find((a) => a.name === algorithm);
+  if (known === undefined) throw new Error(`chtypes: useSignatureAlgorithmForTests: no channel verifies ${JSON.stringify(algorithm)}`);
+  return use('useSignatureAlgorithmForTests', { ...(current ?? DEV_CHANNEL), signatureAlgorithm: known.name });
 }
 
 /** Makes this test process speak the dev channel exactly as every other process does (undoing any selector above). Returns the restore function. */

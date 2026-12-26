@@ -10,7 +10,7 @@
     },
     {
       "mediaType": "application/vnd.oci.image.manifest.v1+json",
-      "digest": "sha256:9323d6ef487ad50a640abec68ec8fa03e6f1d3f64f8ea8756e37d3caef887c87",
+      "digest": "sha256:f8c20a4f7ec1a315df822e9d8f2fa3608bec64dcf15f0c4e84e11880e1151c8d",
       "size": 746,
       "artifactType": "application/vnd.dev.sigstore.bundle.v0.3+json"
     }

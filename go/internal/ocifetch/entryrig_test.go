@@ -8,7 +8,6 @@ package ocifetch
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -30,12 +29,13 @@ const (
 // signers a test can use: the one its calls trust and one they do not.
 type entryRig struct {
 	t            *testing.T
-	trusted      ed25519.PrivateKey
+	trusted      testSigner
 	trustedHex   string
 	trustedID    string
-	stranger     ed25519.PrivateKey
+	stranger     testSigner
 	strangerHex  string
 	strangerID   string
+	alsoTrusted  []string // more entries of every call's trust list
 	cache, sys   string
 	origin       string
 	mu           sync.Mutex
@@ -50,14 +50,11 @@ func newEntryRig(t *testing.T) *entryRig {
 	prodV2ForTest(t)
 	ResetRevocationMemoForTests()
 	t.Cleanup(ResetRevocationMemoForTests)
-	priv, pub := loadTestKey(t)
-	strangerPriv, strangerPub, err := ed25519GenerateForTest(t)
-	if err != nil {
-		t.Fatal(err)
-	}
+	trusted := testSignerOf(t, active().algorithm, "test key")
+	stranger := testSignerOf(t, active().algorithm, "other key")
 	r := &entryRig{
-		t: t, trusted: priv, trustedHex: hexString(pub), trustedID: keyIDFor(pub),
-		stranger: strangerPriv, strangerHex: hexString(strangerPub), strangerID: keyIDFor(strangerPub),
+		t: t, trusted: trusted, trustedHex: hexString(trusted.PublicKey()), trustedID: trusted.KeyID(),
+		stranger: stranger, strangerHex: hexString(stranger.PublicKey()), strangerID: stranger.KeyID(),
 		cache: t.TempDir(), sys: t.TempDir(),
 		routes: map[string][]byte{}, tagManifests: map[string][]Descriptor{},
 	}
@@ -114,7 +111,7 @@ func (r *entryRig) opts(edit ...func(*Options)) *Options {
 	clock := Clock{Now: time.Now, Sleep: func(context.Context, time.Duration) {}}
 	o := &Options{
 		Bases: []string{r.base("main")}, CacheDir: r.cache, SystemDirs: []string{r.sys},
-		TrustedKeys: []string{r.trustedHex}, Clock: &clock,
+		TrustedKeys: append([]string{r.trustedHex}, r.alsoTrusted...), Clock: &clock,
 	}
 	for _, e := range edit {
 		e(o)
@@ -130,7 +127,7 @@ type rigBuild struct {
 	version, build string
 	platform       string // "" is rigPlatform
 	fingerprint    string // "" is rigFingerprint
-	signer         ed25519.PrivateKey
+	signer         testSigner
 	revoked        bool        // its listing holds a revocation, signed by the trusted key
 	entries        *[]tarEntry // what its layer holds before the library
 	bundleSize     int         // its signature's bundle is padded with spaces to this many bytes

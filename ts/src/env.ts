@@ -5,19 +5,17 @@
  * once, and an option the caller passed always wins over its variable.
  *
  *   CHTYPES_DOWNLOAD_TOKEN   `token`
- *   CHTYPES_TRUSTED_KEYS     `trustedKeys`: comma-separated raw ed25519 keys, 64 hex characters each; REPLACES the default list
+ *   CHTYPES_TRUSTED_KEYS     `trustedKeys`: comma-separated keys, each as the option's; REPLACES the default list. The v1 contract alone reads it
  *   CHTYPES_ALLOW_UNSIGNED   not read, on any channel: only the `allowUnsigned` option and `--allow-unsigned` allow an unsigned artifact
  *   CHTYPES_TARGET           `platform`: one of the three platform keys
  *   CHTYPES_REGISTRY         retired: one warning, otherwise ignored
  *
- * This is a 2.0.0-dev SDK: its fetch contract (`./ocifetch/channel.ts`, rule
- * r6) honors no trust override, so `CHTYPES_TRUSTED_KEYS` is not read into
- * options here either; a contract that honors one reads it. The fetch layer
- * names each variable it ignores, `CHTYPES_ALLOW_UNSIGNED` on every channel,
- * once and loudly.
+ * The fetch layer names each variable the active contract
+ * (`./ocifetch/channel.ts`) ignores, once and loudly: `CHTYPES_ALLOW_UNSIGNED`
+ * on every channel, and `CHTYPES_TRUSTED_KEYS` on both of generation 2.
  */
 
-import { usageError } from './abi2/index.js';
+import { usageError, usageErrorAsWritten } from './abi2/index.js';
 import {
   ENV_BASES_NAME,
   ENV_CACHE_NAME,
@@ -27,30 +25,23 @@ import {
   ENV_TRUSTED_KEYS_NAME,
   PLATFORMS,
 } from './ocifetch/constants.gen.js';
-import { activeChannel, type FetchV1Options, isPlatformKey, isSmallOrderKey, keyIdOfRawKey, type TrustedKey } from './ocifetch/index.js';
+import { activeChannel, type FetchV1Options, isPlatformKey, TrustConfigurationError, type TrustedKey, trustListOf } from './ocifetch/index.js';
 
-const RAW_KEY = /^[0-9a-fA-F]{64}$/;
 let warnedRetired = false;
 
 /**
- * Raw 32-byte ed25519 public keys, each as 64 hex characters (the
- * `CHTYPES_TRUSTED_KEYS` spelling, and the `trustedKeys` option's, as in every
- * binding), as trust-list records whose key id is derived (`sha256-first16hex`).
- * A key that is not 64 hex characters, or that has small order, is a
- * `UsageError` naming `where`.
+ * The trust list a caller's strings spell (`trustListOf`): each a public key as
+ * hex digits, `[<algorithm>:]<hex>`, its key id derived (`sha256-first16hex`).
+ * One that is no key this channel can trust is a `UsageError` naming `where`
+ * and the entry's place, never the entry.
  */
-export function trustedKeysOfHex(keys: readonly string[], where: string): TrustedKey[] {
-  const list: TrustedKey[] = [];
-  for (const k of keys) {
-    if (typeof k !== 'string' || !RAW_KEY.test(k)) {
-      throw usageError(`${where}: ${JSON.stringify(k)} is not a raw ed25519 public key (64 hex characters)`);
-    }
-    if (isSmallOrderKey(Buffer.from(k, 'hex'))) {
-      throw usageError(`${where}: ${JSON.stringify(k)} is an ed25519 public key of small order: anyone can sign for it`);
-    }
-    list.push({ keyid: keyIdOfRawKey(k), ed25519Hex: k.toLowerCase() });
+export function trustedKeysOfHex(keys: readonly string[], where: string): readonly TrustedKey[] {
+  try {
+    return trustListOf(keys, where);
+  } catch (err) {
+    if (err instanceof TrustConfigurationError) throw usageErrorAsWritten(err.message);
+    throw err;
   }
-  return list;
 }
 
 /** Fills each option the caller left unset from its environment variable. Pure over `process.env`, except the one retired-variable warning. */
@@ -65,9 +56,9 @@ export function withEnvironment<T extends FetchV1Options>(options: T): T {
   }
   const token = process.env[ENV_TOKEN_NAME];
   if (out.token === undefined && token !== undefined && token !== '') out.token = token;
-  // The trust override: read only where the fetch contract honors it.
+  // The trust list: read only where the fetch contract takes it from the environment.
   const keys = process.env[ENV_TRUSTED_KEYS_NAME];
-  if (activeChannel().overridable && out.trustedKeys === undefined && keys !== undefined && keys.trim() !== '') {
+  if (activeChannel().trustVariable && out.trustedKeys === undefined && keys !== undefined && keys.trim() !== '') {
     out.trustedKeys = trustedKeysOfHex(
       keys.split(',').map((x) => x.trim()).filter((x) => x !== ''),
       ENV_TRUSTED_KEYS_NAME,

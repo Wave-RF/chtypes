@@ -355,7 +355,8 @@ CHILD = """
 import sys, time
 from dataclasses import replace
 from _fetch_seams import use_prod_v2_for_tests
-use_prod_v2_for_tests()
+from ocifetch._sign_support import trusted_key
+use_prod_v2_for_tests(trusting=(trusted_key(sys.argv[4], bytes.fromhex(sys.argv[5])),))
 from chtypes import FetchOptions, Registry
 from chtypes.__main__ import main
 from chtypes._ocifetch import _ensure, _revocation, resolve
@@ -390,10 +391,11 @@ def told(call):
 def _behind(proxy: str, tmp_path: Path, call: str, *limits: float) -> subprocess.Popen[str]:
     """A process that makes `call` through `proxy`; an open has its build installed."""
     os_name, arch = detect_host_platform().split("-")
-    tree = build_tree(tmp_path / "registry", abi=2, os_name=os_name, arch=arch)
+    host = {"os_name": os_name, "arch": arch, "algorithm": C.PROD_V2_SIGNATURE_ALGORITHM}
+    tree = build_tree(tmp_path / "registry", abi=2, **host)
     if call == "an open":
-        keyid = hashlib.sha256(tree.public_key).hexdigest()[:16]  # as the variable names it
-        plant(resolve_cache_root(tmp_path / "cache"), tree, keyid, platform=f"{os_name}-{arch}")
+        cache = resolve_cache_root(tmp_path / "cache")
+        plant(cache, tree, tree.keyid, platform=f"{os_name}-{arch}")
     env = {n: v for n, v in os.environ.items() if not n.upper().endswith("_PROXY")}
     env = {n: v for n, v in env.items() if not n.startswith(("CHTYPES_", "PYTHON"))}
     path = [str(TESTS), *filter(None, [os.environ.get("PYTHONPATH")])]
@@ -401,11 +403,13 @@ def _behind(proxy: str, tmp_path: Path, call: str, *limits: float) -> subprocess
         "PYTHONPATH": os.pathsep.join(path),
         "https_proxy": proxy,
         C.ENV_BASES_NAME: "https://registry.test/r",
-        C.ENV_TRUSTED_KEYS_NAME: tree.public_key.hex(),
         C.ENV_CACHE_NAME: str(tmp_path / "cache"),
     }
     return subprocess.Popen(
-        [sys.executable, "-c", CHILD, call, *map(str, limits)],
+        [
+            *(sys.executable, "-c", CHILD, call, *map(str, limits)),
+            *(tree.keyid, tree.public_key.hex()),
+        ],
         env=env,
         text=True,
         stdout=subprocess.PIPE,

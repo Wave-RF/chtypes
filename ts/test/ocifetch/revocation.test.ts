@@ -13,13 +13,15 @@ import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { resetRevocationMemoForTests, setRevocationCheckDeadlineForTests, useFetchV1ForTests, useProdV2ForTests } from '../support/active.js';
+import { resetRevocationMemoForTests, setRevocationCheckDeadlineForTests, useFetchV1ForTests, useProdV2TrustingForTests } from '../support/active.js';
+import { ANY_KEY } from '../support/keys.js';
 import { newBuild, writeEntry } from '../support/trust-fixtures.js';
-import { ERROR_EXIT_CODES, RELEASE_KEYS, REVOCATION_CHECK_S } from '../../src/ocifetch/constants.gen.js';
-import { checkInstalled, revocationContext } from '../../src/ocifetch/ensure.js';
+import { ERROR_EXIT_CODES, REVOCATION_CHECK_S } from '../../src/ocifetch/constants.gen.js';
+import { activeChannel } from '../../src/ocifetch/channel.js';
+import { checkInstalled, prepareCall, revocationContext } from '../../src/ocifetch/ensure.js';
 import { ArtifactRevokedError, SourceRetiredError, SourceUnreachableError } from '../../src/ocifetch/errors.js';
 import { goneError } from '../../src/ocifetch/retired.js';
-import type { Clock, Resolved } from '../../src/ocifetch/types.js';
+import type { Clock, FetchV1Options, Resolved } from '../../src/ocifetch/types.js';
 
 interface TableRow {
   readonly name: string;
@@ -52,7 +54,7 @@ function bodyOf(row: TableRow): Buffer {
 describe('goneError: the shared table (tests/fixtures/revoked-410/cases.json)', () => {
   let restore: () => void;
   beforeEach(() => {
-    restore = useProdV2ForTests();
+    restore = useProdV2TrustingForTests(ANY_KEY);
   });
   afterEach(() => restore());
 
@@ -96,14 +98,16 @@ describe('the exit status', () => {
 });
 
 describe('the override', () => {
-  it('is dropped for a lock and an update, and kept alone', () => {
-    const restore = useProdV2ForTests();
+  const ctx = async (options: FetchV1Options): Promise<ReturnType<typeof revocationContext>> => revocationContext(await prepareCall(options));
+
+  it('is dropped for a lock and an update, and kept alone', async () => {
+    const restore = useProdV2TrustingForTests(ANY_KEY);
     try {
-      expect(revocationContext({ allowRevoked: true, lockWrite: true }).allowRevoked).toBe(false);
-      expect(revocationContext({ allowRevoked: true, update: true }).allowRevoked).toBe(false);
-      expect(revocationContext({ allowRevoked: true }).allowRevoked).toBe(true);
-      expect(revocationContext({}).allowRevoked).toBe(false);
-      expect(revocationContext({ requireRevocationCheck: true }).requireRevocationCheck).toBe(true);
+      expect((await ctx({ allowRevoked: true, lockWrite: true })).allowRevoked).toBe(false);
+      expect((await ctx({ allowRevoked: true, update: true })).allowRevoked).toBe(false);
+      expect((await ctx({ allowRevoked: true })).allowRevoked).toBe(true);
+      expect((await ctx({})).allowRevoked).toBe(false);
+      expect((await ctx({ requireRevocationCheck: true })).requireRevocationCheck).toBe(true);
     } finally {
       restore();
     }
@@ -114,7 +118,7 @@ const BUILD = newBuild('26.9.1.1', '20261001.000001');
 
 /** `BUILD` installed under `dir`, with a signer the contract under test trusts, as the lookup of an open answers it. */
 async function installed(dir: string): Promise<Resolved> {
-  const signedBy = RELEASE_KEYS[0].keyid;
+  const signedBy = activeChannel().keys[0]!.keyid;
   await writeEntry(dir, BUILD, { record: { signedBy } });
   return {
     abiGeneration: 2,
@@ -156,7 +160,7 @@ async function withStalledRegistry(run: (base: string, requests: string[], build
 describe('the installed-build check', () => {
   let restore: () => void;
   beforeEach(() => {
-    restore = useProdV2ForTests();
+    restore = useProdV2TrustingForTests(ANY_KEY);
     resetRevocationMemoForTests();
     setRevocationCheckDeadlineForTests(0.3);
   });

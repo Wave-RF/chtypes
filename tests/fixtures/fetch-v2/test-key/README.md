@@ -1,26 +1,14 @@
-# The v1 fixture test key
+# The generation-2 fixture test key
 
 **Test-only. Never trusted by default.**
 
-This is an ed25519 key pair generated for this repository's v1 conformance
-fixtures (`scripts/fetch-v1/genfixtures/`). It signs the Sigstore bundles that
-accompany every fixture manifest, exactly the shape the real release key signs
-(`docs/design` on the delivery side; `docs/guides/fetch-v1.md` §4 here).
+A composite MLDSA65-Ed25519-SHA512 key pair (RFC 10073), key id `7b6952bd79f3c7ae`. It signs this corpus's bundles, and a case trusts it only when its `request.trust` is `"test"`: the runner then hands `public.hex` over in the trusted-keys option.
 
-- `private.pem`: the ed25519 private key, PKCS#8 PEM (`openssl genpkey
-  -algorithm ed25519`). Used only by the fixture generator, at generation
-  time. It never ships in any binding and is never read at runtime.
-- `public.hex`: the raw 32-byte public key, lowercase hex, one line. This is
-  the value a test opts into trusting — see below.
+- `public.hex`: the raw public key, the ML-DSA-65 half and then the Ed25519 half, lowercase hex, one line.
+- There is no private key file, because the key is no secret. Each half's 32-byte seed is the sha256 of a sentence:
+  `chtypes fetch conformance corpus, generation 2, never a trusted key: test key, ML-DSA-65`, and the same ending in `Ed25519`.
 
-A conformance case trusts this key only when it explicitly asks to: setting
-`request.trust` to `"test"` in the case table (under `tests/fixtures/fetch-v1/`,
-written by the fixtures/server/parity lane), which the runner turns into the
-`CHTYPES_TRUSTED_KEYS` environment variable (or the equivalent in-process
-option) naming this key's `public.hex` value. The
-default trust list (`spec/fetch-v1/constants.json`'s `trust.release_keys`)
-never contains this key; a fetch that does not opt in refuses a bundle signed
-with it exactly as it would refuse one signed by anyone else unrecognized.
+Some signed statements end in one or more spaces. They are no case of their own: where a signature's base64 text
+holds what `scripts/lint-public.sh` refuses, the generator signs the statement again with a space more.
 
-See also `../other-key/`, a second key fixtures use for the untrusted-signer
-cases (a valid signature under a key nothing trusts).
+`scripts/fetch-v1/genfixtures/` derives the key and writes this directory. The v1 corpus has Ed25519 keys of its own.

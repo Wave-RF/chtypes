@@ -17,7 +17,7 @@
     },
     {
       "method": "GET",
-      "path": "/v2/chtypes/v1/manifests/sha256:106a8b6a5a81443b457a248eda274571b1215fc86142bf973cd5d83721b4151d",
+      "path": "/v2/chtypes/v1/manifests/sha256:74e44dd3dd3d357764a4f1dfca1c8551799a9addb4475ea08c9195ec93e4f5f0",
       "responses": [
         {
           "status": 200,

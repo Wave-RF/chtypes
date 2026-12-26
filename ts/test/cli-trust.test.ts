@@ -12,7 +12,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EXIT_OK, runCli } from '../src/cli.js';
 import { ERROR_EXIT_CODES, TEXT_WARNING_UNSIGNED } from '../src/ocifetch/constants.gen.js';
-import { resetRevocationMemoForTests, useProdV2ForTests } from './support/active.js';
+import { resetRevocationMemoForTests, useProdV2TrustingForTests } from './support/active.js';
 import { FakeRegistry, install, newBuild, newSigner, PLATFORM, revocationOf, type TestBuild } from './support/trust-fixtures.js';
 
 const trusted = newSigner();
@@ -25,13 +25,12 @@ let registry: FakeRegistry;
 let restore: () => void;
 
 beforeEach(async () => {
-  restore = useProdV2ForTests();
+  restore = useProdV2TrustingForTests([trusted.key]);
   resetRevocationMemoForTests();
   tmp = await mkdtemp(path.join(os.tmpdir(), 'cli-trust-'));
   cache = path.join(tmp, 'v2');
   registry = await FakeRegistry.start();
   vi.stubEnv('CHTYPES_ARTIFACTS_URL', registry.base);
-  vi.stubEnv('CHTYPES_TRUSTED_KEYS', trusted.key.ed25519Hex);
   vi.stubEnv('CHTYPES_ALLOW_UNSIGNED', '');
 });
 

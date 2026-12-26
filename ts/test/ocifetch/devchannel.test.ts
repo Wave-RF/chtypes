@@ -24,7 +24,6 @@ import {
   channelName,
   DEV_CACHE_DIR,
   DEV_CHANNEL_BASE,
-  DEV_KEY_HEX,
   DEV_KEY_ID,
   ignoredSettingsWarned,
   offlineMode,
@@ -35,7 +34,9 @@ import {
 import { allowOverridesForTests, captureIgnoredForTests, useDevChannelForTests, useFetchV1ForTests, useProdV2ForTests } from '../support/active.js';
 import { RELEASE_KEYS } from '../../src/ocifetch/constants.gen.js';
 import { TEST_KEYS } from '../support/fixture-keys.gen.js';
-import { checkArtifactStatement, keyIdOfRawKey, parseStatement } from '../../src/ocifetch/dsse.js';
+import { ed25519Entry } from '../support/keys.js';
+import { checkArtifactStatement, parseStatement } from '../../src/ocifetch/dsse.js';
+import { keyIdOfRawKey } from '../../src/ocifetch/ed25519.js';
 import { effectiveFetchOptions, ensure, listInstalled, resolveInstalled } from '../../src/ocifetch/ensure.js';
 import { cacheRoot, decodeRecord, encodeRecord, systemDirs, unpackedDir, type VerifiedRecord } from '../../src/ocifetch/layout.js';
 import { ArtifactMissingError, FetchV1Error } from '../../src/ocifetch/errors.js';
@@ -77,16 +78,17 @@ describe('rule r6: the staging base and key, and nothing else', () => {
     expect(channelName()).toBe('v2-dev');
     expect(activeChannel().abi).toBe(2);
     expect(DEV_CHANNEL_BASE).toBe('https://registry-staging.wavehouse.dev/chtypes/v2-dev');
-    expect(DEV_KEY_HEX).toBe('5cd30c53c65a1ebc2d85836a41deb06661bb0ae7b658adb9eb116ec2db8e9b1c');
+    const staging = '5cd30c53c65a1ebc2d85836a41deb06661bb0ae7b658adb9eb116ec2db8e9b1c';
+    expect(activeChannel().signatureAlgorithm).toBe('Ed25519');
     // The id is derived by the fetch layer's own key-id algorithm, never taken from the constant.
-    expect(keyIdOfRawKey(DEV_KEY_HEX)).toBe('824345f9bcf8e5bf');
+    expect(keyIdOfRawKey(staging)).toBe('824345f9bcf8e5bf');
     expect(DEV_KEY_ID).toBe('824345f9bcf8e5bf');
     const eff = effectiveFetchOptions({});
     expect(eff.bases).toEqual([DEV_CHANNEL_BASE]);
-    expect(eff.trustedKeys).toEqual([{ keyid: DEV_KEY_ID, ed25519Hex: DEV_KEY_HEX }]);
+    expect(eff.trustedKeys).toEqual([{ keyid: '824345f9bcf8e5bf', algorithm: 'Ed25519', publicKeyHex: staging }]);
     expect(eff.allowUnsigned).toBe(false);
     for (const rk of RELEASE_KEYS) {
-      expect(eff.trustedKeys.map((k) => k.ed25519Hex)).not.toContain(rk.ed25519Hex);
+      expect(eff.trustedKeys.map((k) => k.publicKeyHex)).not.toContain(rk.ed25519Hex);
     }
   });
 
@@ -101,7 +103,7 @@ describe('rule r6: the staging base and key, and nothing else', () => {
       vi.stubEnv('CHTYPES_ALLOW_UNSIGNED', '1');
       const options = {
         bases: ['http://127.0.0.1:9/x'],
-        trustedKeys: [{ keyid: testKey.keyid, ed25519Hex: testKey.ed25519Hex }],
+        trustedKeys: [ed25519Entry(testKey)],
         allowUnsigned: true,
         cacheDir: await tempDir(),
         systemDirs: [],
@@ -159,6 +161,7 @@ describe('rule r6: the staging base and key, and nothing else', () => {
 // these pins and scripts/fetch-v1/gen-constants.py's PINNED_RELEASE_KEY_IDS.
 const STAGING_KEY_IDS = ['824345f9bcf8e5bf'];
 const RELEASE_KEY_IDS = ['deb275922dbff76e'];
+const PROD_V2_KEY_IDS: readonly string[] = [];
 
 /** sha256-first16hex over a key's raw bytes, derived here, apart from the fetch layer's own. */
 function keyIdOf(publicKeyHex: string): string {
@@ -166,7 +169,7 @@ function keyIdOf(publicKeyHex: string): string {
 }
 
 describe('the default trust is the pinned keys', () => {
-  it('trusts the staging key alone on the dev channel, and exactly the release key in the release list, the v1 contract and the production-v2 channel', () => {
+  it('trusts the staging key alone on the dev channel, exactly the release key in the release list and the v1 contract, and no key on the production-v2 channel', () => {
     // Each channel is read as the fetch layer reads it at run time (its own key
     // list, and the trust effectiveFetchOptions gives a call with no options);
     // each id is derived from the key's bytes as well as read from the list;
@@ -177,7 +180,7 @@ describe('the default trust is the pinned keys', () => {
     const channels: readonly (readonly [string, () => () => void, readonly string[]])[] = [
       ['the dev channel', useDevChannelForTests, STAGING_KEY_IDS],
       ['the v1 contract', useFetchV1ForTests, RELEASE_KEY_IDS],
-      ['the production-v2 channel', useProdV2ForTests, RELEASE_KEY_IDS],
+      ['the production-v2 channel', useProdV2ForTests, PROD_V2_KEY_IDS],
     ];
     for (const [name, use, want] of channels) {
       const restore = use();
@@ -189,7 +192,7 @@ describe('the default trust is the pinned keys', () => {
           `${name}'s key list, as declared`,
         ).toEqual(want);
         expect(
-          keys.map((k) => keyIdOf(k.ed25519Hex)),
+          keys.map((k) => keyIdOf(k.publicKeyHex)),
           `${name}'s key list, derived from its keys`,
         ).toEqual(want);
         expect(
@@ -197,19 +200,12 @@ describe('the default trust is the pinned keys', () => {
           `${name}'s trust for a call with no options, as declared`,
         ).toEqual(want);
         expect(
-          trust.map((k) => keyIdOf(k.ed25519Hex)),
+          trust.map((k) => keyIdOf(k.publicKeyHex)),
           `${name}'s trust for a call with no options, derived from its keys`,
         ).toEqual(want);
       } finally {
         restore();
       }
-    }
-    // The production-v2 channel trusts exactly the release list, key for key.
-    const restore = useProdV2ForTests();
-    try {
-      expect(activeChannel().keys.map((k) => [k.keyid, k.ed25519Hex])).toEqual(RELEASE_KEYS.map((k) => [k.keyid, k.ed25519Hex]));
-    } finally {
-      restore();
     }
   });
 });

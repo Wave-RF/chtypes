@@ -18,7 +18,7 @@ import { hostPlatformKey } from '../../src/ocifetch/index.js';
 import { TEXT_WARNING_UNSIGNED } from '../../src/ocifetch/constants.gen.js';
 import type { PlatformKey } from '../../src/ocifetch/types.js';
 import { resetSetupForTests } from '../../src/setup.js';
-import { resetRevocationMemoForTests, useProdV2ForTests } from '../support/active.js';
+import { resetRevocationMemoForTests, useProdV2TrustingForTests } from '../support/active.js';
 import { ADVISORY, entryAt, entryDir, FakeRegistry, install, newBuild, newSigner, type TestBuild } from '../support/trust-fixtures.js';
 
 const STUBS_DIR = process.env.CHTYPES_ABI2_STUBS;
@@ -61,7 +61,7 @@ describe.skipIf(!stubsAvailable)('an open over installed entries its trust list 
   });
 
   beforeEach(async () => {
-    restore = useProdV2ForTests();
+    restore = useProdV2TrustingForTests([trusted.key]);
     resetRevocationMemoForTests();
     cacheDir = path.join(work, `cache-${seq++}`);
     cache = path.join(cacheDir, 'v2');
@@ -87,7 +87,7 @@ describe.skipIf(!stubsAvailable)('an open over installed entries its trust list 
     readonly systemDirs?: readonly string[];
   }
   const open = ({ autofetch = false, ...fetch }: Opening = {}): Promise<Registry> =>
-    Registry.open({ fetch: { bases: [registry.base], cacheDir, systemDirs: [], trustedKeys: [trusted.key.ed25519Hex], ...fetch }, autofetch });
+    Registry.open({ fetch: { bases: [registry.base], cacheDir, systemDirs: [], trustedKeys: [trusted.key.publicKeyHex], ...fetch }, autofetch });
   const refused = (promise: Promise<Library>): Promise<{ code: unknown; message: string }> =>
     promise.then(
       () => {

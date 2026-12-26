@@ -4,7 +4,7 @@
 //! 2.0.0-dev: UNSTABLE, staging only, not for production. This CLI speaks the
 //! ABI v2 dev channel (`spec/abi-v2/docs.md`, rules r5 and r6): it fetches only
 //! from `https://registry-staging.wavehouse.dev/chtypes/v2-dev` and trusts only
-//! the staging key; `--allow-unsigned`, `CHTYPES_ARTIFACTS_URL`,
+//! the staging key; `--allow-unsigned`, `--trusted-keys`, `CHTYPES_ARTIFACTS_URL`,
 //! `CHTYPES_TRUSTED_KEYS` and `CHTYPES_ALLOW_UNSIGNED` are ignored, each with one
 //! warning; `--lock`,
 //! `--frozen` and `--update` are refused before any network call; its default
@@ -13,11 +13,11 @@
 //!
 //! ```text
 //! chtypes fetch <spelling>... | --all  [--platform <key>] [--cache <dir>] [--lock <file>] [--frozen] [--offline] [--update] [--strict]
-//!                                      [--allow-revoked] [--require-revocation-check] [--allow-unsigned]
-//! chtypes verify [--cache <dir>] [--strict]       re-verify the installed cache
+//!                                      [--allow-revoked] [--require-revocation-check] [--allow-unsigned] [--trusted-keys <file>]
+//! chtypes verify [--cache <dir>] [--strict] [--trusted-keys <file>]   re-verify the installed cache
 //! chtypes list [--cache <dir>] [--offline] [--strict]   installed builds, and the published lines unless --offline
 //! chtypes where [--cache <dir>] [--strict] [--all]  the cache root (the v2-dev one); --all: every directory searched
-//! chtypes resolve <spelling> [--json] [--cache <dir>] [--offline] [--strict] [--allow-unsigned]   what each platform resolves to; installs nothing
+//! chtypes resolve <spelling> [--json] [--cache <dir>] [--offline] [--strict] [--allow-unsigned] [--trusted-keys <file>]   what each platform resolves to; installs nothing
 //! chtypes prune [--line <line>] [--keep <n>] [--dry-run] [--cache <dir>] [--strict]   remove superseded builds
 //! ```
 //!
@@ -43,13 +43,15 @@ const USAGE: &str = "\
 chtypes: fetch, verify, list, resolve and prune ClickHouse artifacts for the chtypes SDKs
 
   chtypes fetch <spelling>... [--platform <os-arch>] [--cache <dir>] [--lock <file>] [--frozen] [--offline] [--update] [--strict]
-                              [--allow-revoked] [--require-revocation-check] [--allow-unsigned]
+                              [--allow-revoked] [--require-revocation-check] [--allow-unsigned] [--trusted-keys <file>]
   chtypes fetch --all         [--platform <os-arch>] [--cache <dir>] [--lock <file>] [--frozen] [--offline] [--update] [--strict]
-                              [--allow-revoked] [--require-revocation-check] [--allow-unsigned]
-  chtypes verify [--cache <dir>] [--strict]            re-verify the installed cache
+                              [--allow-revoked] [--require-revocation-check] [--allow-unsigned] [--trusted-keys <file>]
+  chtypes verify [--cache <dir>] [--strict] [--trusted-keys <file>]
+                                      re-verify the installed cache
   chtypes list [--cache <dir>] [--offline] [--strict]  installed builds; without --offline, published lines too
   chtypes where [--cache <dir>] [--strict] [--all]     the cache root (<dir>/v2-dev); --all: every directory searched
   chtypes resolve <spelling> [--json] [--cache <dir>] [--offline] [--strict] [--allow-unsigned]
+                                      [--trusted-keys <file>]
                                       the build and manifest each platform resolves to, verified; installs nothing
   chtypes prune  [--line <line>] [--keep <n>] [--dry-run] [--cache <dir>] [--strict]
                                       remove the builds of each line newer ones supersede, keeping the newest n (default 1)
@@ -74,7 +76,8 @@ CHTYPES_CACHE_UNUSABLE, never not-installed.
 never a lock or an update). --require-revocation-check: a revocation status
 that cannot be read is an error, not a warning. --allow-unsigned (fetch and
 resolve): use a build no trusted signature covers, with a warning (this call
-only; never a build a lock pins).
+only; never a build a lock pins). --trusted-keys (fetch, resolve and verify):
+trust the public keys this JSON file lists instead of the default trust list.
 
 Environment: CHTYPES_CACHE (this 2.0.0-dev SDK uses its subroot
 <CHTYPES_CACHE>/v2-dev), CHTYPES_DOWNLOAD_TOKEN, CHTYPES_CACHE_STRICT,
@@ -82,8 +85,8 @@ CHTYPES_OFFLINE=1 (the same as --offline).
 
 2.0.0-dev: UNSTABLE, staging only, not for production. Fetches only from the
 staging dev channel and trusts only its key; --lock, --frozen and --update are
-refused; --allow-unsigned, CHTYPES_ARTIFACTS_URL, CHTYPES_TRUSTED_KEYS and
-CHTYPES_ALLOW_UNSIGNED are ignored (spec/abi-v2/docs.md, rule r6).
+refused; --allow-unsigned, --trusted-keys, CHTYPES_ARTIFACTS_URL,
+CHTYPES_TRUSTED_KEYS and CHTYPES_ALLOW_UNSIGNED are ignored (spec/abi-v2/docs.md, rule r6).
 ";
 
 /// A line on stderr, through [`printed`].
@@ -139,6 +142,8 @@ struct Args {
     require_revocation_check: bool,
     /// `fetch --allow-unsigned` and `resolve --allow-unsigned`.
     allow_unsigned: bool,
+    /// `--trusted-keys <file>` of `fetch`, `resolve` and `verify`.
+    trusted_keys: Option<PathBuf>,
     /// `resolve --json`.
     json: bool,
     /// `prune --dry-run`.
@@ -176,7 +181,7 @@ fn parse(argv: &[String]) -> Result<Args, Usage> {
             "--allow-unsigned" => args.allow_unsigned = true,
             "--json" => args.json = true,
             "--dry-run" => args.dry_run = true,
-            "--platform" | "--lock" | "--cache" | "--line" | "--keep" => {
+            "--platform" | "--lock" | "--cache" | "--line" | "--keep" | "--trusted-keys" => {
                 let value = it
                     .next()
                     .filter(|v| !v.starts_with("--"))
@@ -187,6 +192,7 @@ fn parse(argv: &[String]) -> Result<Args, Usage> {
                     "--cache" => args.cache = Some(value),
                     "--line" => args.line = Some(value),
                     "--keep" => args.keep = Some(value),
+                    "--trusted-keys" => args.trusted_keys = Some(PathBuf::from(value)),
                     _ => args.lock = Some(PathBuf::from(value)),
                 }
             }
@@ -216,6 +222,7 @@ fn options(args: &Args) -> Options {
         allow_revoked: args.allow_revoked,
         require_revocation_check: args.require_revocation_check,
         allow_unsigned: args.allow_unsigned,
+        trusted_keys_file: args.trusted_keys.clone(),
         ..Options::default()
     }
 }
@@ -236,7 +243,12 @@ fn exit_for_code(code: &str) -> u8 {
 }
 
 fn report(err: &Error) -> u8 {
-    say!("chtypes: {err}");
+    // A text all four command lines share begins with the program's name.
+    let text = err.to_string();
+    say!(
+        "chtypes: {}",
+        text.strip_prefix("chtypes: ").unwrap_or(&text)
+    );
     exit_for(err)
 }
 
@@ -287,6 +299,8 @@ pub fn run(argv: &[String]) -> u8 {
         Ok(a) => a,
         Err(Usage(message)) => return usage(&message),
     };
+    // One command is one operation, however many versions it names.
+    let _operation = ocifetch::trust::operation();
     let result = match args.command.as_str() {
         "fetch" => cmd_fetch(&args),
         "verify" => cmd_verify(&args),
@@ -344,11 +358,13 @@ fn refuse_flags(command: &str, args: &Args, refused: &[&str]) -> Result<(), Usag
         ("--allow-revoked", args.allow_revoked),
         ("--require-revocation-check", args.require_revocation_check),
         ("--allow-unsigned", args.allow_unsigned),
+        ("--trusted-keys", args.trusted_keys.is_some()),
     ];
     match set.into_iter().find(|&(flag, on)| {
         on && (refused.contains(&flag)
             || (command != "fetch" && REVOCATION_FLAGS.contains(&flag))
-            || (command != "fetch" && command != "resolve" && flag == "--allow-unsigned"))
+            || (command != "fetch" && command != "resolve" && flag == "--allow-unsigned")
+            || (!["fetch", "resolve", "verify"].contains(&command) && flag == "--trusted-keys"))
     }) {
         Some((flag, _)) => Err(Usage(format!("{flag} does not apply to {command}"))),
         None => Ok(()),
@@ -400,6 +416,12 @@ fn cmd_fetch(args: &Args) -> Result<u8, Usage> {
     }
     // Offline, `--all` is every line already installed, with no request.
     let installed_only = args.all && ocifetch::channel::offline_mode(args.offline);
+    if args.all {
+        // A server is asked for its lines only by a call that can use them.
+        if let Err(e) = ensure::check_resources(options(args)) {
+            return Ok(report(&e));
+        }
+    }
     let spellings = if args.all {
         let lines = if installed_only {
             ensure::installed_lines(options(args))

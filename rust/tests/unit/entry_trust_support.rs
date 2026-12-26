@@ -20,11 +20,13 @@ use ed25519_dalek::{Signer as _, SigningKey};
 use serde_json::{Value, json};
 
 use super::Options;
+use crate::ocifetch::channel;
+use crate::ocifetch::composite::test_support::CompositeSigner;
 use crate::ocifetch::constants;
-use crate::ocifetch::dsse::TrustedKey;
 use crate::ocifetch::http::Clock;
 use crate::ocifetch::layout::{self, VerifiedRecord};
 use crate::ocifetch::oci;
+use crate::ocifetch::trust::TrustedKey;
 
 /// Every test's platform.
 pub(crate) const PLATFORM: &str = "linux-arm64";
@@ -33,24 +35,53 @@ pub(crate) const LIBRARY: &str = "libchtypes.so";
 /// The layer's payload type in a signed envelope.
 const PAYLOAD_TYPE: &str = "application/vnd.in-toto+json";
 
-/// A signing key made from a fixed seed: no key file is read.
+/// A signing key made from a fixed seed, of the algorithm the active channel
+/// verifies when it is made: no key file is read.
 pub(crate) struct Key {
-    key: SigningKey,
+    signer: Signer,
     pub(crate) id: String,
     pub(crate) hex: String,
 }
 
+enum Signer {
+    Ed25519(Box<SigningKey>),
+    Composite(Box<CompositeSigner>),
+}
+
 impl Key {
     pub(crate) fn new(seed: u8) -> Key {
-        let key = SigningKey::from_bytes(&[seed; 32]);
-        let hex: String = key
-            .verifying_key()
-            .to_bytes()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        match channel::active().signature_algorithm {
+            constants::SIGNATURE_ALGORITHM_ED25519 => Key::ed25519(seed),
+            _ => Key::composite(seed),
+        }
+    }
+
+    pub(crate) fn ed25519(seed: u8) -> Key {
+        Key::of(Signer::Ed25519(Box::new(SigningKey::from_bytes(
+            &[seed; 32],
+        ))))
+    }
+
+    pub(crate) fn composite(seed: u8) -> Key {
+        Key::of(Signer::Composite(Box::new(CompositeSigner::new(seed))))
+    }
+
+    fn of(signer: Signer) -> Key {
+        let public_key = match &signer {
+            Signer::Ed25519(key) => key.verifying_key().to_bytes().to_vec(),
+            Signer::Composite(key) => key.public_key.clone(),
+        };
+        let hex: String = public_key.iter().map(|b| format!("{b:02x}")).collect();
         let id = TrustedKey::from_hex(&hex).unwrap().keyid;
-        Key { key, id, hex }
+        Key { signer, id, hex }
+    }
+
+    /// The raw signature of `message`.
+    pub(crate) fn sign(&self, message: &[u8]) -> Vec<u8> {
+        match &self.signer {
+            Signer::Ed25519(key) => key.sign(message).to_bytes().to_vec(),
+            Signer::Composite(key) => key.sign(message),
+        }
     }
 
     /// `statement` in a signed bundle.
@@ -60,6 +91,16 @@ impl Key {
 
     /// Any payload in a signed bundle.
     pub(crate) fn bundle_of(&self, payload: &[u8]) -> Vec<u8> {
+        self.bundle_signed(payload, |pae| self.sign(pae))
+    }
+
+    /// `payload` in a bundle that names this key and carries what `sign` makes
+    /// of the bytes a signature covers.
+    pub(crate) fn bundle_signed(
+        &self,
+        payload: &[u8],
+        sign: impl FnOnce(&[u8]) -> Vec<u8>,
+    ) -> Vec<u8> {
         let mut pae = format!(
             "DSSEv1 {} {PAYLOAD_TYPE} {} ",
             PAYLOAD_TYPE.len(),
@@ -74,7 +115,7 @@ impl Key {
             "dsseEnvelope": {
                 "payload": b64.encode(payload),
                 "payloadType": PAYLOAD_TYPE,
-                "signatures": [{"sig": b64.encode(self.key.sign(&pae).to_bytes()), "keyid": self.id}],
+                "signatures": [{"sig": b64.encode(sign(&pae)), "keyid": self.id}],
             },
         }))
         .unwrap()
@@ -180,17 +221,27 @@ impl Build {
 
     /// The build's signed statement in a bundle by `key`.
     pub(crate) fn signature(&self, key: &Key) -> Vec<u8> {
-        key.bundle(&json!({
+        key.bundle(&self.statement())
+    }
+
+    /// What the build's signature signs.
+    pub(crate) fn statement(&self) -> Value {
+        json!({
             "_type": constants::STATEMENT_TYPE,
             "subject": [{"name": LIBRARY, "digest": {"sha256": self.layer.trim_start_matches("sha256:")}}],
             "predicateType": constants::PREDICATE_TYPE_ARTIFACT,
             "predicate": self.predicate,
-        }))
+        })
     }
 
     /// A revocation of the build, signed by `key`.
     pub(crate) fn revocation(&self, key: &Key) -> Vec<u8> {
-        key.bundle(&json!({
+        key.bundle(&self.revocation_statement())
+    }
+
+    /// What a revocation of the build signs.
+    pub(crate) fn revocation_statement(&self) -> Value {
+        json!({
             "_type": constants::STATEMENT_TYPE,
             "subject": [{"name": LIBRARY, "digest": {"sha256": self.layer.trim_start_matches("sha256:")}}],
             "predicateType": constants::PREDICATE_TYPE_REVOCATION,
@@ -208,7 +259,7 @@ impl Build {
                 "superseded_by": "",
                 "revoked_at": "",
             },
-        }))
+        })
     }
 
     /// The `unpacked/` entry of this build under `root`.

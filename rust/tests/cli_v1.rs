@@ -601,6 +601,40 @@ fn allow_unsigned_flag_reaches_the_option() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// `--trusted-keys <file>` is of `fetch`, `resolve` and `verify`. The dev channel
+/// ignores it with one line, and never opens the file: here there is none.
+#[test]
+fn the_trusted_keys_flag_reaches_the_option() {
+    let base = scratch("trusted-keys");
+    let cache = base.join("cache");
+    let c = cache.to_str().unwrap();
+    let file = base.join("zz-no-such-file");
+    let flag = ["--trusted-keys", file.to_str().unwrap()];
+    let ignored = "chtypes: WARNING: the trusted_keys option is set and IGNORED";
+    for args in [
+        &["fetch", "26.8", "26.9", "--offline", "--cache", c][..],
+        &["resolve", "26.8", "--offline", "--cache", c],
+        &["verify", "--cache", c],
+    ] {
+        let (code, out, err) = run(args);
+        let (with, with_out, with_err) = run(&[args, &flag].concat());
+        assert_eq!((with, with_out), (code, out), "{args:?}: {with_err}");
+        assert_eq!(with_err.matches(ignored).count(), 1, "{args:?}: {with_err}");
+        let rest = with_err.lines().filter(|l| !l.starts_with(ignored));
+        assert!(rest.eq(err.lines()), "{args:?}: {with_err}");
+        assert!(!with_err.contains("zz-"), "{args:?}: {with_err}");
+    }
+    for command in ["list", "where", "prune"] {
+        let (code, out, err) = run(&[&[command, "--cache", c][..], &flag].concat());
+        let want = format!("chtypes: --trusted-keys does not apply to {command}\n");
+        assert_eq!((code, out.as_str()), (2, ""), "{command}: {err}");
+        assert!(err.starts_with(&want), "{command}: {err}");
+    }
+    let (code, _, err) = run(&["verify", "--trusted-keys"]);
+    assert!(code == 2 && err.contains("--trusted-keys"), "{err}");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// A base with user information is refused before any request, and no output
 /// repeats any part of it. `--offline`: this binary's channel names a real
 /// host.

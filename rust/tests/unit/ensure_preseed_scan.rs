@@ -49,7 +49,7 @@ fn copy_dir(src: &Path, dst: &Path) {
 
 fn trust(key: &str) -> Vec<TrustedKey> {
     let hex = std::fs::read_to_string(fixtures().join(key).join("public.hex")).unwrap();
-    dsse::trusted_keys(Some(&[hex.trim().to_string()])).unwrap()
+    trust::trusted_keys(Some(&[hex.trim().to_string()])).unwrap()
 }
 
 /// The offline-hit layout plus n-1 more pre-seeded entries of the same

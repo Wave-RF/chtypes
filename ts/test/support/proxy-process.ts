@@ -10,9 +10,10 @@ import { runCli } from '../../src/cli.js';
 import { ensure } from '../../src/ocifetch/ensure.js';
 import { requestBuffered } from '../../src/ocifetch/http.js';
 import { realClock } from '../../src/ocifetch/types.js';
-import { useProdV2ForTests } from './active.js';
+import { useProdV2TrustingForTests } from './active.js';
+import { ANY_KEY } from './keys.js';
 
-useProdV2ForTests();
+useProdV2TrustingForTests(ANY_KEY);
 const bases = [process.env['CHTYPES_ARTIFACTS_URL']!];
 const clock = realClock();
 const stopped = (signal: AbortSignal): Promise<unknown> => requestBuffered(`${bases[0]}/x`, { maxBytes: 9, clock, signal });

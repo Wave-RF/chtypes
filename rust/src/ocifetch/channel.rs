@@ -54,10 +54,10 @@ use super::printed;
 /// The only base a 2.0.0-dev SDK fetches from (rule r6).
 pub const DEV_CHANNEL_BASE: &str = "https://registry-staging.wavehouse.dev/chtypes/v2-dev";
 /// The staging key's id (`constants::KEYID_ALGORITHM` over [`DEV_KEY_HEX`]).
-pub const DEV_KEY_ID: &str = "824345f9bcf8e5bf";
-/// The staging key, the only key a 2.0.0-dev SDK trusts: an ed25519 public
-/// key, raw 32 bytes as lowercase hex.
-pub const DEV_KEY_HEX: &str = "5cd30c53c65a1ebc2d85836a41deb06661bb0ae7b658adb9eb116ec2db8e9b1c";
+pub const DEV_KEY_ID: &str = constants::DEV_V2_KEYS[0].keyid;
+/// The staging key, the only key a 2.0.0-dev SDK trusts: the raw public key as
+/// lowercase hex.
+pub const DEV_KEY_HEX: &str = constants::DEV_V2_KEYS[0].public_key_hex;
 /// The dev channel's cache directory name: the default root's last element
 /// and an explicit cache's subroot (rule r5).
 pub const DEV_CACHE_DIR: &str = "v2-dev";
@@ -77,7 +77,7 @@ pub const PINNING_REFUSED: &str = "--lock, --frozen and --update are refused by 
 and a superseded one expires after 14 days, so nothing may pin one (spec/abi-v2/docs.md, rule r6)";
 
 /// One fetch contract.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 pub struct Channel {
     /// `v2-dev`, or `v1` (test builds only).
     pub name: &'static str,
@@ -93,8 +93,14 @@ pub struct Channel {
     pub system_dirs: &'static [&'static str],
     /// The default bases.
     pub bases: &'static [&'static str],
-    /// The default trust list: (key id, raw ed25519 key as hex).
-    pub keys: &'static [(&'static str, &'static str)],
+    /// The one signature algorithm this contract verifies: a signature or a key
+    /// of any other never counts.
+    pub signature_algorithm: &'static str,
+    /// The default trust list, every key of that algorithm.
+    pub keys: &'static [constants::TrustEntry],
+    /// The v1 contract: `CHTYPES_TRUSTED_KEYS` is read, and a list that replaces
+    /// the default one is not named.
+    pub v1_contract: bool,
     /// Whether the base, trust and unsigned overrides are honored.
     pub overridable: bool,
     /// Whether lock, frozen and update are honored.
@@ -121,11 +127,34 @@ pub const DEV_CHANNEL: Channel = Channel {
     subroot: Some(DEV_CACHE_DIR),
     system_dirs: &["/usr/local/share/chtypes/v2-dev", "/opt/chtypes/v2-dev"],
     bases: &[DEV_CHANNEL_BASE],
-    keys: &[(DEV_KEY_ID, DEV_KEY_HEX)],
+    signature_algorithm: constants::DEV_V2_SIGNATURE_ALGORITHM,
+    keys: constants::DEV_V2_KEYS,
+    v1_contract: false,
     overridable: false,
     pinnable: false,
     // The generated constant (abi_fingerprint.rs), never a hand-written one.
     own_fingerprint: Some(DEV_ABI_FINGERPRINT),
+    revocation: true,
+};
+
+/// The production generation-2 channel (docs/guides/fetch-v1.md, "Generation 2
+/// after the lock"): it honors every override and pin and has no alias step. Its
+/// default trust list is the constants', which name no key yet. No build speaks
+/// it: only a test selects it.
+pub const PROD_V2_CHANNEL: Channel = Channel {
+    name: constants::PROD_V2_NAME,
+    abi: constants::PROD_V2_ABI_GENERATION,
+    record_schema: constants::PROD_V2_RECORD_SCHEMA as u64,
+    root_leaf: constants::PROD_V2_CACHE_DIR,
+    subroot: Some(constants::PROD_V2_CACHE_DIR),
+    system_dirs: constants::PROD_V2_SYSTEM_DIRS,
+    bases: constants::PROD_V2_BASES,
+    signature_algorithm: constants::PROD_V2_SIGNATURE_ALGORITHM,
+    keys: constants::PROD_V2_KEYS,
+    v1_contract: false,
+    overridable: true,
+    pinnable: true,
+    own_fingerprint: None,
     revocation: true,
 };
 
@@ -289,6 +318,23 @@ fn warn_once(setting: &str, text: &str) {
     }
 }
 
+/// Print `text` on standard error, each time.
+pub(super) fn notice(text: &str) {
+    if !captured_notice(text) {
+        eprintln!("{text}");
+    }
+}
+
+#[cfg(test)]
+fn captured_notice(text: &str) -> bool {
+    test_support::capture_notice(text)
+}
+
+#[cfg(not(test))]
+fn captured_notice(_text: &str) -> bool {
+    false
+}
+
 #[cfg(test)]
 fn captured(setting: &str, text: &str) -> bool {
     test_support::capture(setting, text)
@@ -300,15 +346,19 @@ fn captured(_setting: &str, _text: &str) -> bool {
 }
 
 /// Under a contract with no override, name once each override `options` or the
-/// environment sets; it is then ignored by [`bases`], [`trusted_key_hexes`] and
-/// [`allow_unsigned`]. Under a contract that honors them, name only
-/// `CHTYPES_ALLOW_UNSIGNED`, which no contract reads: an unsigned artifact is
-/// allowed by a call's own option. Any value but the empty one counts for that
-/// variable, a space included.
+/// environment sets; it is then ignored by [`bases`], the trust list
+/// (`trust.rs`) and [`allow_unsigned`]. Under a contract that honors them, name
+/// only the variables it does not read: `CHTYPES_ALLOW_UNSIGNED`, which none
+/// reads, since an unsigned artifact is allowed by a call's own option, and
+/// `CHTYPES_TRUSTED_KEYS`, which the v1 contract alone does. Any value but the
+/// empty one counts for these, a space included.
 pub fn warn_overrides(options: &Options) {
-    let unsigned_set =
-        std::env::var_os(constants::ENV_ALLOW_UNSIGNED_NAME).is_some_and(|v| !v.is_empty());
+    let not_empty = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    let unsigned_set = not_empty(constants::ENV_ALLOW_UNSIGNED_NAME);
     if active().overridable {
+        if !active().v1_contract && not_empty(constants::ENV_TRUSTED_KEYS_NAME) {
+            warn_not_read(constants::ENV_TRUSTED_KEYS_NAME);
+        }
         if unsigned_set {
             warn_not_read(constants::ENV_ALLOW_UNSIGNED_NAME);
         }
@@ -321,7 +371,8 @@ pub fn warn_overrides(options: &Options) {
     if !bases_from_env().is_empty() {
         warn_ignored(constants::ENV_BASES_NAME);
     }
-    if options.trusted_keys.as_ref().is_some_and(|k| !k.is_empty()) {
+    let keys_given = options.trusted_keys.as_ref().is_some_and(|k| !k.is_empty());
+    if keys_given || options.trusted_keys_file.is_some() {
         warn_ignored("the trusted_keys option");
     }
     if env_set(constants::ENV_TRUSTED_KEYS_NAME) {
@@ -373,40 +424,15 @@ pub fn bases(explicit: Option<&[String]>) -> Vec<String> {
     if named.is_empty() { default() } else { named }
 }
 
-/// The trust list one call uses, as raw ed25519 keys in hex, with the key id
-/// each default key carries (`None` for a caller's own key, whose id is
-/// computed): under a contract that honors the override, the caller's
-/// non-empty list, else `$CHTYPES_TRUSTED_KEYS` (comma-separated), else the
-/// contract's default; under the dev channel, the staging key alone, always.
-pub fn trusted_key_hexes(explicit: Option<&[String]>) -> Vec<(Option<&'static str>, String)> {
-    let c = active();
-    let default = || {
-        c.keys
-            .iter()
-            .map(|(id, hex)| (Some(*id), hex.to_string()))
-            .collect::<Vec<_>>()
-    };
-    if !c.overridable {
-        return default();
-    }
-    if let Some(list) = explicit.filter(|l| !l.is_empty()) {
-        return list.iter().map(|h| (None, h.clone())).collect();
-    }
-    let from_env: Vec<(Option<&'static str>, String)> =
-        std::env::var(constants::ENV_TRUSTED_KEYS_NAME)
-            .map(|v| {
-                v.split(constants::BASE_SEPARATOR)
-                    .map(|k| k.trim().to_string())
-                    .filter(|k| !k.is_empty())
-                    .map(|k| (None, k))
-                    .collect()
-            })
-            .unwrap_or_default();
-    if from_env.is_empty() {
-        default()
-    } else {
-        from_env
-    }
+/// The keys `$CHTYPES_TRUSTED_KEYS` lists, between its commas: only the v1
+/// contract reads it.
+pub fn trusted_keys_from_env() -> Vec<String> {
+    let value = std::env::var(constants::ENV_TRUSTED_KEYS_NAME).unwrap_or_default();
+    value
+        .split(constants::BASE_SEPARATOR)
+        .map(|key| key.trim().to_string())
+        .filter(|key| !key.is_empty())
+        .collect()
 }
 
 /// Whether one call may take an unsigned artifact: its option, under a contract

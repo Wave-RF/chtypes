@@ -70,14 +70,14 @@ def test_support_v2_generator_derives_its_channel_from_active_production(
     monkeypatch.setenv(C.ENV_BASES_NAME, "https://mirror.example/chtypes/v2")
     monkeypatch.setenv(C.ENV_TRUSTED_KEYS_NAME, _channel.DEV_KEY_HEX)
     ctx = gen.channel_context()
-    release = tuple(k["keyid"] for k in C.RELEASE_KEYS)
+    production = tuple(k["keyid"] for k in C.PROD_V2_KEYS)
     assert (ctx.name, ctx.abi, ctx.production) == ("v2", 2, True)
     assert ctx.base == C.PROD_V2_BASES[0]
-    assert ctx.key_ids == release
+    assert ctx.key_ids == production
     options = gen.channel_options(str(tmp_path))
     assert options.resolved_bases() == C.PROD_V2_BASES
-    assert tuple(k.keyid for k in options.resolved_trusted_keys()) == release
-    assert _channel.DEV_KEY_ID not in release
+    assert tuple(k.keyid for k in options.trusted_keys or ()) == production
+    assert _channel.DEV_KEY_ID not in production
     page = gen.render(ctx)
     assert f"{C.PROD_V2_BASES[0]}/support-matrix.md" in page
     assert "development channel" not in page

@@ -17,7 +17,7 @@
   "secure_origin_routes": [
     {
       "method": "GET",
-      "path": "/v2/chtypes/v1/blobs/sha256:42a2281e607c52be9cd73fa0d63b6fe9cf3add302f1a304798dd34e07cfd1a35",
+      "path": "/v2/chtypes/v1/blobs/sha256:e104763fae5c923f3759a97b91fe2ac8e0f3bf41a3f4e1415a9ad7b8c3afb875",
       "responses": [
         {
           "status": 302,

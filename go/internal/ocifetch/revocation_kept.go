@@ -70,7 +70,7 @@ func (ro resolvedOptions) serversKey() keptKey { return keyOf(ro.serverParts()) 
 func (ro resolvedOptions) answerKey(sub revocationSubject) keptKey {
 	parts := append(ro.serverParts(), strconv.Itoa(len(ro.trustedKeys)))
 	for _, k := range ro.trustedKeys {
-		parts = append(parts, string(k))
+		parts = append(parts, string(k.raw))
 	}
 	parts = append(parts, string(sub.manifest), string(sub.layer))
 	if sub.unsigned {

@@ -572,17 +572,18 @@ describe('a goldens fetch', () => {
 
 describe('the development channel', () => {
   it('ignores the repositories a signed fetch names, with one warning in all', async () => {
+    const signer = newSigner(DEV_CHANNEL.signatureAlgorithm);
     const own = await FakeRegistry.start();
     const { bases, keys } = DEV_CHANNEL;
-    Object.assign(DEV_CHANNEL, { bases: [own.base], keys: [trusted.key] });
+    Object.assign(DEV_CHANNEL, { bases: [own.base], keys: [signer.key] });
     const restoreChannel = useDevChannelForTests();
     const warnings: string[] = [];
     const stopCapture = captureIgnoredForTests((text) => warnings.push(text));
     try {
       const object = newObject('the object');
       own.serve(object);
-      own.signObject(object, trusted);
-      const document = own.goldens(BUILD, '{"doc":1}', [{ signer: trusted }]);
+      own.signObject(object, signer);
+      const document = own.goldens(BUILD, '{"doc":1}', [{ signer }]);
       const named = [first.base, second.base];
       const call: FetchV1Options = { cacheDir: path.join(tmp, 'cache'), systemDirs: [], platform: PLATFORM, clock: noWait };
       expect(await fetchSigned(named, object.manifest.digest, PREDICATE_TYPE_FIXTURES, call)).toMatchObject({ digests: { layer: object.layer.digest }, warnings: [] });
