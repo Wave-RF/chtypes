@@ -259,7 +259,7 @@ In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. 
 
 ## [2.0.0]
 
-Not released yet: this section describes 2.0.0, and a development version can differ.
+This section describes 2.0.0. A development version, `2.0.0-dev.N`, can differ.
 
 The changes since 1.1.0 that a program can notice. This SDK speaks ABI generation 2 and loads only libraries built for it. [The migration guide](../docs/guides/migrating-from-1.x.md) shows the breaking changes with the code before and after.
 
