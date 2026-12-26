@@ -5,7 +5,7 @@ package ocifetch
 // v1 fetch contract (docs/guides/fetch-v1.md) narrowed in five ways:
 //
 //   - it fetches ONLY from DevChannelBase and trusts ONLY the staging key
-//     (DevKeyHex, id DevKeyID); the release key is not in its trust list;
+//     (DevV2Keys); the release key is not in its trust list;
 //   - it has no override: CHTYPES_ARTIFACTS_URL, CHTYPES_TRUSTED_KEYS and
 //     CHTYPES_ALLOW_UNSIGNED, and the options that set a base, a trust list or
 //     an unsigned fetch, are ignored, each with one loud warning per process;
@@ -48,15 +48,10 @@ import (
 	"sync"
 )
 
-// The dev channel's registry and key (spec/abi-v2/docs.md, rule r6).
+// The dev channel's registry (spec/abi-v2/docs.md, rule r6); its key is DevV2Keys'.
 const (
 	// DevChannelBase is the only base a 2.0.0-dev SDK fetches from.
 	DevChannelBase = `https://registry-staging.wavehouse.dev/chtypes/v2-dev`
-	// DevKeyID is the staging key's id (KeyIDAlgorithm over DevKeyHex).
-	DevKeyID = `824345f9bcf8e5bf`
-	// DevKeyHex is the staging key, the only key a 2.0.0-dev SDK trusts: an
-	// ed25519 public key, raw 32 bytes as lowercase hex.
-	DevKeyHex = "5cd30c53c65a1ebc2d85836a41deb06661bb0ae7b658adb9eb116ec2db8e9b1c"
 	// DevCacheDir is the dev channel's cache directory name: the default
 	// root's last element and an explicit cache's subroot (rule r5).
 	DevCacheDir = `v2-dev`
@@ -85,15 +80,20 @@ const PinningRefused = "--lock, --frozen and --update are refused by a 2.0.0-dev
 // channel is one fetch contract.
 type channel struct {
 	name         string
-	abi          int      // a predicate's abi; a lock's abi; Resolved.ABIGeneration
-	recordSchema int      // the verified.json schema written, and the only one read
-	rootLeaf     string   // the default root is ${XDG_CACHE_HOME:-~/.cache}/chtypes/<rootLeaf>
-	subroot      string   // an explicit cache is used as <cache>/<subroot>; "" uses it whole
-	systemDirs   []string // the read-only system cache dirs searched after the cache
-	bases        []string // the default bases
-	keys         []ReleaseKey
-	overridable  bool // the base, trust and unsigned overrides are honored
-	pinnable     bool // lock, frozen and update are honored
+	abi          int          // a predicate's abi; a lock's abi; Resolved.ABIGeneration
+	recordSchema int          // the verified.json schema written, and the only one read
+	rootLeaf     string       // the default root is ${XDG_CACHE_HOME:-~/.cache}/chtypes/<rootLeaf>
+	subroot      string       // an explicit cache is used as <cache>/<subroot>; "" uses it whole
+	systemDirs   []string     // the read-only system cache dirs searched after the cache
+	bases        []string     // the default bases
+	algorithm    string       // the one signature algorithm it verifies, and that of every key it trusts
+	keys         []TrustEntry // the default trust list
+	overridable  bool         // the base, trust and unsigned overrides are honored
+	// readsTrustVariable is whether CHTYPES_TRUSTED_KEYS stands in for the
+	// trusted-keys option: the v1 contract alone, which has no notice of a
+	// replaced trust list either.
+	readsTrustVariable bool
+	pinnable           bool // lock, frozen and update are honored
 	// ownFingerprint is the fingerprint, 64 lowercase hex, this contract's
 	// SDK speaks: a version request resolves its alias tag before the tag
 	// itself, and the cache lookups see only records signed with it. ""
@@ -115,7 +115,8 @@ var devChannel = channel{
 	subroot:      DevCacheDir,
 	systemDirs:   []string{"/usr/local/share/chtypes/" + DevCacheDir, "/opt/chtypes/" + DevCacheDir},
 	bases:        []string{DevChannelBase},
-	keys:         []ReleaseKey{{KeyID: DevKeyID, Ed25519Hex: DevKeyHex}},
+	algorithm:    DevV2SignatureAlgorithm,
+	keys:         DevV2Keys,
 	// The generated constant (abi_fingerprint_gen.go), never a hand-written one.
 	ownFingerprint: strings.TrimPrefix(DevABIFingerprint, "sha256:"),
 	revocation:     true,
@@ -124,7 +125,7 @@ var devChannel = channel{
 // prodV2Channel is the production generation-2 channel a 2.0.0 SDK speaks
 // after the lock: the v1 contract with v2 values, from the generated
 // constants (docs/guides/fetch-v1.md, "Generation 2 after the lock"). It
-// trusts the release key, honors every override and pin, and has no alias step
+// trusts ProdV2Keys, honors every override and pin, and has no alias step
 // and no own-fingerprint filter. It is NOT the default; only a test selects it
 // (seams.go), until the lock change makes it active()'s fallback.
 var prodV2Channel = channel{
@@ -135,7 +136,8 @@ var prodV2Channel = channel{
 	subroot:      ProdV2CacheDir,
 	systemDirs:   ProdV2SystemDirs,
 	bases:        ProdV2Bases,
-	keys:         ReleaseKeys,
+	algorithm:    ProdV2SignatureAlgorithm,
+	keys:         ProdV2Keys,
 	overridable:  true,
 	pinnable:     true,
 	revocation:   true,
@@ -249,7 +251,16 @@ func warnIgnored(setting string) {
 	}
 	ignoredWarned[setting] = true
 	fmt.Fprintf(ignoredOut, "chtypes: WARNING: %s is set and IGNORED: this is a 2.0.0-dev SDK, which fetches only from %s "+
-		"and trusts only the staging key %s (spec/abi-v2/docs.md, rule r6)\n", setting, DevChannelBase, DevKeyID)
+		"and trusts only the staging key %s (spec/abi-v2/docs.md, rule r6)\n", setting, DevChannelBase, DevV2Keys[0].KeyID)
+}
+
+// sayTrustReplaced prints line, the notice of a trust list that is not the
+// default one, through the same printer. Operation.said holds it to once for each
+// public operation.
+func sayTrustReplaced(line string) {
+	ignoredMu.Lock()
+	defer ignoredMu.Unlock()
+	fmt.Fprintln(ignoredOut, line)
 }
 
 // warnNotRead prints, once per process per variable, that this channel does not

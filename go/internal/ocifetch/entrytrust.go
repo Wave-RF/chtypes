@@ -22,7 +22,7 @@ func (ro resolvedOptions) trusts(signedBy string) bool {
 		return false
 	}
 	for _, k := range ro.trustedKeys {
-		if keyIDFor(k) == signedBy {
+		if k.id == signedBy {
 			return true
 		}
 	}

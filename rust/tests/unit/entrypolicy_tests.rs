@@ -7,7 +7,7 @@ use std::path::Path;
 
 use super::super::ensure::entry_trust_support::{Build, Key, Scratch};
 use super::super::ensure::{Options, installed_lines, resolve_installed};
-use super::super::{channel, dsse, layout};
+use super::super::{channel, layout, trust};
 use super::*;
 
 const A: &str = "chtypes: WARNING: no signature verified under a trusted key; this artifact is used unsigned because the call allows unsigned artifacts";
@@ -18,7 +18,7 @@ const A: &str = "chtypes: WARNING: no signature verified under a trusted key; th
 fn an_entry_is_trusted_only_under_a_key_of_the_calls_own_list() {
     let _v2 = channel::use_prod_v2_for_tests();
     let (mine, other) = (Key::new(1), Key::new(2));
-    let trust = dsse::trusted_keys(Some(std::slice::from_ref(&mine.hex))).unwrap();
+    let trust = trust::trusted_keys(Some(std::slice::from_ref(&mine.hex))).unwrap();
     for allow_unsigned in [false, true] {
         let policy = EntryPolicy {
             trust: &trust,
@@ -43,7 +43,7 @@ fn an_entry_is_trusted_only_under_a_key_of_the_calls_own_list() {
 fn an_existing_entry_stays_only_if_it_is_as_trusted() {
     let _v2 = channel::use_prod_v2_for_tests();
     let mine = Key::new(1);
-    let trust = dsse::trusted_keys(Some(std::slice::from_ref(&mine.hex))).unwrap();
+    let trust = trust::trusted_keys(Some(std::slice::from_ref(&mine.hex))).unwrap();
     let policy = EntryPolicy {
         trust: &trust,
         allow_unsigned: true,
@@ -101,7 +101,7 @@ fn the_refusal_texts_are_the_shared_ones_exactly() {
 fn an_admitted_entry_is_warned_about_once() {
     let _v2 = channel::use_prod_v2_for_tests();
     let (mine, other) = (Key::new(1), Key::new(2));
-    let trust = dsse::trusted_keys(Some(std::slice::from_ref(&mine.hex))).unwrap();
+    let trust = trust::trusted_keys(Some(std::slice::from_ref(&mine.hex))).unwrap();
     let scratch = Scratch::new("admit");
     let build = Build::new("admit", "26.8.1.1", "20260801.000001");
     build.plant(&scratch.root(), &other.id, b"x");

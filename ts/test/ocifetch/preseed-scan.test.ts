@@ -33,7 +33,7 @@ afterEach(async () => {
 async function key(name: string): Promise<TrustedKey> {
   const ed25519Hex = (await readFile(path.join(FIXTURES, name, 'public.hex'), 'utf8')).trim();
   const keyid = createHash('sha256').update(Buffer.from(ed25519Hex, 'hex')).digest('hex').slice(0, 16);
-  return { keyid, ed25519Hex };
+  return { keyid, algorithm: 'Ed25519', publicKeyHex: ed25519Hex };
 }
 
 /**

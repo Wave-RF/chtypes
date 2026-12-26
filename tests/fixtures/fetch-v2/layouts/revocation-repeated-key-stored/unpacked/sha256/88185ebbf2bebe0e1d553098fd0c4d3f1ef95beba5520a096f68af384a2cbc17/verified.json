@@ -11,10 +11,10 @@
     "index": null,
     "manifest": "sha256:88185ebbf2bebe0e1d553098fd0c4d3f1ef95beba5520a096f68af384a2cbc17",
     "layer": "sha256:e9a56d309742c39187dd149a8fd3da0ab5193b569627f412c5646e1de0395609",
-    "bundle": "sha256:2461f3ece5f317b057b6104cc912746df637d116b10af7d91788b77e6ee18495",
-    "bundle_manifest": "sha256:eb55d0ae302eed4f30929cd60a56a3f377b7f45aa7e133ea800d555cee70b651"
+    "bundle": "sha256:6fe25a6507993947576d85c16f1f57c79d9b135718fdf884f78aa167881ede55",
+    "bundle_manifest": "sha256:900658a59c2671f04f75c4a5cb753568aa1ca5987bf001eb56dd36481859763f"
   },
-  "signed_by": "6c3468e4ec653ac0",
+  "signed_by": "7b6952bd79f3c7ae",
   "predicate": {
     "abi": 2,
     "abi_fingerprint": "sha256:c4415089873be7cea12b2626f8393db654ce1213803b6ecd6c88c4db52402551",

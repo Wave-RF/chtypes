@@ -43,7 +43,7 @@
 
 import os from 'node:os';
 import { corruptRefusal, openAbi2 } from './abi2/index.js';
-import { usageError } from './abi2/index.js';
+import { usageError, usageErrorAsWritten } from './abi2/index.js';
 import { type Library, libraryOf } from './library.js';
 import {
   activeChannel,
@@ -60,15 +60,17 @@ import {
   missingNotes,
   PinningRefusedError,
   type PlatformKey,
+  prepareCall,
   refusePinning,
   removedWhileHeld,
   type Resolved,
   resolveInstalled,
   satisfiesRequest,
   searchDirs as fetchSearchDirs,
+  TrustConfigurationError,
   withNotes,
 } from './ocifetch/index.js';
-import { ENV_AUTOFETCH_NAME, SPELLING_REGEX } from './ocifetch/constants.gen.js';
+import { ENV_AUTOFETCH_NAME, SPELLING_REGEX, TEXT_TRUST_LIST_OPTION } from './ocifetch/constants.gen.js';
 import { checkSettings, configuredBases } from './ocifetch/ensure.js';
 import { trustedKeysOfHex, withEnvironment } from './env.js';
 import { checkOptions, OPTIONS } from './options.js';
@@ -88,7 +90,7 @@ export interface FetchOptions {
   readonly cacheDir?: string | undefined;
   /** Read-only system directories searched after the cache; undefined is the built-in list, `[]` none. */
   readonly systemDirs?: readonly string[] | undefined;
-  /** Raw 32-byte ed25519 public keys, each as 64 hex characters (`CHTYPES_TRUSTED_KEYS`'s spelling); the key id is derived. A non-empty list REPLACES the default trust. */
+  /** The public keys to trust, each `[<algorithm>:]<hex>`: the raw key as hex digits, of the one signature algorithm the channel verifies, which the tag may name. The key id is derived. The list REPLACES the default trust, and an entry that is no such key is a `UsageError`. */
   readonly trustedKeys?: readonly string[] | undefined;
   /** Proceed, with a warning, when no signed statement verifies. No environment variable sets it, and a build a lock pins is never taken unsigned. */
   readonly allowUnsigned?: boolean | undefined;
@@ -122,7 +124,7 @@ function fetchLayerOptions(options: FetchOptions = {}): FetchV1Options {
   if (options.trustedKeys !== undefined) {
     // A channel that honors no trust override ignores the option, with its one
     // warning, whatever it holds (rule r6), as every binding does.
-    out.trustedKeys = activeChannel().overridable ? trustedKeysOfHex(options.trustedKeys, 'the trustedKeys option') : [];
+    out.trustedKeys = activeChannel().overridable ? trustedKeysOfHex(options.trustedKeys, TEXT_TRUST_LIST_OPTION) : [];
   }
   if (options.allowUnsigned !== undefined) out.allowUnsigned = options.allowUnsigned;
   if (options.token !== undefined) out.token = options.token;
@@ -227,9 +229,11 @@ export class Registry {
       throw err;
     }
     const registry = new Registry(options);
-    for (const request of options.preload ?? []) {
+    const { preload = [] } = options;
+    let fetch: Promise<FetchV1Options> | undefined;
+    for (const request of preload) {
       checkSpelling(request);
-      await registry.#memoized(request, false);
+      await registry.#memoized(request, false, () => (fetch ??= prepareCall(registry.#fetch)));
     }
     return registry;
   }
@@ -237,7 +241,7 @@ export class Registry {
   /** Open a version: the installed build the request names, fetched first when autofetch is on and none is installed. */
   async for(request: string): Promise<Library> {
     checkSpelling(request); // misuse, refused before anything is attempted: it unlocks nothing
-    return this.#memoized(request, this.#autofetch);
+    return this.#memoized(request, this.#autofetch, () => prepareCall(this.#fetch));
   }
 
   /** What is installed: the fetch layer's own listing. */
@@ -260,9 +264,9 @@ export class Registry {
       throw new ArtifactMissingError(`chtypes: no artifact is published for this host (${os.platform()}-${os.arch()})`);
     }
     try {
-      return await this.#ensureHeld(request);
+      return await this.#ensureHeld(request, await prepareCall(this.#fetch));
     } catch (err) {
-      throw typedFilesystemError(err);
+      throw typedCallError(err);
     }
   }
 
@@ -271,12 +275,13 @@ export class Registry {
     return [...this.#opened];
   }
 
-  #memoized(request: string, mayFetch: boolean): Promise<Library> {
+  /** `prepare` gives the fetch options once their trust is checked (`prepareCall`): called when the request is not open yet, and shared by all of one operation's opens. */
+  #memoized(request: string, mayFetch: boolean, prepare: () => Promise<FetchV1Options>): Promise<Library> {
     const memo = this.#memo.get(request);
     if (memo !== undefined) return memo;
     // An open that attempted a load and failed unlocks the setup record while no image has completed load step 7, whatever failed: the resolve, the fetch, the signature or any load step (bindings-v1.md §6, rule 4). The spelling was checked before this, as misuse.
     const began = setupGeneration();
-    const opening = this.#openRequest(request, mayFetch).then(
+    const opening = this.#openRequest(request, mayFetch, prepare).then(
       (library) => {
         if (!this.#opened.includes(library)) this.#opened.push(library);
         return library;
@@ -291,7 +296,7 @@ export class Registry {
     return opening;
   }
 
-  async #openRequest(request: string, mayFetch: boolean): Promise<Library> {
+  async #openRequest(request: string, mayFetch: boolean, prepare: () => Promise<FetchV1Options>): Promise<Library> {
     const platform: PlatformKey | undefined = hostPlatformKey(os.platform(), os.arch());
     if (platform === undefined) {
       throw new ArtifactMissingError(`chtypes: no artifact is published for this host (${os.platform()}-${os.arch()})`);
@@ -307,13 +312,14 @@ export class Registry {
       }
     };
     try {
-      resolved = await this.#lookupHeld(request, platform, mayFetch, say);
+      const fetch = await prepare();
+      resolved = await this.#lookupHeld(request, platform, fetch, mayFetch, say);
       if (resolved === undefined && mayFetch) {
-        resolved = await this.#ensureHeld(request);
+        resolved = await this.#ensureHeld(request, fetch);
         say(resolved.warnings);
       }
     } catch (err) {
-      throw typedFilesystemError(err);
+      throw typedCallError(err);
     }
     if (resolved === undefined) {
       throw new ArtifactMissingError(
@@ -354,11 +360,17 @@ export class Registry {
    * miss. Entries this registry's trust list does not cover are a miss too when the open may fetch, and the lookup's
    * own error when it may not.
    */
-  async #lookupHeld(request: string, platform: PlatformKey, mayFetch: boolean, say: (warnings: readonly string[]) => void): Promise<Resolved | undefined> {
+  async #lookupHeld(
+    request: string,
+    platform: PlatformKey,
+    fetch: FetchV1Options,
+    mayFetch: boolean,
+    say: (warnings: readonly string[]) => void,
+  ): Promise<Resolved | undefined> {
     for (let attempt = 0; attempt < 2; attempt++) {
       let resolved: Resolved | undefined;
       try {
-        resolved = await resolveInstalled(request, platform, this.#fetch);
+        resolved = await resolveInstalled(request, platform, fetch);
       } catch (err) {
         if (mayFetch && err instanceof ArtifactUntrustedError) return undefined;
         throw err;
@@ -369,7 +381,7 @@ export class Registry {
       // revocation"), before anything reads the library. Its warnings, and the
       // lookup's, are printed on stderr by every open. A build whose record is
       // gone or another's by now is a missing build.
-      const checked = await checkInstalled(resolved, this.#fetch);
+      const checked = await checkInstalled(resolved, fetch);
       say([...resolved.warnings, ...checked.warnings]);
       if (checked.error !== undefined) throw checked.error;
       // An entry installed over the one held, while the check ran, is held in its turn.
@@ -382,9 +394,9 @@ export class Registry {
    * The request's one fetch (`#ensure`), then this process's hold on the build it installed. A build a concurrent
    * prune removed between the two is fetched again, once; removed twice, it is `ArtifactMissingError`.
    */
-  async #ensureHeld(request: string): Promise<Resolved> {
+  async #ensureHeld(request: string, fetch: FetchV1Options): Promise<Resolved> {
     for (let attempt = 0; ; attempt++) {
-      const resolved = await this.#ensure(request);
+      const resolved = await this.#ensure(request, fetch);
       if (hold(resolved.dir) !== 'vanished') return resolved;
       if (attempt === 1) throw removedWhileHeld(request, resolved.dir);
     }
@@ -394,10 +406,10 @@ export class Registry {
    * Joins the fetch in progress for `request`, or starts it: every caller waiting on it gets its answer, and it
    * leaves the table as it settles, so a failed fetch is never remembered and the next caller starts a new one.
    */
-  #ensure(request: string): Promise<Resolved> {
+  #ensure(request: string, fetch: FetchV1Options): Promise<Resolved> {
     let flight = this.#fetches.get(request);
     if (flight === undefined) {
-      const started: Promise<Resolved> = ensure(request, this.#fetch).finally(() => {
+      const started: Promise<Resolved> = ensure(request, fetch).finally(() => {
         if (this.#fetches.get(request) === started) this.#fetches.delete(request);
       });
       this.#fetches.set(request, started);
@@ -409,11 +421,14 @@ export class Registry {
 }
 
 /**
- * A filesystem failure in the fetch layer (an unwritable or full cache) as
- * the `UsageError` Go's `fetchError` gives the same failure, never a raw Node
- * error (public issue #482). Any other error passes through unchanged.
+ * What the fetch layer throws that is no error of the public API, as the
+ * `UsageError` it is there: a trust list the call cannot use or an installation
+ * that cannot verify the channel's signatures, and a filesystem failure (an
+ * unwritable or full cache), which Go's `fetchError` gives the same way, never a
+ * raw Node error (public issue #482). Any other error passes through unchanged.
  */
-function typedFilesystemError(err: unknown): unknown {
+function typedCallError(err: unknown): unknown {
+  if (err instanceof TrustConfigurationError) return usageErrorAsWritten(err.message);
   if (!isFilesystemError(err)) return err;
   return usageError(`chtypes: the cache could not be read or written: ${err.message}`);
 }

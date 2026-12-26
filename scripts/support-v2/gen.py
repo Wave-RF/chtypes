@@ -1960,8 +1960,8 @@ def _selftest() -> int:
     check(
         prod.production
         and prod.base == C.PROD_V2_BASES[0]
-        and prod.key_ids == tuple(k["keyid"] for k in C.RELEASE_KEYS),
-        "the production channel gives the production base and the release key",
+        and prod.key_ids == tuple(k["keyid"] for k in C.PROD_V2_KEYS),
+        "the production channel gives the production base and its own keys",
     )
     check(dev.base != prod.base and not set(dev.key_ids) & set(prod.key_ids), "and they differ")
     check(

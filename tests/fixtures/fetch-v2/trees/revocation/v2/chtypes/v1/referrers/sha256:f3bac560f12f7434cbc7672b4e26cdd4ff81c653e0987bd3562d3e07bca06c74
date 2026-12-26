@@ -4,13 +4,13 @@
   "manifests": [
     {
       "mediaType": "application/vnd.oci.image.manifest.v1+json",
-      "digest": "sha256:eb12eeb6141a90727fde9f17533c2fbb963d1f8d1c725548d0894817dfa73dda",
+      "digest": "sha256:ae5c2a708024841f5b6f30245140649f738c3fd8cb96d500f0cffa975c6240e9",
       "size": 746,
       "artifactType": "application/vnd.dev.sigstore.bundle.v0.3+json"
     },
     {
       "mediaType": "application/vnd.oci.image.manifest.v1+json",
-      "digest": "sha256:fa735e62b7c6d67ed9626ec84a404fd1126315524c310fb3e895c28e7534306b",
+      "digest": "sha256:fa1c16aaaf4082e04b3859d6c3b6c77488617a6a9ad187204bce81d9b12b0b86",
       "size": 748,
       "artifactType": "application/vnd.wavehouse.chtypes.revocation.v1"
     },
@@ -22,67 +22,67 @@
     },
     {
       "mediaType": "application/vnd.oci.image.manifest.v1+json",
-      "digest": "sha256:e278d6e95ef2c4b40eed3b91ffe2868925cb246bb33f19a96e0cc589e4bf07aa",
-      "size": 747,
-      "artifactType": "application/vnd.wavehouse.chtypes.revocation.v1"
-    },
-    {
-      "mediaType": "application/vnd.oci.image.manifest.v1+json",
-      "digest": "sha256:270598864e91e96a1bd64ad336befc01b41b66501def6e035f8717890ae15e3e",
+      "digest": "sha256:8e4825cddc98ea1f5702ab7b31e20bbfededa6e96cd9a0b7a82ff921490176cb",
       "size": 748,
       "artifactType": "application/vnd.wavehouse.chtypes.revocation.v1"
     },
     {
       "mediaType": "application/vnd.oci.image.manifest.v1+json",
-      "digest": "sha256:8aea14ecca7ac03229d24719f1b1f05d9a403ee64bc1a65a0b4740d3cbb8d7dd",
+      "digest": "sha256:409c1c0d2ca6bca6814092b718de7497c8abb48aec4beb31b61440ba3d1d3065",
       "size": 748,
       "artifactType": "application/vnd.wavehouse.chtypes.revocation.v1"
     },
     {
       "mediaType": "application/vnd.oci.image.manifest.v1+json",
-      "digest": "sha256:7fa9fef0c3bcb3e0dcfc2e284de8110a762bfb65c881763f6f997be0299f8ad9",
+      "digest": "sha256:34641ec92c6c0688cd612e53896356f1421db75775ff7fd5f4e0a6690b40610c",
       "size": 748,
       "artifactType": "application/vnd.wavehouse.chtypes.revocation.v1"
     },
     {
       "mediaType": "application/vnd.oci.image.manifest.v1+json",
-      "digest": "sha256:3febcfebac5c8d34c77cf07119fa583d7a2275c742aa6888aaba4bb409d93971",
+      "digest": "sha256:6935c55d990ff6b5b815b2e81e371c7e649a644c614738d09732ad9f6b0dbc63",
       "size": 748,
       "artifactType": "application/vnd.wavehouse.chtypes.revocation.v1"
     },
     {
       "mediaType": "application/vnd.oci.image.manifest.v1+json",
-      "digest": "sha256:fe553f3ca68401426b2494b85c2fb517fdc29d707ab6a26f57e5cd7ba2fa17f0",
+      "digest": "sha256:2362507aabb0fa0265fd19815048b7fb9a4ec96e30255e05d990fd007ff2c42f",
       "size": 748,
       "artifactType": "application/vnd.wavehouse.chtypes.revocation.v1"
     },
     {
       "mediaType": "application/vnd.oci.image.manifest.v1+json",
-      "digest": "sha256:61f53712169f5380e9a7edccef5c0bef1b07f480ddf7624981aefa1de2dcc6d6",
+      "digest": "sha256:011e8856b223cc04ae6741a5d1f79e49fe7763267b44caebae599844eb30cb0e",
       "size": 748,
       "artifactType": "application/vnd.wavehouse.chtypes.revocation.v1"
     },
     {
       "mediaType": "application/vnd.oci.image.manifest.v1+json",
-      "digest": "sha256:0f9747583a2db1daea3f8cedcdd3fcd1118672a2f388f34cae77b16df5add8e1",
+      "digest": "sha256:cbe5cb4a855710ad0ee55f0bb9f1933335afa68dfcfe4e91d99efdae444b017d",
       "size": 748,
       "artifactType": "application/vnd.wavehouse.chtypes.revocation.v1"
     },
     {
       "mediaType": "application/vnd.oci.image.manifest.v1+json",
-      "digest": "sha256:dc8d31a160d56f281bc8ac4363ab607793dd8cdf05152948d70ba11bd1d22d91",
+      "digest": "sha256:06938204eef6454267de0e507a5047ce5ec5963f2f3ad9ddbf31d30333699807",
       "size": 748,
       "artifactType": "application/vnd.wavehouse.chtypes.revocation.v1"
     },
     {
       "mediaType": "application/vnd.oci.image.manifest.v1+json",
-      "digest": "sha256:eb4947557e4ba943ca2f06aa9bc1a0170a3162452624b2b7913870860189e708",
+      "digest": "sha256:209d68a980e655852cc940196f67c8765cd654218718b4e95108e0f27881adda",
       "size": 748,
       "artifactType": "application/vnd.wavehouse.chtypes.revocation.v1"
     },
     {
       "mediaType": "application/vnd.oci.image.manifest.v1+json",
-      "digest": "sha256:8713b9b2ff0e9a9957752f7fc4dd1b4457d6ddc1ef56c885f84c176eb6b2fd9c",
+      "digest": "sha256:7d5acb4cd21cb8264228df438c64a56d2be1f27845bce617638ce38daa4aa052",
+      "size": 748,
+      "artifactType": "application/vnd.wavehouse.chtypes.revocation.v1"
+    },
+    {
+      "mediaType": "application/vnd.oci.image.manifest.v1+json",
+      "digest": "sha256:ff001204b6feafff8f4f8ca9046fc6f2e4d5675788ddd3325e976eaffa1d693b",
       "size": 748,
       "artifactType": "application/vnd.wavehouse.chtypes.revocation.v1"
     }

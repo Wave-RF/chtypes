@@ -187,19 +187,7 @@ type SigstoreBundle struct {
 // every normal case goes through buildSignedArtifact/buildSignedReferrer
 // below.
 func signBundle(hint string, priv signer, statementJSON []byte) []byte {
-	sig := priv.sign(pae(dssePayloadType, statementJSON))
-	b := SigstoreBundle{
-		MediaType: bundleMediaType,
-		VerificationMaterial: verificationMaterial{
-			PublicKey: publicKeyHint{Hint: hint},
-		},
-		DsseEnvelope: dsseEnvelope{
-			Payload:     base64.StdEncoding.EncodeToString(statementJSON),
-			PayloadType: dssePayloadType,
-			Signatures:  []dsseSignature{{Sig: base64.StdEncoding.EncodeToString(sig)}},
-		},
-	}
-	return canonicalJSON(b)
+	return signBundleAs(hint, priv, dssePayloadType, statementJSON)
 }
 
 // signBundleCorruptSignature signs normally, then flips one bit of the
@@ -211,21 +199,11 @@ func signBundle(hint string, priv signer, statementJSON []byte) []byte {
 // composite signature it breaks the ML-DSA half alone; compositecases.go
 // breaks the other.
 func signBundleCorruptSignature(hint string, priv signer, statementJSON []byte) []byte {
-	sig := priv.sign(pae(dssePayloadType, statementJSON))
-	corrupt := append([]byte(nil), sig...)
-	corrupt[0] ^= 0xFF
-	b := SigstoreBundle{
-		MediaType: bundleMediaType,
-		VerificationMaterial: verificationMaterial{
-			PublicKey: publicKeyHint{Hint: hint},
-		},
-		DsseEnvelope: dsseEnvelope{
-			Payload:     base64.StdEncoding.EncodeToString(statementJSON),
-			PayloadType: dssePayloadType,
-			Signatures:  []dsseSignature{{Sig: base64.StdEncoding.EncodeToString(corrupt)}},
-		},
-	}
-	return canonicalJSON(b)
+	return signedOnce(hint, dssePayloadType, statementJSON, func(message []byte) []byte {
+		sig := bytes.Clone(priv.sign(message))
+		sig[0] ^= 0xFF
+		return sig
+	})
 }
 
 // bundleOf renders a bundle whose envelope carries payload under payloadType
@@ -248,14 +226,20 @@ func bundleOf(hint, payloadType string, payload []byte, signatures []dsseSignatu
 // bundleSignedBy renders a bundle over statementJSON that names the test key and
 // carries whatever sign answers for the message.
 func bundleSignedBy(sign func(message []byte) []byte, statementJSON []byte) []byte {
-	sig := sign(pae(dssePayloadType, statementJSON))
-	return bundleOf(testKey.KeyID, dssePayloadType, statementJSON,
-		[]dsseSignature{{KeyID: testKey.KeyID, Sig: base64.StdEncoding.EncodeToString(sig)}})
+	return signedBundle(statementJSON, dssePayloadType, sign, func(st []byte, sig string) []byte {
+		return bundleOf(testKey.KeyID, dssePayloadType, st, []dsseSignature{{KeyID: testKey.KeyID, Sig: sig}})
+	})
 }
 
 // signBundleAs is signBundle with the envelope's payloadType named by the
 // caller: the signature covers the PAE of that payloadType and statementJSON.
 func signBundleAs(hint string, priv signer, payloadType string, statementJSON []byte) []byte {
-	sig := priv.sign(pae(payloadType, statementJSON))
-	return bundleOf(hint, payloadType, statementJSON, []dsseSignature{{Sig: base64.StdEncoding.EncodeToString(sig)}})
+	return signedOnce(hint, payloadType, statementJSON, priv.sign)
+}
+
+// signedOnce is a bundle with one signature that names no key id.
+func signedOnce(hint, payloadType string, statementJSON []byte, sign func(message []byte) []byte) []byte {
+	return signedBundle(statementJSON, payloadType, sign, func(st []byte, sig string) []byte {
+		return bundleOf(hint, payloadType, st, []dsseSignature{{Sig: sig}})
+	})
 }

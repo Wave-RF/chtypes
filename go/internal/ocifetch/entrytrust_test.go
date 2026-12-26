@@ -8,7 +8,6 @@ package ocifetch
 
 import (
 	"context"
-	"crypto/ed25519"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -114,6 +113,24 @@ func TestAnUntrustedEntryIsUsedWhenUnsignedIsAllowed(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+	}
+	// A call that has no key, of its own or its channel's, trusts no signer,
+	// whoever the record names.
+	c := *active()
+	c.keys = nil
+	defer use(&c)()
+	dir := r.plant(r.cache, p, r.trustedID)
+	for _, keys := range [][]string{nil, {}} {
+		noKey := func(o *Options) { o.TrustedKeys = keys }
+		res, err := ResolveInstalled(Request{Spelling: "26.8"}, rigPlatform, r.opts(allowUnsigned, noKey))
+		if err != nil || res == nil {
+			t.Fatalf("with no key, ResolveInstalled = %v, %v", res, err)
+		}
+		r.wantServedUntrusted(res, dir)
+		if res, err = r.ensure("26.8", allowUnsigned, offline, noKey); err != nil {
+			t.Fatal(err)
+		}
+		r.wantServedUntrusted(res, dir)
 	}
 	if got := len(r.log); got != 0 {
 		t.Errorf("the lookups made %d requests, want none", got)
@@ -1337,7 +1354,7 @@ func TestASignatureLookupAsksEveryBase(t *testing.T) {
 
 // document serves a document that is not a build, with a signature by each of
 // signers beside it.
-func (r *entryRig) document(signers ...ed25519.PrivateKey) Descriptor {
+func (r *entryRig) document(signers ...testSigner) Descriptor {
 	r.t.Helper()
 	body := []byte("a document")
 	m := r.json(ImageManifest{
@@ -1387,9 +1404,9 @@ func TestAnUnsignedDocumentNeedsTheSignatureLookupAnswered(t *testing.T) {
 		{name: "an unread signature beside one that verifies", signers: "stranger trusted", bundle: http.StatusForbidden, signed: true},
 	} {
 		r := newEntryRig(t)
-		var keys []ed25519.PrivateKey
+		var keys []testSigner
 		for _, s := range strings.Fields(tc.signers) {
-			keys = append(keys, map[string]ed25519.PrivateKey{"stranger": r.stranger, "trusted": r.trusted}[s])
+			keys = append(keys, map[string]testSigner{"stranger": r.stranger, "trusted": r.trusted}[s])
 		}
 		d := r.document(keys...)
 		answers := map[string]any{"referrers/" + string(d.Digest): tc.api, "manifests/" + fallbackTag(d.Digest): tc.tag}

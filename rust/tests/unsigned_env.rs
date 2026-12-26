@@ -181,6 +181,78 @@ fn the_variable_allows_nothing_and_is_named_once() {
     let _ = std::fs::remove_dir_all(&cache);
 }
 
+/// `CHTYPES_TRUSTED_KEYS` is the v1 contract's: the production generation-2
+/// channel does not read it, whatever it holds, and says so once a process, under
+/// the rule of `CHTYPES_ALLOW_UNSIGNED`; the dev channel names it as it names
+/// every override it ignores.
+#[test]
+fn the_trusted_keys_variable_is_the_v1_contracts() {
+    if !alone("the_trusted_keys_variable_is_the_v1_contracts") {
+        return;
+    }
+    const NAME: &str = constants::ENV_TRUSTED_KEYS_NAME;
+    for name in [
+        constants::ENV_BASES_NAME,
+        constants::ENV_ALLOW_UNSIGNED_NAME,
+        NAME,
+    ] {
+        set(name, None::<&str>);
+    }
+    let cache = std::env::temp_dir().join(format!("trusted-env-{}", std::process::id()));
+    let said = || {
+        channel::capture_warnings_for_tests();
+        let got = ensure::verify_installed(options(&cache, false));
+        drop(ensure::ensure("26.8", options(&cache, false)));
+        (got.err(), channel::warning_text_for_tests())
+    };
+    let key = constants::RELEASE_KEYS[0].ed25519_hex;
+    for value in [
+        None,
+        Some(""),
+        Some(key),
+        Some("zz-key"),
+        Some(" "),
+        Some(","),
+    ] {
+        set(NAME, value);
+        let not_empty = value.is_some_and(|v| !v.is_empty());
+        {
+            let _v2 = channel::use_prod_v2_for_tests();
+            let (err, text) = said();
+            let err = err.expect("no key is trusted").to_string();
+            assert_eq!(err, constants::TEXT_TRUST_NO_DEFAULT, "v2, {value:?}");
+            let line = constants::TEXT_WARNING_VARIABLE_NOT_READ.replace("{name}", NAME) + "\n";
+            assert_eq!(
+                text,
+                if not_empty { line } else { String::new() },
+                "v2, {value:?}"
+            );
+        }
+        {
+            let _v1 = channel::use_fetch_v1_for_tests();
+            let (err, text) = said();
+            assert_eq!(text, "", "v1, {value:?}");
+            // A bad entry is refused by its place, and not printed.
+            let want = (value == Some("zz-key")).then(|| {
+                constants::TEXT_TRUST_NOT_HEX
+                    .replace("{n}", "1")
+                    .replace("{where}", constants::TEXT_TRUST_LIST_OPTION)
+            });
+            assert_eq!(err.map(|e| e.to_string()), want, "v1, {value:?}");
+        }
+        let _dev = channel::use_dev_channel_for_tests();
+        let (err, text) = said();
+        assert!(err.is_none(), "dev, {value:?}: {err:?}");
+        let named = value.is_some_and(|v| !v.trim().is_empty());
+        assert_eq!(
+            text.contains(&channel::warning_text(NAME)),
+            named,
+            "dev, {value:?}: {text}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&cache);
+}
+
 /// The bases `CHTYPES_ARTIFACTS_URL` names, as the shared table divides it: its
 /// parts between the commas, without the four blanks at their ends, a part with
 /// nothing left left out, and the channel's own base when no part is left. The dev

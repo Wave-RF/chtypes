@@ -1,0 +1,18 @@
+{
+  "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
+  "verificationMaterial": {
+    "publicKey": {
+      "hint": "7b6952bd79f3c7ae"
+    }
+  },
+  "dsseEnvelope": {
+    "payload": "eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoiZ29sZGVucy1jb21wb3NpdGUtc2lnbmVkLWJ5LWFuLWVkMjU1MTkta2V5Lmpzb24iLCJkaWdlc3QiOnsic2hhMjU2IjoiZGQ2MjYwM2M5ZmE3YTI2OGEwNDdhZDgwMzdmOWUxZTA5MmFiNDFmM2Q3ZDA2M2M4MmQyZDEyMWU0OTExMzhkNSJ9fV0sInByZWRpY2F0ZVR5cGUiOiJodHRwczovL2FydGlmYWN0cy53YXZlaG91c2UuZGV2L3NwZWMvZ29sZGVucy92MSIsInByZWRpY2F0ZSI6eyJyZXZpc2lvbiI6MTAsInNjaGVtYSI6MSwic2VlZCI6ImNvbXBvc2l0ZS1zaWduZWQtYnktYW4tZWQyNTUxOS1rZXkifX0K",
+    "payloadType": "application/vnd.in-toto+json",
+    "signatures": [
+      {
+        "keyid": "7b6952bd79f3c7ae",
+        "sig": "pvMJr0Ay4HZP4XRvEZbx970KvI8Q2oGheQYZp6oCQs+oCmiRVH8g79+CIia1MhoTTgiOHfklq2CduUrWLtnrAA=="
+      }
+    ]
+  }
+}

@@ -19,8 +19,12 @@ import (
 
 const unsignedProcessEnv = "CHTYPES_TEST_UNSIGNED_PROCESS"
 
-// A process whose environment sets CHTYPES_ALLOW_UNSIGNED and that fetches one
-// spelling twice, the second time through another registry, prints one line.
+// trustedProcessEnv holds the key that process passes as its TrustedKeys option.
+const trustedProcessEnv = "CHTYPES_TEST_UNSIGNED_PROCESS_KEY"
+
+// A process whose environment sets CHTYPES_ALLOW_UNSIGNED and CHTYPES_TRUSTED_KEYS
+// and that fetches one spelling twice, the second time through another registry,
+// prints one line for each, and one per fetch for the keys it trusts.
 func TestTheUnsignedVariableIsNamedOncePerProcess(t *testing.T) {
 	root, err := filepath.Abs("../../tests/fixtures/fetch-v2")
 	if err != nil {
@@ -30,11 +34,11 @@ func TestTheUnsignedVariableIsNamedOncePerProcess(t *testing.T) {
 	if err != nil {
 		t.Skipf("SKIPPED: the fetch-v2 fixtures are not beside this checkout (%v)", err)
 	}
-	const line = "chtypes: WARNING: CHTYPES_ALLOW_UNSIGNED is set, and this channel does not read it; it is ignored"
+	const notRead = " is set, and this channel does not read it; it is ignored"
 	for _, value := range []string{"", "1"} {
 		child := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestUnsignedVariableProcess$", "-test.count=1", "-test.v")
 		child.Env = append(os.Environ(), unsignedProcessEnv+"=1", ocifetch.EnvAllowUnsignedName+"="+value,
-			"CHTYPES_CACHE="+t.TempDir(), "CHTYPES_TRUSTED_KEYS="+strings.TrimSpace(string(key)),
+			"CHTYPES_CACHE="+t.TempDir(), trustedProcessEnv+"="+strings.TrimSpace(string(key)), "CHTYPES_TRUSTED_KEYS="+value,
 			"CHTYPES_ARTIFACTS_URL=file://"+filepath.Join(root, "trees", "trust", "v2", "chtypes", "v1"))
 		var stdout, stderr bytes.Buffer
 		child.Stdout, child.Stderr = &stdout, &stderr
@@ -45,8 +49,13 @@ func TestTheUnsignedVariableIsNamedOncePerProcess(t *testing.T) {
 		if value != "" {
 			want = 1
 		}
-		if got := strings.Count(stderr.String(), line+"\n"); got != want || strings.Count(stderr.String(), "CHTYPES_ALLOW_UNSIGNED") != want {
-			t.Errorf("value %q: the line was printed %d times, want %d: %q", value, got, want, &stderr)
+		for _, name := range []string{"CHTYPES_ALLOW_UNSIGNED", "CHTYPES_TRUSTED_KEYS"} {
+			if got := strings.Count(stderr.String(), "chtypes: WARNING: "+name+notRead+"\n"); got != want || strings.Count(stderr.String(), name) != want {
+				t.Errorf("value %q: the line of %s was printed %d times, want %d: %q", value, name, got, want, &stderr)
+			}
+		}
+		if got := strings.Count(stderr.String(), "chtypes: WARNING: trusting 1 key(s) from the trusted-keys option instead of the default trust list: "); got != 2 {
+			t.Errorf("value %q: the keys trusted were named %d times, want once for each of the two fetches: %q", value, got, &stderr)
 		}
 	}
 }
@@ -58,7 +67,7 @@ func TestUnsignedVariableProcess(t *testing.T) {
 	}
 	defer ocifetch.UseProdV2ForTests()()
 	for range 2 {
-		reg, err := NewRegistry(WithFetchOptions(FetchOptions{SystemDirs: []string{}, AllowUnsigned: true}))
+		reg, err := NewRegistry(WithFetchOptions(FetchOptions{SystemDirs: []string{}, AllowUnsigned: true, TrustedKeys: []string{os.Getenv(trustedProcessEnv)}}))
 		if err != nil {
 			t.Fatal(err)
 		}

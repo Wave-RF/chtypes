@@ -10,7 +10,7 @@ use std::sync::atomic::AtomicUsize;
 use base64::Engine as _;
 use serde_json::Value;
 
-use super::super::dsse::TrustedKey;
+use super::super::trust::TrustedKey;
 use super::*;
 
 fn read(name: &str) -> Option<Value> {
@@ -196,8 +196,8 @@ fn the_capability_check() {
                 broken.verify(&[0; 1984], &[], known),
             ] {
                 match got {
-                    Err(Error::InvalidInput(m)) => assert!(m.contains(want), "{m}"),
-                    other => panic!("want InvalidInput with {want:?}, got {other:?}"),
+                    Err(Error::CannotVerify(m)) => assert!(m.contains(want), "{m}"),
+                    other => panic!("want CannotVerify with {want:?}, got {other:?}"),
                 }
             }
         }

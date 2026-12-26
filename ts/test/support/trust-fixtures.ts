@@ -5,12 +5,14 @@
  * every request the registry answers is logged.
  */
 
-import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { createHash, generateKeyPairSync, type KeyObject, randomBytes, sign } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { zstdCompressSync } from 'node:zlib';
+import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 import {
   ARTIFACT_TYPE,
   DSSE_PAYLOAD_TYPE,
@@ -25,14 +27,18 @@ import {
   PREDICATE_TYPE_FIXTURES,
   PREDICATE_TYPE_GOLDENS,
   PREDICATE_TYPE_REVOCATION,
+  PROD_V2_SIGNATURE_ALGORITHM,
   REVOCATION_ARTIFACT_TYPE,
+  type SignatureAlgorithmName,
   STATEMENT_TYPE,
 } from '../../src/ocifetch/constants.gen.js';
-import { keyIdOfRawKey } from '../../src/ocifetch/dsse.js';
+import { keyIdOfRawKey } from '../../src/ocifetch/ed25519.js';
 import { encodeRecord, unpackedDir, type VerifiedRecord } from '../../src/ocifetch/layout.js';
-import { type ArtifactPredicate, type Clock, hexOfDigest, type PlatformKey, type TrustedKey } from '../../src/ocifetch/types.js';
+import { type ArtifactPredicate, type Clock, hexOfDigest, hostPlatformKey, type PlatformKey, type TrustedKey } from '../../src/ocifetch/types.js';
 
 export const PLATFORM: PlatformKey = 'linux-amd64';
+/** This machine's platform, the only one a registry and a command without --platform ask for. */
+export const HOST: PlatformKey = hostPlatformKey(os.platform(), os.arch()) ?? PLATFORM;
 export const LIBRARY = 'libchtypes.so';
 
 /** A clock whose waits are over at once. */
@@ -47,11 +53,40 @@ export interface TestSigner {
   readonly sign: (message: Buffer) => Buffer;
 }
 
-/** A signer with a key of its own, generated now. */
-export function newSigner(): TestSigner {
+const raw = (key: KeyObject): Buffer => Buffer.from(key.export({ format: 'jwk' }).x as string, 'base64url');
+
+/** The two halves of a composite key, generated now. */
+export interface CompositeHalves {
+  readonly mldsa: ReturnType<typeof ml_dsa65.keygen>;
+  readonly ed25519: { readonly publicKey: KeyObject; readonly privateKey: KeyObject };
+}
+
+export function newComposite(): CompositeHalves {
+  return { mldsa: ml_dsa65.keygen(randomBytes(32)), ed25519: generateKeyPairSync('ed25519') };
+}
+
+/** The raw public key of `halves`, ML-DSA-65 first. */
+export function compositePublicKey(halves: CompositeHalves): Buffer {
+  return Buffer.concat([halves.mldsa.publicKey, raw(halves.ed25519.publicKey)]);
+}
+
+/** Both halves' signatures of `message`, ML-DSA-65 first: the inverse of the check in `src/ocifetch/composite.ts`, over the same framing. The same signature every time, as Ed25519's is. */
+export function signComposite(halves: CompositeHalves, message: Buffer): Buffer {
+  const label = Buffer.from('COMPSIG-MLDSA65-Ed25519-SHA512');
+  const framed = Buffer.concat([Buffer.from('CompositeAlgorithmSignatures2025'), label, Buffer.from([0]), createHash('sha512').update(message).digest()]);
+  return Buffer.concat([ml_dsa65.sign(framed, halves.mldsa.secretKey, { context: label, extraEntropy: false }), sign(null, framed, halves.ed25519.privateKey)]);
+}
+
+/** A signer with a key of its own, generated now, of `algorithm`: the production channel's unless given. */
+export function newSigner(algorithm: SignatureAlgorithmName = PROD_V2_SIGNATURE_ALGORITHM): TestSigner {
+  if (algorithm === 'MLDSA65-Ed25519-SHA512') {
+    const halves = newComposite();
+    const publicKeyHex = compositePublicKey(halves).toString('hex');
+    return { key: { keyid: keyIdOfRawKey(publicKeyHex), algorithm, publicKeyHex }, sign: (message) => signComposite(halves, message) };
+  }
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
-  const hex = Buffer.from(publicKey.export({ format: 'jwk' }).x as string, 'base64url').toString('hex');
-  return { key: { keyid: keyIdOfRawKey(hex), ed25519Hex: hex }, sign: (message) => sign(null, message, privateKey) };
+  const hex = raw(publicKey).toString('hex');
+  return { key: { keyid: keyIdOfRawKey(hex), algorithm, publicKeyHex: hex }, sign: (message) => sign(null, message, privateKey) };
 }
 
 /** A signature bundle of one statement. */

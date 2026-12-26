@@ -20,9 +20,9 @@ import {
   requireBundleLayer,
   skippedDetail,
   verifyBundleSignature,
-  verifyEd25519,
   versionWithinRequest,
 } from '../../src/ocifetch/dsse.js';
+import { verifyEd25519 } from '../../src/ocifetch/ed25519.js';
 import { ArtifactCorruptError } from '../../src/ocifetch/errors.js';
 import { DSSE_MAX_SIGNATURES, DSSE_PAYLOAD_TYPE, MEDIA_TYPE_BUNDLE } from '../../src/ocifetch/constants.gen.js';
 import type { TrustedKey } from '../../src/ocifetch/types.js';
@@ -39,7 +39,7 @@ function freshKey(): { trusted: TrustedKey; privateKey: KeyObject } {
   const { publicKey, privateKey }: { publicKey: KeyObject; privateKey: KeyObject } = generateKeyPairSync('ed25519');
   const jwk = publicKey.export({ format: 'jwk' }) as { x: string };
   const hex = Buffer.from(jwk.x, 'base64url').toString('hex');
-  return { trusted: { keyid: hex.slice(0, 16), ed25519Hex: hex }, privateKey };
+  return { trusted: { keyid: hex.slice(0, 16), algorithm: 'Ed25519', publicKeyHex: hex }, privateKey };
 }
 
 function bundleFor(statement: unknown, privateKey: KeyObject, keyid: string): Buffer {
@@ -97,10 +97,10 @@ describe('verifyEd25519', () => {
     const { trusted, privateKey } = freshKey();
     const message = Buffer.from('chtypes trust check');
     const sig = cryptoSign(null, message, privateKey);
-    expect(verifyEd25519(trusted.ed25519Hex, message, sig)).toBe(true);
-    expect(verifyEd25519(trusted.ed25519Hex, Buffer.from('tampered'), sig)).toBe(false);
+    expect(verifyEd25519(trusted.publicKeyHex, message, sig)).toBe(true);
+    expect(verifyEd25519(trusted.publicKeyHex, Buffer.from('tampered'), sig)).toBe(false);
     const other = freshKey();
-    expect(verifyEd25519(other.trusted.ed25519Hex, message, sig)).toBe(false);
+    expect(verifyEd25519(other.trusted.publicKeyHex, message, sig)).toBe(false);
   });
 });
 

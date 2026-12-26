@@ -18,11 +18,11 @@ mod ocifetch;
 use std::path::{Path, PathBuf};
 
 use ocifetch::channel::{self, DEV_CACHE_DIR, DEV_CHANNEL_BASE, DEV_KEY_HEX, DEV_KEY_ID};
-use ocifetch::dsse;
 use ocifetch::ensure::{self, Options};
 use ocifetch::error::Error;
 use ocifetch::layout::{self, VerifiedRecord};
 use ocifetch::oci::VersionRequest;
+use ocifetch::trust;
 
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -54,7 +54,7 @@ fn the_dev_channel_pins_the_staging_base_and_key() {
         "5cd30c53c65a1ebc2d85836a41deb06661bb0ae7b658adb9eb116ec2db8e9b1c"
     );
     // The id is KEYID_ALGORITHM (sha256-first16hex) over the raw key.
-    let computed = dsse::TrustedKey::from_hex(DEV_KEY_HEX).expect("the staging key parses");
+    let computed = trust::TrustedKey::from_hex(DEV_KEY_HEX).expect("the staging key parses");
     assert_eq!(computed.keyid, DEV_KEY_ID);
     assert_eq!(DEV_KEY_ID, "824345f9bcf8e5bf");
 
@@ -65,7 +65,7 @@ fn the_dev_channel_pins_the_staging_base_and_key() {
         ensure::configured_bases(&Options::default()),
         vec![DEV_CHANNEL_BASE.to_string()]
     );
-    let trust = dsse::trusted_keys(None).expect("the default trust");
+    let trust = trust::trusted_keys(None).expect("the default trust");
     assert_eq!(
         trust.len(),
         1,
@@ -112,10 +112,10 @@ fn key_bytes(key_hex: &str) -> Vec<u8> {
 }
 
 /// The trust each channel's fetch path uses by default, against the key ids
-/// above: the dev channel trusts the staging key alone; the release list, the
-/// v1 contract and the production-v2 channel exactly the release key. Each
+/// above: the dev channel trusts the staging key alone; the release list and
+/// the v1 contract exactly the release key; the production-v2 channel no key. Each
 /// channel is read as the fetch layer reads it at run time (its own key list,
-/// and the trust `dsse::trusted_keys` gives a call with no list); each id is
+/// and the trust `trust::trusted_keys` gives a call with no list); each id is
 /// derived from the key's bytes as well as read from the list; and each whole
 /// list is compared, so a key added at build or at load fails.
 #[test]
@@ -145,17 +145,20 @@ fn the_default_trust_is_the_pinned_keys() {
         (
             "the production-v2 channel",
             channel::use_prod_v2_for_tests,
-            RELEASE_KEY_IDS,
+            &[],
         ),
     ];
     for (name, select, want) in channels {
         let _channel = select();
         let keys = channel::active().keys;
-        let declared: Vec<&str> = keys.iter().map(|(id, _)| *id).collect();
+        let declared: Vec<&str> = keys.iter().map(|k| k.keyid).collect();
         assert_eq!(declared, want, "{name}'s key list, as declared");
-        let derived: Vec<String> = keys.iter().map(|(_, h)| key_id_of(&key_bytes(h))).collect();
+        let derived: Vec<String> = keys
+            .iter()
+            .map(|k| key_id_of(&key_bytes(k.public_key_hex)))
+            .collect();
         assert_eq!(derived, want, "{name}'s key list, derived from its keys");
-        let trust = dsse::trusted_keys(None).expect("the default trust");
+        let trust = trust::trusted_keys(None).expect("the default trust");
         let declared: Vec<&str> = trust.iter().map(|k| k.keyid.as_str()).collect();
         assert_eq!(
             declared, want,
@@ -167,14 +170,6 @@ fn the_default_trust_is_the_pinned_keys() {
             "{name}'s trust for a call with no list, derived from its keys"
         );
     }
-    // The production-v2 channel trusts exactly the release list, key for key.
-    let _prod = channel::use_prod_v2_for_tests();
-    let release: Vec<(&str, &str)> = release.iter().map(|k| (k.keyid, k.ed25519_hex)).collect();
-    assert_eq!(
-        channel::active().keys.to_vec(),
-        release,
-        "the production-v2 channel's key list is not the release list"
-    );
 }
 
 /// r6: no override. Every base, trust and unsigned option is ignored, and
@@ -201,7 +196,7 @@ fn the_dev_channel_ignores_every_override_option_loudly_once() {
             vec![DEV_CHANNEL_BASE.to_string()],
             "a base override was honored"
         );
-        let trust = dsse::trusted_keys(Some(std::slice::from_ref(&test_key))).unwrap();
+        let trust = trust::trusted_keys(Some(std::slice::from_ref(&test_key))).unwrap();
         assert_eq!(
             trust.iter().map(|k| hex(&k.key)).collect::<Vec<_>>(),
             vec![DEV_KEY_HEX.to_string()],

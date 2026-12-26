@@ -49,15 +49,21 @@ type Setup struct {
 }
 
 type Request struct {
-	Spelling      string   `json:"spelling"`
-	Platform      string   `json:"platform"`
-	Offline       bool     `json:"offline"`
-	Frozen        bool     `json:"frozen"`
-	LockWrite     bool     `json:"lock_write"`
-	Update        bool     `json:"update"`
-	AllowUnsigned bool     `json:"allow_unsigned"`
-	Trust         string   `json:"trust"`
-	Bases         []string `json:"bases"`
+	Spelling      string `json:"spelling"`
+	Platform      string `json:"platform"`
+	Offline       bool   `json:"offline"`
+	Frozen        bool   `json:"frozen"`
+	LockWrite     bool   `json:"lock_write"`
+	Update        bool   `json:"update"`
+	AllowUnsigned bool   `json:"allow_unsigned"`
+	Trust         string `json:"trust"`
+	// TrustedKeys is the trust list the call is handed, entry by entry and word
+	// for word, when Trust is "listed" (trustlistcases.go); absent otherwise.
+	TrustedKeys []string `json:"trusted_keys,omitempty"`
+	// SignatureAlgorithm, when set, is the algorithm the runner has the channel
+	// verify for this case, in place of its own.
+	SignatureAlgorithm string   `json:"signature_algorithm,omitempty"`
+	Bases              []string `json:"bases"`
 	// OwnFingerprint, when set, is the 64-hex fingerprint the runner hands
 	// its binding's alias seam: the case runs with the dev channel's alias
 	// step (docs/guides/fetch-v1.md §3) under a fixture fingerprint. nil runs

@@ -11,7 +11,7 @@
         "build": "20261010.000006",
         "manifest": "sha256:07b536d7722daa65e3fd3c52a7749d256fdb42dade46ff2cc2cca9cadfcbe895",
         "layer": "sha256:47192f29d8a97c9889c57f6288f668fcae469c8570773c2b66017ee841f4c74a",
-        "bundle": "sha256:82dcdfac7bf4336b6d172e7652eb523b79d55cfa655a856c1ea54d1a8bdee7a5",
+        "bundle": "sha256:c0893428b9db195f754116c8ad98bb06364225a14f0dc34020a3523d9b5aaf6e",
         "index": "sha256:b1b98ee2dbe78121060bfee460f9ec8297397ba99fe69ebf40c926cc944132fd"
       }
     }

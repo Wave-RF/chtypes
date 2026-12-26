@@ -5,7 +5,8 @@ package ocifetch
 // come from the standard library; what is here is only the combining: split
 // the key and the signature, frame the message, and require both parts.
 //
-// Nothing calls it yet: every channel still verifies Ed25519 (dsse.go).
+// trustedKey.verify (trustlist.go) is its one caller, for a channel whose
+// algorithm this is.
 
 import (
 	"crypto/ed25519"
@@ -13,7 +14,6 @@ import (
 	"crypto/sha512"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"slices"
 	"sync"
 )
@@ -23,9 +23,8 @@ import (
 type compositeUnavailableError struct{ missing string }
 
 func (e *compositeUnavailableError) Error() string {
-	return fmt.Sprintf("chtypes: cannot verify %s signatures: %s; build with a Go toolchain and FIPS 140-3 module "+
-		"that have crypto/mldsa (GOFIPS140=v1.0.0 does not, v1.26.0 and later do)",
-		SignatureAlgorithmMLDSA65Ed25519SHA512, e.missing)
+	return fillText(TextAlgorithmUnavailable, "{algorithm}", SignatureAlgorithmMLDSA65Ed25519SHA512, "{missing}", e.missing,
+		"{fix}", "build with a Go toolchain and FIPS 140-3 module that have crypto/mldsa (GOFIPS140=v1.0.0 does not, v1.26.0 and later do)")
 }
 
 // verifyComposite reports whether signature is a composite signature of message

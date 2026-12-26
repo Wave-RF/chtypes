@@ -32,7 +32,6 @@ package ocifetch
 
 import (
 	"context"
-	"crypto/ed25519"
 	"fmt"
 	"net/http"
 )
@@ -198,7 +197,7 @@ func notTheDocument(url string, cause error, format string, args ...any) error {
 // no base answered, or answered with other bytes, is that failure's own error.
 // hint is what the refusal says of using the build unsigned (unsignedHint), ""
 // for nothing.
-func (s *session) verifyManifestTrust(ctx context.Context, bases []string, manifestDigest, layerDigest Digest, platform Platform, request string, trustedKeys []ed25519.PublicKey, allowUnsigned bool, hint string) (*verifiedStatement, []string, error) {
+func (s *session) verifyManifestTrust(ctx context.Context, bases []string, manifestDigest, layerDigest Digest, platform Platform, request string, trustedKeys []trustedKey, allowUnsigned bool, hint string) (*verifiedStatement, []string, error) {
 	stmt, _, warnings, err := s.verifyManifestTrustListing(ctx, bases, manifestDigest, layerDigest, platform, request, trustedKeys, allowUnsigned, hint)
 	return stmt, warnings, err
 }
@@ -207,7 +206,7 @@ func (s *session) verifyManifestTrust(ctx context.Context, bases []string, manif
 // listing it read, whose revocation candidates an install, a lock and an
 // update check at no extra listing request (revocation.go). The listing comes
 // with the error too when no signature verified, or that could not be read.
-func (s *session) verifyManifestTrustListing(ctx context.Context, bases []string, manifestDigest, layerDigest Digest, platform Platform, request string, trustedKeys []ed25519.PublicKey, allowUnsigned bool, hint string) (*verifiedStatement, *referrerListing, []string, error) {
+func (s *session) verifyManifestTrustListing(ctx context.Context, bases []string, manifestDigest, layerDigest Digest, platform Platform, request string, trustedKeys []trustedKey, allowUnsigned bool, hint string) (*verifiedStatement, *referrerListing, []string, error) {
 	listing, err := s.readListing(ctx, bases, manifestDigest, false)
 	if err != nil {
 		return nil, nil, nil, err
@@ -231,6 +230,9 @@ func (s *session) verifyManifestTrustListing(ctx context.Context, bases []string
 			continue
 		}
 		vr, verr := verifyBundle(body, trustedKeys)
+		if cannotVerify(verr) {
+			return nil, nil, nil, verr
+		}
 		if verr != nil {
 			return nil, nil, nil, newError(CodeArtifactCorrupt, request, platform.Key, "", verr, "signed statement is corrupt: %v", verr)
 		}

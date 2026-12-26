@@ -25,7 +25,6 @@ package ocifetch
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -484,11 +483,12 @@ func underDir(root, dir string) bool {
 // unsigned build the fourth rule asks only that the revocation names an identity
 // of the right types. It returns what was found, or nil and why it does not
 // verify. A statement a trusted key signed that repeats a key is neither: it is
-// err, and no answer (docs/guides/fetch-v1.md §4).
-func verifyRevocation(body []byte, keys []ed25519.PublicKey, sub revocationSubject) (f *found, reason string, err error) {
+// err, and no answer (docs/guides/fetch-v1.md §4). So is a check that could not be
+// made (cannotVerify).
+func verifyRevocation(body []byte, keys []trustedKey, sub revocationSubject) (f *found, reason string, err error) {
 	vr, err := verifyBundle(body, keys)
 	switch {
-	case repeatsKey(err):
+	case repeatsKey(err) || cannotVerify(err):
 		return nil, "", err
 	case err != nil:
 		return nil, err.Error(), nil
@@ -621,8 +621,8 @@ func (c *corruptStatement) errorFor(sub revocationSubject) error {
 // first that verifies, or that no call goes past, is the answer. One is ignored,
 // with a warning, only when its bytes are those its digests name and are no
 // revocation of sub: any other could not be read, and what it says is unknown.
-// The error is a 410's.
-func (s *session) checkCandidates(ctx context.Context, bases []string, cands []Descriptor, sub revocationSubject, keys []ed25519.PublicKey, single bool) (revocationOutcome, error) {
+// The error is a 410's, or that no signature can be checked.
+func (s *session) checkCandidates(ctx context.Context, bases []string, cands []Descriptor, sub revocationSubject, keys []trustedKey, single bool) (revocationOutcome, error) {
 	var out revocationOutcome
 	var failure error
 	for _, cand := range cands {
@@ -644,7 +644,9 @@ func (s *session) checkCandidates(ctx context.Context, bases []string, cands []D
 		} else if err != nil {
 			reason = err.Error()
 		} else {
-			if out.verified, reason, err = verifyRevocation(body, keys, sub); err != nil {
+			if out.verified, reason, err = verifyRevocation(body, keys, sub); cannotVerify(err) {
+				return out, err
+			} else if err != nil {
 				out.corrupt = &corruptStatement{name: string(cand.Digest), cause: err}
 				return out, nil
 			}
@@ -772,6 +774,9 @@ func (ro resolvedOptions) storedRevocation(sub revocationSubject) (stored *found
 			continue
 		}
 		f, reason, err := verifyRevocation(body, ro.trustedKeys, sub)
+		if cannotVerify(err) {
+			return nil, ignored, err
+		}
 		if err != nil {
 			return nil, ignored, (&corruptStatement{name: "record " + path, cause: err}).errorFor(sub)
 		}
@@ -826,11 +831,17 @@ func (s *session) revokedUntrusted(ctx context.Context, ro resolvedOptions, l *r
 		return nil
 	}
 	f, _, err := ro.storedRevocation(sub)
+	if cannotVerify(err) {
+		return err
+	}
 	if err != nil {
 		return nil
 	}
 	if f == nil {
 		out, err := s.checkCandidates(ctx, ro.bases, l.revocations, sub, ro.trustedKeys, false)
+		if cannotVerify(err) {
+			return err
+		}
 		if err != nil {
 			return nil
 		}

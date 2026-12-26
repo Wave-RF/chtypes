@@ -153,8 +153,8 @@ func TestCompositeWycheproofMLDSA65(t *testing.T) {
 	}
 }
 
-// TestCompositeTrustEntries: no trust list takes the Ed25519 half of a table key
-// that has small order, and it takes the others.
+// TestCompositeTrustEntries: no trust list takes a table key whose Ed25519 half has
+// small order, nor that half alone, and it takes the others.
 func TestCompositeTrustEntries(t *testing.T) {
 	var doc struct {
 		Cases []struct {
@@ -169,9 +169,13 @@ func TestCompositeTrustEntries(t *testing.T) {
 		if len(c.PublicKey) != MLDSA65Ed25519SHA512PublicKeyBytes {
 			continue
 		}
-		_, err := parseHexKeys([]string{hex.EncodeToString(c.PublicKey[MLDSA65Ed25519SHA512MLDSAPublicKeyBytes:])})
-		if want := c.RefusedBy == "key"; (err != nil) != want || (want && !strings.Contains(err.Error(), "small order")) {
-			t.Errorf("%s: %v, want refused=%v", c.Name, err, want)
+		// Whole on a composite channel, and its Ed25519 half on an Ed25519 one.
+		_, err := optionKeys([]string{hex.EncodeToString(c.PublicKey)}, SignatureAlgorithmMLDSA65Ed25519SHA512)
+		_, half := optionKeys([]string{hex.EncodeToString(c.PublicKey[MLDSA65Ed25519SHA512MLDSAPublicKeyBytes:])}, SignatureAlgorithmEd25519)
+		for _, err := range []error{err, half} {
+			if want := c.RefusedBy == "key"; (err != nil) != want || (want && !strings.Contains(err.Error(), "small order")) {
+				t.Errorf("%s: %v, want refused=%v", c.Name, err, want)
+			}
 		}
 		if err == nil {
 			taken++

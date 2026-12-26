@@ -4,13 +4,15 @@
 //	chtypes fetch <spelling>... | --all [--platform <os-arch>] [--cache <dir>]
 //	                                    [--lock <file>] [--frozen] [--offline] [--update] [--strict]
 //	                                    [--allow-revoked] [--require-revocation-check] [--allow-unsigned]
-//	chtypes verify [--cache <dir>] [--strict]
+//	                                    [--trusted-keys <file>]
+//	chtypes verify [--cache <dir>] [--strict] [--trusted-keys <file>]
 //	                                    re-verify the installed cache
 //	chtypes list   [--cache <dir>] [--offline] [--strict]
 //	                                    what is installed, and what is published
 //	chtypes where  [--cache <dir>] [--strict] [--all]
 //	                                    the cache root; --all: every search directory
 //	chtypes resolve <spelling> [--json] [--cache <dir>] [--offline] [--strict] [--allow-unsigned]
+//	                [--trusted-keys <file>]
 //	                                    the build and manifest each platform resolves to; nothing installed
 //	chtypes prune  [--line <line>] [--keep <n>] [--dry-run] [--cache <dir>] [--strict]
 //	                                    remove the superseded builds of each line, keeping the newest n
@@ -33,8 +35,8 @@
 // ABI v2 dev channel (spec/abi-v2/docs.md, rules r5 and r6): it fetches only
 // from https://registry-staging.wavehouse.dev/chtypes/v2-dev and trusts only
 // the staging key; CHTYPES_ARTIFACTS_URL, CHTYPES_TRUSTED_KEYS and
-// CHTYPES_ALLOW_UNSIGNED, and --allow-unsigned, are ignored, each with one
-// warning; --lock, --frozen and --update are refused before any network call;
+// CHTYPES_ALLOW_UNSIGNED, and --allow-unsigned and --trusted-keys, are ignored,
+// each with one warning; --lock, --frozen and --update are refused before any network call;
 // its default cache is
 // ${XDG_CACHE_HOME:-~/.cache}/chtypes/v2-dev.
 package main
@@ -62,13 +64,15 @@ const usageText = `usage:
   chtypes fetch <spelling>... | --all [--platform <os-arch>] [--cache <dir>]
                                       [--lock <file>] [--frozen] [--offline] [--update] [--strict]
                                       [--allow-revoked] [--require-revocation-check] [--allow-unsigned]
-  chtypes verify [--cache <dir>] [--strict]
+                                      [--trusted-keys <file>]
+  chtypes verify [--cache <dir>] [--strict] [--trusted-keys <file>]
                                       re-verify the installed cache
   chtypes list   [--cache <dir>] [--offline] [--strict]
                                       what is installed, and what is published
   chtypes where  [--cache <dir>] [--strict] [--all]
                                       the cache root; --all: every directory searched, in order
   chtypes resolve <spelling> [--json] [--cache <dir>] [--offline] [--strict] [--allow-unsigned]
+                  [--trusted-keys <file>]
                                       the build and manifest each platform resolves to, verified; installs nothing
   chtypes prune  [--line <line>] [--keep <n>] [--dry-run] [--cache <dir>] [--strict]
                                       remove the builds of each line newer ones supersede, keeping the newest n (default 1)
@@ -79,11 +83,12 @@ const usageText = `usage:
 --allow-revoked: use a revoked build anyway, with a warning (this call only; never a lock or an update)
 --require-revocation-check: a revocation status that cannot be read is an error, not a warning
 --allow-unsigned: use an artifact no trusted signature covers, with a warning (this call only; never what a lock pins)
+--trusted-keys <file>: trust the public keys this JSON file lists, instead of the default ones, with a notice
 exit statuses: 0 ok, 2 usage, otherwise the failure's own status (docs/guides/fetch-v1.md section 8)
 
 2.0.0-dev: UNSTABLE, staging only, not for production. Fetches only from the staging dev channel and
 trusts only its key; --lock, --frozen and --update are refused; CHTYPES_ARTIFACTS_URL,
-CHTYPES_TRUSTED_KEYS, CHTYPES_ALLOW_UNSIGNED and --allow-unsigned are ignored (spec/abi-v2/docs.md, rule r6).
+CHTYPES_TRUSTED_KEYS, CHTYPES_ALLOW_UNSIGNED, --allow-unsigned and --trusted-keys are ignored (spec/abi-v2/docs.md, rule r6).
 `
 
 // usageError is exit 2.
@@ -241,6 +246,7 @@ type commonFlags struct {
 	platform, cache string
 	offline, strict bool
 	allowUnsigned   bool
+	op              ocifetch.Operation // the command, whatever number of calls it makes
 }
 
 func (c *commonFlags) bind(fs *flag.FlagSet, withPlatform, withOffline bool) {
@@ -266,11 +272,20 @@ func (c *commonFlags) bindAllowUnsigned(fs *flag.FlagSet) {
 	fs.BoolVar(&c.allowUnsigned, "allow-unsigned", false, "use an artifact no trusted signature covers, with a warning (this call only; never what a lock pins)")
 }
 
+// bindTrustedKeys adds --trusted-keys, which fetch, resolve and verify alone take.
+// The file is read by the first call that needs it, not here.
+func (c *commonFlags) bindTrustedKeys(fs *flag.FlagSet) {
+	fs.Func("trusted-keys", "trust the public keys this JSON `file` lists, instead of the default ones, with a notice", func(path string) error {
+		c.op.TrustFile(path)
+		return nil
+	})
+}
+
 // options are the fetch options every command shares: the cache, strict mode
 // when --strict asks for it (else CHTYPES_CACHE_STRICT decides), and
-// --allow-unsigned where the command takes it.
+// --allow-unsigned and --trusted-keys where the command takes them.
 func (c *commonFlags) options() *ocifetch.Options {
-	opts := &ocifetch.Options{CacheDir: c.cache, Offline: c.offline, AllowUnsigned: c.allowUnsigned}
+	opts := &ocifetch.Options{CacheDir: c.cache, Offline: c.offline, AllowUnsigned: c.allowUnsigned, Operation: &c.op}
 	if c.strict {
 		strict := true
 		opts.StrictCache = &strict
@@ -316,6 +331,7 @@ func cmdFetch(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	var cf commonFlags
 	cf.bind(fs, true, true)
 	cf.bindAllowUnsigned(fs)
+	cf.bindTrustedKeys(fs)
 	var all, frozen, update, allowRevoked, requireRevocationCheck bool
 	var lock string
 	fs.BoolVar(&all, "all", false, "every line the registry publishes (with --offline, every line installed; with --frozen, every request the lock pins)")
@@ -364,6 +380,12 @@ func cmdFetch(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	}
 	opts.Update = update
 	opts.AllowRevoked, opts.RequireRevocationCheck = allowRevoked, requireRevocationCheck
+	if all || update {
+		// Before the lines are looked up, which judges no signature by itself.
+		if err := ocifetch.CheckTrust(opts); err != nil {
+			return err
+		}
+	}
 	if update {
 		// An update's requests are the lock's own, whatever was named.
 		spellings, err = lockedSpellings(lock)
@@ -469,6 +491,7 @@ func cmdVerify(args []string, stdout, stderr io.Writer) error {
 	fs := newFlagSet("verify", stderr)
 	var cf commonFlags
 	cf.bind(fs, false, false)
+	cf.bindTrustedKeys(fs)
 	if rest, err := parseInterleaved(fs, args); err != nil {
 		return err
 	} else if len(rest) > 0 {
@@ -602,6 +625,7 @@ func cmdResolve(ctx context.Context, args []string, stdout, stderr io.Writer) er
 	var cf commonFlags
 	cf.bind(fs, false, true)
 	cf.bindAllowUnsigned(fs)
+	cf.bindTrustedKeys(fs)
 	asJSON := fs.Bool("json", false, "print one JSON array, one object per platform, instead of one line per platform")
 	rest, err := parseInterleaved(fs, args)
 	if err != nil {

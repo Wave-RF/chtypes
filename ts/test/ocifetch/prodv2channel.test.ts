@@ -10,9 +10,9 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { activeChannel, channelName, DEV_KEY_HEX } from '../../src/ocifetch/channel.js';
+import { activeChannel, channelName } from '../../src/ocifetch/channel.js';
 import { useDevChannelForTests, useProdV2ForTests } from '../support/active.js';
-import { RELEASE_KEYS } from '../../src/ocifetch/constants.gen.js';
+import { DEV_V2_KEYS, PROD_V2_KEYS, PROD_V2_SIGNATURE_ALGORITHM, RELEASE_KEYS } from '../../src/ocifetch/constants.gen.js';
 import { effectiveFetchOptions } from '../../src/ocifetch/ensure.js';
 import { cacheRoot, systemDirs } from '../../src/ocifetch/layout.js';
 
@@ -25,7 +25,7 @@ afterEach(async () => {
 });
 
 describe('the production generation-2 channel', () => {
-  it('carries the v2 values: abi 2, schema-2 records, the v2 subroot, the release key and the production base', async () => {
+  it('carries the v2 values: abi 2, schema-2 records, the v2 subroot, its own algorithm and trust list, and the production base', async () => {
     const restore = useProdV2ForTests();
     try {
       for (const k of OVERRIDE_ENV) vi.stubEnv(k, '');
@@ -35,9 +35,11 @@ describe('the production generation-2 channel', () => {
       expect(c.ownFingerprint).toBe('');
       const eff = effectiveFetchOptions({});
       expect(eff.bases).toEqual(['https://registry.wavehouse.dev/chtypes/v2']);
-      expect(eff.trustedKeys.map((k) => k.ed25519Hex)).toEqual(RELEASE_KEYS.map((k) => k.ed25519Hex));
-      expect(eff.trustedKeys[0]?.keyid).toBe('deb275922dbff76e');
-      expect(eff.trustedKeys.map((k) => k.ed25519Hex)).not.toContain(DEV_KEY_HEX);
+      expect(c.signatureAlgorithm).toBe(PROD_V2_SIGNATURE_ALGORITHM);
+      expect(eff.trustedKeys).toEqual(PROD_V2_KEYS);
+      for (const key of [...RELEASE_KEYS.map((k) => k.ed25519Hex), ...DEV_V2_KEYS.map((k) => k.publicKeyHex)]) {
+        expect(eff.trustedKeys.map((k) => k.publicKeyHex)).not.toContain(key);
+      }
       expect(systemDirs()).toEqual(['/usr/local/share/chtypes/v2', '/opt/chtypes/v2']);
       const xdg = await mkdtemp(path.join(os.tmpdir(), 'ts-prodv2-'));
       dirs.push(xdg);

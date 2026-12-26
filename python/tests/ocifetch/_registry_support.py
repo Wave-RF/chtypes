@@ -81,6 +81,7 @@ def build_tree(
     library_bytes: bytes = b"fake chtypes native library bytes for integration tests",
     keyid: str = "test-key",
     seed: bytes | None = None,
+    algorithm: str = "",
     extra_index_manifests: list[dict] | None = None,
     abi: int = C.ABI_GENERATION,
     config_blob: bool = False,
@@ -94,6 +95,7 @@ def build_tree(
     `config_blob` publishes the predicate as the manifest's config blob, which
     identifies a build no signature does. `signed=False` publishes no signature,
     and the same arguments with `signed=True` then sign that very manifest.
+    A new key is of `algorithm`, or else of the one the active channel verifies.
     `bundle_size` pads the signature's bundle with spaces to that many bytes."""
     root = tmp_path / "v2" / "chtypes" / "v1"
     (root / "manifests").mkdir(parents=True, exist_ok=True)
@@ -170,7 +172,7 @@ def build_tree(
     _write(root / "manifests" / tag, index_bytes)
 
     if seed is None:
-        seed, public_key = generate_keypair()
+        seed, public_key = generate_keypair(algorithm)
     else:
         public_key = _public_key_for(seed)
 

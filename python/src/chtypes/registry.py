@@ -40,7 +40,7 @@ import sys
 import threading
 import weakref
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from . import _setup, errors
@@ -56,7 +56,6 @@ from ._ocifetch import (
 from ._ocifetch import _channel as _fetch_channel
 from ._ocifetch import _constants as _fetch_constants
 from ._ocifetch._dsse import TrustedKey as _TrustedKey
-from ._ocifetch._dsse import trusted_keys_from_hex
 from ._ocifetch._ensure import detect_host_platform, missing_notes, with_notes
 from ._ocifetch._entrypolicy import EntryNotUsedError
 from ._ocifetch._errors import FetchError
@@ -64,6 +63,7 @@ from ._ocifetch._hold import VANISHED, hold, removed_while_held
 from ._ocifetch._layout import resolve_cache_root, search_roots
 from ._ocifetch._oci import version_within_request
 from ._ocifetch._printed import options_repr
+from ._ocifetch._trust import trusted_keys_from_entries
 from ._printed import printed
 from .library import Library, open_image
 
@@ -107,9 +107,9 @@ class FetchOptions:
     as a `UsageError`. A `cache_dir` (or `CHTYPES_CACHE`) is used through its
     `v2-dev` subroot.
 
-    Printed, it shows of `token` only that it is set, and `bases` without user
-    information, query or fragment. `dataclasses.asdict` and `vars` return both as
-    they were given.
+    Printed, it shows of `token` only that it is set, `bases` without user
+    information, query or fragment, and of `trusted_keys` only how many there are.
+    `dataclasses.asdict` and `vars` return all three as they were given.
     """
 
     bases: Sequence[str] = field(default=(), repr=False)
@@ -118,10 +118,13 @@ class FetchOptions:
     # The download token. None reads CHTYPES_DOWNLOAD_TOKEN, where an empty value is
     # none; an empty string means no token, and the variable is not read.
     token: str | None = field(default=None, repr=False)
-    # Raw 32-byte ed25519 public keys, each as 64 hex digits, as CHTYPES_TRUSTED_KEYS
-    # spells them; the key id is derived (sha256-first16hex). A non-empty list
-    # REPLACES the default trust. A key that is not 64 hex digits is a UsageError.
-    trusted_keys: Sequence[str] | None = None
+    # Public keys, each `[<algorithm>:]<hex>`: the raw key in hex, with the name of its
+    # algorithm (`Ed25519`, 32 bytes, or `MLDSA65-Ed25519-SHA512`, 1984) or, without
+    # one, of the channel's. The key id is derived (sha256-first16hex). A list REPLACES
+    # the default trust, and a call that uses one says so in one line on stderr. An
+    # entry that is no such key, or is of another algorithm than the channel's, is a
+    # UsageError.
+    trusted_keys: Sequence[str] | None = field(default=None, repr=False)
     # Off unless set: no environment variable allows an unsigned build on any channel
     # (CHTYPES_ALLOW_UNSIGNED is named, once, and ignored).
     allow_unsigned: bool | None = None
@@ -159,11 +162,9 @@ class FetchOptions:
             # its one warning, whatever it holds (rule r6), as every binding does.
             return ()
         if isinstance(self.trusted_keys, str):
-            raise errors._misuse("chtypes: trusted_keys is a sequence of hex keys, not one string")
-        try:
-            return trusted_keys_from_hex(self.trusted_keys, "the trusted_keys option")
-        except (ValueError, AttributeError) as exc:
-            raise errors._misuse(str(exc)) from None
+            raise errors._misuse("chtypes: trusted_keys is a sequence of keys, not one string")
+        algorithm = _fetch_channel.active().signature_algorithm
+        return trusted_keys_from_entries(self.trusted_keys, algorithm)
 
     def _to_options(self, platform: str | None = None) -> Options:
         token, token_setting = self.token, "the token option"
@@ -317,8 +318,12 @@ class Registry:
         _registries.add(self)
         if isinstance(preload, str):
             raise TypeError("preload must be a sequence of requests, not a single string")
+        # One operation, whatever the number of requests: its keys are settled once.
+        options: Options | None = None
         for request in preload:
-            self._open(request, allow_fetch=False)
+            _asked(request)
+            options = options or _begin(self._fetch._to_options())
+            self._open(request, allow_fetch=False, options=options)
 
     def for_version(self, request: str) -> Library:
         """Open a version: `26.8`, `26.8.15` or `26.8.15.10` (no `v` prefix, no
@@ -337,16 +342,9 @@ class Registry:
         digests and library path. The build is held by this process until it
         exits, so no `chtypes prune` removes it meanwhile. Errors are the fetch
         codes' classes, as an open raises them."""
-        try:
-            fetch_request = Request(request)
-        except errors.SpellingError as exc:
-            raise errors._misuse(str(exc)) from exc
-        _refuse_pinning(self._fetch._to_options())
-        try:
-            platform = detect_host_platform()
-        except ValueError as exc:
-            raise errors.ArtifactIncompatibleError(str(exc), reason="host_platform") from None
-        options = self._fetch._to_options(platform)
+        fetch_request = _asked(request)
+        options = _begin(self._fetch._to_options())
+        options = replace(options, platform=_host_platform())
         try:
             return self._ensure_held(request, fetch_request, options)
         except FetchError as exc:
@@ -398,7 +396,7 @@ class Registry:
     def installed(self) -> tuple[Resolved, ...]:
         """What is installed, from the fetch layer's own listing."""
         options = self._fetch._to_options()
-        _refuse_pinning(options)
+        _enforce(options)
         try:
             return tuple(list_installed(options))
         except FetchError as exc:
@@ -413,19 +411,17 @@ class Registry:
                     seen.append(library)
             return tuple(seen)
 
-    def _open(self, request: str, *, allow_fetch: bool) -> Library:
+    def _open(self, request: str, *, allow_fetch: bool, options: Options | None = None) -> Library:
         with self._lock:
             hit = self._memo.get(request)
         if hit is not None:
             return hit
         # A refused version spelling is the caller's own misuse, refused before
         # anything is attempted, and unlocks nothing.
-        try:
-            fetch_request = Request(request)
-        except errors.SpellingError as exc:
-            raise errors._misuse(str(exc)) from exc
-        # So is a pinning request on the dev channel (rule r6).
-        _refuse_pinning(self._fetch._to_options())
+        fetch_request = _asked(request)
+        # So is a pinning request on the dev channel (rule r6), and a trust list the
+        # channel cannot use.
+        options = options or _begin(self._fetch._to_options())
         while True:
             with self._lock:
                 hit = self._memo.get(request)
@@ -439,7 +435,7 @@ class Registry:
             if on_wait is not None:
                 on_wait(request)
             if lead:
-                self._attempt(flight, request, fetch_request, allow_fetch)
+                self._attempt(flight, request, fetch_request, allow_fetch, options)
             else:
                 flight.done.wait()
             if flight.error is not None:
@@ -448,7 +444,12 @@ class Registry:
                 return flight.library
 
     def _attempt(
-        self, flight: _Flight, request: str, fetch_request: Request, allow_fetch: bool
+        self,
+        flight: _Flight,
+        request: str,
+        fetch_request: Request,
+        allow_fetch: bool,
+        options: Options,
     ) -> None:
         """Run an attempt on the leading open's thread, with no lock held, then
         release every open waiting on it. An attempt that tried a load and
@@ -460,7 +461,7 @@ class Registry:
         library: Library | None = None
         error: Exception | None = None
         try:
-            library = self._resolve_and_open(request, fetch_request, allow_fetch)
+            library = self._resolve_and_open(request, fetch_request, allow_fetch, options)
         except Exception as exc:
             _setup.open_failed(began)
             error = exc
@@ -473,12 +474,11 @@ class Registry:
                 flight.library, flight.error = library, error
             flight.done.set()
 
-    def _resolve_and_open(self, request: str, fetch_request: Request, allow_fetch: bool) -> Library:
-        try:
-            platform = detect_host_platform()
-        except ValueError as exc:
-            raise errors.ArtifactIncompatibleError(str(exc), reason="host_platform") from None
-        options = self._fetch._to_options(platform)
+    def _resolve_and_open(
+        self, request: str, fetch_request: Request, allow_fetch: bool, options: Options
+    ) -> Library:
+        platform = _host_platform()
+        options = replace(options, platform=platform)
         try:
             try:
                 resolved = _lookup_held(fetch_request, platform, options)
@@ -545,7 +545,28 @@ def _print_warnings(warnings: Sequence[str]) -> None:
         sys.stderr.write(printed(line) + "\n")
 
 
-def _refuse_pinning(options: Options) -> None:
+def _asked(request: str) -> Request:
+    try:
+        return Request(request)
+    except errors.SpellingError as exc:
+        raise errors._misuse(str(exc)) from exc
+
+
+def _host_platform() -> str:
+    try:
+        return detect_host_platform()
+    except ValueError as exc:
+        raise errors.ArtifactIncompatibleError(str(exc), reason="host_platform") from None
+
+
+def _begin(options: Options) -> Options:
+    """`options` for one operation of the registry, an open or a fetch, before any of
+    its calls: its keys are settled, and its notice printed, once for all of them."""
+    _enforce(options)
+    return options.with_trust()
+
+
+def _enforce(options: Options) -> None:
     """The fetch layer's contract check, ahead of everything else: a 2.0.0-dev
     SDK refuses a lock, frozen or update request as the caller's misuse, before
     any network call, and names each ignored override once (rule r6)."""

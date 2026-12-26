@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -125,6 +126,63 @@ func confTrustedKeys(t confT, fixturesDir, trust string) []string {
 		return []string{confKeyHex(t, fixturesDir, "test-key"), confKeyHex(t, fixturesDir, "other-key")}
 	}
 	return []string{}
+}
+
+// listsOf is every trust list a case's request names.
+func listsOf(req confRequest) []string {
+	trusts := []string{req.Trust}
+	for _, s := range req.Steps {
+		trusts = append(trusts, s.Trust)
+	}
+	return trusts
+}
+
+// ownTrustLines is, on a channel that says which keys a call trusts instead of
+// the default ones, that line for each list of the harness's own in trusts: not
+// what a case is about, so not in its expect.notices.
+func ownTrustLines(t confT, channel, fixturesDir string, trusts ...string) []string {
+	t.Helper()
+	if channel == "v1" {
+		return nil
+	}
+	var lines []string
+	for _, trust := range trusts {
+		if trust == "test" || trust == "test-and-other" {
+			lines = append(lines, trustReplacedLine(t, confTrustedKeys(t, fixturesDir, trust)))
+		}
+	}
+	return lines
+}
+
+func trustReplacedLine(t confT, keys []string) string {
+	t.Helper()
+	ids := make([]string, len(keys))
+	for i, k := range keys {
+		ids[i] = keyIDOfHex(t, k)
+	}
+	return strings.NewReplacer("{n}", strconv.Itoa(len(keys)), "{source}", TextTrustListOption, "{keyids}", strings.Join(ids, ", ")).
+		Replace(TextWarningTrustReplaced)
+}
+
+func keyIDOfHex(t confT, key string) string {
+	t.Helper()
+	raw, err := hex.DecodeString(key)
+	if err != nil {
+		t.Fatalf("a fixture public key: %v", err)
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:8])
+}
+
+// withoutLines is text without the whole lines that are one of drop.
+func withoutLines(text string, drop []string) string {
+	var kept strings.Builder
+	for line := range strings.SplitAfterSeq(text, "\n") {
+		if whole, ended := strings.CutSuffix(line, "\n"); !ended || !slices.Contains(drop, whole) {
+			kept.WriteString(line)
+		}
+	}
+	return kept.String()
 }
 
 func confKeyHex(t confT, fixturesDir, name string) string {

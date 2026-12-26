@@ -20,7 +20,7 @@ var lineTag = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
 // first base that answers lists, sorted by version. A base that answers with
 // something that is not a tag list is CHTYPES_ARTIFACT_CORRUPT.
 func ListTags(ctx context.Context, opts *Options) ([]string, error) {
-	ro, err := resolveOptions(opts)
+	ro, err := resolveSettings(opts)
 	if err != nil {
 		return nil, err
 	}
@@ -68,7 +68,7 @@ func lineLess(a, b string) bool {
 // else CHTYPES_CACHE, each through the dev channel's v2-dev subroot (rule r5),
 // else the per-user default (§1).
 func CacheRoot(opts *Options) (string, error) {
-	ro, err := resolveOptions(opts)
+	ro, err := resolveSettings(opts)
 	if err != nil {
 		return "", err
 	}
@@ -79,7 +79,7 @@ func CacheRoot(opts *Options) (string, error) {
 // reads them: the cache root (CacheRoot), then each system directory. It
 // creates and reads nothing.
 func SearchDirs(opts *Options) ([]string, error) {
-	ro, err := resolveOptions(opts)
+	ro, err := resolveSettings(opts)
 	if err != nil {
 		return nil, err
 	}

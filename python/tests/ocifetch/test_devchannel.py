@@ -50,6 +50,7 @@ from chtypes._ocifetch._errors import (
 )
 from chtypes._ocifetch._http import Clock, HttpResponse
 from chtypes._ocifetch._layout import VerifiedRecord, resolve_cache_root, search_roots
+from chtypes.errors import UsageError
 
 REPO = Path(__file__).resolve().parents[3]
 V1_CACHE = REPO / "tests" / "fixtures" / "fetch-v1" / "layouts" / "cache-record-canonical"
@@ -128,8 +129,8 @@ def _key_id(key: bytes) -> str:
 
 def test_the_default_trust_is_the_pinned_keys() -> None:
     """The trust each channel's fetch path uses by default, against the key ids
-    above: the dev channel trusts the staging key alone; the release list, the
-    v1 contract and the production-v2 channel exactly the release key. Each
+    above: the dev channel trusts the staging key alone; the release list and the
+    v1 contract exactly the release key; and the production-v2 channel none. Each
     channel is read as the fetch layer reads it at run time (its own key list,
     and the trust `Options().resolved_trusted_keys()` gives a call with no
     options); each id is derived from the key's bytes as well as read from the
@@ -142,7 +143,6 @@ def test_the_default_trust_is_the_pinned_keys() -> None:
     for name, use, want in (
         ("the dev channel", use_dev_channel_for_tests, STAGING_KEY_IDS),
         ("the v1 contract", use_fetch_v1_for_tests, RELEASE_KEY_IDS),
-        ("the production-v2 channel", use_prod_v2_for_tests, RELEASE_KEY_IDS),
     ):
         restore = use()
         try:
@@ -151,22 +151,22 @@ def test_the_default_trust_is_the_pinned_keys() -> None:
         finally:
             restore()
         assert [k["keyid"] for k in keys] == want, f"{name}'s key list, as declared"
-        assert [_key_id(bytes.fromhex(k["ed25519_hex"])) for k in keys] == want, (
-            f"{name}'s key list, derived from its keys"
-        )
+        raw = [bytes.fromhex(k.get("public_key_hex") or k["ed25519_hex"]) for k in keys]
+        assert [_key_id(r) for r in raw] == want, f"{name}'s key list, derived from its keys"
         assert [k.keyid for k in trust] == want, (
             f"{name}'s trust for a call with no options, as declared"
         )
         assert [_key_id(k.public_key) for k in trust] == want, (
             f"{name}'s trust for a call with no options, derived from its keys"
         )
-    # The production-v2 channel trusts exactly the release list, key for key.
+    # The production-v2 channel has no key yet, and refuses a call that names none.
     restore = use_prod_v2_for_tests()
     try:
-        prod = [(k["keyid"], k["ed25519_hex"]) for k in _channel.active().keys]
+        assert _channel.active().keys == ()
+        with pytest.raises(UsageError):
+            Options().resolved_trusted_keys()
     finally:
         restore()
-    assert prod == [(k["keyid"], k["ed25519_hex"]) for k in C.RELEASE_KEYS]
 
 
 def test_the_dev_channel_ignores_every_override_naming_each_once(

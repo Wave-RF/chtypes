@@ -326,7 +326,7 @@ fn a_pre_seeded_build_is_already_installed() {
 
 /// Write `build` and `bundle`, its signature, as blobs of the layout at `root`,
 /// listed in its `index.json`, with nothing unpacked.
-fn seed(root: &Path, build: &Build, bundle: &[u8]) {
+pub(super) fn seed(root: &Path, build: &Build, bundle: &[u8]) {
     let put = |bytes: &[u8]| {
         let d = digest(bytes);
         layout::put_blob(root, &d, bytes).unwrap();
@@ -810,14 +810,13 @@ fn a_replaced_entrys_stored_revocation_is_kept() {
 #[test]
 fn concurrent_unsigned_installs_keep_the_first_entry() {
     let name = "unsigned-at-once";
-    let trusted_hex = Key::new(1).hex;
-    let (scratch, site, build) = {
+    let (scratch, site, build, trusted_hex) = {
         let _v2 = channel::use_prod_v2_for_tests();
         let site = Site::start();
         let build = Build::new(name, "26.8.1.1", "20260801.000001");
         site.publish(&build, &[]);
         site.tag("26.8", &[&build]);
-        (Scratch::new(name), site, build)
+        (Scratch::new(name), site, build, Key::new(1).hex)
     };
     const N: usize = 8;
     let start = std::sync::Barrier::new(N);
@@ -1683,7 +1682,7 @@ fn a_stored_revocation_refuses_a_fetch_before_its_layer() {
 // ---- a lock ------------------------------------------------------------------------
 
 /// A lock that pins `build` for "26.8", with `bundle` as its bundle digest.
-fn write_lock(path: &Path, build: &Build, bundle: &str) {
+pub(super) fn write_lock(path: &Path, build: &Build, bundle: &str) {
     let mut lock = Lock::default();
     lock.set_entry(
         "26.8",
@@ -2099,6 +2098,7 @@ fn an_unsigned_build_is_refused_with_a_hint_only_where_it_helps() {
         "under a trusted key ({})",
         constants::TEXT_HINT_ALLOW_UNSIGNED
     );
+    let v2 = channel::use_prod_v2_for_tests();
     let (trusted, other) = (Key::new(1), Key::new(2));
     let name = "hint";
     let skipped = "; unreadable referrers skipped: 1";
@@ -2123,53 +2123,51 @@ fn an_unsigned_build_is_refused_with_a_hint_only_where_it_helps() {
         assert!(!text.contains(constants::ENV_ALLOW_UNSIGNED_NAME), "{text}");
         text
     };
-    {
-        let _v2 = channel::use_prod_v2_for_tests();
-        let options = || scratch.options(&[&site], &trusted);
-        for (readable, end) in [(true, String::new()), (false, skipped.to_string())] {
-            publish(readable);
-            let want = format!("{hint}{end}");
-            let text = untrusted(ensure("26.8", options()).map(drop));
-            assert!(text.ends_with(&want), "fetch: {text}");
-            let text = untrusted(resolve("26.8", options()).map(drop));
-            assert!(text.ends_with(&want), "resolve: {text}");
-            for update in [false, true] {
-                let text = untrusted(
-                    ensure(
-                        "26.8",
-                        Options {
-                            lock_path: Some(lock.clone()),
-                            lock_write: !update,
-                            update,
-                            ..options()
-                        },
-                    )
-                    .map(drop),
-                );
-                let want = format!("under a trusted key{end}");
-                assert!(text.ends_with(&want), "update {update}: {text}");
-            }
-        }
-        let build = publish(true);
-        for predicate_type in [
-            constants::PREDICATE_TYPE_FIXTURES,
-            constants::PREDICATE_TYPE_GOLDENS,
-        ] {
-            site.refer(
-                &build.manifest,
-                &[
-                    (constants::MEDIA_TYPE_BUNDLE, build.signature(&other)),
-                    (constants::GOLDENS_ARTIFACT_TYPE, b"{}".to_vec()),
-                ],
-            );
-            let bases = [site.base.clone()];
+    let options = || scratch.options(&[&site], &trusted);
+    for (readable, end) in [(true, String::new()), (false, skipped.to_string())] {
+        publish(readable);
+        let want = format!("{hint}{end}");
+        let text = untrusted(ensure("26.8", options()).map(drop));
+        assert!(text.ends_with(&want), "fetch: {text}");
+        let text = untrusted(resolve("26.8", options()).map(drop));
+        assert!(text.ends_with(&want), "resolve: {text}");
+        for update in [false, true] {
             let text = untrusted(
-                fetch_signed(&bases, &build.manifest, predicate_type, &mut options()).map(drop),
+                ensure(
+                    "26.8",
+                    Options {
+                        lock_path: Some(lock.clone()),
+                        lock_write: !update,
+                        update,
+                        ..options()
+                    },
+                )
+                .map(drop),
             );
-            let end = "a trusted key";
-            assert!(text.ends_with(end), "{predicate_type}: {text}");
+            let want = format!("under a trusted key{end}");
+            assert!(text.ends_with(&want), "update {update}: {text}");
         }
     }
+    let build = publish(true);
+    for predicate_type in [
+        constants::PREDICATE_TYPE_FIXTURES,
+        constants::PREDICATE_TYPE_GOLDENS,
+    ] {
+        site.refer(
+            &build.manifest,
+            &[
+                (constants::MEDIA_TYPE_BUNDLE, build.signature(&other)),
+                (constants::GOLDENS_ARTIFACT_TYPE, b"{}".to_vec()),
+            ],
+        );
+        let bases = [site.base.clone()];
+        let text = untrusted(
+            fetch_signed(&bases, &build.manifest, predicate_type, &mut options()).map(drop),
+        );
+        let end = "a trusted key";
+        assert!(text.ends_with(end), "{predicate_type}: {text}");
+    }
+    drop(v2);
     // The dev channel ignores the option. Its fetches reach only its own base, so
     // the hint is asked for directly.
     let _dev = channel::use_dev_channel_for_tests();
@@ -3587,7 +3585,7 @@ const WITH_USER: &str = "the base (not shown) was given with user information, w
 const WITH_USER_SHOWN: &str = "the base https://reg.test/r was given with user information, which is not accepted; set CHTYPES_DOWNLOAD_TOKEN instead";
 
 /// Every public call that takes bases, by name, and whether it makes a request.
-type Call<'a> = (&'a str, bool, Box<dyn Fn(Options) -> Option<Error> + 'a>);
+pub(super) type Call<'a> = (&'a str, bool, Box<dyn Fn(Options) -> Option<Error> + 'a>);
 
 /// The shared table's rows of bases that are not well formed.
 fn malformed_bases() -> Vec<serde_json::Value> {
@@ -3603,7 +3601,7 @@ fn malformed_bases() -> Vec<serde_json::Value> {
     rows
 }
 
-fn every_call<'a>(scratch: &'a Scratch, installed: &'a Resolved) -> Vec<Call<'a>> {
+pub(super) fn every_call<'a>(scratch: &'a Scratch, installed: &'a Resolved) -> Vec<Call<'a>> {
     vec![
         (
             "list tags",

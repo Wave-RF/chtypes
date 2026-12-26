@@ -44,7 +44,7 @@ func TestPruneKeepsWhatAnotherProcessHolds(t *testing.T) {
 	if err := copyDir(filepath.Join(fixtures, "layouts", "prune-lines"), cache); err != nil {
 		t.Skipf("SKIPPED: the prune-lines fixture is not beside this checkout (%v)", err)
 	}
-	keys, err := resolvePreInstallKeys([]string{testKeyHexForConformance(t, fixtures)})
+	keys, err := parseHexKeys([]string{testKeyHexForConformance(t, fixtures)})
 	if err != nil {
 		t.Fatal(err)
 	}

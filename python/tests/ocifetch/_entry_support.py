@@ -20,6 +20,7 @@ from chtypes._ocifetch._layout import VerifiedRecord, resolve_cache_root
 
 from ._bundle_support import build_bundle
 from ._registry_support import BuiltTree
+from ._sign_support import trusted_key
 
 PLATFORM = "linux-arm64"
 PLANTED = b"a library some other writer put here"
@@ -37,7 +38,7 @@ def refusal(detail: str, request: str = "26.8", platform: str = PLATFORM) -> str
 
 
 def trust(tree: BuiltTree) -> tuple[TrustedKey, ...]:
-    return (TrustedKey(keyid=tree.keyid, public_key=tree.public_key),)
+    return (trusted_key(tree.keyid, tree.public_key),)
 
 
 def options(tree: BuiltTree, cache: Path, **overrides) -> Options:

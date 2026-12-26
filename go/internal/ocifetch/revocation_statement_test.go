@@ -103,10 +103,7 @@ func advisoryOf(a Advisory) statementAdvisory {
 // verifyRevocation, under the fixture key alone.
 func TestRevocationStatementTable(t *testing.T) {
 	dir, keyHex, build, cases, _ := loadStatementTable(t)
-	keys, err := parseHexKeys([]string{keyHex})
-	if err != nil {
-		t.Fatal(err)
-	}
+	keys := trustingHex(t, SignatureAlgorithmEd25519, keyHex)
 	sub := revocationSubject{manifest: build.Manifest, layer: build.Layer, predicate: build.Predicate, platform: "linux-amd64"}
 	verified := 0
 	for _, c := range cases {
@@ -203,11 +200,8 @@ func referrerRegistry(t *testing.T, dir string, build statementBuild, referrers 
 // is warned about, and with none verifying the build is allowed.
 func TestRevocationListingTable(t *testing.T) {
 	dir, keyHex, build, _, listings := loadStatementTable(t)
-	defer UseProdV2ForTests()()
-	pub, err := hexToPublicKey(keyHex)
-	if err != nil {
-		t.Fatal(err)
-	}
+	prodV2Verifying(t, SignatureAlgorithmEd25519) // the table's fixtures are signed with it
+	signer := trustingHex(t, SignatureAlgorithmEd25519, keyHex)[0]
 	revoked := 0
 	for _, l := range listings {
 		t.Run(l.Name, func(t *testing.T) {
@@ -217,7 +211,7 @@ func TestRevocationListingTable(t *testing.T) {
 			cache := t.TempDir()
 			res := plantInstalled(t, cache, verifiedRecord{
 				Platform: "linux-amd64", Version: "26.8.15.10", Build: "20260101.000000",
-				Digests: Digests{Manifest: build.Manifest, Layer: build.Layer}, Predicate: build.Predicate, SignedBy: keyIDFor(pub),
+				Digests: Digests{Manifest: build.Manifest, Layer: build.Layer}, Predicate: build.Predicate, SignedBy: signer.id,
 			})
 			w, err := CheckInstalled(context.Background(), res, &Options{Bases: []string{base}, CacheDir: cache, TrustedKeys: []string{keyHex}})
 

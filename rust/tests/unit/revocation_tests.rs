@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 
+use super::super::trust;
 use super::*;
 
 /// The installed-build check, as an open makes it.
@@ -813,7 +814,7 @@ fn an_unsigned_build_is_matched_by_its_digests_alone() {
     use super::super::ensure::entry_trust_support::{Build, Key, PLATFORM};
     let _v2 = channel::use_prod_v2_for_tests();
     let key = Key::new(1);
-    let trust = dsse::trusted_keys(Some(std::slice::from_ref(&key.hex))).unwrap();
+    let trust = trust::trusted_keys(Some(std::slice::from_ref(&key.hex))).unwrap();
     let build = Build::new("matched-by-digests", "26.8.1.1", "20260801.000001");
     let subject = |signed: bool| {
         let predicate = signed.then_some(&build.predicate);
@@ -944,7 +945,7 @@ fn the_key_of_a_kept_answer_is_every_input_of_the_check() {
     let root = scratch("key");
     let trusted = |seed: u8| {
         let hex = Key::new(seed).hex;
-        dsse::trusted_keys(Some(std::slice::from_ref(&hex)))
+        trust::trusted_keys(Some(std::slice::from_ref(&hex)))
             .unwrap()
             .remove(0)
     };
@@ -963,7 +964,7 @@ fn the_key_of_a_kept_answer_is_every_input_of_the_check() {
     };
     let same = make(&|_| (), &|_| ());
     type OfRes<'a> = &'a dyn Fn(&mut Resources);
-    let other: [(&str, OfRes<'_>); 10] = [
+    let other: [(&str, OfRes<'_>); 11] = [
         ("another base", &|r| r.bases[1] = "https://c/x".into()),
         ("one base", &|r| r.bases.truncate(1)),
         ("another order", &|r| r.bases.reverse()),
@@ -971,6 +972,12 @@ fn the_key_of_a_kept_answer_is_every_input_of_the_check() {
         ("another trusted key", &|r| r.trust = vec![trusted(2)]),
         ("a second trusted key", &|r| r.trust.push(trusted(2))),
         ("another second one", &|r| r.trust.push(trusted(3))),
+        ("the same key of another algorithm", &|r| {
+            let other = constants::SIGNATURE_ALGORITHMS
+                .iter()
+                .find(|a| a.name != r.trust[0].algorithm.name);
+            r.trust[0].algorithm = other.unwrap();
+        }),
         ("no trusted key", &|r| r.trust.clear()),
         ("another token", &|r| {
             r.auth.static_token = Some("two".into())
