@@ -36,7 +36,7 @@ It is ClickHouse's own, declared like any other setting, and both modes are meas
 
 ### Strict — the server's default
 
-The batch aborts at the first unparseable row, exactly as a real INSERT does. `rows` holds every row examined so far, the failure itemized with ClickHouse's real code and message, and rows after the failure are never examined. The batch `outcome` is `rejected`.
+The batch ends at the first row it can't parse. `rows` holds every row examined so far, the failure itemized with ClickHouse's real code and message, and rows after the failure are never examined. The batch `outcome` is `rejected`.
 
 ### Skip-and-continue
 

@@ -391,7 +391,7 @@ A server profile, new in 2.0, holds the settings every session of one server has
 
 ## A filter gives no verdict over a body the server would refuse
 
-When one row of a body cannot be read, a server refuses the whole INSERT. 1.x still answered `t` or `f` for the good rows and gave the result the outcome `ok`. 2.0 gives the result the server's own refusal, and every verdict is `d`, "not decided". Check the outcome before you read a verdict.
+When one row of a body cannot be read, a server refuses the whole INSERT. 1.x still answered `t` or `f` for the good rows and gave the result the outcome `ok`. 2.0 answers with a refusal of the INSERT, and every verdict is `d`, "not decided". Check the outcome before you read a verdict.
 
 <details open><summary><b>Go</b></summary>
 
