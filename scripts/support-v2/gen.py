@@ -249,6 +249,8 @@ LINES_SENTENCE = (
     "A newer line joins when its builds are published."
 )
 LINES_JSON = ROOT / "spec" / "abi-v2" / "where-settings" / "lines.json"
+# A paragraph of its own above the table, which has no row for the line.
+WITHOUT_26_9 = "chtypes 2.0 doesn't support ClickHouse 26.9. That line is unsupported, not support unknown."
 
 
 def _script(path: Path, name: str):
@@ -1023,6 +1025,8 @@ def render(ctx: Context) -> str:
         "no longer lists is retired: its published builds stay "
         "served, and they are unsupported. A line the channel's signed per-line document does "
         "not name is support unknown.",
+        "",
+        WITHOUT_26_9,
         "",
         *_table(
             ["ClickHouse line", "Status from 2.0.0"],
@@ -2091,6 +2095,12 @@ def _selftest() -> int:
         "does not name is support unknown.\n\n"
     )
     check(page.count(said) == prod_page.count(said) == 1, "the page's rule for a line, and the lines 2.0 ships")
+    without_26_9 = (
+        "\n\nchtypes 2.0 doesn't support ClickHouse 26.9. That line is unsupported, not support unknown."
+        "\n\n| ClickHouse line "
+    )
+    check(page.count(without_26_9) == prod_page.count(without_26_9) == 1, "the page says that 2.0 doesn't support 26.9")
+    check("26.9" not in SUPPORTED_LINES + NOT_YET_LINES, "26.9 is in neither list of the page's table")
     linux_first = (
         "\n\n**2.0 is Linux only at first.** 2.0.0 has builds for `linux-amd64` and `linux-arm64`, and none for "
         "macOS. On a Mac, a fetch fails with `CHTYPES_ARTIFACT_UNPUBLISHED` and names the platforms there are. "
@@ -2099,6 +2109,7 @@ def _selftest() -> int:
     )
     check(page.count(linux_first) == prod_page.count(linux_first) == 1, "the page says that 2.0 is Linux only at first")
     prose = row_re.sub("", page + prod_page).replace(said, "")
+    prose = prose.replace(without_26_9.strip("\n"), "")
     # A binding's own row states its toolchain: `22.21` there is Node's. So an old
     # line, or `26.x`, is looked for everywhere but in those rows.
     no_toolchains = re.sub(r"^\| (?:Go|Python|TypeScript|Rust) .*$", "", prose, flags=re.M)
