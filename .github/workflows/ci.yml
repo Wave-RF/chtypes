@@ -371,9 +371,10 @@ jobs:
   # The built-package check (scripts/check-test-material.py; its header is the
   # threat model). This builds what each registry would serve, from this
   # commit, as each release workflow builds it: the wheel and the sdist (`uv
-  # build`), the npm tarball (`pnpm pack`; `pnpm publish` packs the same
-  # bytes), the crate (`cargo package`, the file `cargo publish` uploads; its
-  # verify step builds the crate unpacked from that file, which the rust job's
+  # build`), the npm tarball (`pnpm pack`; release-ts.yml gives `pnpm publish`
+  # the tarball its own check read, which is uploaded as it is), the crate
+  # (`cargo package`, the file `cargo publish` uploads; its verify step builds
+  # the crate unpacked from that file, which the rust job's
   # build of the repository does not: it proves the trimmed crate, `include`
   # and all, still compiles), and Go's compiled file set on every platform and
   # tag a consumer builds. It reads every file of each for a fixture key in any
