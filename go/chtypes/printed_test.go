@@ -284,11 +284,15 @@ func printedObjects(t *testing.T, fx *flightFixture, bases []string, token strin
 				add(lib)
 			}
 			add(err)
-			installed, err := reg.Installed()
-			for _, res := range installed {
-				add(res)
+			// A canceled fetch may or may not have installed the build, so what is
+			// installed after it depends on timing and is not printed.
+			if mode != "canceled" {
+				installed, err := reg.Installed()
+				for _, res := range installed {
+					add(res)
+				}
+				add(err)
 			}
-			add(err)
 			misuse := o
 			misuse.TrustedKeys = []string{"no key"}
 			if reg, err = NewRegistry(WithFetchOptions(misuse)); err != nil {
