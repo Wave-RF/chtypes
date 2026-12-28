@@ -2,8 +2,10 @@
  * What `chtypes --help` says of the channel is what the package's own version is:
  * a development version says UNSTABLE and "staging only", and a released one
  * never does, so a released version whose command line still says it fails. Go's
- * `go/cmd/chtypes/helpnotice_test.go` is the same test. Nothing here reaches the
- * network.
+ * `go/cmd/chtypes/helpnotice_test.go` is the same test. The notice itself is
+ * `scripts/cli-parity/help-notice-dev.txt` and `help-notice-release.txt`:
+ * `scripts/check-cli-parity.sh` holds the one of the package's own version, and
+ * the in-process case holds both. Nothing here reaches the network.
  *
  * The real CLI needs a build (`pnpm build`); without `dist/cli.js` that case
  * SKIPS LOUDLY by name. CI's `ts` job builds before its suite, so it runs there.
@@ -59,14 +61,16 @@ describe.skipIf(!built)('the real built CLI, with no test seam', () => {
 
 describe('the CLI in process', () => {
   it.each([
-    ['dev', useDevChannelForTests, true],
-    ['production', useProdV2ForTests, false],
-  ] as const)('--help follows the channel: %s', async (_name, use, dev) => {
+    ['dev', useDevChannelForTests, true, 'help-notice-dev.txt'],
+    ['production', useProdV2ForTests, false, 'help-notice-release.txt'],
+  ] as const)('--help follows the channel: %s', async (_name, use, dev, file) => {
     const restore = use();
     try {
       const { code, out, err } = await run('--help');
       expect([code, err]).toEqual([EXIT_OK, '']);
       checkHelpNotice(out, dev);
+      const notice = readFileSync(new URL(`../../scripts/cli-parity/${file}`, import.meta.url), 'utf8');
+      expect(out.endsWith(`\n\n${notice}`), out).toBe(true);
       // A usage error prints the same text.
       const wrong = await run('frobnicate');
       expect(wrong.code).toBe(EXIT_USAGE);

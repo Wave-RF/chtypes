@@ -1,8 +1,10 @@
 //! What `chtypes --help` says of the channel is what the crate's own version is:
 //! a development version says UNSTABLE and "staging only", and a released one
 //! never does, so a released version whose command line still says it fails. Go's
-//! `go/cmd/chtypes/helpnotice_test.go` is the same test. Nothing here reaches the
-//! network.
+//! `go/cmd/chtypes/helpnotice_test.go` is the same test. The notice itself is
+//! `scripts/cli-parity/help-notice-dev.txt` and `help-notice-release.txt`:
+//! `scripts/check-cli-parity.sh` holds the one of the crate's own version, and
+//! the second test holds both. Nothing here reaches the network.
 //!
 //! The first test runs the built program, which no test seam reaches. The fetch
 //! layer is not public API (see `src/ocifetch/mod.rs`), so the second compiles it
@@ -11,6 +13,7 @@
 #[path = "../src/ocifetch/mod.rs"]
 mod ocifetch;
 
+use std::path::Path;
 use std::process::Command;
 
 use ocifetch::{channel, help};
@@ -60,12 +63,25 @@ fn help_says_what_the_version_is() {
     }
 }
 
+/// The shared notice `name`, from `scripts/cli-parity/`.
+fn shared_notice(name: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../scripts/cli-parity")
+        .join(name);
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
 #[test]
 fn help_follows_the_channel() {
     {
         let _dev = channel::use_dev_channel_for_tests();
         check_help_notice("dev", &format!("\n{}", help::help_notice()), true);
+        assert_eq!(help::help_notice(), shared_notice("help-notice-dev.txt"));
     }
     let _prod = channel::use_prod_v2_for_tests();
     check_help_notice("production", &format!("\n{}", help::help_notice()), false);
+    assert_eq!(
+        help::help_notice(),
+        shared_notice("help-notice-release.txt")
+    );
 }

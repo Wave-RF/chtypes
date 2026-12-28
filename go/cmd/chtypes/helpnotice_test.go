@@ -5,8 +5,10 @@ package main
 // only", and a released one never does, so a released version whose command line
 // still says it fails. python/tests/cli/test_help_notice.py,
 // ts/test/cli-help-notice.test.ts and rust/tests/cli_help_notice.rs are the same
-// test; scripts/check-cli-parity.sh holds the notice itself, word for word.
-// Nothing here reaches the network.
+// test. The notice itself is scripts/cli-parity/help-notice-dev.txt and
+// help-notice-release.txt: scripts/check-cli-parity.sh holds the one of the
+// binding's own version, and TestHelpFollowsTheChannel holds both. Nothing here
+// reaches the network.
 
 import (
 	"os"
@@ -70,12 +72,13 @@ func TestHelpSaysWhatTheVersionIs(t *testing.T) {
 
 func TestHelpFollowsTheChannel(t *testing.T) {
 	for _, c := range []struct {
-		name string
-		use  func() func()
-		dev  bool
+		name   string
+		use    func() func()
+		dev    bool
+		notice string
 	}{
-		{"dev", ocifetch.UseDevChannelForTests, true},
-		{"production", ocifetch.UseProdV2ForTests, false},
+		{"dev", ocifetch.UseDevChannelForTests, true, "help-notice-dev.txt"},
+		{"production", ocifetch.UseProdV2ForTests, false, "help-notice-release.txt"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Cleanup(c.use())
@@ -87,6 +90,14 @@ func TestHelpFollowsTheChannel(t *testing.T) {
 			// A usage error prints the same text.
 			if code, _, errText := runCLI(t, nil, "frobnicate"); code != 2 || !strings.HasSuffix(errText, out) {
 				t.Errorf("a usage error = %d %q, want exit 2 and the usage text", code, errText)
+			}
+			// Last: a bare copy of go/ has no shared notices, and skips from here.
+			path := filepath.Join("..", "..", "..", "scripts", "cli-parity", c.notice)
+			if _, err := os.Stat(path); err != nil && os.Getenv("CHTYPES_REQUIRE_FIXTURES") != "1" {
+				t.Skipf("SKIPPED: the shared notices are not beside this checkout (%v)", err)
+			}
+			if notice := string(mustRead(t, path)); !strings.HasSuffix(out, "\n\n"+notice) {
+				t.Errorf("--help: the last paragraph is not %s:\n%s", c.notice, out)
 			}
 		})
 	}

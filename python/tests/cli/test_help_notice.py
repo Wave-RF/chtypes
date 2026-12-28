@@ -1,7 +1,10 @@
 """What `chtypes --help` says of the channel is what the package's own version is: a
 development version says UNSTABLE and "staging only", and a released one never does,
 so a released version whose command line still says it fails.
-`go/cmd/chtypes/helpnotice_test.go` is the same test. Nothing here reaches the network.
+`go/cmd/chtypes/helpnotice_test.go` is the same test. The notice itself is
+`scripts/cli-parity/help-notice-dev.txt` and `help-notice-release.txt`:
+`scripts/check-cli-parity.sh` holds the one of the package's own version, and
+`test_help_follows_the_channel` holds both. Nothing here reaches the network.
 """
 
 from __future__ import annotations
@@ -20,6 +23,7 @@ from _fetch_seams import use_dev_channel_for_tests, use_prod_v2_for_tests
 from chtypes import __main__ as cli
 
 MANIFEST = Path(__file__).resolve().parents[2] / "pyproject.toml"
+NOTICES = Path(__file__).resolve().parents[3] / "scripts" / "cli-parity"
 
 
 def check_help_notice(help_text: str, dev: bool) -> None:
@@ -64,3 +68,5 @@ def test_help_follows_the_channel(use: Callable[[], Callable[[], None]], dev: bo
     out = capsys.readouterr()
     assert out.err == ""
     check_help_notice(out.out, dev)
+    notice = NOTICES / ("help-notice-dev.txt" if dev else "help-notice-release.txt")
+    assert out.out.endswith("\n\n" + notice.read_text(encoding="utf-8")), out.out
