@@ -19,13 +19,13 @@ spec/fetch-v1/constants.json). The key is a test key: it is in no channel's
 trust list and in no package, and a command trusts it here only because
 `--trusted-keys` names it.
 
-WHAT IT BUILDS. The command line in a package speaks the dev channel and
-cannot be told otherwise, so each binding's own sources are built into a test
-program, in a scratch directory outside the repository, with that binding's
-test-only channel selector. Nothing is written to the tree. Go and Rust compile
-(dependencies must be in the module and crate caches when there is no network),
-Python runs through `uv run --project python`, and TypeScript through Node's
-own type stripping after `pnpm install` in ts/.
+WHAT IT BUILDS. Each binding's own sources, into a test program in a scratch
+directory outside the repository, with that binding's test-only channel
+selector, so that it speaks the production channel in a development version too.
+Nothing is written to the tree. Go and Rust compile (dependencies must be in the
+module and crate caches when there is no network), Python runs through
+`uv run --project python`, and TypeScript through Node's own type stripping
+after `pnpm install` in ts/.
 
 CHECKS, in this order, each in a fresh process:
 
