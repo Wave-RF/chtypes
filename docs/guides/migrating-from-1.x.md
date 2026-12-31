@@ -2,7 +2,7 @@
 
 2.0 is a new major version of all four bindings and of the library under them. This page lists the changes that can break a 1.1.0 program, with the code before and after. Each binding's CHANGELOG has the longer list.
 
-**2.0.0 is not released yet.** This page describes 2.0.0. Where the text says "from 2.0.0", the development versions (`2.0.0-dev`) behave differently.
+This page describes 2.0.0. Where the text says "from 2.0.0", the development versions (`2.0.0-dev`) behave differently.
 
 The shape of the API is the same: open a registry, ask it for a line, compile a table, preview rows, compile filters. Most programs need a new dependency, a new fetch, and one or two of the sections below.
 
@@ -391,7 +391,7 @@ A server profile, new in 2.0, holds the settings every session of one server has
 
 ## A filter gives no verdict over a body the server would refuse
 
-When one row of a body cannot be read, a server refuses the whole INSERT. 1.x still answered `t` or `f` for the good rows and gave the result the outcome `ok`. 2.0 gives the result the server's own refusal, and every verdict is `d`, "not decided". Check the outcome before you read a verdict.
+When one row of a body cannot be read, a server refuses the whole INSERT. 1.x still answered `t` or `f` for the good rows and gave the result the outcome `ok`. 2.0 answers with a refusal of the INSERT, and every verdict is `d`, "not decided". Check the outcome before you read a verdict.
 
 <details open><summary><b>Go</b></summary>
 

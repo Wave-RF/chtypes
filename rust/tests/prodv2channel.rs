@@ -41,15 +41,3 @@ fn the_production_v2_channel_trusts_no_key_by_default() {
     let trust = trust::trusted_keys(None).expect("the default trust");
     assert!(trust.is_empty());
 }
-
-/// A build with no test seam speaks the dev channel: the production-v2 channel
-/// is reachable only through `use_prod_v2_for_tests`.
-#[test]
-fn the_production_v2_channel_is_not_the_default() {
-    assert_eq!(channel::active().name, "v2-dev");
-    {
-        let _prod = channel::use_prod_v2_for_tests();
-        assert_eq!(channel::active().name, "v2");
-    }
-    assert_eq!(channel::active().name, "v2-dev");
-}

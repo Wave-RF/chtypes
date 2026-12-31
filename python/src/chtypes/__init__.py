@@ -1,10 +1,11 @@
 """chtypes: ClickHouse's own type system, per version, from Python.
 
-2.0.0-dev: UNSTABLE, staging only, not for production. This pre-release speaks
-the ABI v2 dev description (spec/abi-v2/docs.md): it fetches only from the
-staging dev channel and trusts only its key, refuses locks and frozen fetches,
-caches under its own `v2-dev` root, and refuses a library built from any other
-dev fingerprint (rules r5 and r6).
+A development version, 2.0.0.devN, is UNSTABLE, staging only, not for production.
+It speaks an unstable ABI v2 description (spec/abi-v2/docs.md, rules r5 and r6),
+fetches only from the staging dev channel, trusts only its key, refuses locks and
+frozen fetches, and caches under its own `v2-dev` root. A released version fetches
+from the production channel. Either refuses a library built from any other ABI
+fingerprint than its own.
 
 One question, exactly: *if this row were inserted into this ClickHouse table on
 this ClickHouse version, what would happen?* The answer comes from ClickHouse's

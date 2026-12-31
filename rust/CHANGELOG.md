@@ -230,6 +230,7 @@ In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. 
 
 - `Display` of an error and of a `RawText` prints text as it is. When the bytes are not all valid UTF-8, each byte that is not prints as `\xNN` and a backslash as two. `Debug` of a `RawText` is that of a `str`, with the same `\xNN`. Compare the bytes (`as_bytes()`), not the printed text.
 - The `chtypes` command prints a control character other than a line feed and a tab as `\u{…}`, in every message, name and path it prints. So do the warnings an open writes on standard error. A directory that a script reads (`fetch`, `where`, `list`, `prune`) is always on one line: a line feed, a tab, U+2028 and U+2029 in it print as `\u{…}` too. `--json` escapes U+007F to U+009F as JSON does the others.
+- `chtypes --help` ends with one paragraph on the channel the command speaks, the same words in all four SDKs: where it fetches from and where its cache is; in a development version (`2.0.0-dev.N`) also what it refuses, and that it is for staging only.
 
 ### Removed
 
@@ -266,7 +267,7 @@ In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. 
 
 ## [2.0.0]
 
-Not released yet: this section describes 2.0.0, and a development version can differ.
+This section describes 2.0.0. A development version, `2.0.0-dev.N`, can differ.
 
 The changes since 1.1.0 that a program can notice. This SDK speaks ABI generation 2 and loads only libraries built for it. [The migration guide](../docs/guides/migrating-from-1.x.md) shows the breaking changes with the code before and after.
 

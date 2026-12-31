@@ -371,9 +371,10 @@ jobs:
   # The built-package check (scripts/check-test-material.py; its header is the
   # threat model). This builds what each registry would serve, from this
   # commit, as each release workflow builds it: the wheel and the sdist (`uv
-  # build`), the npm tarball (`pnpm pack`; `pnpm publish` packs the same
-  # bytes), the crate (`cargo package`, the file `cargo publish` uploads; its
-  # verify step builds the crate unpacked from that file, which the rust job's
+  # build`), the npm tarball (`pnpm pack`; release-ts.yml gives `pnpm publish`
+  # the tarball its own check read, which is uploaded as it is), the crate
+  # (`cargo package`, the file `cargo publish` uploads; its verify step builds
+  # the crate unpacked from that file, which the rust job's
   # build of the repository does not: it proves the trimmed crate, `include`
   # and all, still compiles), and Go's compiled file set on every platform and
   # tag a consumer builds. It reads every file of each for a fixture key in any
@@ -1029,7 +1030,7 @@ jobs:
         run: |
           python3 scripts/abi-v1/majors.py announce go --what "golangci-lint"
           python3 scripts/abi-v1/majors.py assert-layer go
-      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+      - uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
         with:
           version: v2.14.0
           working-directory: go

@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from _fetch_seams import use_prod_v2_for_tests
+from _fetch_seams import use_dev_channel_for_tests, use_prod_v2_for_tests
 from chtypes._ocifetch import _channel
 from chtypes._ocifetch import _constants as C
 
@@ -39,6 +39,15 @@ def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
+def dev_v2() -> Iterator[None]:
+    restore = use_dev_channel_for_tests()
+    try:
+        yield
+    finally:
+        restore()
+
+
+@pytest.fixture
 def prod_v2() -> Iterator[None]:
     restore = use_prod_v2_for_tests()
     try:
@@ -48,7 +57,7 @@ def prod_v2() -> Iterator[None]:
 
 
 def test_support_v2_generator_derives_its_channel_from_active_dev(
-    clean_env: None, tmp_path: Path
+    clean_env: None, dev_v2: None, tmp_path: Path
 ) -> None:
     ctx = gen.channel_context()
     assert (ctx.name, ctx.abi, ctx.production) == ("v2-dev", 2, False)

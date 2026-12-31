@@ -33,15 +33,14 @@ on:
         type: string
         default: "https://registry-staging.wavehouse.dev/chtypes/v1"
       line:
-        description: "The release line the tours fetch and open, for example 26.9."
+        description: "The release line the tours fetch and open, for example 26.10."
         required: false
         type: string
-        default: "26.9"
+        default: "26.10"
       version:
         description: "The exact four-part ClickHouse version the release carries."
-        required: false
+        required: true
         type: string
-        default: "26.9.8.3"
       goldens:
         description: "Also run every binding's goldens runner on every platform the goldens document was checked on, and judge them with the one comparator."
         required: false
@@ -61,8 +60,8 @@ defaults:
 
 env:
   REGISTRY_BASE: ${{ inputs.registry_base || 'https://registry-staging.wavehouse.dev/chtypes/v1' }}
-  LINE: ${{ inputs.line || '26.9' }}
-  VERSION: ${{ inputs.version || '26.9.8.3' }}
+  LINE: ${{ inputs.line || '26.10' }}
+  VERSION: ${{ inputs.version }}
 
 jobs:
   v1-real-leg:
@@ -77,7 +76,7 @@ jobs:
         platform: [linux-amd64, linux-arm64, darwin-arm64]
     env:
       CHTYPES_ARTIFACTS_URL: ${{ inputs.registry_base || 'https://registry-staging.wavehouse.dev/chtypes/v1' }}
-      CHPLAY_LINE: ${{ inputs.line || '26.9' }}
+      CHPLAY_LINE: ${{ inputs.line || '26.10' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: an empty cache, and where the CLI wrapper and the logs go
@@ -168,7 +167,7 @@ jobs:
         id: tour
         continue-on-error: true
         env:
-          CHTYPES_VERSION: ${{ inputs.version || '26.9.8.3' }}
+          CHTYPES_VERSION: ${{ inputs.version }}
         run: |
           set +e
           examples/chplay.sh --require-all ${{ matrix.binding }} > "$LOGS/tour.log" 2>&1

@@ -29,11 +29,11 @@
  * concurrent prune removed between the lookup and the hold is looked up (or
  * fetched) again, once.
  *
- * This is the 2.0.0-dev registry: its fetch layer speaks the ABI v2 dev channel
- * (`./ocifetch/channel.ts`; `spec/abi-v2/docs.md`, rules r5 and r6). A pinning
- * option (`frozen`, `lockPath`, `lockWrite`, `update`) is refused at
- * construction, as misuse, and a base or trust option is ignored with one
- * warning.
+ * The fetch layer speaks the channel of the package's version
+ * (`./ocifetch/channel.ts`; `spec/abi-v2/docs.md`, rules r5 and r6). On a
+ * development version, 2.0.0-dev.N, a pinning option (`frozen`, `lockPath`,
+ * `lockWrite`, `update`) is refused at construction, as misuse, and a base or
+ * trust option is ignored with one warning; a released version honors the options.
  *
  * Construction opens nothing: `Registry.open` is asynchronous only because the
  * fetch layer is, and nothing opens an artifact except a request for a version
@@ -146,7 +146,8 @@ function refuseSettings(options: FetchOptions): void {
 
 /**
  * The cache root a fetch, list or `chtypes where` with `options` would use: `options.cacheDir`, else
- * `CHTYPES_CACHE` (each used through its `v2-dev` subroot, rule r5 of `spec/abi-v2/docs.md`), else `${XDG_CACHE_HOME:-~/.cache}/chtypes/v2-dev`. It is the
+ * `CHTYPES_CACHE`, each used through the subroot of this version's channel, else that directory under
+ * `${XDG_CACHE_HOME:-~/.cache}/chtypes`: `v2-dev` for a development version (rule r5 of `spec/abi-v2/docs.md`), `v2` for a released one. It is the
  * fetch layer's own resolution and the first entry of {@link searchDirs}; it creates nothing and reads no cache.
  * Like every call that takes these options, it refuses a base or a download token in `options` that no call accepts.
  */

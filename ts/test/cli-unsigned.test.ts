@@ -120,6 +120,6 @@ describe.skipIf(missing)(`--allow-unsigned on the production channel${missing ? 
 
   it('is in the usage of the two commands that take it', async () => {
     const got = await run('--help');
-    expect(got.out.match(/--allow-unsigned/g)).toHaveLength(4); // fetch, resolve, what it does, and that the dev channel ignores it
+    expect(got.out.match(/--allow-unsigned/g)).toHaveLength(3); // fetch, resolve, and what it does
   });
 });

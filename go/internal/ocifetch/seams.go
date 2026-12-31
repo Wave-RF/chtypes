@@ -4,7 +4,7 @@ package ocifetch
 
 // seams.go — test-only channel selectors. This file is compiled only with
 // `-tags chtypes_testseams`, which this module's own tests pass. A build
-// without the tag has no selector and speaks the dev channel
+// without the tag has no selector and speaks one channel
 // (active_default.go). Even with the tag, every selector panics outside a test
 // binary (testing.Testing).
 //
@@ -51,7 +51,7 @@ func releaseEntries() []TrustEntry {
 
 var current atomic.Pointer[channel]
 
-// active is the contract this process fetches under: the dev channel, unless
+// active is the contract this process fetches under: active_default.go's, unless
 // a test binary selected another.
 func active() *channel {
 	if c := current.Load(); c != nil {

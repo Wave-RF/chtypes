@@ -60,13 +60,15 @@ use crate::setup;
 /// default (the environment, then the built-in value); the test hooks of the
 /// fetch layer's own options are not reachable from here.
 ///
-/// **2.0.0-dev.** This SDK speaks the ABI v2 dev channel (spec/abi-v2/docs.md,
-/// rules r5 and r6): `bases`, `trusted_keys` and `allow_unsigned` (and
-/// `CHTYPES_ARTIFACTS_URL`, `CHTYPES_TRUSTED_KEYS` and `CHTYPES_ALLOW_UNSIGNED`)
-/// are ignored, each with one warning per process; `frozen`, `lock_path`,
-/// `lock_write` and `update` are refused as [`Error::Usage`] before any
-/// network call; and `cache_dir` (or `CHTYPES_CACHE`) is used through its
-/// subroot `<cache_dir>/v2-dev`.
+/// **The version decides the channel.** A development version, 2.0.0-dev.N
+/// (spec/abi-v2/docs.md, rules r5 and r6), fetches only from
+/// `https://registry-staging.wavehouse.dev/chtypes/v2-dev` and trusts only the
+/// staging key: `bases`, `trusted_keys` and `allow_unsigned`, and the variables of
+/// the same settings, are ignored, each with one warning per process, and
+/// `frozen`, `lock_path`, `lock_write` and `update` are refused as
+/// [`Error::Usage`] before any network call. A released version honors the fields.
+/// `cache_dir` (or `CHTYPES_CACHE`) is used through the channel's subroot:
+/// `v2-dev` for a development version, `v2` for a released one.
 ///
 /// `{:?}` shows of the token only that there is one, of the trusted keys only
 /// how many, and of each base what an
@@ -74,12 +76,11 @@ use crate::setup;
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct FetchOptions {
     /// Base URLs, most-preferred first. `None` is `$CHTYPES_ARTIFACTS_URL`, else
-    /// the built-in default. Ignored by this 2.0.0-dev SDK, which fetches only
-    /// from `https://registry-staging.wavehouse.dev/chtypes/v2-dev`.
+    /// the built-in default. Ignored by a development version.
     pub bases: Option<Vec<String>>,
     /// The cache. `None` is `$CHTYPES_CACHE`, else the per-user cache
-    /// (`${XDG_CACHE_HOME:-~/.cache}/chtypes/v2-dev`); an explicit cache is used
-    /// through its subroot `<cache_dir>/v2-dev`.
+    /// under `${XDG_CACHE_HOME:-~/.cache}/chtypes`; an explicit cache is used
+    /// through the channel's subroot.
     pub cache_dir: Option<String>,
     /// Read-only system directories, searched after the cache. `None` is the
     /// built-in list.
@@ -106,7 +107,7 @@ pub struct FetchOptions {
     /// one that is not as long as that algorithm's keys, is [`Error::Usage`]
     /// before any request. A non-empty list REPLACES the channel's default trust
     /// and never appends to it, and one line on standard error names the ids of
-    /// its keys. Ignored by this 2.0.0-dev SDK, which trusts only the staging
+    /// its keys. Ignored by a development version, which trusts only the staging
     /// key.
     pub trusted_keys: Option<Vec<String>>,
     /// An access token; `None` is `$CHTYPES_DOWNLOAD_TOKEN`.
@@ -202,9 +203,10 @@ impl FetchOptions {
 }
 
 /// The cache root a fetch, list or `chtypes where` with `options` would use:
-/// `options.cache_dir`, else `CHTYPES_CACHE` (each used through its `v2-dev`
-/// subroot, `spec/abi-v2/docs.md` rule r5), else
-/// `${XDG_CACHE_HOME:-~/.cache}/chtypes/v2-dev`.
+/// `options.cache_dir`, else `CHTYPES_CACHE`, each used through the subroot of
+/// this version's channel, else that directory under
+/// `${XDG_CACHE_HOME:-~/.cache}/chtypes`. It is `v2-dev` for a development version
+/// (`spec/abi-v2/docs.md` rule r5) and `v2` for a released one.
 ///
 /// It is the fetch layer's own resolution and the first entry of
 /// [`search_dirs`]. It creates nothing and reads no cache.

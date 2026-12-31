@@ -5,15 +5,25 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
 import chtypes
+from _fetch_seams import use_dev_channel_for_tests
 
 _CASES = json.loads(
     (Path(__file__).resolve().parents[2] / "tests/fixtures/cache-roots/cases.json").read_text()
 )
+
+
+@pytest.fixture(autouse=True)
+def dev_channel() -> Iterator[None]:
+    """The table holds the dev channel's directories, whatever this version speaks."""
+    restore = use_dev_channel_for_tests()
+    yield
+    restore()
 
 
 def _subst(value, tmp: Path):

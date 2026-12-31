@@ -6,7 +6,7 @@ import { defineConfig } from 'vitest/config';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
-/** The module that picks the fetch contract in the package: it always returns the dev channel. */
+/** The module that picks the fetch contract in the package: it always returns the version's own channel. */
 export const SHIPPED_ACTIVE = realpathSync(path.join(here, 'src/ocifetch/active.ts'));
 /** The test suite's channel selectors (test/support/active.ts), never in the package. */
 export const TEST_ACTIVE = realpathSync(path.join(here, 'test/support/active.ts'));

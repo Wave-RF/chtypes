@@ -1,21 +1,35 @@
 """The public API under the ABI v2 dev channel (spec/abi-v2/docs.md, rules r5 and
-r6), as a user's process speaks it (no seam is active outside the directories
-that install one): `Registry` refuses a lock, frozen or update request as the
-caller's misuse before any request, and `FetchOptions` ignores every base, trust
-and unsigned override, naming each once. Needs no library and no network.
+r6), which a development version speaks: `Registry` refuses a lock, frozen or
+update request as the caller's misuse before any request, and `FetchOptions`
+ignores every base, trust and unsigned override, naming each once. The tests
+select the channel. Needs no library and no network.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
 import chtypes._ocifetch._http as http_module
-from _fetch_seams import fixture_trusted_keys, forget_warnings_for_tests, restore_warnings_for_tests
+from _fetch_seams import (
+    fixture_trusted_keys,
+    forget_warnings_for_tests,
+    restore_warnings_for_tests,
+    use_dev_channel_for_tests,
+)
 from chtypes import FetchOptions, Registry, UsageError
 from chtypes._ocifetch import _channel
 from chtypes._ocifetch import _constants as C
+
+
+@pytest.fixture(autouse=True)
+def dev_channel() -> Iterator[None]:
+    """The dev channel, whatever this version speaks."""
+    restore = use_dev_channel_for_tests()
+    yield
+    restore()
 
 
 @pytest.fixture(autouse=True)
@@ -38,7 +52,7 @@ def no_network(monkeypatch: pytest.MonkeyPatch) -> list[object]:
     return seen
 
 
-def test_this_process_speaks_the_dev_channel() -> None:
+def test_these_tests_speak_the_dev_channel() -> None:
     assert _channel.channel_name() == "v2-dev" and _channel.abi() == 2
 
 

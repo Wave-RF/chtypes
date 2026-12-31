@@ -2,6 +2,10 @@
 //! the resolution the fetch layer runs, from the one table every binding's test
 //! reads (`tests/fixtures/cache-roots/cases.json`), and create nothing.
 //!
+//! The table holds a development version's directories, `v2-dev`. No test seam
+//! reaches the public API, so a released version, which uses `v2`, reads the table
+//! with that name in its place.
+//!
 //! The environment is process-wide, so everything that sets it is ONE test.
 
 use std::path::{Path, PathBuf};
@@ -17,7 +21,13 @@ fn table() -> serde_json::Value {
 }
 
 fn sub(v: &str, tmp: &Path) -> String {
-    v.replace("<TMP>", &tmp.to_string_lossy())
+    let own = if env!("CARGO_PKG_VERSION").contains("-dev.") {
+        "/v2-dev"
+    } else {
+        "/v2"
+    };
+    v.replace("/v2-dev", own)
+        .replace("<TMP>", &tmp.to_string_lossy())
         .replace("<CWD>", &std::env::current_dir().unwrap().to_string_lossy())
 }
 

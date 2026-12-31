@@ -1,12 +1,18 @@
 #!/usr/bin/env node
 /**
  * `chtypes`: the one CLI every SDK carries, over the v1 fetch layer
- * (`docs/guides/fetch-v1.md`), spelled identically in all four. This is the
- * 2.0.0-dev CLI: it speaks the ABI v2 dev channel (`./ocifetch/channel.ts`;
- * `spec/abi-v2/docs.md`, rules r5 and r6), so it fetches only from the staging
- * dev channel under the staging key, ignores every base and trust override
- * with one warning each, refuses `--frozen`, `--lock` and `--update` with the
- * usage status before anything else, and keeps its cache under `v2-dev`:
+ * (`docs/guides/fetch-v1.md`), spelled identically in all four.
+ *
+ * The version says which channel the command speaks, and the last paragraph of
+ * `chtypes --help` says what that means. A development version, 2.0.0-dev.N, is
+ * UNSTABLE, staging only, not for production: it speaks the ABI v2 dev channel
+ * (`./ocifetch/channel.ts`; `spec/abi-v2/docs.md`, rules r5 and r6), so it
+ * fetches only from the staging dev channel under the staging key, ignores every
+ * base and trust override with one warning each, refuses `--frozen`, `--lock` and
+ * `--update` with the usage status before anything else, and keeps its cache
+ * under `v2-dev`. A released version speaks the production channel, which has
+ * overrides and pins, and its cache is `v2` (`docs/guides/fetch-v1.md`, "Generation 2
+ * after the lock").
  *
  *   chtypes fetch <version>... | --all  [--frozen] [--offline] [--lock <file>] [--update] [--strict]
  *                                       [--allow-revoked] [--require-revocation-check] [--allow-unsigned]
@@ -56,13 +62,11 @@ import {
   ArtifactUnpublishedError,
   ArtifactUntrustedError,
   cacheRoot,
-  DEV_CACHE_DIR,
-  DEV_CHANNEL_BASE,
-  DEV_KEY_ID,
   ensure,
   exitStatusOf,
   FetchV1Error,
   type FetchV1Options,
+  helpNotice,
   hostPlatformKey,
   isFilesystemError,
   isLine,
@@ -103,7 +107,8 @@ export interface CliIo {
   readonly stderr: (text: string) => void;
 }
 
-const USAGE = `usage: chtypes <command> [options]
+/** The usage text but for its last paragraph, the channel's. */
+const USAGE_HEAD = `usage: chtypes <command> [options]
 
   chtypes fetch <version>... | --all  [--frozen] [--offline] [--lock <file>] [--update] [--strict]
                                       [--allow-revoked] [--require-revocation-check] [--allow-unsigned] [--trusted-keys <file>]
@@ -126,7 +131,7 @@ const USAGE = `usage: chtypes <command> [options]
   --lock      record what was installed into this lock file
   --update    re-resolve every request the lock holds and rewrite it (requires --lock; not with --frozen or --offline)
   --platform  <os>-<arch>: linux-amd64, linux-arm64 or darwin-arm64 (default: this host, or CHTYPES_TARGET)
-  --cache     a cache, used through its ${DEV_CACHE_DIR} subroot (default: CHTYPES_CACHE/${DEV_CACHE_DIR}, else \${XDG_CACHE_HOME:-~/.cache}/chtypes/${DEV_CACHE_DIR})
+  --cache     a cache (default: CHTYPES_CACHE, else the user's own; the last paragraph names its directory)
   --strict    a cache that cannot be read is CHTYPES_CACHE_UNUSABLE, never not-installed (default: CHTYPES_CACHE_STRICT=1)
   --allow-revoked             use a revoked build anyway, with a warning (this call only; never a lock or an update)
   --require-revocation-check  a revocation status that cannot be read is an error, not a warning
@@ -134,14 +139,15 @@ const USAGE = `usage: chtypes <command> [options]
   --trusted-keys <file>       with 'fetch', 'resolve' and 'verify': trust exactly the public keys this JSON file lists, instead of the default trust list
   -h, --help  this text;  --version  "chtypes <version>"
 
-this is a 2.0.0-dev CLI (UNSTABLE, staging only, not for production): it fetches only from
-${DEV_CHANNEL_BASE} and trusts only the staging key ${DEV_KEY_ID};
-CHTYPES_ARTIFACTS_URL, CHTYPES_TRUSTED_KEYS, CHTYPES_ALLOW_UNSIGNED, --allow-unsigned and --trusted-keys are ignored with a warning,
-and --frozen, --lock and --update are refused (a dev build is replaceable, so nothing may pin one)
-
 exit status: 0 ok, 2 usage; a fetch error exits with its code's status in spec/fetch-v1/constants.json
 environment: CHTYPES_ARTIFACTS_URL, CHTYPES_CACHE, CHTYPES_DOWNLOAD_TOKEN, CHTYPES_TARGET, CHTYPES_CACHE_STRICT
+
 `;
+
+/** The usage text: its last paragraph is the active channel's. */
+function usage(): string {
+  return USAGE_HEAD + helpNotice();
+}
 
 /** What the commands write to: both outputs through `printed`, and `directory` for a directory alone on its line, for a script to read. */
 interface PrintIo extends CliIo {
@@ -215,24 +221,24 @@ export async function runCli(argv: readonly string[], given: CliIo = defaultIo):
   // -h and --help print the usage to stdout and exit 0 wherever they appear.
   const dashDash = argv.indexOf('--');
   if ((dashDash < 0 ? argv : argv.slice(0, dashDash)).some((a) => a === '-h' || a === '--help')) {
-    io.stdout(USAGE);
+    io.stdout(usage());
     return EXIT_OK;
   }
   let parsed: Parsed;
   try {
     parsed = parseArgs({ ...CONFIG, args: [...argv] });
   } catch (err) {
-    io.stderr(`chtypes: ${err instanceof Error ? err.message : String(err)}\n${USAGE}`);
+    io.stderr(`chtypes: ${err instanceof Error ? err.message : String(err)}\n${usage()}`);
     return EXIT_USAGE;
   }
   const { values, positionals } = parsed;
   if (values.help) {
-    io.stdout(USAGE);
+    io.stdout(usage());
     return EXIT_OK;
   }
   if (values.version) {
     if (argv[0] !== '--version') {
-      io.stderr(`chtypes: --version is a top-level flag\n${USAGE}`);
+      io.stderr(`chtypes: --version is a top-level flag\n${usage()}`);
       return EXIT_USAGE;
     }
     io.stdout(`chtypes ${packageVersion()}\n`);
@@ -240,7 +246,7 @@ export async function runCli(argv: readonly string[], given: CliIo = defaultIo):
   }
   const [command, ...rest] = positionals;
   if (command === undefined) {
-    io.stderr(USAGE);
+    io.stderr(usage());
     return EXIT_USAGE;
   }
   try {
@@ -511,7 +517,7 @@ function noArguments(command: string, rest: readonly string[]): void {
 /** Print an error and return its exit status. */
 function report(err: unknown, io: PrintIo): number {
   if (err instanceof CliUsageError) {
-    io.stderr(`chtypes: ${err.message}\n${USAGE}`);
+    io.stderr(`chtypes: ${err.message}\n${usage()}`);
     return EXIT_USAGE;
   }
   if (err instanceof PinningRefusedError || err instanceof SpellingRefusedError || err instanceof TrustConfigurationError) {

@@ -118,7 +118,7 @@ pub struct VerifyResult {
 
 /// Options shared by every entry point. A library caller builds one per
 /// call; nothing here is read from `std::env` except where documented. Under
-/// the dev channel this build speaks (channel.rs; spec/abi-v2/docs.md, rule
+/// the dev channel (channel.rs; spec/abi-v2/docs.md, rule
 /// r6), the base, trust and unsigned fields and their variables are ignored
 /// with one warning each, and the four pinning fields are refused.
 /// `CHTYPES_ALLOW_UNSIGNED` is ignored with one warning under every contract.

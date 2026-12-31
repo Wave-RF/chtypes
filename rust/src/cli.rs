@@ -1,22 +1,25 @@
 //! `chtypes`: the command line over the v1 fetch layer
 //! (`docs/guides/fetch-v1.md`), spelled identically in every SDK.
 //!
-//! 2.0.0-dev: UNSTABLE, staging only, not for production. This CLI speaks the
-//! ABI v2 dev channel (`spec/abi-v2/docs.md`, rules r5 and r6): it fetches only
-//! from `https://registry-staging.wavehouse.dev/chtypes/v2-dev` and trusts only
-//! the staging key; `--allow-unsigned`, `--trusted-keys`, `CHTYPES_ARTIFACTS_URL`,
-//! `CHTYPES_TRUSTED_KEYS` and `CHTYPES_ALLOW_UNSIGNED` are ignored, each with one
-//! warning; `--lock`,
-//! `--frozen` and `--update` are refused before any network call; its default
-//! cache is `${XDG_CACHE_HOME:-~/.cache}/chtypes/v2-dev`, and `--cache DIR` (or
-//! `CHTYPES_CACHE`) is used through its subroot `DIR/v2-dev`.
+//! The version says which channel the command speaks, and the last paragraph of
+//! `chtypes --help` says what that means. A development version, 2.0.0-dev.N, is
+//! UNSTABLE, staging only, not for production: it speaks the ABI v2 dev channel
+//! (`spec/abi-v2/docs.md`, rules r5 and r6), so it fetches only from
+//! `https://registry-staging.wavehouse.dev/chtypes/v2-dev` and trusts only the
+//! staging key; every option and variable that names another registry or another
+//! key, or that allows an unsigned artifact, is ignored with one warning;
+//! `--lock`, `--frozen` and `--update` are refused before any network call; and
+//! its cache is `v2-dev`, under an explicit cache or
+//! `${XDG_CACHE_HOME:-~/.cache}/chtypes`. A released version speaks the production
+//! channel, which has overrides and pins, and its cache is `v2`
+//! (`docs/guides/fetch-v1.md`, "Generation 2 after the lock").
 //!
 //! ```text
 //! chtypes fetch <spelling>... | --all  [--platform <key>] [--cache <dir>] [--lock <file>] [--frozen] [--offline] [--update] [--strict]
 //!                                      [--allow-revoked] [--require-revocation-check] [--allow-unsigned] [--trusted-keys <file>]
 //! chtypes verify [--cache <dir>] [--strict] [--trusted-keys <file>]   re-verify the installed cache
 //! chtypes list [--cache <dir>] [--offline] [--strict]   installed builds, and the published lines unless --offline
-//! chtypes where [--cache <dir>] [--strict] [--all]  the cache root (the v2-dev one); --all: every directory searched
+//! chtypes where [--cache <dir>] [--strict] [--all]  the cache root; --all: every directory searched
 //! chtypes resolve <spelling> [--json] [--cache <dir>] [--offline] [--strict] [--allow-unsigned] [--trusted-keys <file>]   what each platform resolves to; installs nothing
 //! chtypes prune [--line <line>] [--keep <n>] [--dry-run] [--cache <dir>] [--strict]   remove superseded builds
 //! ```
@@ -39,7 +42,8 @@ use crate::ocifetch::error::{EXIT_USAGE, Error};
 use crate::ocifetch::oci::VersionRequest;
 use crate::ocifetch::printed::{one_line, one_line_bytes, printed, shown_path};
 
-const USAGE: &str = "\
+/// The usage text but for its last paragraph, the channel's.
+const USAGE_HEAD: &str = "\
 chtypes: fetch, verify, list, resolve and prune ClickHouse artifacts for the chtypes SDKs
 
   chtypes fetch <spelling>... [--platform <os-arch>] [--cache <dir>] [--lock <file>] [--frozen] [--offline] [--update] [--strict]
@@ -49,7 +53,7 @@ chtypes: fetch, verify, list, resolve and prune ClickHouse artifacts for the cht
   chtypes verify [--cache <dir>] [--strict] [--trusted-keys <file>]
                                       re-verify the installed cache
   chtypes list [--cache <dir>] [--offline] [--strict]  installed builds; without --offline, published lines too
-  chtypes where [--cache <dir>] [--strict] [--all]     the cache root (<dir>/v2-dev); --all: every directory searched
+  chtypes where [--cache <dir>] [--strict] [--all]     the cache root; --all: every directory searched
   chtypes resolve <spelling> [--json] [--cache <dir>] [--offline] [--strict] [--allow-unsigned]
                                       [--trusted-keys <file>]
                                       the build and manifest each platform resolves to, verified; installs nothing
@@ -79,15 +83,15 @@ resolve): use a build no trusted signature covers, with a warning (this call
 only; never a build a lock pins). --trusted-keys (fetch, resolve and verify):
 trust the public keys this JSON file lists instead of the default trust list.
 
-Environment: CHTYPES_CACHE (this 2.0.0-dev SDK uses its subroot
-<CHTYPES_CACHE>/v2-dev), CHTYPES_DOWNLOAD_TOKEN, CHTYPES_CACHE_STRICT,
+Environment: CHTYPES_CACHE, CHTYPES_DOWNLOAD_TOKEN, CHTYPES_CACHE_STRICT,
 CHTYPES_OFFLINE=1 (the same as --offline).
 
-2.0.0-dev: UNSTABLE, staging only, not for production. Fetches only from the
-staging dev channel and trusts only its key; --lock, --frozen and --update are
-refused; --allow-unsigned, --trusted-keys, CHTYPES_ARTIFACTS_URL,
-CHTYPES_TRUSTED_KEYS and CHTYPES_ALLOW_UNSIGNED are ignored (spec/abi-v2/docs.md, rule r6).
 ";
+
+/// The usage text: its last paragraph is the active channel's.
+fn usage_text() -> String {
+    format!("{USAGE_HEAD}{}", ocifetch::help::help_notice())
+}
 
 /// A line on stderr, through [`printed`].
 macro_rules! say {
@@ -288,7 +292,7 @@ pub fn run(argv: &[String]) -> u8 {
         .take_while(|a| a.as_str() != "--")
         .any(|a| a == "-h" || a == "--help")
     {
-        print!("{USAGE}");
+        print!("{}", usage_text());
         return 0;
     }
     if argv.first().map(String::as_str) == Some("--version") {
@@ -320,7 +324,7 @@ fn usage(message: &str) -> u8 {
     if !message.is_empty() {
         say!("chtypes: {message}");
     }
-    eprint!("{USAGE}");
+    eprint!("{}", usage_text());
     EXIT_USAGE
 }
 

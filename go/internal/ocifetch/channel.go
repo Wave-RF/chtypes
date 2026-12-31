@@ -35,7 +35,7 @@ package ocifetch
 // dev channel shares every other rule with it. Only this module's own tests
 // reach it, through test-only selectors compiled only under the
 // chtypes_testseams build tag (seams.go): a build without the tag, which is
-// every consumer's, has no selector and speaks the dev channel
+// every consumer's, has no selector and speaks its version's channel
 // (active_default.go), so no selector is an override a user can reach.
 
 import (
@@ -105,8 +105,7 @@ type channel struct {
 	revocation bool
 }
 
-// devChannel is what a 2.0.0-dev SDK speaks, and what every non-test binary of
-// this module speaks.
+// devChannel is what a 2.0.0-dev SDK speaks (active_default.go).
 var devChannel = channel{
 	name:         "v2-dev",
 	abi:          DevABIGeneration,
@@ -122,12 +121,11 @@ var devChannel = channel{
 	revocation:     true,
 }
 
-// prodV2Channel is the production generation-2 channel a 2.0.0 SDK speaks
-// after the lock: the v1 contract with v2 values, from the generated
-// constants (docs/guides/fetch-v1.md, "Generation 2 after the lock"). It
-// trusts ProdV2Keys, honors every override and pin, and has no alias step
-// and no own-fingerprint filter. It is NOT the default; only a test selects it
-// (seams.go), until the lock change makes it active()'s fallback.
+// prodV2Channel is the production generation-2 channel a released SDK speaks:
+// the v1 contract with v2 values, from the generated constants
+// (docs/guides/fetch-v1.md, "Generation 2 after the lock"). It trusts
+// ProdV2Keys, honors every override and pin, and has no alias step and no
+// own-fingerprint filter.
 var prodV2Channel = channel{
 	name:         ProdV2Name,
 	abi:          ProdV2ABIGeneration,
@@ -226,8 +224,7 @@ func aheadMessage(own string, pred map[string]any) string {
 	return msg
 }
 
-// ChannelName is the fetch contract this process speaks: "v2-dev" in every
-// non-test binary.
+// ChannelName is the fetch contract this process speaks, such as "v2-dev".
 func ChannelName() string { return active().name }
 
 // ABI is the abi a predicate must carry under the active contract, and the

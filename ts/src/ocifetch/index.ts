@@ -21,6 +21,7 @@ export {
   pinningRequested,
   refusePinning,
 } from './channel.js';
+export { helpNotice } from './help.js';
 export { cacheRoot, isFilesystemError } from './layout.js';
 export {
   checkInstalled,

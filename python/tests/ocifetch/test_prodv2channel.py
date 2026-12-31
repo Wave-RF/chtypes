@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from _fetch_seams import use_dev_channel_for_tests, use_prod_v2_for_tests
+from _fetch_seams import use_prod_v2_for_tests
 from chtypes._ocifetch import _channel
 from chtypes._ocifetch import _constants as C
 from chtypes._ocifetch._ensure import Options, search_roots
@@ -62,13 +62,3 @@ def test_the_production_v2_channel_cache_roots(
     assert resolve_cache_root(tmp_path / "opt") == tmp_path / "opt" / "v2"
     roots = search_roots(tmp_path / "opt")
     assert roots[1:] == (Path("/usr/local/share/chtypes/v2"), Path("/opt/chtypes/v2"))
-
-
-def test_the_production_v2_channel_is_not_the_default() -> None:
-    # What an ordinary process speaks, with no seam selected.
-    restore = use_dev_channel_for_tests()
-    try:
-        assert _channel.channel_name() == "v2-dev"
-    finally:
-        restore()
-    assert _channel.channel_name() == "v2"

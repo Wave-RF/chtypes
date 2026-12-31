@@ -23,8 +23,8 @@ bytes.
 
 WHERE THE FACTS COME FROM. The Python binding's ACTIVE generation-2 channel
 decides the registry, the key and the generation (`chtypes._ocifetch._channel.
-active()`): the staging dev channel today, production `chtypes/v2` with the
-release key after the lock change flips `active()`, with no change here. This
+active()`): the staging dev channel in a development version, production
+`chtypes/v2` in a released one, with no change here. This
 script reads those three values and nothing else about the channel; an
 environment variable cannot redirect it (the base and the keys are passed as
 explicit options, which beat the environment on a channel that honors it).
@@ -249,6 +249,8 @@ LINES_SENTENCE = (
     "A newer line joins when its builds are published."
 )
 LINES_JSON = ROOT / "spec" / "abi-v2" / "where-settings" / "lines.json"
+# A paragraph of its own above the table, which has no row for the line.
+WITHOUT_26_9 = "chtypes 2.0 doesn't support ClickHouse 26.9. That line is unsupported, not support unknown."
 
 
 def _script(path: Path, name: str):
@@ -1023,6 +1025,8 @@ def render(ctx: Context) -> str:
         "no longer lists is retired: its published builds stay "
         "served, and they are unsupported. A line the channel's signed per-line document does "
         "not name is support unknown.",
+        "",
+        WITHOUT_26_9,
         "",
         *_table(
             ["ClickHouse line", "Status from 2.0.0"],
@@ -1947,15 +1951,19 @@ def _selftest() -> int:
             failures.append(what)
 
     # The derivation: a channel gives its own base, keys and generation, and
-    # the active one is the dev channel outside a test run.
+    # the active one is the version's own outside a test run: the dev channel for a
+    # development version, the production one for a released version.
     dev, prod = channel_context(_channel.DEV_CHANNEL), channel_context(_channel.PROD_V2_CHANNEL)
-    check(_channel.active() is _channel.DEV_CHANNEL, "the active channel is the dev channel")
+    version = tomllib.loads((ROOT / "python" / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    check(re.fullmatch(r"\d+\.\d+\.\d+(\.dev\d+)?", version) is not None, f"{version} is a released or a development version")
+    own, own_channel = (dev, _channel.DEV_CHANNEL) if ".dev" in version else (prod, _channel.PROD_V2_CHANNEL)
+    check(_channel.active() is own_channel, f"the active channel is the one {version} speaks")
     check(
-        channel_context() == dev
+        channel_context() == own
         and not dev.production
         and dev.base == _channel.DEV_CHANNEL_BASE
         and dev.key_ids == (_channel.DEV_KEY_ID,),
-        "by default the context is the dev base and the dev key",
+        "by default the context is the version's own, and the dev one is the dev base and the dev key",
     )
     check(
         prod.production
@@ -2087,6 +2095,12 @@ def _selftest() -> int:
         "does not name is support unknown.\n\n"
     )
     check(page.count(said) == prod_page.count(said) == 1, "the page's rule for a line, and the lines 2.0 ships")
+    without_26_9 = (
+        "\n\nchtypes 2.0 doesn't support ClickHouse 26.9. That line is unsupported, not support unknown."
+        "\n\n| ClickHouse line "
+    )
+    check(page.count(without_26_9) == prod_page.count(without_26_9) == 1, "the page says that 2.0 doesn't support 26.9")
+    check("26.9" not in SUPPORTED_LINES + NOT_YET_LINES, "26.9 is in neither list of the page's table")
     linux_first = (
         "\n\n**2.0 is Linux only at first.** 2.0.0 has builds for `linux-amd64` and `linux-arm64`, and none for "
         "macOS. On a Mac, a fetch fails with `CHTYPES_ARTIFACT_UNPUBLISHED` and names the platforms there are. "
@@ -2095,6 +2109,7 @@ def _selftest() -> int:
     )
     check(page.count(linux_first) == prod_page.count(linux_first) == 1, "the page says that 2.0 is Linux only at first")
     prose = row_re.sub("", page + prod_page).replace(said, "")
+    prose = prose.replace(without_26_9.strip("\n"), "")
     # A binding's own row states its toolchain: `22.21` there is Node's. So an old
     # line, or `26.x`, is looked for everywhere but in those rows.
     no_toolchains = re.sub(r"^\| (?:Go|Python|TypeScript|Rust) .*$", "", prose, flags=re.M)
@@ -3177,9 +3192,10 @@ def _cli_selftest(check, tmp: Path, port: int, lines_doc, supported, fixture, pa
     from_this_tree("resolving a line raises", "cli-published", crash=True)
 
     # --check-page needs no channel: this is the script itself, as a command. Its page is
-    # the active channel's, the dev one in a real process.
-    good = write("good-page.md", page)
-    stale = write("stale-page.md", page + "\n")
+    # the one of the channel this version speaks.
+    own_page = render(channel_context())
+    good = write("good-page.md", own_page)
+    stale = write("stale-page.md", own_page + "\n")
     cli("--check-page, all agrees", ["--check-page", *selected(good, at_fixture)], EXIT_OK, said=("no registry read", "--out", "--lines", "not the committed files"))
     cli("--check-page, a stale page", ["--check-page", *selected(stale, at_fixture)], EXIT_DIFF, said=("stale-page.md differs",))
     cli("--check-page, a missing page", ["--check-page", *selected(str(tmp / "absent.md"), at_fixture)], EXIT_DIFF, said=("absent.md differs",))

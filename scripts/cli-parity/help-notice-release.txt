@@ -1,0 +1,3 @@
+Channel v2, which a released version speaks.
+It fetches from https://registry.wavehouse.dev/chtypes/v2, or from the bases that CHTYPES_ARTIFACTS_URL names.
+The cache is v2 under --cache or CHTYPES_CACHE, else ${XDG_CACHE_HOME:-~/.cache}/chtypes/v2.

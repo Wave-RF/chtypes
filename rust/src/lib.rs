@@ -11,15 +11,17 @@
 //! repository; where this crate and that page disagree, the page wins and this
 //! is a bug.
 //!
-//! **2.0.0-dev: UNSTABLE, staging only, not for production.** This is the ABI v2
-//! dev binding (`spec/abi-v2/docs.md`, public issue #511): it loads only a
-//! library of its own dev fingerprint, fetches only from the staging dev
-//! channel `https://registry-staging.wavehouse.dev/chtypes/v2-dev` and trusts
-//! only the staging key, ignores `CHTYPES_ARTIFACTS_URL`,
-//! `CHTYPES_TRUSTED_KEYS` and `CHTYPES_ALLOW_UNSIGNED` (and the matching
-//! [`FetchOptions`] fields) with one warning each, refuses every lock, frozen
-//! and update request, and caches under
+//! This is the ABI v2 binding (`spec/abi-v2/docs.md`, public issue #511): it
+//! loads only a library of its own fingerprint. **A development version,
+//! 2.0.0-dev.N, is UNSTABLE, staging only, not for production.** It fetches only
+//! from the staging dev channel
+//! `https://registry-staging.wavehouse.dev/chtypes/v2-dev` and trusts only the
+//! staging key, ignores every variable and [`FetchOptions`] field that names
+//! another registry or another key or allows an unsigned artifact, with one
+//! warning each, refuses every lock, frozen and update request, and caches under
 //! `${XDG_CACHE_HOME:-~/.cache}/chtypes/v2-dev/` (or `<CHTYPES_CACHE>/v2-dev/`).
+//! A released version fetches from the production channel, which has overrides and
+//! pins, and caches under `v2` in place of `v2-dev`.
 //! Every vocabulary has an explicit `Unknown` member (rule r3): a value the
 //! description does not list is kept, for that field alone, and never fails a
 //! document.

@@ -27,18 +27,20 @@
 // in spec/fetch-v1/constants.json (docs/guides/fetch-v1.md section 8), read
 // from the generated table, never hard-coded here.
 //
-// Environment: CHTYPES_CACHE (the cache: this 2.0.0-dev SDK uses its subroot
-// <CHTYPES_CACHE>/v2-dev), CHTYPES_DOWNLOAD_TOKEN, CHTYPES_TARGET (the default
-// --platform) and CHTYPES_CACHE_STRICT=1 (--strict).
+// Environment: CHTYPES_CACHE (the cache), CHTYPES_DOWNLOAD_TOKEN, CHTYPES_TARGET
+// (the default --platform) and CHTYPES_CACHE_STRICT=1 (--strict).
 //
-// 2.0.0-dev: UNSTABLE, staging only, not for production. This CLI speaks the
-// ABI v2 dev channel (spec/abi-v2/docs.md, rules r5 and r6): it fetches only
-// from https://registry-staging.wavehouse.dev/chtypes/v2-dev and trusts only
-// the staging key; CHTYPES_ARTIFACTS_URL, CHTYPES_TRUSTED_KEYS and
-// CHTYPES_ALLOW_UNSIGNED, and --allow-unsigned and --trusted-keys, are ignored,
-// each with one warning; --lock, --frozen and --update are refused before any network call;
-// its default cache is
-// ${XDG_CACHE_HOME:-~/.cache}/chtypes/v2-dev.
+// The version says which channel the command speaks, and the last paragraph of
+// `chtypes --help` says what that means. A development version, 2.0.0-dev.N, is
+// UNSTABLE, staging only, not for production: it speaks the ABI v2 dev channel
+// (spec/abi-v2/docs.md, rules r5 and r6), so it fetches only from
+// https://registry-staging.wavehouse.dev/chtypes/v2-dev and trusts only the
+// staging key; every option and variable that names another registry or another
+// key, or that allows an unsigned artifact, is ignored with one warning; --lock,
+// --frozen and --update are refused before any network call; and its cache is
+// v2-dev, under an explicit cache or ${XDG_CACHE_HOME:-~/.cache}/chtypes. A
+// released version speaks the production channel, which has overrides and pins,
+// and its cache is v2 (docs/guides/fetch-v1.md, "Generation 2 after the lock").
 package main
 
 import (
@@ -60,7 +62,8 @@ import (
 	"github.com/wave-rf/chtypes/go/v2/internal/printed"
 )
 
-const usageText = `usage:
+// usageHead is the usage text but for its last paragraph, the channel's.
+const usageHead = `usage:
   chtypes fetch <spelling>... | --all [--platform <os-arch>] [--cache <dir>]
                                       [--lock <file>] [--frozen] [--offline] [--update] [--strict]
                                       [--allow-revoked] [--require-revocation-check] [--allow-unsigned]
@@ -86,10 +89,10 @@ const usageText = `usage:
 --trusted-keys <file>: trust the public keys this JSON file lists, instead of the default ones, with a notice
 exit statuses: 0 ok, 2 usage, otherwise the failure's own status (docs/guides/fetch-v1.md section 8)
 
-2.0.0-dev: UNSTABLE, staging only, not for production. Fetches only from the staging dev channel and
-trusts only its key; --lock, --frozen and --update are refused; CHTYPES_ARTIFACTS_URL,
-CHTYPES_TRUSTED_KEYS, CHTYPES_ALLOW_UNSIGNED, --allow-unsigned and --trusted-keys are ignored (spec/abi-v2/docs.md, rule r6).
 `
+
+// usageText is the usage text: its last paragraph is the active channel's.
+func usageText() string { return usageHead + ocifetch.HelpNotice() }
 
 // usageError is exit 2.
 type usageError struct{ msg string }
@@ -143,7 +146,7 @@ func jsonLine(v any) (string, error) {
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	stdout, stderr = printer{stdout}, printer{stderr}
 	if len(args) == 0 {
-		fmt.Fprint(stderr, usageText)
+		fmt.Fprint(stderr, usageText())
 		return 2
 	}
 	// -h and --help print the usage to stdout and exit 0 wherever they appear.
@@ -152,7 +155,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			break
 		}
 		if a == "-h" || a == "--help" {
-			fmt.Fprint(stdout, usageText)
+			fmt.Fprint(stdout, usageText())
 			return 0
 		}
 	}
@@ -185,7 +188,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	var ue *usageError
 	if errors.As(err, &ue) {
 		fmt.Fprintf(stderr, "chtypes: %s\n", ue.msg)
-		fmt.Fprint(stderr, usageText)
+		fmt.Fprint(stderr, usageText())
 		return 2
 	}
 	fmt.Fprintf(stderr, "%s\n", err)
@@ -215,7 +218,7 @@ func version() string {
 func newFlagSet(name string, stderr io.Writer) *flag.FlagSet {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	fs.Usage = func() { fmt.Fprint(stderr, usageText) }
+	fs.Usage = func() { fmt.Fprint(stderr, usageText()) }
 	return fs
 }
 

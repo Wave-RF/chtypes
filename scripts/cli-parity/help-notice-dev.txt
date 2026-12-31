@@ -1,0 +1,5 @@
+Channel v2-dev, which a development version speaks: UNSTABLE, staging only, not for production.
+It fetches only from https://registry-staging.wavehouse.dev/chtypes/v2-dev and trusts only that registry's key.
+An option or a variable that names another registry or another key, or that allows an unsigned
+artifact, is ignored with a warning; --lock, --frozen and --update are refused (spec/abi-v2/docs.md, rule r6).
+The cache is v2-dev under --cache or CHTYPES_CACHE, else ${XDG_CACHE_HOME:-~/.cache}/chtypes/v2-dev.

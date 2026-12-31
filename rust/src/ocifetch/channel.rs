@@ -117,8 +117,7 @@ pub struct Channel {
     pub revocation: bool,
 }
 
-/// What a 2.0.0-dev SDK speaks, and what every non-test build of this crate
-/// speaks.
+/// What a 2.0.0-dev SDK speaks.
 pub const DEV_CHANNEL: Channel = Channel {
     name: "v2-dev",
     abi: DEV_ABI_GENERATION,
@@ -137,10 +136,10 @@ pub const DEV_CHANNEL: Channel = Channel {
     revocation: true,
 };
 
-/// The production generation-2 channel (docs/guides/fetch-v1.md, "Generation 2
-/// after the lock"): it honors every override and pin and has no alias step. Its
-/// default trust list is the constants', which name no key yet. No build speaks
-/// it: only a test selects it.
+/// The production generation-2 channel a released SDK speaks
+/// (docs/guides/fetch-v1.md, "Generation 2 after the lock"): it honors every
+/// override and pin and has no alias step. Its default trust list is the
+/// constants'.
 pub const PROD_V2_CHANNEL: Channel = Channel {
     name: constants::PROD_V2_NAME,
     abi: constants::PROD_V2_ABI_GENERATION,
@@ -168,8 +167,9 @@ mod test_support;
 #[allow(unused_imports)]
 pub use test_support::*;
 
-/// The contract this thread fetches under: the dev channel, unless a test
-/// selected another.
+/// The contract this thread fetches under: this version's channel, the dev one in
+/// a development version and the production one in a released version, unless a
+/// test selected another.
 pub fn active() -> Channel {
     test_channel().unwrap_or(DEV_CHANNEL)
 }

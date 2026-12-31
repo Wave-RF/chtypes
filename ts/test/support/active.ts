@@ -3,7 +3,7 @@
  * of `src/ocifetch/active.ts` to this module, so under vitest every caller of
  * `activeChannel()` in `src/` reaches the one below. Nothing in `src/` imports
  * this file and the package is `dist/`, built from `src/` alone, so none of it
- * is in the package: there the contract is always the dev channel.
+ * is in the package: there the contract is always the version's own channel.
  * `test/support/seams-setup.ts` fails the run before any test when the swap did
  * not take, and every selector here refuses to run when it would have no
  * effect.
@@ -39,7 +39,7 @@ let composed:
   | undefined;
 
 /**
- * The contract this test process fetches under: the dev channel, unless a test selected another. The same
+ * The contract this test process fetches under: the dev channel, whatever the version, unless a test selected another. The same
  * selection answers the same object, so what is keyed by the channel (`onRequestForTests`) stays keyed to it until
  * a selector changes it.
  */
@@ -171,7 +171,7 @@ export function useSignatureAlgorithmForTests(algorithm: string): () => void {
   return use('useSignatureAlgorithmForTests', { ...(current ?? DEV_CHANNEL), signatureAlgorithm: known.name });
 }
 
-/** Makes this test process speak the dev channel exactly as every other process does (undoing any selector above). Returns the restore function. */
+/** Makes this test process speak the dev channel exactly as every other process of a development version does (undoing any selector above). Returns the restore function. */
 export function useDevChannelForTests(): () => void {
   return use('useDevChannelForTests', DEV_CHANNEL);
 }

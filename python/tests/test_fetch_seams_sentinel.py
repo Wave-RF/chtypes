@@ -5,7 +5,7 @@ fail to take. Each plant first asserts that it changed what it plants into.
 The plants that matter most are the ones a weaker check passes: "each switch
 makes `_channel.active()` return its contract" holds for a module that kept the
 shipped function, or a reader that kept an answer, and yet a test under a
-switch would run that reader on the dev channel. Only the sentinel names them.
+switch would run that reader on the shipped channel. Only the sentinel names them.
 """
 
 from __future__ import annotations
@@ -45,7 +45,7 @@ def _weaker_check_passes() -> bool:
                 return False
         finally:
             restore()
-    return _channel.active() is _channel.DEV_CHANNEL
+    return _channel.active() is _seams_sentinel.SHIPPED_ACTIVE()
 
 
 def _named(fragment: str) -> list[str]:
@@ -70,11 +70,14 @@ def test_a_module_that_imports_active_by_name_is_named(monkeypatch: pytest.Monke
     )
     monkeypatch.setitem(sys.modules, plant.__name__, plant)
     # The plant took: the module holds the shipped function, so under the v1
-    # switch it still reads the dev channel.
+    # switch it still reads this version's own channel.
     assert plant.active is _seams_sentinel.SHIPPED_ACTIVE
     restore = _fetch_seams.use_fetch_v1_for_tests()
     try:
-        assert _channel.channel_name() == "v1" and plant.reader() == "v2-dev"
+        assert (
+            _channel.channel_name() == "v1"
+            and plant.reader() == _seams_sentinel.SHIPPED_ACTIVE().name
+        )
     finally:
         restore()
     assert _weaker_check_passes()
@@ -89,9 +92,10 @@ def test_a_reader_that_keeps_the_function_is_named(monkeypatch: pytest.MonkeyPat
         return lambda: read().name
 
     monkeypatch.setattr(_layout, "_sentinel_plant", make(_channel.active), raising=False)
-    restore = _fetch_seams.use_prod_v2_for_tests()
+    restore = _fetch_seams.use_fetch_v1_for_tests()
     try:
-        assert _channel.channel_name() == "v2" and _layout._sentinel_plant() == "v2-dev"
+        assert _channel.channel_name() == "v1"
+        assert _layout._sentinel_plant() == _seams_sentinel.SHIPPED_ACTIVE().name
     finally:
         restore()
     assert _weaker_check_passes()
@@ -114,7 +118,7 @@ def test_a_reader_that_keeps_an_answer_is_named(monkeypatch: pytest.MonkeyPatch)
     restore = _fetch_seams.use_fetch_v1_for_tests()
     try:
         planted = [str(p) for p in _layout.search_roots("/c")[1:]]
-        assert planted == list(_channel.DEV_CHANNEL.system_dirs)
+        assert planted == list(_seams_sentinel.SHIPPED_ACTIVE().system_dirs)
         assert planted != list(_fetch_seams.FETCH_V1_CHANNEL.system_dirs)
     finally:
         restore()
@@ -126,10 +130,12 @@ def test_a_switch_that_selects_nothing_is_named(monkeypatch: pytest.MonkeyPatch)
     def selects_nothing() -> Callable[[], None]:
         return lambda: None
 
-    monkeypatch.setattr(_fetch_seams, "use_prod_v2_for_tests", selects_nothing)
-    _fetch_seams.use_prod_v2_for_tests()
-    assert _channel.active() is _channel.DEV_CHANNEL
-    _named("use_prod_v2_for_tests: _channel.active() is 'v2-dev'")
+    # The v1 switch, for no version's own channel is that one.
+    monkeypatch.setattr(_fetch_seams, "use_fetch_v1_for_tests", selects_nothing)
+    _fetch_seams.use_fetch_v1_for_tests()
+    own = _seams_sentinel.SHIPPED_ACTIVE()
+    assert _channel.active() is own
+    _named(f"use_fetch_v1_for_tests: _channel.active() is {own.name!r}")
 
 
 def test_a_restore_that_keeps_the_switch_is_named(monkeypatch: pytest.MonkeyPatch) -> None:
