@@ -143,6 +143,8 @@ impl PassedOver {
 }
 
 // This module's unit tests, under tests/unit/ outside the published crate.
-#[cfg(test)]
-#[path = "../../tests/unit/entrypolicy_tests.rs"]
-mod tests;
+layer_unit_tests! {
+    #[cfg(test)]
+    #[path = "../../tests/unit/entrypolicy_tests.rs"]
+    mod tests;
+}

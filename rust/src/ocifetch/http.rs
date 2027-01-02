@@ -1066,11 +1066,13 @@ fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-#[cfg(test)]
-#[path = "../../tests/unit/transport_tests.rs"]
-mod transport_tests;
+layer_unit_tests! {
+    #[cfg(test)]
+    #[path = "../../tests/unit/transport_tests.rs"]
+    mod transport_tests;
 
-// This module's unit tests, under tests/unit/ outside the published crate.
-#[cfg(test)]
-#[path = "../../tests/unit/http_tests.rs"]
-mod tests;
+    // This module's unit tests, under tests/unit/ outside the published crate.
+    #[cfg(test)]
+    #[path = "../../tests/unit/http_tests.rs"]
+    mod tests;
+}

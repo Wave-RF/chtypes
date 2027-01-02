@@ -29,6 +29,13 @@
 //! separate crate that links `chtypes` as a ordinary external dependency —
 //! cannot otherwise reach it. See `src/ocifetch/mod.rs`'s module doc for the
 //! full reasoning.
+
+// The fetch layer's unit tests run in the library's own test program
+// (src/lib.rs); here this macro leaves them out.
+macro_rules! layer_unit_tests {
+    ($($tests:tt)*) => {};
+}
+
 #[path = "../src/ocifetch/mod.rs"]
 mod ocifetch;
 
@@ -726,12 +733,12 @@ const RUNNER_TRANSPORTS: &[&str] = &["file", "http", "https", "registry"];
 /// The mark a process started by `alone` carries: the one test it runs.
 const ENV_ALONE: &str = "OCIFETCH_CONFORMANCE_ALONE";
 
-/// A corpus run sets process environment variables for its cases, and this
-/// binary also holds the fetch layer's own unit tests, which the test harness
-/// runs on other threads at the same time. So every test that runs a corpus
-/// runs alone: it starts this binary again for exactly itself, on one thread,
-/// and passes when that process does. `true` in that process, which goes on to
-/// the test's body; `false` in the first one, which has nothing more to do.
+/// A corpus run sets process environment variables for its cases, and the test
+/// harness runs this binary's other tests on other threads at the same time. So
+/// every test that runs a corpus runs alone: it starts this binary again for
+/// exactly itself, on one thread, and passes when that process does. `true` in
+/// that process, which goes on to the test's body; `false` in the first one,
+/// which has nothing more to do.
 fn alone(test: &str) -> bool {
     let alone_args = [test, "--exact", "--nocapture", "--test-threads=1"];
     if std::env::var(ENV_ALONE).as_deref() == Ok(test) {

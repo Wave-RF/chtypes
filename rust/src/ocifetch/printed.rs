@@ -195,6 +195,8 @@ fn has_signed_form(field: &str, text: &str) -> bool {
 }
 
 // This module's unit tests, under tests/unit/ outside the published crate.
-#[cfg(test)]
-#[path = "../../tests/unit/printed_tests.rs"]
-mod tests;
+layer_unit_tests! {
+    #[cfg(test)]
+    #[path = "../../tests/unit/printed_tests.rs"]
+    mod tests;
+}

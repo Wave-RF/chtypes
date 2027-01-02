@@ -10,6 +10,12 @@
 //! layer is not public API (see `src/ocifetch/mod.rs`), so the second compiles it
 //! under this suite's own crate root, as tests/devchannel.rs does.
 
+// The fetch layer's unit tests run in the library's own test program
+// (src/lib.rs); here this macro leaves them out.
+macro_rules! layer_unit_tests {
+    ($($tests:tt)*) => {};
+}
+
 #[path = "../src/ocifetch/mod.rs"]
 mod ocifetch;
 

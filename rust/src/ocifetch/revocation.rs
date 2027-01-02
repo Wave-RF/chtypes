@@ -1383,6 +1383,8 @@ fn check_with_deadline(res: &Resources, sub: &Subject) -> (Result<Outcome>, bool
 }
 
 // This module's unit tests, under tests/unit/ outside the published crate.
-#[cfg(test)]
-#[path = "../../tests/unit/revocation_tests.rs"]
-mod tests;
+layer_unit_tests! {
+    #[cfg(test)]
+    #[path = "../../tests/unit/revocation_tests.rs"]
+    mod tests;
+}

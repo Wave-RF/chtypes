@@ -4,13 +4,18 @@
 //! Nothing here reaches the network: every refusal is proven to come before the
 //! layout is made, which every request follows, and every cache read is
 //! offline. Nothing here sets an environment variable, so these tests run in
-//! parallel with the fetch layer's own unit tests this file recompiles; the
-//! environment overrides are proven against the real binary
+//! parallel; the environment overrides are proven against the real binary
 //! (tests/cli_v1.rs).
 //!
 //! WHY THIS FILE RE-DECLARES `src/ocifetch` WITH `#[path]`. The fetch layer is
 //! not public API (see `src/ocifetch/mod.rs`), so this suite compiles it under
 //! its own crate root, the same way tests/ocifetch_conformance.rs does.
+
+// The fetch layer's unit tests run in the library's own test program
+// (src/lib.rs); here this macro leaves them out.
+macro_rules! layer_unit_tests {
+    ($($tests:tt)*) => {};
+}
 
 #[path = "../src/ocifetch/mod.rs"]
 mod ocifetch;

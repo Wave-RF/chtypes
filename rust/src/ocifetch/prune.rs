@@ -415,6 +415,8 @@ fn remove_index_entries(root: &Path, dropped: &BTreeSet<String>) -> Result<()> {
 }
 
 // The prune's unit tests, under tests/unit/ outside the published crate.
-#[cfg(test)]
-#[path = "../../tests/unit/prune_tests.rs"]
-mod tests;
+layer_unit_tests! {
+    #[cfg(test)]
+    #[path = "../../tests/unit/prune_tests.rs"]
+    mod tests;
+}

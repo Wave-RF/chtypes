@@ -9,6 +9,12 @@
 //! a process of its own ([`alone`]). The fetch layer is not public API, so this
 //! suite compiles it under its own crate root, as tests/offline_env.rs does.
 
+// The fetch layer's unit tests run in the library's own test program
+// (src/lib.rs); here this macro leaves them out.
+macro_rules! layer_unit_tests {
+    ($($tests:tt)*) => {};
+}
+
 #[path = "../src/ocifetch/mod.rs"]
 mod ocifetch;
 

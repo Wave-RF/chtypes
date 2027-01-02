@@ -159,8 +159,10 @@ fn try_lock_exclusive(file: &File) -> std::io::Result<()> {
     }
 }
 
-/// The hold within one process: flock belongs to the open file description,
-/// so a prune's claim in this process sees this process's own hold.
-#[cfg(test)]
-#[path = "../../tests/unit/hold_tests.rs"]
-mod tests;
+layer_unit_tests! {
+    /// The hold within one process: flock belongs to the open file description,
+    /// so a prune's claim in this process sees this process's own hold.
+    #[cfg(test)]
+    #[path = "../../tests/unit/hold_tests.rs"]
+    mod tests;
+}

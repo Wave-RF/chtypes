@@ -153,6 +153,8 @@ impl<'de> serde::de::Visitor<'de> for Walk {
 }
 
 // This module's unit tests, under tests/unit/ outside the published crate.
-#[cfg(test)]
-#[path = "../../tests/unit/json_tests.rs"]
-mod tests;
+layer_unit_tests! {
+    #[cfg(test)]
+    #[path = "../../tests/unit/json_tests.rs"]
+    mod tests;
+}

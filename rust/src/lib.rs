@@ -98,6 +98,18 @@ mod decode;
 mod error;
 mod library;
 mod options;
+// The fetch layer declares its unit tests inside this macro, and only this crate
+// root passes them on: they are compiled and run once, in the library's own test
+// program. A file that compiles the layer in with #[path] defines the macro
+// empty above that declaration, and keeps the tests it has itself.
+macro_rules! layer_unit_tests {
+    ($($tests:tt)*) => { $($tests)* };
+}
+// The files of those tests once more, for `cargo fmt` alone: it doesn't look
+// inside a macro.
+#[cfg(any())]
+#[path = "../tests/unit/for_cargo_fmt.rs"]
+mod for_cargo_fmt;
 // The fetch layer's own documentation is its module docs; its record types are
 // re-exported below, undocumented field by field.
 #[allow(missing_docs)]

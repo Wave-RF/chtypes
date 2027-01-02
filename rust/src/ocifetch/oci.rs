@@ -804,6 +804,8 @@ pub fn parse_index(bytes: &[u8], what: &str) -> Result<Index> {
 }
 
 // This module's unit tests, under tests/unit/ outside the published crate.
-#[cfg(test)]
-#[path = "../../tests/unit/oci_tests.rs"]
-mod tests;
+layer_unit_tests! {
+    #[cfg(test)]
+    #[path = "../../tests/unit/oci_tests.rs"]
+    mod tests;
+}

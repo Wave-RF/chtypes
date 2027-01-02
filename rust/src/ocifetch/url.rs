@@ -387,6 +387,8 @@ pub fn is_anonymous_token(token: &str) -> bool {
 }
 
 // This module's unit tests, under tests/unit/ outside the published crate.
-#[cfg(test)]
-#[path = "../../tests/unit/url_tests.rs"]
-mod tests;
+layer_unit_tests! {
+    #[cfg(test)]
+    #[path = "../../tests/unit/url_tests.rs"]
+    mod tests;
+}

@@ -166,6 +166,8 @@ pub(super) fn safe_relative_path(p: &Path) -> Result<PathBuf> {
 }
 
 // This module's unit tests, under tests/unit/ outside the published crate.
-#[cfg(test)]
-#[path = "../../tests/unit/unpack_tests.rs"]
-mod tests;
+layer_unit_tests! {
+    #[cfg(test)]
+    #[path = "../../tests/unit/unpack_tests.rs"]
+    mod tests;
+}

@@ -139,7 +139,11 @@ const { runCli } = await import(file('src/cli.ts'));
 process.exitCode = await runCli(process.argv.slice(3));
 """
 
-RUST_MAIN = """#[path = "../src/ocifetch/mod.rs"]
+RUST_MAIN = """macro_rules! layer_unit_tests {
+    ($($tests:tt)*) => {};
+}
+
+#[path = "../src/ocifetch/mod.rs"]
 mod ocifetch;
 
 #[path = "../src/cli.rs"]

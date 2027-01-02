@@ -302,6 +302,8 @@ fn fetch_goldens_blob(
 }
 
 // This module's unit tests, under tests/unit/ outside the published crate.
-#[cfg(test)]
-#[path = "../../tests/unit/goldens_tests.rs"]
-mod tests;
+layer_unit_tests! {
+    #[cfg(test)]
+    #[path = "../../tests/unit/goldens_tests.rs"]
+    mod tests;
+}

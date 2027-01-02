@@ -2679,29 +2679,31 @@ fn record_to_resolved(
     }
 }
 
-// The cache-root tests (public issue #486), under tests/unit/ outside the
-// published crate.
-#[cfg(test)]
-#[path = "../../tests/unit/ensure_cache_roots.rs"]
-mod cache_roots_tests;
+layer_unit_tests! {
+    // The cache-root tests (public issue #486), under tests/unit/ outside the
+    // published crate.
+    #[cfg(test)]
+    #[path = "../../tests/unit/ensure_cache_roots.rs"]
+    mod cache_roots_tests;
 
-// The cache-fault tests (public issue #486), under tests/unit/ outside the
-// published crate.
-#[cfg(test)]
-#[path = "../../tests/unit/ensure_cache_strict.rs"]
-mod cache_strict_tests;
+    // The cache-fault tests (public issue #486), under tests/unit/ outside the
+    // published crate.
+    #[cfg(test)]
+    #[path = "../../tests/unit/ensure_cache_strict.rs"]
+    mod cache_strict_tests;
 
-// The offline lookup's blob-read tests (public issue #690), under tests/unit/
-// outside the published crate.
-#[cfg(test)]
-#[path = "../../tests/unit/ensure_preseed_scan.rs"]
-mod preseed_scan_tests;
+    // The offline lookup's blob-read tests (public issue #690), under tests/unit/
+    // outside the published crate.
+    #[cfg(test)]
+    #[path = "../../tests/unit/ensure_preseed_scan.rs"]
+    mod preseed_scan_tests;
 
-// The allow-unsigned tests: each call's whole warning list against the
-// literal text. Under tests/unit/ outside the published crate.
-#[cfg(test)]
-#[path = "../../tests/unit/ensure_allow_unsigned.rs"]
-mod allow_unsigned_tests;
+    // The allow-unsigned tests: each call's whole warning list against the
+    // literal text. Under tests/unit/ outside the published crate.
+    #[cfg(test)]
+    #[path = "../../tests/unit/ensure_allow_unsigned.rs"]
+    mod allow_unsigned_tests;
+}
 
 // Which installed entries a call may use, and the registry, builds and keys
 // those tests make (the registry's own test uses them too). Under tests/unit/
@@ -2709,20 +2711,22 @@ mod allow_unsigned_tests;
 #[cfg(test)]
 #[path = "../../tests/unit/entry_trust_support.rs"]
 pub(crate) mod entry_trust_support;
-#[cfg(test)]
-#[path = "../../tests/unit/ensure_entry_trust.rs"]
-mod entry_trust_tests;
-#[cfg(test)]
-#[path = "../../tests/unit/ensure_revocation_kept.rs"]
-mod revocation_kept_tests;
-#[cfg(test)]
-#[path = "../../tests/unit/ensure_trust_list.rs"]
-mod trust_list_tests;
+layer_unit_tests! {
+    #[cfg(test)]
+    #[path = "../../tests/unit/ensure_entry_trust.rs"]
+    mod entry_trust_tests;
+    #[cfg(test)]
+    #[path = "../../tests/unit/ensure_revocation_kept.rs"]
+    mod revocation_kept_tests;
+    #[cfg(test)]
+    #[path = "../../tests/unit/ensure_trust_list.rs"]
+    mod trust_list_tests;
 
-#[cfg(test)]
-#[path = "../../tests/unit/ensure_own_record.rs"]
-mod own_record_tests;
+    #[cfg(test)]
+    #[path = "../../tests/unit/ensure_own_record.rs"]
+    mod own_record_tests;
 
-#[cfg(test)]
-#[path = "../../tests/unit/ensure_checked_names.rs"]
-mod checked_names_tests;
+    #[cfg(test)]
+    #[path = "../../tests/unit/ensure_checked_names.rs"]
+    mod checked_names_tests;
+}
