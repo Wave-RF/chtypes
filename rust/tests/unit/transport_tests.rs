@@ -188,8 +188,8 @@ fn through(proxy: &str, to: u16, limit: Option<Duration>) -> Client {
 }
 
 /// Over http a credential goes to its host itself, past a configured proxy: a
-/// download token and an anonymous one. The same request without one goes
-/// through the proxy, so the proxy is one this client uses.
+/// download token and an anonymous one. The same request without one goes to the
+/// proxy, as it is and with its whole URL, so the proxy is one this client uses.
 #[test]
 fn a_credential_over_http_never_uses_a_proxy() {
     let proxy = Server::start(|_, _| ());
@@ -220,12 +220,20 @@ fn a_credential_over_http_never_uses_a_proxy() {
     assert_eq!(site.heads().len(), 2);
 
     let fault = client.ask(&url, &ask(&none, 64)).unwrap_err();
-    assert_eq!(fault.class, Some(Class::Proxy), "{:?}", fault.error);
+    assert_eq!(fault.class, Some(Class::Reset), "{:?}", fault.error);
     assert_eq!(site.heads().len(), 2);
-    assert!(
-        !proxy.heads().is_empty(),
-        "the control never used the proxy"
-    );
+    let heads = proxy.heads();
+    assert!(!heads.is_empty(), "the control never used the proxy");
+    let line = format!("GET {url} HTTP/1.1\r\n");
+    assert!(heads.iter().all(|h| h.starts_with(&line)), "{heads:?}");
+
+    // Over https the same proxy is asked for a tunnel, and a closed connection is no answer to it.
+    let tls = format!("https://a.test:{}/x", site.port);
+    let fault = client.ask(&tls, &ask(&none, 64)).unwrap_err();
+    assert_eq!(fault.class, Some(Class::Proxy), "{:?}", fault.error);
+    let tunnel = format!("CONNECT a.test:{} HTTP/1.1\r\n", site.port);
+    assert!(proxy.heads().last().unwrap().starts_with(&tunnel));
+    assert_eq!(site.heads().len(), 2);
 }
 
 /// No request to loopback goes through a proxy: over http and over https, with a
@@ -308,9 +316,10 @@ fn single(auth: &AuthConfig, deadline: Option<Duration>) -> Ask<'_> {
 /// What a proxy that is no use does with a connection.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Mute {
-    /// It never answers the request for a tunnel.
+    /// It never answers.
     Never,
-    /// It grants the tunnel, and nothing comes through it.
+    /// It answers 200 and nothing after it: a tunnel that nothing comes through,
+    /// or a body that does not end.
     AfterTheTunnel,
     /// It sends its answer a byte at a time, and never ends it.
     Drips,
@@ -338,9 +347,11 @@ fn mute(kind: Mute) -> Server {
 }
 
 /// A proxy that says nothing, before the tunnel or through it, costs a request no
-/// more than the limit it would cost without one: the connect limit until there is
-/// a connection to the host itself, its TLS included, and a deadline of the call
-/// at any point. A token server behind such a proxy is no different.
+/// more than the limit it would cost without one. Over https that is the connect
+/// limit until there is a connection to the host itself, its TLS included. A plain
+/// http request goes to the proxy as it is, so there it is the limit of an answer.
+/// A deadline of the call ends it at any point. A token server behind such a proxy
+/// is no different.
 #[test]
 fn a_proxy_that_says_nothing_is_given_up() {
     let none = AuthConfig::default();
@@ -365,9 +376,7 @@ fn a_proxy_that_says_nothing_is_given_up() {
             let fault = client.ask(&url, &single(&none, deadline)).unwrap_err();
             let took = started.elapsed();
             assert!(took >= short / 2 && took < short * 8, "{what}: {took:?}");
-            // A tunnel is a connection to an http host, which then does not answer.
-            let connected = scheme == "http" && kind == Mute::AfterTheTunnel;
-            let class = if deadline.is_some() || connected {
+            let class = if deadline.is_some() || scheme == "http" {
                 Class::ReadTimeout
             } else {
                 Class::ConnectTimeout
