@@ -113,6 +113,16 @@ jobs:
         with:
           fetch-depth: 2
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: every package directory holds the root NOTICE file, byte for byte
+        run: |
+          rc=0
+          for d in go python ts rust; do
+            if [ -L "$d/NOTICE" ] || [ ! -f "$d/NOTICE" ] || ! cmp -s NOTICE "$d/NOTICE"; then
+              echo "::error::$d/NOTICE is not a plain-file copy of the root NOTICE"
+              rc=1
+            fi
+          done
+          exit "$rc"
       # Every binding used to carry its own copy of ClickHouse's identifier
       # quoting, and all four were wrong the same way (#52). The copies are
       # deleted; chs_back_quote, chs_back_quote_if_needed and chs_quote_string

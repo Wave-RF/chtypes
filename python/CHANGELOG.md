@@ -21,6 +21,7 @@ In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. 
 
 ### Added
 
+- The package also holds the `NOTICE` file.
 - `chtypes fetch --allow-unsigned` and `chtypes resolve --allow-unsigned`: use a build no trusted signature covers, for this call only, with one warning. It is the `allow_unsigned` option of the call; every other command refuses it. The dev channel ignores it, as it ignores the option.
 - `chtypes fetch`, `chtypes resolve` and `chtypes verify` take `--trusted-keys <file>`: trust the public keys this JSON file lists, and no other, for this command. The file is `{"schema": 1, "keys": [{"keyid": …, "algorithm": …, "public_key_hex": …}]}`, at most 65536 bytes, as `docs/guides/fetch-v1.md` §4 says. All of it is read before any request, and anything wrong with it ends the command with exit status 2 and a message that names the entry by its number and never shows its text. The dev channel ignores the option, with one warning, and does not open the file.
 - A new runtime dependency, `cryptography>=48.0.1` (Apache-2.0 or BSD-3-Clause; it brings `cffi` and `pycparser`), for the composite post-quantum signature `MLDSA65-Ed25519-SHA512` (RFC 10073). A channel whose keys are of that algorithm uses it, which the dev channel is not, and neither importing `chtypes` nor a call on a channel with Ed25519 keys imports `cryptography`. Both halves of a signature have to verify, under one key. The minimum is 48.0.1 because the wheels before it bundle an OpenSSL with a known high-severity advisory (GHSA-537c-gmf6-5ccf).

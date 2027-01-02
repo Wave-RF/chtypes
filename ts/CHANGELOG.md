@@ -21,6 +21,7 @@ In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. 
 
 ### Added
 
+- The package also holds the `NOTICE` file.
 - `chtypes fetch`, `chtypes resolve` and `chtypes verify` take `--trusted-keys <file>`: the call trusts exactly the public keys that this JSON file lists, instead of the default trust list. The file is `{"schema": 1, "keys": [{"keyid", "algorithm", "public_key_hex"}, …]}` with nothing else in it, in lowercase hex, and at most 65,536 bytes long. One that cannot be read, has another form, lists no key, or holds a key that the channel cannot trust is a usage error (exit status 2) before any request. Every other command refuses the option as a usage error. The dev channel ignores it with one warning, and does not open the file.
 - `chtypes fetch --allow-unsigned` and `chtypes resolve --allow-unsigned` set the call's `allowUnsigned` option: a build no trusted signature covers is used, with a warning. Every other command refuses the flag as a usage error. The dev channel ignores it with one warning, as it does the option.
 - A new runtime dependency, `@noble/post-quantum` at exactly 0.7.1 (MIT; it brings `@noble/hashes`, `@noble/curves` and `@noble/ciphers`), for the composite post-quantum signature `MLDSA65-Ed25519-SHA512` (RFC 10073). The library has had no independent audit; the Ed25519 half must verify beside it. Importing the package does not load it; the first call that needs that signature does.

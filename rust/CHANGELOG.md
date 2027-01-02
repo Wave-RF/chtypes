@@ -21,6 +21,7 @@ In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. 
 
 ### Added
 
+- The package also holds the `NOTICE` file.
 - `chtypes fetch --allow-unsigned` and `chtypes resolve --allow-unsigned`: use a build no trusted signature covers, with a warning, for this call only and never for a build a lock pins. It sets the `allow_unsigned` option; every other command refuses it with exit status 2, and the dev channel ignores it with one warning.
 - `chtypes fetch`, `resolve` and `verify` take `--trusted-keys <file>`: a JSON file of the public keys to trust instead of the default trust list, `{"schema": 1, "keys": [{"keyid": …, "algorithm": …, "public_key_hex": …}]}` ([its shape](../spec/fetch-v1/schema/trusted-keys.schema.json)). A file that cannot be used ends the command with exit status 2 before any request. Every other command refuses the flag with exit status 2, and the dev channel ignores it with one warning and does not open the file.
 - An entry of `FetchOptions::trusted_keys` can name its signature algorithm: `[<algorithm>:]<hex>`, for example `Ed25519:<64 hex digits>`. Without a name it is a key of the channel's own algorithm.

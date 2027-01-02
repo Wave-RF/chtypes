@@ -21,6 +21,7 @@ In library build `20261109.134249`, the development build 2.0.0-dev.15 fetches. 
 
 ### Added
 
+- The package also holds the `NOTICE` file.
 - `chtypes fetch`, `resolve` and `verify` take `--trusted-keys <file>`: the command trusts the public keys that a JSON file lists, in place of the default ones. The file holds `schema` (the integer, written `1`) and `keys`, each with its `keyid`, `algorithm` and `public_key_hex` (`spec/fetch-v1/schema/trusted-keys.schema.json`), in at most 65,536 bytes. The other commands refuse the flag. The dev channel ignores it, with one warning, and does not open the file.
 - The hybrid signature `MLDSA65-Ed25519-SHA512` (RFC 10073). A channel verifies one signature algorithm, Ed25519 or this one, and counts no signature of the other. A hybrid signature counts only when its ML-DSA-65 half and its Ed25519 half both verify, for a build, a revocation, a goldens document and every other signed document alike. Under a channel that requires it, a call checks a known answer before its first request, and also when it answers from the cache; a build that cannot verify the algorithm (`GOFIPS140=v1.0.0`) gets a configuration error, never a verdict on a signature.
 - An entry of `FetchOptions.TrustedKeys` is `[<algorithm>:]<hex>`: the hex of a raw public key, with `Ed25519:` or `MLDSA65-Ed25519-SHA512:` before it or, without either, of the channel's algorithm. A key of another algorithm than the channel's is a usage error. No message repeats an entry; it names the entry by its number.
