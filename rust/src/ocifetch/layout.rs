@@ -971,6 +971,8 @@ fn forced_suffix() -> Option<String> {
 }
 
 // This module's unit tests, under tests/unit/ outside the published crate.
-#[cfg(test)]
-#[path = "../../tests/unit/layout_tests.rs"]
-mod tests;
+layer_unit_tests! {
+    #[cfg(test)]
+    #[path = "../../tests/unit/layout_tests.rs"]
+    mod tests;
+}

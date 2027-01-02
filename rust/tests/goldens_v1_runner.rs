@@ -61,6 +61,12 @@ mod decode;
 #[path = "../src/error.rs"]
 #[allow(dead_code, unused_imports)]
 mod error;
+// The fetch layer's unit tests run in the library's own test program
+// (src/lib.rs); here this macro leaves them out.
+macro_rules! layer_unit_tests {
+    ($($tests:tt)*) => {};
+}
+
 #[path = "../src/ocifetch/mod.rs"]
 #[allow(unused_imports)]
 mod ocifetch;

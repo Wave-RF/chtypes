@@ -19,6 +19,10 @@
 //! test) links the library as an ordinary external crate and cannot see a
 //! private `mod` declared in `lib.rs` any other way.
 //!
+//! The unit tests of these modules are not compiled a second time there: each
+//! module declares them inside `layer_unit_tests!`, which `lib.rs` defines to
+//! pass them on and every file that recompiles this tree defines empty.
+//!
 //! `dead_code` is off for this whole subtree, deliberately: `lib.rs` wires
 //! in exactly `#[cfg(feature = "fetch-v1")] mod ocifetch;` and nothing else
 //! (the switch lane does the rest, plan §2.4), so nothing in this crate's

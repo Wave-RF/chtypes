@@ -169,6 +169,8 @@ fn known_answer(hex: &str) -> Vec<u8> {
         .collect()
 }
 
-#[cfg(test)]
-#[path = "../../tests/unit/composite_tests.rs"]
-mod tests;
+layer_unit_tests! {
+    #[cfg(test)]
+    #[path = "../../tests/unit/composite_tests.rs"]
+    mod tests;
+}

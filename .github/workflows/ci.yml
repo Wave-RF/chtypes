@@ -113,6 +113,16 @@ jobs:
         with:
           fetch-depth: 2
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: every package directory holds the root NOTICE file, byte for byte
+        run: |
+          rc=0
+          for d in go python ts rust; do
+            if [ -L "$d/NOTICE" ] || [ ! -f "$d/NOTICE" ] || ! cmp -s NOTICE "$d/NOTICE"; then
+              echo "::error::$d/NOTICE is not a plain-file copy of the root NOTICE"
+              rc=1
+            fi
+          done
+          exit "$rc"
       # Every binding used to carry its own copy of ClickHouse's identifier
       # quoting, and all four were wrong the same way (#52). The copies are
       # deleted; chs_back_quote, chs_back_quote_if_needed and chs_quote_string
@@ -751,7 +761,12 @@ jobs:
         run: scripts/assert-rust-toolchain.sh stable
       - name: build, clippy, fmt
         run: cd rust && cargo build --locked && cargo clippy --locked --all-targets -- -D warnings && cargo fmt --check
-      - name: --no-default-features — the configuration docs/install.md tells a consumer to build
+      # `cargo fmt` finds the fetch layer's unit tests only through a list,
+      # tests/unit/for_cargo_fmt.rs. This reads the directory itself;
+      # fixture_keys.rs is generated, and its own check compares its bytes.
+      - name: fmt — every file of unit tests, whether that list names it or not
+        run: cd rust && find tests/unit -name '*.rs' ! -name fixture_keys.rs -print0 | xargs -0 rustfmt --check --edition 2024
+      - name: --no-default-features — the crate with its default features turned off
         run: cd rust && cargo test --locked --no-default-features && cargo clippy --locked --all-targets --no-default-features -- -D warnings
       # The compiled-in identity, as the crate's own test binary prints it
       # (src/lib.rs, abi_identity), asserted against the map and the

@@ -6,11 +6,15 @@
 //! tests/devchannel.rs rely on the same ordering), so "the cache was never
 //! created" is the proof that none was made.
 //!
-//! The environment is process-wide, so everything that sets it is ONE test.
-//! The fetch layer is not public API, so this suite compiles it under its own
-//! crate root, as tests/devchannel.rs does, and the fetch layer's own unit
-//! tests come with it: the test runs in a process of its own ([`alone`]), so
-//! none of them reads the variable it sets.
+//! The environment is process-wide, so everything that sets it is ONE test, in
+//! a process of its own ([`alone`]). The fetch layer is not public API, so this
+//! suite compiles it under its own crate root, as tests/devchannel.rs does.
+
+// The fetch layer's unit tests run in the library's own test program
+// (src/lib.rs); here this macro leaves them out.
+macro_rules! layer_unit_tests {
+    ($($tests:tt)*) => {};
+}
 
 #[path = "../src/ocifetch/mod.rs"]
 mod ocifetch;

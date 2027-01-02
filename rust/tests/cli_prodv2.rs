@@ -10,6 +10,12 @@
 //! `file://`; its build 26.18.1.1 is signed by a key the call does not trust.
 //! Without the fixtures beside this crate the test says so, loudly.
 
+// The fetch layer's unit tests run in the library's own test program
+// (src/lib.rs); here this macro leaves them out.
+macro_rules! layer_unit_tests {
+    ($($tests:tt)*) => {};
+}
+
 #[path = "../src/ocifetch/mod.rs"]
 mod ocifetch;
 

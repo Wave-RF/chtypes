@@ -2,6 +2,12 @@
 //! (`docs/guides/fetch-v1.md`). The commands, their flags and their exit
 //! statuses are `src/cli.rs`.
 
+// The fetch layer's unit tests run in the library's own test program
+// (src/lib.rs); here this macro leaves them out.
+macro_rules! layer_unit_tests {
+    ($($tests:tt)*) => {};
+}
+
 // The fetch layer is not public API, so the binary compiles it in under its
 // own crate root, the same way the conformance suites do.
 #[path = "ocifetch/mod.rs"]

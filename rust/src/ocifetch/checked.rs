@@ -289,6 +289,8 @@ pub fn registry_digest(digest: &str) -> Result<()> {
 }
 
 // This module's unit tests, under tests/unit/ outside the published crate.
-#[cfg(test)]
-#[path = "../../tests/unit/checked_names.rs"]
-mod tests;
+layer_unit_tests! {
+    #[cfg(test)]
+    #[path = "../../tests/unit/checked_names.rs"]
+    mod tests;
+}
